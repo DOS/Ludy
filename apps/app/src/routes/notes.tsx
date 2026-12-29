@@ -312,6 +312,7 @@ function Editor({
   note,
   loadingBody = false,
   creatingNote = false,
+  onCreatingChange,
   slug,
   role,
   currentUserId,
@@ -332,6 +333,7 @@ function Editor({
   note: Note;
   loadingBody?: boolean | undefined;
   creatingNote?: boolean | undefined;
+  onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   slug: string;
   role: string | undefined;
   currentUserId?: string | undefined;
@@ -388,8 +390,12 @@ function Editor({
   const [vySourceBody, setVySourceBody] = useState<string | null>(null);
   const [vyUndoBody, setVyUndoBody] = useState<string | null>(null);
   const vyRequestIdRef = useRef(0);
+  const latestValuesRef = useRef(values);
+  latestValuesRef.current = values;
   const latestBodyRef = useRef(values.body);
   latestBodyRef.current = values.body;
+  const onCreatingChangeRef = useRef(onCreatingChange);
+  onCreatingChangeRef.current = onCreatingChange;
   const [wikiDismissedAt, setWikiDismissedAt] = useState<number | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
@@ -401,7 +407,9 @@ function Editor({
     tab: NoteEmbedPickerTab;
     range: { start: number; end: number } | null;
   }>({ open: false, tab: 'task', range: null });
+  const [creatingSubpage, setCreatingSubpage] = useState(false);
   const [navigatingToSubpage, setNavigatingToSubpage] = useState(false);
+  const subpageNavFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const wikiMenuRef = useRef<HTMLDivElement>(null);
@@ -435,6 +443,7 @@ function Editor({
     }),
   ).current;
   const createSubpage = useMutation({
+    networkMode: 'always',
     mutationFn: () =>
       api.notes.create({
         title: t('wiki.subpageDefaultTitle'),
@@ -444,8 +453,11 @@ function Editor({
         ...(note.notebookId ? { notebookId: note.notebookId } : {}),
       }),
     onMutate: () => {
+      const originOrg = slug;
+      setCreatingSubpage(true);
+      onCreatingChangeRef.current?.(true, originOrg);
       void saver.flush();
-      return { originOrg: slug };
+      return { originOrg };
     },
     onSuccess: (done, _vars, context) => {
       const originOrg = context?.originOrg ?? slug;
@@ -457,13 +469,29 @@ function Editor({
         onSubpageCreated(done.noteId, targetList);
       } else {
         setNavigatingToSubpage(true);
-        void navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: { list: targetList, note: done.noteId } }).catch(() => {
-          setNavigatingToSubpage(false);
-        });
+        void Promise.resolve(
+          navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: { list: targetList, note: done.noteId } }),
+        )
+          .then(() => {
+            clearTimeout(subpageNavFallbackTimerRef.current);
+            subpageNavFallbackTimerRef.current = setTimeout(() => {
+              setNavigatingToSubpage(false);
+            }, 250);
+          })
+          .catch(() => {
+            clearTimeout(subpageNavFallbackTimerRef.current);
+            setNavigatingToSubpage(false);
+          });
       }
     },
+    onSettled: (_data, _err, _vars, context) => {
+      setCreatingSubpage(false);
+      const originOrg = context?.originOrg ?? slug;
+      onCreatingChangeRef.current?.(false, originOrg);
+    },
   });
-  const creating = creatingNote || createSubpage.isPending || navigatingToSubpage;
+  useEffect(() => () => clearTimeout(subpageNavFallbackTimerRef.current), []);
+  const creating = creatingNote || creatingSubpage || createSubpage.isPending || navigatingToSubpage;
   const locked = applyingSummary || summarySyncError || loadingBody || creating;
   const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: role !== undefined });
   const wholeOrgScope = orgDetail.data?.wholeOrgScope;
@@ -646,6 +674,7 @@ function Editor({
     if (!justResolvedPlaceholder && note.revision === saver.revision()) return;
     const nextValues = valuesOf(note);
     saver.reset(note.revision);
+    latestValuesRef.current = nextValues;
     latestBodyRef.current = nextValues.body;
     setValues(nextValues);
     setSummarySyncError(false);
@@ -680,7 +709,8 @@ function Editor({
     if (patch.body !== undefined) {
       invalidateSelectionVy();
     }
-    const next = { ...values, ...patch };
+    const next = { ...latestValuesRef.current, ...patch };
+    latestValuesRef.current = next;
     if (patch.body !== undefined) {
       latestBodyRef.current = next.body;
     }
@@ -722,6 +752,7 @@ function Editor({
       if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       const nextValues = valuesOf(fresh);
       saver.reset(fresh.revision);
+      latestValuesRef.current = nextValues;
       latestBodyRef.current = nextValues.body;
       setValues(nextValues);
       setSummarySyncError(false);
@@ -2956,6 +2987,7 @@ function Editor({
               getNoteSnapshot={currentNoteSnapshot}
               onEmbedApplied={(nextBody, nextRevision) => {
                 saver.reset(nextRevision);
+                latestValuesRef.current = { ...latestValuesRef.current, body: nextBody };
                 latestBodyRef.current = nextBody;
                 setValues((prev) => ({ ...prev, body: nextBody }));
                 invalidateSelectionVy();
@@ -3172,16 +3204,20 @@ export function NotesPage() {
     });
   };
   const dailyPendingRef = useRef(false);
-  const createOriginSlugRef = useRef<string | null>(null);
-  const dailyOriginSlugRef = useRef<string | null>(null);
-  const treeSubpageOriginSlugRef = useRef<string | null>(null);
+  const [createLockSlug, setCreateLockSlug] = useState<string | null>(null);
+  const [dailyLockSlug, setDailyLockSlug] = useState<string | null>(null);
+  const [treeSubpageLockSlug, setTreeSubpageLockSlug] = useState<string | null>(null);
+  const [editorSubpageLockSlug, setEditorSubpageLockSlug] = useState<string | null>(null);
   const [templateCreatingSlug, setTemplateCreatingSlug] = useState<string | null>(null);
   const [meetingsHubCreatingSlug, setMeetingsHubCreatingSlug] = useState<string | null>(null);
   const [pendingCreatedNav, setPendingCreatedNav] = useState<{
+    seq: number;
     targetNoteId: string;
     fromNoteId: string | undefined;
     originSlug: string;
   } | null>(null);
+  const pendingNavSeqRef = useRef(0);
+  const pendingNavFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const activeNoteIdRef = useRef(search.note);
   activeNoteIdRef.current = search.note;
   const [importOpen, setImportOpen] = useState(false);
@@ -3192,15 +3228,28 @@ export function NotesPage() {
     (next: NotesSearch, targetNoteId: string) => {
       const originSlug = activePageSlugRef.current;
       const fromNoteId = activeNoteIdRef.current;
+      const seq = ++pendingNavSeqRef.current;
+      clearTimeout(pendingNavFallbackTimerRef.current);
       if (targetNoteId && fromNoteId !== targetNoteId) {
-        setPendingCreatedNav({ targetNoteId, fromNoteId, originSlug });
+        setPendingCreatedNav({ seq, targetNoteId, fromNoteId, originSlug });
       }
-      void navigate({ to: '/$slug/notes', params: { slug: originSlug }, search: next }).catch(() => {
-        setPendingCreatedNav((cur) => (cur?.targetNoteId === targetNoteId ? null : cur));
-      });
+      void Promise.resolve(navigate({ to: '/$slug/notes', params: { slug: originSlug }, search: next }))
+        .then(() => {
+          if (pendingNavSeqRef.current !== seq) return;
+          pendingNavFallbackTimerRef.current = setTimeout(() => {
+            setPendingCreatedNav((cur) => (cur?.seq === seq ? null : cur));
+          }, 250);
+        })
+        .catch(() => {
+          if (pendingNavSeqRef.current === seq) {
+            clearTimeout(pendingNavFallbackTimerRef.current);
+          }
+          setPendingCreatedNav((cur) => (cur?.seq === seq ? null : cur));
+        });
     },
     [navigate],
   );
+  useEffect(() => () => clearTimeout(pendingNavFallbackTimerRef.current), []);
   useEffect(() => {
     if (pendingCreatedNav === null) return;
     if (
@@ -3208,23 +3257,34 @@ export function NotesPage() {
       search.note !== pendingCreatedNav.fromNoteId ||
       search.note === pendingCreatedNav.targetNoteId
     ) {
+      clearTimeout(pendingNavFallbackTimerRef.current);
       setPendingCreatedNav(null);
     }
   }, [pendingCreatedNav, slug, search.note]);
-  const handleTemplateCreatingChange = useCallback((creating: boolean) => {
+  const handleEditorSubpageCreatingChange = useCallback((creating: boolean, originSlug?: string) => {
+    const targetSlug = originSlug ?? activePageSlugRef.current;
     if (creating) {
-      flushOpenNoteSavers();
-      setTemplateCreatingSlug(activePageSlugRef.current);
+      setEditorSubpageLockSlug(targetSlug);
     } else {
-      setTemplateCreatingSlug(null);
+      setEditorSubpageLockSlug((cur) => (cur === targetSlug ? null : cur));
     }
   }, []);
-  const handleMeetingsHubCreatingChange = useCallback((creating: boolean) => {
+  const handleTemplateCreatingChange = useCallback((creating: boolean, originSlug?: string) => {
+    const targetSlug = originSlug ?? activePageSlugRef.current;
     if (creating) {
       flushOpenNoteSavers();
-      setMeetingsHubCreatingSlug(activePageSlugRef.current);
+      setTemplateCreatingSlug(targetSlug);
     } else {
-      setMeetingsHubCreatingSlug(null);
+      setTemplateCreatingSlug((cur) => (cur === targetSlug ? null : cur));
+    }
+  }, []);
+  const handleMeetingsHubCreatingChange = useCallback((creating: boolean, originSlug?: string) => {
+    const targetSlug = originSlug ?? activePageSlugRef.current;
+    if (creating) {
+      flushOpenNoteSavers();
+      setMeetingsHubCreatingSlug(targetSlug);
+    } else {
+      setMeetingsHubCreatingSlug((cur) => (cur === targetSlug ? null : cur));
     }
   }, []);
 
@@ -3405,6 +3465,7 @@ export function NotesPage() {
     [loadedMineNotes, today],
   );
   const dailyNote = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       const currentToday = todayLocalDate(browserTimeZone());
       let pool: readonly NoteSummary[] = loadedMineNotes;
@@ -3412,6 +3473,7 @@ export function NotesPage() {
         pool = await queryClient.fetchQuery({
           ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
           staleTime: 5_000,
+          networkMode: 'always',
         });
       } catch {
         pool = loadedMineNotes;
@@ -3426,9 +3488,10 @@ export function NotesPage() {
       return { noteId: done.noteId, created: true, list: 'mine' as NoteListView };
     },
     onMutate: () => {
-      dailyOriginSlugRef.current = slug;
+      const originOrg = slug;
+      setDailyLockSlug(originOrg);
       flushOpenNoteSavers();
-      return { originOrg: slug };
+      return { originOrg };
     },
     onSuccess: (result, _vars, context) => {
       const originOrg = context?.originOrg ?? slug;
@@ -3441,17 +3504,21 @@ export function NotesPage() {
       }
       navigateToCreatedNote({ list: result.list, ...(bucket ? { bucket } : {}), note: result.noteId }, result.noteId);
     },
-    onSettled: () => {
+    onSettled: (_data, _err, _vars, context) => {
       dailyPendingRef.current = false;
+      const originOrg = context?.originOrg ?? slug;
+      setDailyLockSlug((cur) => (cur === originOrg ? null : cur));
     },
   });
   const showDailyTodayAction = role !== undefined && (writer || existingTodayDailyNote !== null);
   const create = useMutation({
+    networkMode: 'always',
     mutationFn: () => client.notes.create({ title: t('newTitle'), ...(selectedNotebookObj ? { notebookId: selectedNotebookObj.id } : {}) }),
     onMutate: () => {
-      createOriginSlugRef.current = slug;
+      const originOrg = slug;
+      setCreateLockSlug(originOrg);
       flushOpenNoteSavers();
-      return { originOrg: slug };
+      return { originOrg };
     },
     onSuccess: (done, _vars, context) => {
       const originOrg = context?.originOrg ?? slug;
@@ -3464,8 +3531,13 @@ export function NotesPage() {
         done.noteId,
       );
     },
+    onSettled: (_data, _err, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      setCreateLockSlug((cur) => (cur === originOrg ? null : cur));
+    },
   });
   const createTreeSubpage = useMutation({
+    networkMode: 'always',
     mutationFn: (parent: NoteSummary) =>
       client.notes.create({
         title: t('wiki.subpageDefaultTitle'),
@@ -3475,9 +3547,10 @@ export function NotesPage() {
         ...(parent.notebookId ? { notebookId: parent.notebookId } : {}),
       }),
     onMutate: () => {
-      treeSubpageOriginSlugRef.current = slug;
+      const originOrg = slug;
+      setTreeSubpageLockSlug(originOrg);
       flushOpenNoteSavers();
-      return { originOrg: slug };
+      return { originOrg };
     },
     onSuccess: (done, parent, context) => {
       const originOrg = context?.originOrg ?? slug;
@@ -3500,6 +3573,10 @@ export function NotesPage() {
       if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
       toast(errorMessage(err), 'error');
     },
+    onSettled: (_data, _err, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      setTreeSubpageLockSlug((cur) => (cur === originOrg ? null : cur));
+    },
   });
   const navigatingToCreatedNote =
     pendingCreatedNav !== null &&
@@ -3507,9 +3584,10 @@ export function NotesPage() {
     search.note === pendingCreatedNav.fromNoteId &&
     search.note !== pendingCreatedNav.targetNoteId;
   const creatingInFlight =
-    (create.isPending && createOriginSlugRef.current === slug) ||
-    (dailyNote.isPending && dailyOriginSlugRef.current === slug) ||
-    (createTreeSubpage.isPending && treeSubpageOriginSlugRef.current === slug) ||
+    createLockSlug === slug ||
+    dailyLockSlug === slug ||
+    treeSubpageLockSlug === slug ||
+    editorSubpageLockSlug === slug ||
     templateCreatingSlug === slug ||
     meetingsHubCreatingSlug === slug;
   const creatingNote = creatingInFlight || navigatingToCreatedNote;
@@ -4282,6 +4360,7 @@ export function NotesPage() {
             note={open.data}
             loadingBody={open.isPlaceholderData}
             creatingNote={creatingNote}
+            onCreatingChange={handleEditorSubpageCreatingChange}
             slug={slug}
             role={role}
             currentUserId={me.data?.userId}

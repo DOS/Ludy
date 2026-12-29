@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regression tests for #13650: lock the open note editor from create start until the new note opens,
 // flush prior edits to the old note, never direct post-click typing to the old note, and unlock intact on failure.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -327,6 +327,7 @@ const domHarness = createScopedDomHarness(() => {
 });
 
 afterEach(async () => {
+  onlineManager.setOnline(true);
   await domHarness.teardownScopedDom();
 });
 
@@ -432,7 +433,9 @@ describe('Notes create editor lock (#13650)', () => {
     seedWorkspace(noteA);
 
     const pendingCreate = createDeferred<{ noteId: string }>();
+    const pendingNavigate = createDeferred<void>();
     testState.onCreate = () => pendingCreate.promise;
+    testState.onNavigate = () => pendingNavigate.promise;
 
     const { container, rerender } = await mountWorkspace('vi');
 
@@ -482,6 +485,7 @@ describe('Notes create editor lock (#13650)', () => {
     testState.client.setQueryData(['notes', 'get', { noteId: NOTE_B_ID }], noteB);
     testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_B_ID }], []);
     testState.search = { list: 'mine', note: NOTE_B_ID };
+    pendingNavigate.resolve(undefined);
     await rerender();
 
     expect(testState.updateCalls).toEqual([]);
@@ -504,9 +508,11 @@ describe('Notes create editor lock (#13650)', () => {
 
     const { container, rerender } = await mountWorkspace('vi');
 
-    // Type an edit into Note A before clicking New (before the 800ms autosave debounce fires).
+    // Type edits into Note A before clicking New (before the 800ms autosave debounce fires).
     await act(async () => {
       setFieldValue(container.querySelector('#note-title'), 'Ghi chú cũ đã cập nhật');
+    });
+    await act(async () => {
       setFieldValue(container.querySelector('#note-body'), 'Đoạn văn đã sửa trước khi tạo mới');
     });
     expect(testState.updateCalls).toHaveLength(0);
@@ -643,10 +649,35 @@ describe('Notes create editor lock (#13650)', () => {
     expect(testState.updateCalls).toEqual([]);
   });
 
+  it('does not pause and deadlock the open editor when creating while offline', async () => {
+    const noteA = makeNote({ id: NOTE_A_ID, title: 'Ghi chú khi ngoại tuyến', body: 'Nội dung còn nguyên' });
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    seedWorkspace(noteA);
+
+    onlineManager.setOnline(false);
+    testState.onCreate = () => Promise.reject(new Error('Offline fetch failed'));
+
+    const { container } = await mountWorkspace('vi');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="notes-new-menu-btn"]'));
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="notes-new-blank-btn"]'));
+    });
+
+    expect(testState.createCalls).toHaveLength(1);
+    expect(container.querySelector('#note-title')?.disabled).toBe(false);
+    expect(container.querySelector('#note-body')?.disabled).toBe(false);
+    expect(container.querySelector('#note-title')?.value).toBe('Ghi chú khi ngoại tuyến');
+    expect(container.querySelector('#note-body')?.value).toBe('Nội dung còn nguyên');
+    expect(container.textContent).toContain('Offline fetch failed');
+  });
+
   it('keeps EN/VI i18n parity for the creating status label without em dashes', () => {
     expect(viMessages.notes.creating.trim().length).toBeGreaterThan(0);
     expect(en.notes.creating.trim().length).toBeGreaterThan(0);
-    expect(viMessages.notes.creating).not.toContain('—');
-    expect(en.notes.creating).not.toContain('—');
+    expect(viMessages.notes.creating).not.toContain('\u2014');
+    expect(en.notes.creating).not.toContain('\u2014');
   });
 });

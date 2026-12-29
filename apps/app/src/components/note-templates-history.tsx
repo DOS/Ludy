@@ -268,7 +268,7 @@ function NewFromTemplatePickerContent({
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
-  onCreatingChange?: ((creating: boolean) => void) | undefined;
+  onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   onClose: () => void;
   onOpenPackInstaller: () => void;
 }) {
@@ -319,6 +319,7 @@ function NewFromTemplatePickerContent({
   const sharedOrg = customTemplates.filter((item) => item.visibility === 'org');
 
   const createFromTemplate = useMutation({
+    networkMode: 'always',
     mutationFn: async (tpl: CreateFromTemplateVars) => {
       const visibility: NoteVisibility = tpl.visibility === 'org' && orgScope === 'whole_org' ? 'org' : 'private';
       return api.notes.create({
@@ -336,8 +337,8 @@ function NewFromTemplatePickerContent({
           : {}),
       });
     },
-    onMutate: () => {
-      onCreatingChangeRef.current?.(true);
+    onMutate: (tpl) => {
+      onCreatingChangeRef.current?.(true, tpl.originSlug);
     },
     onSuccess: (done, tpl) => {
       if (!isSameOrgContext(tpl.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== tpl.originEpoch) {
@@ -353,8 +354,8 @@ function NewFromTemplatePickerContent({
       );
       onCreated(done.noteId);
     },
-    onSettled: () => {
-      onCreatingChangeRef.current?.(false);
+    onSettled: (_data, _err, tpl) => {
+      onCreatingChangeRef.current?.(false, tpl.originSlug);
     },
   });
 
@@ -875,7 +876,7 @@ export function NewFromTemplateButton({
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
-  onCreatingChange?: ((creating: boolean) => void) | undefined;
+  onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   onPackInstalled?: ((result: NoteInstallSopPackResult) => void) | undefined;
   open?: boolean | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;

@@ -172,7 +172,7 @@ interface NotesMeetingsHubProps {
   notebooks?: readonly NotebookSummary[] | undefined;
   defaultNotebookId?: string | null | undefined;
   onOpenNote: (noteId: string, opts?: { visibility?: NoteVisibility; notebookId?: string | null }) => void;
-  onCreatingChange?: ((creating: boolean) => void) | undefined;
+  onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   onTranscriptNoteCreated?: ((result: NoteTranscriptDialogCreatedResult) => void) | undefined;
 }
 
@@ -222,7 +222,7 @@ export function NotesMeetingsHub({
   const lastSlugRef = useRef(normalizedSlug);
   const onCreatingChangeRef = useRef(onCreatingChange);
   onCreatingChangeRef.current = onCreatingChange;
-  const wasHubCreatingRef = useRef(false);
+  const wasHubCreatingRef = useRef<string | null>(null);
   const saveLockRef = useRef(false);
   const saveRequestIdRef = useRef(0);
   const prepLockRef = useRef(false);
@@ -289,6 +289,7 @@ export function NotesMeetingsHub({
     isSameOrgContext(originSlug, activeSlugRef) && getCacheEpoch(queryClient) === originEpoch;
 
   const saveSummary = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ meeting, originSlug, originEpoch, requestId }: SaveSummaryVars) => {
       const visibility: NoteVisibility = meeting.visibility === 'org' ? 'org' : 'private';
       const selectedNb = resolvedDefaultNotebookId
@@ -357,6 +358,7 @@ export function NotesMeetingsHub({
   });
 
   const createPrepNote = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ event, originSlug, originEpoch, requestId }: CreatePrepNoteVars) => {
       const cleanEventTitle = sanitizeHubDisplayText(event.title);
       const existing =
@@ -445,11 +447,14 @@ export function NotesMeetingsHub({
   const isHubCreating = savingMeetingId !== null || creatingEventId !== null;
 
   useEffect(() => {
-    if (wasHubCreatingRef.current !== isHubCreating) {
-      wasHubCreatingRef.current = isHubCreating;
-      onCreatingChangeRef.current?.(isHubCreating);
+    const nextSlug = isHubCreating ? normalizedSlug : null;
+    if (wasHubCreatingRef.current !== nextSlug) {
+      const prevSlug = wasHubCreatingRef.current;
+      wasHubCreatingRef.current = nextSlug;
+      if (prevSlug) onCreatingChangeRef.current?.(false, prevSlug);
+      if (nextSlug) onCreatingChangeRef.current?.(true, nextSlug);
     }
-  }, [isHubCreating]);
+  }, [isHubCreating, normalizedSlug]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -460,8 +465,9 @@ export function NotesMeetingsHub({
       prepRequestIdRef.current += 1;
       prepLockRef.current = false;
       if (wasHubCreatingRef.current) {
-        wasHubCreatingRef.current = false;
-        onCreatingChangeRef.current?.(false);
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
       }
     };
   }, []);
@@ -509,9 +515,10 @@ export function NotesMeetingsHub({
     const originEpoch = getCacheEpoch(queryClient);
     setSaveError(null);
     setSavingMeetingId(meeting.id);
-    if (!wasHubCreatingRef.current) {
-      wasHubCreatingRef.current = true;
-      onCreatingChangeRef.current?.(true);
+    if (wasHubCreatingRef.current !== originSlug) {
+      if (wasHubCreatingRef.current) onCreatingChangeRef.current?.(false, wasHubCreatingRef.current);
+      wasHubCreatingRef.current = originSlug;
+      onCreatingChangeRef.current?.(true, originSlug);
     }
     try {
       saveSummary.mutate({ meeting, originSlug, originEpoch, requestId });
@@ -520,8 +527,9 @@ export function NotesMeetingsHub({
         saveLockRef.current = false;
       }
       if (!saveLockRef.current && !prepLockRef.current && wasHubCreatingRef.current) {
-        wasHubCreatingRef.current = false;
-        onCreatingChangeRef.current?.(false);
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
       }
       if (
         mountedRef.current &&
@@ -544,9 +552,10 @@ export function NotesMeetingsHub({
     const originEpoch = getCacheEpoch(queryClient);
     setPrepError(null);
     setCreatingEventId(event.id);
-    if (!wasHubCreatingRef.current) {
-      wasHubCreatingRef.current = true;
-      onCreatingChangeRef.current?.(true);
+    if (wasHubCreatingRef.current !== originSlug) {
+      if (wasHubCreatingRef.current) onCreatingChangeRef.current?.(false, wasHubCreatingRef.current);
+      wasHubCreatingRef.current = originSlug;
+      onCreatingChangeRef.current?.(true, originSlug);
     }
     try {
       createPrepNote.mutate({ event, originSlug, originEpoch, requestId });
@@ -555,8 +564,9 @@ export function NotesMeetingsHub({
         prepLockRef.current = false;
       }
       if (!saveLockRef.current && !prepLockRef.current && wasHubCreatingRef.current) {
-        wasHubCreatingRef.current = false;
-        onCreatingChangeRef.current?.(false);
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
       }
       if (
         mountedRef.current &&

@@ -338,7 +338,7 @@ test('Delayed or failed New note creation locks the open editor, flushes prior e
   await bodyInput.fill('Nội dung cũ cần giữ nguyên.');
   await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
 
-  const updates: Array<{ noteId?: string; title?: string; body?: string }> = [];
+  const updates: Array<{ noteId?: string | undefined; title?: string | undefined; body?: string | undefined }> = [];
   await page.route('**/api/rpc/notes/update**', async (route) => {
     try {
       const raw = route.request().postDataJSON() as
@@ -353,9 +353,13 @@ test('Delayed or failed New note creation locks the open editor, flushes prior e
   });
 
   let createMode: 'fail' | 'delay' = 'fail';
+  let releaseFailure!: () => void;
+  const failureGate = new Promise<void>((resolve) => {
+    releaseFailure = resolve;
+  });
   await page.route('**/api/rpc/notes/create**', async (route) => {
     if (createMode === 'fail') {
-      await new Promise((r) => setTimeout(r, 400));
+      await failureGate;
       await route.fulfill({
         status: 500,
         contentType: 'application/json',
@@ -376,6 +380,7 @@ test('Delayed or failed New note creation locks the open editor, flushes prior e
   await expect(titleInput).toBeDisabled();
   await expect(bodyInput).toBeDisabled();
   await page.keyboard.type('VAN BAN GO NHAM KHI LOI');
+  releaseFailure();
 
   await expect(titleInput).toBeEnabled({ timeout: 10_000 });
   await expect(bodyInput).toBeEnabled();
