@@ -101,7 +101,7 @@ suite('duplicate parties (#887)', () => {
 
   it('hints the pair, keeping the party with the tax code', async () => {
     expect(await query<DuplicateHint[]>('kernel.party.duplicate_hints', {}, o.member)).toEqual([
-      { keep: { id: kept, name: 'Công ty TNHH Dịch vụ Mẫu', taxCode: KEPT_TAX_CODE }, duplicate: { id: duplicate, name: 'CONG TY TNHH DICH VU MAU', taxCode: null }, reasons: ['name'] },
+      { keep: { id: kept, kind: 'organization', name: 'Công ty TNHH Dịch vụ Mẫu', taxCode: KEPT_TAX_CODE }, duplicate: { id: duplicate, kind: 'organization', name: 'CONG TY TNHH DICH VU MAU', taxCode: null }, reasons: ['name'] },
     ]);
     expect(await payables()).toEqual([
       [duplicate, '20000000'],

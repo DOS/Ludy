@@ -25,11 +25,13 @@ export type EditableFields = Omit<EditableParty, 'duplicates'> & {
   website?: string | null;
 };
 
-// All party lists, CRM detail/list queries, deals showing party names, and duplicate hints refresh together.
+// All party lists, CRM detail/list queries, deals, activities, loyalty, and duplicate hints refresh together.
 export const refreshParties = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.activities.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.loyalty.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.key() });
   // The deal form's customer search reads the parties too: a contact just added must be found by it.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.parties.key() });
@@ -186,6 +188,8 @@ export function DuplicateHints({
   enabled,
   ns = 'vendors',
   partyId,
+  sameKindOnly,
+  kind,
   onMerged,
   testId = 'vendor-duplicate-merge',
 }: {
@@ -193,12 +197,19 @@ export function DuplicateHints({
   enabled: boolean;
   ns?: 'vendors' | 'contacts';
   partyId?: string | undefined;
+  sameKindOnly?: boolean | undefined;
+  kind?: 'organization' | 'person' | undefined;
   onMerged?: ((merged: { partyId: string; keepId: string }) => void) | undefined;
   testId?: string | undefined;
 }) {
   const t = useTranslations(ns);
+  const queryInput = {
+    ...(partyId ? { partyId } : {}),
+    ...(sameKindOnly ? { sameKindOnly } : {}),
+    ...(kind ? { kind } : {}),
+  };
   const hints = useQuery({
-    ...orpc.parties.duplicateHints.queryOptions({ input: {} }),
+    ...orpc.parties.duplicateHints.queryOptions({ input: queryInput }),
     enabled,
   });
   const mark = useMutation(
@@ -211,9 +222,12 @@ export function DuplicateHints({
   );
   const rows = !enabled || !hints.data
     ? []
-    : partyId
-      ? hints.data.filter((h) => h.keep.id === partyId || h.duplicate.id === partyId)
-      : hints.data;
+    : hints.data.filter((h) => {
+        if (partyId && h.keep.id !== partyId && h.duplicate.id !== partyId) return false;
+        if (sameKindOnly && h.keep.kind !== h.duplicate.kind) return false;
+        if (kind && (h.keep.kind !== kind || h.duplicate.kind !== kind)) return false;
+        return true;
+      });
   if (rows.length === 0) return null;
   const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
   return (

@@ -16,6 +16,7 @@ import {
   normalizePartyJobTitle,
   normalizePartyWebsite,
   normalizeTaxCode,
+  zDuplicateHintsInput,
   zId,
   zPartyCreate,
   zPartyFillContact,
@@ -911,6 +912,7 @@ export type DuplicateReason = 'tax_code' | 'phone' | 'name';
 
 export interface HintParty {
   id: string;
+  kind: 'organization' | 'person';
   name: string;
   folded: string;
   taxCode: string | null;
@@ -919,9 +921,15 @@ export interface HintParty {
 }
 
 export interface DuplicateHint {
-  keep: { id: string; name: string; taxCode: string | null };
-  duplicate: { id: string; name: string; taxCode: string | null };
+  keep: { id: string; kind: 'organization' | 'person'; name: string; taxCode: string | null };
+  duplicate: { id: string; kind: 'organization' | 'person'; name: string; taxCode: string | null };
   reasons: DuplicateReason[];
+}
+
+export interface DuplicateHintsOptions {
+  partyId?: string | undefined;
+  sameKindOnly?: boolean | undefined;
+  kind?: 'organization' | 'person' | undefined;
 }
 
 const LEGAL_FORMS = new Set(['cong', 'ty', 'cty', 'tnhh', 'co', 'phan', 'cp', 'mtv', 'hkd', 'jsc', 'ltd', 'llc', 'company', 'limited', 'corp', 'corporation', 'inc']);
@@ -962,7 +970,8 @@ export function phoneKey(phone: string | null): string | null {
 
 const enterprise = (taxCode: string | null) => (taxCode && /^\d{10}(-\d{3})?$/.test(taxCode) ? taxCode.slice(0, 10) : null);
 
-export function duplicateHints(parties: readonly HintParty[]): DuplicateHint[] {
+export function duplicateHints(parties: readonly HintParty[], options?: DuplicateHintsOptions): DuplicateHint[] {
+  const targetId = options?.partyId?.toLowerCase();
   const cores = parties.map((p) => nameCore(p.folded));
   const grams = cores.map((core) => (core ? trigrams(core) : null));
   const scored: Array<{ hint: DuplicateHint; score: number }> = [];
@@ -970,6 +979,9 @@ export function duplicateHints(parties: readonly HintParty[]): DuplicateHint[] {
     for (let j = i + 1; j < parties.length; j += 1) {
       const a = parties[i] as HintParty;
       const b = parties[j] as HintParty;
+      if (targetId && a.id.toLowerCase() !== targetId && b.id.toLowerCase() !== targetId) continue;
+      if (options?.sameKindOnly && a.kind !== b.kind) continue;
+      if (options?.kind && (a.kind !== options.kind || b.kind !== options.kind)) continue;
       const reasons: DuplicateReason[] = [];
       let score = 0;
       const ea = enterprise(a.taxCode);
@@ -998,7 +1010,11 @@ export function duplicateHints(parties: readonly HintParty[]): DuplicateHint[] {
       const aFirst = a.taxCode !== null && b.taxCode === null ? true : b.taxCode !== null && a.taxCode === null ? false : a.createdAt <= b.createdAt;
       const [keep, duplicate] = aFirst ? [a, b] : [b, a];
       scored.push({
-        hint: { keep: { id: keep.id, name: keep.name, taxCode: keep.taxCode }, duplicate: { id: duplicate.id, name: duplicate.name, taxCode: duplicate.taxCode }, reasons },
+        hint: {
+          keep: { id: keep.id, kind: keep.kind, name: keep.name, taxCode: keep.taxCode },
+          duplicate: { id: duplicate.id, kind: duplicate.kind, name: duplicate.name, taxCode: duplicate.taxCode },
+          reasons,
+        },
         score,
       });
     }
@@ -1011,20 +1027,43 @@ export function duplicateHints(parties: readonly HintParty[]): DuplicateHint[] {
 
 export const duplicateHintsQuery = defineQuery({
   name: 'kernel.party.duplicate_hints',
-  input: z.object({}),
+  input: zDuplicateHintsInput,
   access: ['owner', 'admin', 'member'],
-  handler: async (ctx) => {
-    const rows = await ctx.trx
+  handler: async (ctx, input) => {
+    const targetId = input.partyId?.toLowerCase();
+    let query = ctx.trx
       .selectFrom('ludy_kernel.party')
-      .select(['id', 'name', 'tax_code', 'phone', 'created_at'])
+      .select(['id', 'kind', 'name', 'tax_code', 'phone', 'created_at'])
       .select(sql<string>`ludy_kernel.search_fold(name)`.as('folded'))
       .where('org_id', '=', ctx.orgId)
       .where('duplicate_of', 'is', null)
-      .orderBy('updated_at', 'desc')
-      .limit(HINT_PARTY_LIMIT)
-      .execute();
+      .where('erased_at', 'is', null);
+    if (input.kind) query = query.where('kind', '=', input.kind);
+    const rows = await query.orderBy('updated_at', 'desc').limit(HINT_PARTY_LIMIT).execute();
+    if (targetId && !rows.some((r) => r.id.toLowerCase() === targetId)) {
+      let targetQuery = ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'kind', 'name', 'tax_code', 'phone', 'created_at'])
+        .select(sql<string>`ludy_kernel.search_fold(name)`.as('folded'))
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', targetId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null);
+      if (input.kind) targetQuery = targetQuery.where('kind', '=', input.kind);
+      const targetRow = await targetQuery.executeTakeFirst();
+      if (targetRow) rows.unshift(targetRow);
+    }
     return duplicateHints(
-      rows.map((r) => ({ id: r.id, name: r.name, folded: r.folded ?? '', taxCode: r.tax_code, phone: r.phone, createdAt: new Date(r.created_at).toISOString() })),
+      rows.map((r) => ({
+        id: r.id,
+        kind: r.kind === 'person' ? ('person' as const) : ('organization' as const),
+        name: r.name,
+        folded: r.folded ?? '',
+        taxCode: r.tax_code,
+        phone: r.phone,
+        createdAt: new Date(r.created_at).toISOString(),
+      })),
+      { partyId: targetId, sameKindOnly: input.sameKindOnly, kind: input.kind },
     );
   },
 });

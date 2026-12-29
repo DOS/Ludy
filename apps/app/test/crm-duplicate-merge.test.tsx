@@ -168,23 +168,29 @@ describe('CRM duplicate detection and merge (#13855)', () => {
   it('shows DuplicateHints for members without merge buttons, and guards merge with ConfirmDialog for managers', () => {
     state.data['parties.duplicateHints'] = [
       {
-        keep: { id: KEEP_ID, name: 'Acme Corp', taxCode: '99-1234567' },
-        duplicate: { id: DUP_ID, name: 'Acme Corporation', taxCode: null },
+        keep: { id: KEEP_ID, kind: 'organization', name: 'Acme Corp', taxCode: '99-1234567' },
+        duplicate: { id: DUP_ID, kind: 'organization', name: 'Acme Corporation', taxCode: null },
         reasons: ['name', 'phone'],
       },
       {
-        keep: { id: OTHER_ID, name: 'Beta LLC', taxCode: null },
-        duplicate: { id: '55555555-5555-4555-8555-555555555555', name: 'Beta', taxCode: null },
+        keep: { id: KEEP_ID, kind: 'organization', name: 'Acme Corp', taxCode: null },
+        duplicate: { id: OTHER_ID, kind: 'person', name: 'Alex Acme', taxCode: null },
+        reasons: ['phone'],
+      },
+      {
+        keep: { id: OTHER_ID, kind: 'person', name: 'Beta LLC', taxCode: null },
+        duplicate: { id: '55555555-5555-4555-8555-555555555555', kind: 'person', name: 'Beta', taxCode: null },
         reasons: ['tax_code'],
       },
     ];
 
-    const memberHtml = render(<DuplicateHints canManage={false} enabled ns="contacts" testId="contact-duplicate-merge" />);
+    const memberHtml = render(<DuplicateHints canManage={false} enabled ns="contacts" sameKindOnly testId="contact-duplicate-merge" />);
     expect(memberHtml).toContain('data-testid="contact-duplicate-hints"');
     expect(memberHtml).toContain('Acme Corporation');
     expect(memberHtml).toContain('Acme Corp (99-1234567)');
     expect(memberHtml).toContain('similar name, same phone');
     expect(memberHtml).toContain('same organization by tax ID');
+    expect(memberHtml).not.toContain('Alex Acme');
     expect(state.asked).toHaveLength(0);
 
     const mergedEvents: Array<{ partyId: string; keepId: string }> = [];
@@ -194,6 +200,7 @@ describe('CRM duplicate detection and merge (#13855)', () => {
         enabled
         ns="contacts"
         partyId={DUP_ID}
+        sameKindOnly
         testId="contact-duplicate-merge"
         onMerged={(evt) => mergedEvents.push(evt)}
       />,
@@ -212,6 +219,8 @@ describe('CRM duplicate detection and merge (#13855)', () => {
       ['parties'],
       ['crm', 'contacts'],
       ['crm', 'deals'],
+      ['crm', 'activities'],
+      ['crm', 'loyalty'],
       ['crm', 'enrichment'],
       ['crm', 'parties'],
     ]);
@@ -298,13 +307,23 @@ describe('CRM duplicate detection and merge (#13855)', () => {
 
     state.data['parties.duplicateHints'] = [
       {
-        keep: { id: KEEP_ID, name: 'Acme Corp', taxCode: null },
-        duplicate: { id: DUP_ID, name: 'Acme Duplicate', taxCode: null },
+        keep: { id: KEEP_ID, kind: 'organization', name: 'Acme Corp', taxCode: null },
+        duplicate: { id: DUP_ID, kind: 'organization', name: 'Acme Duplicate', taxCode: null },
         reasons: ['name'],
+      },
+      {
+        keep: { id: KEEP_ID, kind: 'organization', name: 'Acme Corp', taxCode: null },
+        duplicate: { id: OTHER_ID, kind: 'person', name: 'Alex Mixed', taxCode: null },
+        reasons: ['phone'],
       },
     ];
     const crmOnlyHintsHtml = render(<CrmPartyDuplicateHints partyId={KEEP_ID} canManage enabled />);
     expect(crmOnlyHintsHtml).toContain('Acme Duplicate');
+    expect(crmOnlyHintsHtml).not.toContain('Alex Mixed');
+    expect(state.queryInputs.find((q) => q.path === 'parties.duplicateHints')?.input).toEqual({
+      partyId: KEEP_ID,
+      sameKindOnly: true,
+    });
     expect(state.asked).toHaveLength(0);
 
     state.modules = ['crm', 'finance'];
@@ -345,6 +364,8 @@ describe('CRM duplicate detection and merge (#13855)', () => {
 
     expect(contactsSrc).toContain('<DuplicateHints');
     expect(contactsSrc).toContain('ns="contacts"');
+    expect(contactsSrc).toContain('kind={kind}');
+    expect(contactsSrc).toContain('sameKindOnly');
     expect(contactsSrc).toContain('enabled={orgMatchesSlug}');
 
     expect(contactDetailSrc).toContain('<CrmPartyDuplicateHints');

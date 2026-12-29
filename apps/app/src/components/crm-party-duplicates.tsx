@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // CRM duplicate detection and merge wrappers shared by Contact Detail and Company Detail.
-// Reuses DuplicateHints, MergeParty, and PartyDuplicates from party-edit.tsx with zero backend changes:
-// - DuplicateHints calls kernel `parties.duplicateHints` (`inOrg`).
+// Reuses DuplicateHints, MergeParty, and PartyDuplicates from party-edit.tsx:
+// - DuplicateHints calls kernel `parties.duplicateHints` (`inOrg`) with `sameKindOnly` (and `partyId` on detail pages).
 // - PartyDuplicates reads already-merged children from `parties.pick` only when Finance is installed in the org.
 // - CRM merge actions are gated on Finance being installed so users are never offered a merge without a UI path to separate it.
 // - MergeParty loads same-kind candidates lazily from `crm.contacts.list` (`inCrm`) with debounced server search and truncation hint.
@@ -65,6 +65,7 @@ export function CrmPartyDuplicateHints({
       enabled={enabled}
       ns="contacts"
       partyId={partyId}
+      sameKindOnly
       onMerged={onMerged}
       testId="contact-duplicate-merge"
     />

@@ -606,6 +606,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               canManage={canMergeInCrm}
               enabled={orgMatchesSlug}
               ns="contacts"
+              kind={kind}
+              sameKindOnly
               testId="contact-duplicate-merge"
               onMerged={({ partyId }) => {
                 toast(t('mergeSuccess'), 'success');
