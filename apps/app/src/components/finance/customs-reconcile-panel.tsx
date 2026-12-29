@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // VNACCS customs import VAT (TK 33312) reconciliation panel for apps/app/src/routes/vat.tsx (Refs #13836).
-// - Parses .xml, .xlsx, and .csv declarations via read-only financeCustoms.parse (zero GDT credentials/CAPTCHA, ADR-0036 O3).
+// - Parses .xml, .xlsx, and .csv declarations (<= 700 KB via RPC body limit) using read-only
+//   financeCustoms.parse (zero GDT credentials/CAPTCHA, ADR-0036 O3).
 // - Reconciles against live ledger TK 33312/1331/3333/3332/33381 via financeCustoms.reconcile (#13707 no_data aware).
-// - Computes 01/GTGT [23a]/[24a] auto-defaults while preserving explicit accountant overrides.
-// - Stages draft journal voucher proposals through financeCustoms.stageProposal -> Runtime.execute() approval gate (zero auto-posting).
+// - Computes 01/GTGT [23a]/[24a] auto-defaults while preserving explicit accountant overrides, and downloads
+//   01/GTGT HTKK XML directly via financeCustoms.xmlPreview.
+// - Stages draft journal voucher proposals bound to the exact reconciled snapshot via
+//   financeCustoms.stageProposal -> Runtime.execute() approval gate (zero auto-posting).
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
@@ -14,6 +17,7 @@ import {
   type CustomsParseOut,
   type CustomsReconcileOut,
   type CustomsStageProposalOut,
+  type CustomsXmlPreviewOut,
   type VnaccsDeclaration,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -26,7 +30,8 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
-import { client, errorMessage } from '../../lib/api.ts';
+import { clientForOrg, errorMessage } from '../../lib/api.ts';
+import { sanitizeDownloadFilename } from '../../lib/save-file.ts';
 import { DataTable, Empty, ErrorText } from '../ui.tsx';
 
 const NUM = 'text-right font-mono tabular-nums';
@@ -36,6 +41,13 @@ const WHOLE_DONG_RE = /^\d{1,14}$/;
 export interface CustomsIndicatorOverrides {
   ct23a: string | null;
   ct24a: string | null;
+}
+
+interface ReconciledSnapshot {
+  readonly scopeKey: string;
+  readonly result: CustomsReconcileOut;
+  readonly declarations: readonly VnaccsDeclaration[];
+  readonly gntReceipts: readonly CustomsGntReceipt[];
 }
 
 export interface CustomsReconcilePanelProps {
@@ -59,6 +71,20 @@ function fileToBase64(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
     reader.readAsDataURL(file);
   });
+}
+
+function triggerXmlDownload(filename: string, xml: string): void {
+  const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = sanitizeDownloadFilename(filename);
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function statusBadgeVariant(status: CustomsReconcileOut['status']): 'default' | 'secondary' | 'destructive' | 'outline' {
@@ -97,6 +123,10 @@ export function CustomsReconcilePanel({
   const ct24aInputId = useId();
 
   const scopeKey = `${slug}:${orgId}:${legalEntityId ?? 'default'}:${period}`;
+  const scopeSeqRef = useRef(0);
+  const activeScopeKeyRef = useRef(scopeKey);
+  activeScopeKeyRef.current = scopeKey;
+
   const [declarations, setDeclarations] = useState<VnaccsDeclaration[]>([]);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [parseSkipped, setParseSkipped] = useState<number>(0);
@@ -108,12 +138,19 @@ export function CustomsReconcilePanel({
   const [gntAmount, setGntAmount] = useState('');
   const [gntError, setGntError] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<CustomsIndicatorOverrides>({ ct23a: null, ct24a: null });
-  const [reconciled, setReconciled] = useState<CustomsReconcileOut | null>(null);
+  const [reconciledSnapshot, setReconciledSnapshot] = useState<ReconciledSnapshot | null>(null);
   const [staged, setStaged] = useState<CustomsStageProposalOut[]>([]);
+  const [xmlStatus, setXmlStatus] = useState<string | null>(null);
   const [outOfPeriodPolicy, setOutOfPeriodPolicy] = useState<'reject' | 'skip'>('reject');
 
-  // Clear all staged state on org/entity/period change so data never leaks across scopes.
+  const invalidatePreview = () => {
+    setReconciledSnapshot(null);
+    setXmlStatus(null);
+  };
+
+  // Clear all staged state and bump request sequence on org/entity/period change so stale responses never leak.
   useEffect(() => {
+    scopeSeqRef.current += 1;
     setDeclarations([]);
     setParseWarnings([]);
     setParseSkipped(0);
@@ -124,39 +161,47 @@ export function CustomsReconcilePanel({
     setGntAmount('');
     setGntError(null);
     setOverrides({ ct23a: null, ct24a: null });
-    setReconciled(null);
+    setReconciledSnapshot(null);
     setStaged([]);
+    setXmlStatus(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [scopeKey, periodTo]);
 
   const parseMutation = useMutation({
-    mutationFn: async (file: File): Promise<CustomsParseOut> => {
-      if (!ACCEPTED_EXT_RE.test(file.name)) {
+    mutationFn: async (vars: { file: File; capturedScopeKey: string; seq: number; orgSlug: string }): Promise<{ res: CustomsParseOut; capturedScopeKey: string; seq: number }> => {
+      if (!ACCEPTED_EXT_RE.test(vars.file.name)) {
         throw new Error(t('errors.unsupportedFile'));
       }
-      if (file.size === 0 || file.size > CUSTOMS_MAX_FILE_BYTES) {
+      if (vars.file.size === 0 || vars.file.size > CUSTOMS_MAX_FILE_BYTES) {
         throw new Error(t('errors.fileSize'));
       }
-      const contentBase64 = await fileToBase64(file);
-      return client.financeCustoms.parse({
+      const pinnedClient = clientForOrg(vars.orgSlug);
+      const contentBase64 = await fileToBase64(vars.file);
+      if (scopeSeqRef.current !== vars.seq || activeScopeKeyRef.current !== vars.capturedScopeKey) {
+        throw new Error('SCOPE_CHANGED');
+      }
+      const res = await pinnedClient.financeCustoms.parse({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
         outOfPeriodPolicy,
         file: {
-          filename: file.name,
+          filename: vars.file.name,
           contentBase64,
-          ...(file.type ? { mimeType: file.type } : {}),
+          ...(vars.file.type ? { mimeType: vars.file.type } : {}),
         },
       });
+      return { res, capturedScopeKey: vars.capturedScopeKey, seq: vars.seq };
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, capturedScopeKey, seq }) => {
+      if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
       setUploadError(null);
       setDeclarations(res.declarations);
       setParseWarnings(res.warnings);
       setParseSkipped(res.skippedOutOfPeriodCount);
-      setReconciled(null);
+      invalidatePreview();
     },
     onError: (err) => {
+      if (err instanceof Error && err.message === 'SCOPE_CHANGED') return;
       setUploadError(errorMessage(err));
     },
   });
@@ -172,44 +217,81 @@ export function CustomsReconcilePanel({
   }, [overrides.ct24a]);
 
   const reconcileMutation = useMutation({
-    mutationFn: () =>
-      client.financeCustoms.reconcile({
+    mutationFn: async () => {
+      const capturedScopeKey = scopeKey;
+      const seq = scopeSeqRef.current;
+      const snapDecls = [...declarations];
+      const snapGnts = [...gntReceipts];
+      const res = await clientForOrg(slug).financeCustoms.reconcile({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
-        declarations,
-        ...(gntReceipts.length > 0 ? { gntReceipts } : {}),
+        declarations: snapDecls,
+        ...(snapGnts.length > 0 ? { gntReceipts: snapGnts } : {}),
         ...(effectiveCt23aOverride !== undefined ? { htkkCt23a: effectiveCt23aOverride } : {}),
         ...(effectiveCt24aOverride !== undefined ? { htkkCt24a: effectiveCt24aOverride } : {}),
-      }),
-    onSuccess: (res) => {
-      setReconciled(res);
+      });
+      return { capturedScopeKey, seq, res, snapDecls, snapGnts };
+    },
+    onSuccess: ({ capturedScopeKey, seq, res, snapDecls, snapGnts }) => {
+      if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
+      setReconciledSnapshot({ scopeKey: capturedScopeKey, result: res, declarations: snapDecls, gntReceipts: snapGnts });
     },
   });
 
   const stageMutation = useMutation({
-    mutationFn: (draftKind: CustomsDraftKind) =>
-      client.financeCustoms.stageProposal({
+    mutationFn: async (draftKind: CustomsDraftKind) => {
+      if (!reconciledSnapshot || reconciledSnapshot.scopeKey !== scopeKey) {
+        throw new Error('PREVIEW_STALE');
+      }
+      const capturedScopeKey = scopeKey;
+      const seq = scopeSeqRef.current;
+      const res = await clientForOrg(slug).financeCustoms.stageProposal({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
         draftKind,
         entryDate: periodTo,
-        declarations,
-        ...(gntReceipts.length > 0 ? { gntReceipts } : {}),
-      }),
-    onSuccess: (res) => {
+        declarations: [...reconciledSnapshot.declarations],
+        ...(reconciledSnapshot.gntReceipts.length > 0 ? { gntReceipts: [...reconciledSnapshot.gntReceipts] } : {}),
+      });
+      return { capturedScopeKey, seq, res };
+    },
+    onSuccess: ({ capturedScopeKey, seq, res }) => {
+      if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
       setStaged((prev) => [res, ...prev.filter((item) => item.proposalId !== res.proposalId)]);
+    },
+  });
+
+  const exportXmlMutation = useMutation({
+    mutationFn: async (): Promise<{ capturedScopeKey: string; seq: number; res: CustomsXmlPreviewOut }> => {
+      const capturedScopeKey = scopeKey;
+      const seq = scopeSeqRef.current;
+      const res = await clientForOrg(slug).financeCustoms.xmlPreview({
+        period,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        declarations: [...declarations],
+        ...(gntReceipts.length > 0 ? { gntReceipts: [...gntReceipts] } : {}),
+        ...(effectiveCt23aOverride !== undefined ? { importedGoodsValue: effectiveCt23aOverride } : {}),
+        ...(effectiveCt24aOverride !== undefined ? { importedGoodsVat: effectiveCt24aOverride } : {}),
+      });
+      return { capturedScopeKey, seq, res };
+    },
+    onSuccess: ({ capturedScopeKey, seq, res }) => {
+      if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
+      triggerXmlDownload(res.filename, res.xml);
+      setXmlStatus(t('indicators.exportXmlDone', { ct23a: f.money(res.ct23a, 'VND'), ct24a: f.money(res.ct24a, 'VND') }));
     },
   });
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
-    parseMutation.mutate(file);
+    if (!file || !slug) return;
+    parseMutation.mutate({ file, capturedScopeKey: scopeKey, seq: scopeSeqRef.current, orgSlug: slug });
   };
 
   const handleAddGnt = (event: React.FormEvent) => {
     event.preventDefault();
+    if (!ready || !orgId) return;
     const cleanedNo = gntNo.trim();
     const cleanedAmount = gntAmount.trim();
     if (!cleanedNo) {
@@ -243,7 +325,10 @@ export function CustomsReconcilePanel({
     ]);
     setGntNo('');
     setGntAmount('');
+    invalidatePreview();
   };
+
+  const reconciled = reconciledSnapshot?.scopeKey === scopeKey ? reconciledSnapshot.result : null;
 
   const ct23aValue =
     overrides.ct23a !== null ? overrides.ct23a : (reconciled?.vat01GtgtSummary.ct23aComputed ?? '');
@@ -304,7 +389,10 @@ export function CustomsReconcilePanel({
               id={`${fileInputId}-policy`}
               className="min-h-11 w-full"
               value={outOfPeriodPolicy}
-              onChange={(e) => setOutOfPeriodPolicy(e.target.value as 'reject' | 'skip')}
+              onChange={(e) => {
+                setOutOfPeriodPolicy(e.target.value as 'reject' | 'skip');
+                invalidatePreview();
+              }}
               data-testid="customs-out-of-period-policy"
             >
               <NativeSelectOption value="reject">{t('outOfPeriodReject')}</NativeSelectOption>
@@ -315,7 +403,7 @@ export function CustomsReconcilePanel({
             type="button"
             variant="default"
             className="min-h-11 w-full sm:w-auto"
-            disabled={!ready || reconcileMutation.isPending}
+            disabled={!ready || !orgId || reconcileMutation.isPending}
             loading={reconcileMutation.isPending}
             onClick={() => reconcileMutation.mutate()}
             data-testid="customs-reconcile-btn"
@@ -370,7 +458,7 @@ export function CustomsReconcilePanel({
                 setDeclarations([]);
                 setParseWarnings([]);
                 setParseSkipped(0);
-                setReconciled(null);
+                invalidatePreview();
               }}
               data-testid="customs-clear-btn"
             >
@@ -473,7 +561,13 @@ export function CustomsReconcilePanel({
             />
           </div>
           <div className="flex items-end">
-            <Button type="submit" variant="outline" className="min-h-11 w-full" data-testid="customs-gnt-add-btn">
+            <Button
+              type="submit"
+              variant="outline"
+              className="min-h-11 w-full"
+              disabled={!ready || !orgId}
+              data-testid="customs-gnt-add-btn"
+            >
               {t('gnt.addBtn')}
             </Button>
           </div>
@@ -497,7 +591,10 @@ export function CustomsReconcilePanel({
                       variant="ghost"
                       size="sm"
                       className="min-h-11"
-                      onClick={() => setGntReceipts((prev) => prev.filter((item) => item.id !== r.id))}
+                      onClick={() => {
+                        setGntReceipts((prev) => prev.filter((item) => item.id !== r.id));
+                        invalidatePreview();
+                      }}
                     >
                       {t('gnt.removeBtn')}
                     </Button>
@@ -515,18 +612,35 @@ export function CustomsReconcilePanel({
             <h3 className="text-sm font-semibold text-foreground">{t('indicators.title')}</h3>
             <p className="text-xs text-muted-foreground break-words">{t('indicators.subtitle')}</p>
           </div>
-          {(overrides.ct23a !== null || overrides.ct24a !== null) && (
+          <div className="flex flex-wrap gap-2">
+            {(overrides.ct23a !== null || overrides.ct24a !== null) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={() => {
+                  setOverrides({ ct23a: null, ct24a: null });
+                  invalidatePreview();
+                }}
+                data-testid="customs-reset-overrides-btn"
+              >
+                {t('indicators.resetBtn')}
+              </Button>
+            )}
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               className="min-h-11"
-              onClick={() => setOverrides({ ct23a: null, ct24a: null })}
-              data-testid="customs-reset-overrides-btn"
+              disabled={!ready || !orgId || ct23aInvalid || ct24aInvalid || exportXmlMutation.isPending}
+              loading={exportXmlMutation.isPending}
+              onClick={() => exportXmlMutation.mutate()}
+              data-testid="customs-export-xml-btn"
             >
-              {t('indicators.resetBtn')}
+              {t('indicators.exportXmlBtn')}
             </Button>
-          )}
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -542,7 +656,10 @@ export function CustomsReconcilePanel({
               className={cn('min-h-11 font-mono', ct23aInvalid && 'border-destructive')}
               value={ct23aValue}
               placeholder="0"
-              onChange={(e) => setOverrides((prev) => ({ ...prev, ct23a: e.target.value }))}
+              onChange={(e) => {
+                setOverrides((prev) => ({ ...prev, ct23a: e.target.value }));
+                invalidatePreview();
+              }}
               data-testid="customs-ct23a-input"
             />
             {ct23aInvalid && <p className="text-xs text-destructive">{t('indicators.invalidWholeDong')}</p>}
@@ -560,7 +677,10 @@ export function CustomsReconcilePanel({
               className={cn('min-h-11 font-mono', ct24aInvalid && 'border-destructive')}
               value={ct24aValue}
               placeholder="0"
-              onChange={(e) => setOverrides((prev) => ({ ...prev, ct24a: e.target.value }))}
+              onChange={(e) => {
+                setOverrides((prev) => ({ ...prev, ct24a: e.target.value }));
+                invalidatePreview();
+              }}
               data-testid="customs-ct24a-input"
             />
             {ct24aInvalid && <p className="text-xs text-destructive">{t('indicators.invalidWholeDong')}</p>}
@@ -571,6 +691,14 @@ export function CustomsReconcilePanel({
             )}
           </div>
         </div>
+        {xmlStatus && (
+          <p className="mt-2 text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="customs-xml-status">
+            {xmlStatus}
+          </p>
+        )}
+        {exportXmlMutation.error && (
+          <div className="mt-2"><ErrorText>{errorMessage(exportXmlMutation.error)}</ErrorText></div>
+        )}
       </Card>
 
       {reconcileMutation.error && (
@@ -654,8 +782,8 @@ export function CustomsReconcilePanel({
                               {draft.lines.map((line, idx) => (
                                 <li key={`${draft.kind}:${idx}`} className="font-mono">
                                   {line.debit !== '0'
-                                    ? `Dr ${line.account}: ${f.money(line.debit, 'VND')}`
-                                    : `Cr ${line.account}: ${f.money(line.credit, 'VND')}`}
+                                    ? `${t('drafts.debitShort')} ${line.account}: ${f.money(line.debit, 'VND')}`
+                                    : `${t('drafts.creditShort')} ${line.account}: ${f.money(line.credit, 'VND')}`}
                                 </li>
                               ))}
                             </ul>
@@ -670,7 +798,7 @@ export function CustomsReconcilePanel({
                               variant="outline"
                               size="sm"
                               className="min-h-11 w-full"
-                              disabled={!canStage || declarations.length === 0 || stageMutation.isPending}
+                              disabled={!canStage || !reconciledSnapshot || reconciledSnapshot.declarations.length === 0 || stageMutation.isPending}
                               loading={stageMutation.isPending && stageMutation.variables === draft.kind}
                               onClick={() => stageMutation.mutate(draft.kind)}
                               data-testid={`customs-stage-${draft.kind}`}

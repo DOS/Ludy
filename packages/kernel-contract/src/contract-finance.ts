@@ -530,6 +530,8 @@ import {
   zCustomsReconcileOut,
   zCustomsStageProposalAsk,
   zCustomsStageProposalOut,
+  zCustomsXmlPreviewAsk,
+  zCustomsXmlPreviewOut,
 } from './finance-customs.ts';
 import {
   zFinanceMonthEndSummaryAsk,
@@ -1880,6 +1882,7 @@ export const financeContractParts = {
     parse: oc.input(zCustomsParseAsk).output(zCustomsParseOut),
     reconcile: oc.input(zCustomsReconcileAsk).output(zCustomsReconcileOut),
     stageProposal: oc.input(zCustomsStageProposalAsk).output(zCustomsStageProposalOut),
+    xmlPreview: oc.input(zCustomsXmlPreviewAsk).output(zCustomsXmlPreviewOut),
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {

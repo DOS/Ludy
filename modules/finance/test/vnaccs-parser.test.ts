@@ -267,6 +267,41 @@ describe('vnaccs-parser', () => {
     expect(skipped.totals.cifVnd).toBe('0');
   });
 
+  it('parses semicolon CSV with Vietnamese decimal comma and rejects conflicting duplicate declarations', () => {
+    const semiCsv = [
+      'declarationNo;direction;clearanceDate;currencyCode;customsExchangeRate;cifForeign;cifVnd;importVatVnd',
+      '105005;A11;2026-09-21;USD;25.000;1000,50;25012500;2501250',
+    ].join('\n');
+    const parsed = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'import-vi.csv', content: semiCsv },
+      { orgId: 'org-1', period: '2026-09', numberLocale: 'vi' },
+    );
+    expect(parsed.declarations[0]?.cifForeign).toBe('1000.5');
+    expect(parsed.declarations[0]?.cifVnd).toBe('25012500');
+
+    const dupCsv = [
+      'declarationNo,direction,clearanceDate,cifVnd',
+      '105006,A11,2026-09-21,1000000',
+      '105006,A11,2026-09-22,2000000',
+    ].join('\n');
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'dup.csv', content: dupCsv },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_DECLARATION' }));
+  });
+
+  it('handles nested XML declaration wrappers without double-counting', () => {
+    const xml = `<Root><ToKhaiHQ><ToKhai><SoToKhai>105007</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-10</NgayThongQuan><TongTriGiaTinhThue>50000000</TongTriGiaTinhThue><TongThueGTGT>5000000</TongThueGTGT></ToKhai></ToKhaiHQ></Root>`;
+    const parsed = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'nested.xml', content: xml },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(parsed.declarations).toHaveLength(1);
+    expect(parsed.totals.importVatVnd).toBe('5000000');
+  });
+
   it('parses CSV declarations and preserves USD decimal values without mangling single-dot decimals', () => {
     const csv = [
       'declarationNo,direction,clearanceDate,currencyCode,customsExchangeRate,cifForeign,cifVnd,importVatVnd',

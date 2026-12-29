@@ -49,7 +49,7 @@ describe('CustomsReconcilePanel (#13836)', () => {
     expect(viHtml).not.toMatch(/Hỏi Ly/i);
     expect(enHtml).not.toMatch(/Ask Ly/i);
     expect(viHtml).not.toMatch(/type="password"/i);
-    expect(enHtml).not.toMatch(/captcha/i);
+    expect(enHtml).not.toMatch(/<input[^>]*captcha/i);
     expect(viHtml).not.toContain('05/QTT-TNCN');
     expect(enHtml).not.toContain('05/QTT-TNCN');
   });

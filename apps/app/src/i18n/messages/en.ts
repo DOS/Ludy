@@ -37255,7 +37255,7 @@ export const en = {
       },
       errors: {
         unsupportedFile: 'Only .xml, .xlsx, and .csv files are supported.',
-        fileSize: 'File size must be between 1 byte and 15 MB.',
+        fileSize: 'File size must be between 1 byte and 700 KB.',
       },
       gnt: {
         title: 'GNT NSNN receipts ({count})',
@@ -37281,6 +37281,8 @@ export const en = {
         title: '01/GTGT [23a] and [24a] defaults & overrides',
         subtitle: 'Auto-defaults populate from period import declarations. Typing a value overrides the default explicitly.',
         resetBtn: 'Reset to auto-defaults',
+        exportXmlBtn: 'Download 01/GTGT XML',
+        exportXmlDone: 'Exported 01/GTGT XML with [23a] = {ct23a} and [24a] = {ct24a}.',
         ct23aLabel: '[23a] Imported goods/services value (VND)',
         ct24aLabel: '[24a] Import VAT (VND)',
         invalidWholeDong: 'Must be a non-negative whole VND amount (up to 14 digits).',
@@ -37327,6 +37329,8 @@ export const en = {
         subtitle: 'Proposals are submitted to the approval queue and never post to the ledger automatically.',
         stageBtn: 'Stage draft proposal',
         stagedBadge: 'Staged for approval',
+        debitShort: 'Dr',
+        creditShort: 'Cr',
         kinds: {
           import_vat_accrual: 'Import VAT accrual (Dr 1331 / Cr 33312)',
           import_vat_payment: 'GNT 1702 payment (Dr 33312 / Cr 1121)',

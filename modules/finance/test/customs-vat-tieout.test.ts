@@ -114,14 +114,46 @@ describe('customs-vat-tieout', () => {
     expect(res.draftVouchers.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('caps [24a] at min(VNACCS VAT, GNT 1702 paid) and flags mismatches deterministically', () => {
+  it('keeps [24a] unverified when only non-VAT GNT (1901) or unmatched declaration GNT (1702) is present', () => {
+    const dutyOnly = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ id: 'gnt-1901', receiptNo: 'GNT-1901-01', budgetSubCode: '1901', amount: '5000000' })],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(dutyOnly.sourcesPresent.gntReceipts).toBe(false);
+    expect(dutyOnly.vat01GtgtSummary.ct24aBasis).toBe('declarations_only');
+    expect(dutyOnly.vat01GtgtSummary.ct24aComputed).toBe('10500000');
+    expect(dutyOnly.findings.map((f) => f.ruleCode)).toContain('MISSING_GNT_NSNN_RECEIPTS');
+
+    const unmatched = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ id: 'gnt-unm', receiptNo: 'GNT-1702-UNM', declarationNo: 'OTHER-999', amount: '3000000' })],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(unmatched.sourcesPresent.gntReceipts).toBe(false);
+    expect(unmatched.vat01GtgtSummary.ct24aBasis).toBe('declarations_only');
+    expect(unmatched.vat01GtgtSummary.ct24aComputed).toBe('10500000');
+    expect(unmatched.findings.map((f) => f.ruleCode)).toContain('CUSTOMS_VAT_GNT_UNMATCHED_DECLARATION');
+  });
+
+  it('caps [24a] at min(VNACCS VAT, verified GNT 1702 paid) and rejects duplicates', () => {
     const res = reconcileCustomsImportVat({
       orgId: ORG,
       legalEntityId: LE,
       period: '2026-09',
       regime: 'tt99',
       declarations: [decl({ importVatVnd: '10500000' })],
-      gntReceipts: [gnt({ amount: '8000000', declarationNo: 'UNKNOWN-DECL' })],
+      gntReceipts: [gnt({ amount: '8000000' })],
       ledger: {
         ...ZERO_CUSTOMS_LEDGER_SNAPSHOT,
         tb33312PeriodCredit: '10500000',
@@ -137,8 +169,31 @@ describe('customs-vat-tieout', () => {
     expect(res.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
     const ruleCodes = res.findings.map((f) => f.ruleCode);
     expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_MISMATCH');
-    expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_UNMATCHED_DECLARATION');
     expect(ruleCodes).toContain('CUSTOMS_VAT_TB_33312_CLOSING_BALANCE');
+
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [decl(), decl({ id: 'cd_dup' })],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'us_gaap',
+        declarations: [],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(CustomsTieOutError);
   });
 
   it('refuses TT58 regime and cross-tenant/cross-period inputs', () => {

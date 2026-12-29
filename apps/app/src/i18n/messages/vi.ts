@@ -37282,7 +37282,7 @@ export const vi = {
       },
       errors: {
         unsupportedFile: 'Chỉ hỗ trợ tệp .xml, .xlsx và .csv.',
-        fileSize: 'Dung lượng tệp phải từ 1 byte đến 15 MB.',
+        fileSize: 'Dung lượng tệp phải từ 1 byte đến 700 KB.',
       },
       gnt: {
         title: 'Giấy nộp tiền NSNN ({count})',
@@ -37308,6 +37308,8 @@ export const vi = {
         title: 'Gợi ý và ghi đè chỉ tiêu [23a], [24a] trên 01/GTGT',
         subtitle: 'Giá trị mặc định lấy từ tờ khai nhập khẩu trong kỳ. Nếu kế toán nhập tay, giá trị nhập tay sẽ được ưu tiên giữ nguyên.',
         resetBtn: 'Khôi phục giá trị tự động',
+        exportXmlBtn: 'Tải XML 01/GTGT',
+        exportXmlDone: 'Đã xuất XML 01/GTGT với [23a] = {ct23a} và [24a] = {ct24a}.',
         ct23aLabel: '[23a] Giá trị hàng hóa, dịch vụ nhập khẩu (đ)',
         ct24aLabel: '[24a] Thuế GTGT hàng hóa nhập khẩu (đ)',
         invalidWholeDong: 'Phải là số nguyên không âm, tối đa 14 chữ số.',
@@ -37354,6 +37356,8 @@ export const vi = {
         subtitle: 'Mọi đề xuất được gửi vào hàng chờ phê duyệt và tuyệt đối không tự ghi sổ cái.',
         stageBtn: 'Lập đề xuất nháp',
         stagedBadge: 'Đã gửi chờ duyệt',
+        debitShort: 'Nợ',
+        creditShort: 'Có',
         kinds: {
           import_vat_accrual: 'Hạch toán GTGT NK (Nợ 1331 / Có 33312)',
           import_vat_payment: 'Nộp thuế theo GNT 1702 (Nợ 33312 / Có 1121)',

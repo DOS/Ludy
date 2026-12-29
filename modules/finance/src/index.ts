@@ -578,7 +578,14 @@ export {
 } from './vat-xml.ts';
 export * from './domain/vnaccs-parser.ts';
 export * from './domain/customs-vat-tieout.ts';
-export { customsCommands, customsParseQuery, customsQueries, customsReconcileQuery, customsStageProposalCommand } from './customs.ts';
+export {
+  customsCommands,
+  customsParseQuery,
+  customsQueries,
+  customsReconcileQuery,
+  customsStageProposalCommand,
+  customsXmlPreviewQuery,
+} from './customs.ts';
 export { buildLedgerWorkbook } from './ledger-export.ts';
 export { buildStatementsWorkbook } from './statements-export.ts';
 export {

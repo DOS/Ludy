@@ -2,8 +2,9 @@
 // Finance customs commands & queries (Wave 39-4a, Refs #13836):
 // - finance.customs.parse: read-only VNACCS .xml/.xlsx/.csv/structured declaration parser
 // - finance.customs.reconcile: read-only 3-way tie-out against live ledger TK 33312/1331/3333/3332/33381
+// - finance.customs.xml_preview: read-only 01/GTGT HTKK XML builder with [23a]/[24a] auto-defaults & overrides
 // - finance.customs.stage_proposal: stages an unposted R3 journal voucher proposal via kernel.proposal.request
-//   (zero auto-posting; every posting still requires human approval under P10/P11/P12).
+//   with advisory-lock duplicate guards and shortfall checks (zero auto-posting).
 // Strictly respects ADR-0036 O3 (zero GDT password/CAPTCHA handling) and leaves 05/QTT-TNCN out of scope.
 import { sql } from 'kysely';
 import { Decimal } from '@ludy/l10n-vn';
@@ -13,15 +14,22 @@ import {
   zCustomsParseAsk,
   zCustomsReconcileAsk,
   zCustomsStageProposalAsk,
+  zCustomsXmlPreviewAsk,
+  type CustomsDraftKind,
   type CustomsParseOut,
   type CustomsReconcileOut,
   type CustomsStageProposalOut,
+  type CustomsXmlPreviewOut,
+  type VnaccsDeclaration,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import {
   CustomsTieOutError,
   buildCustomsDraftVouchers,
+  computeCustomsVat01Defaults,
   reconcileCustomsImportVat,
   selectCustomsDraftByKind,
   type CustomsLedgerSnapshot,
@@ -30,9 +38,14 @@ import { CustomsParseError, parseVnaccsCustomsDeclarations } from './domain/vnac
 import { vatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
+import { readTt58ProfileView } from './tt58-profile.ts';
+import { loadVatReport } from './vat.ts';
+import { buildVat01Xml, resolveXmlCustomsIndicators, xmlCarryForward } from './vat-xml.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const BANK_PREFIXES = ['111', '112'] as const;
+const INVENTORY_PREFIXES = ['15', '211', '241', '621', '627', '632'] as const;
 
 interface CustomsLedgerRow {
   account_group: string;
@@ -40,7 +53,78 @@ interface CustomsLedgerRow {
   period_credit: string;
   closing_debit: string;
   closing_credit: string;
-  row_count: string;
+  period_row_count: string;
+}
+
+async function assertVndCustomsSupport(
+  ctx: QueryContext,
+  legalEntityId: string,
+  asOfDate: string,
+): Promise<{ regime: string }> {
+  const bookCurrency = await orgBookCurrency(ctx);
+  if (bookCurrency !== 'VND') {
+    throw new DomainError(
+      'UNSUPPORTED_CURRENCY',
+      422,
+      `VNACCS customs import VAT tie-out supports VND books only (current book currency: ${bookCurrency}).`,
+    );
+  }
+  const books = await booksOn(ctx, legalEntityId, asOfDate);
+  const regime = regimeOf(books);
+  if (regime !== 'tt133' && regime !== 'tt99') {
+    throw new DomainError(
+      'UNSUPPORTED_REGIME',
+      422,
+      `Customs import VAT (TK 33312) supports TT133 and TT99 only (current regime: ${regime}).`,
+    );
+  }
+  const tt58 = await readTt58ProfileView(ctx, legalEntityId, { date: asOfDate, today: asOfDate });
+  if (tt58.active?.enabled) {
+    throw new DomainError(
+      'UNSUPPORTED_REGIME',
+      422,
+      'Customs import VAT (TK 33312) is not supported for entities using the TT58 micro-enterprise profile.',
+    );
+  }
+  return { regime };
+}
+
+async function resolveEntityTaxCode(ctx: QueryContext, legalEntityId: string): Promise<string | null> {
+  const entity = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select(['tax_code', 'is_default'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (entity?.tax_code) return entity.tax_code;
+  if (entity?.is_default) {
+    const org = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    return org?.tax_code ?? null;
+  }
+  return null;
+}
+
+function assertDeclarationsMatchEntityTaxCode(
+  declarations: readonly VnaccsDeclaration[],
+  entityTaxCode: string | null,
+): void {
+  if (!entityTaxCode) return;
+  const expected = entityTaxCode.replace(/[\s.]/g, '').trim();
+  for (const decl of declarations) {
+    if (!decl.importerTaxCode) continue;
+    const actual = decl.importerTaxCode.replace(/[\s.]/g, '').trim();
+    if (expected && actual && expected !== actual) {
+      throw new DomainError(
+        'TENANT_TAX_CODE_MISMATCH',
+        403,
+        `Declaration ${decl.declarationNo} importer MST ${actual} does not match legal entity MST ${expected}.`,
+      );
+    }
+  }
 }
 
 async function loadCustomsLedgerSnapshot(
@@ -49,22 +133,21 @@ async function loadCustomsLedgerSnapshot(
   from: string,
   to: string,
 ): Promise<{ ledger: CustomsLedgerSnapshot; hasLedgerActivity: boolean }> {
-  // Single read-only snapshot matching vat-ledger-tie.ts rules:
-  // exclude reversals and reversed entries, keep only latest revision of each source entry.
+  const col = sql.ref('l.account_code');
   const { rows } = await sql<CustomsLedgerRow>`
     SELECT
       CASE
-        WHEN l.account_code LIKE '33312%' THEN '33312'
-        WHEN l.account_code LIKE '1331%' THEN '1331'
-        WHEN l.account_code LIKE '3333%' THEN '3333'
-        WHEN l.account_code LIKE '3332%' THEN '3332'
-        WHEN l.account_code LIKE '33381%' THEN '33381'
+        WHEN ${prefixConditionSql(col, '33312')} THEN '33312'
+        WHEN ${prefixConditionSql(col, '1331')} THEN '1331'
+        WHEN ${prefixConditionSql(col, '3333')} THEN '3333'
+        WHEN ${prefixConditionSql(col, '3332')} THEN '3332'
+        WHEN ${prefixConditionSql(col, '33381')} THEN '33381'
       END AS account_group,
       COALESCE(pg_catalog.sum(l.debit) FILTER (WHERE e.entry_date >= ${from}::date), 0)::text AS period_debit,
       COALESCE(pg_catalog.sum(l.credit) FILTER (WHERE e.entry_date >= ${from}::date), 0)::text AS period_credit,
       COALESCE(pg_catalog.sum(l.debit), 0)::text AS closing_debit,
       COALESCE(pg_catalog.sum(l.credit), 0)::text AS closing_credit,
-      pg_catalog.count(*)::text AS row_count
+      pg_catalog.count(*) FILTER (WHERE e.entry_date >= ${from}::date)::text AS period_row_count
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry e
       ON e.org_id = l.org_id AND e.id = l.entry_id
@@ -72,11 +155,11 @@ async function loadCustomsLedgerSnapshot(
       AND l.legal_entity_id = ${legalEntityId}::uuid
       AND e.entry_date <= ${to}::date
       AND (
-        l.account_code LIKE '33312%'
-        OR l.account_code LIKE '1331%'
-        OR l.account_code LIKE '3333%'
-        OR l.account_code LIKE '3332%'
-        OR l.account_code LIKE '33381%'
+        ${prefixConditionSql(col, '33312')}
+        OR ${prefixConditionSql(col, '1331')}
+        OR ${prefixConditionSql(col, '3333')}
+        OR ${prefixConditionSql(col, '3332')}
+        OR ${prefixConditionSql(col, '33381')}
       )
       AND e.reverses_entry_id IS NULL
       AND ${latestRevision('e')}
@@ -94,17 +177,15 @@ async function loadCustomsLedgerSnapshot(
   const r3332 = byGroup.get('3332');
   const r33381 = byGroup.get('33381');
 
-  const closingDebit = r33312?.closing_debit ?? '0';
-  const closingCredit = r33312?.closing_credit ?? '0';
-  // Compute closing net (credit minus debit) using SQL decimal text via JS string or Decimal in domain.
+  const net = new Decimal(r33312?.closing_credit ?? '0').minus(r33312?.closing_debit ?? '0');
+  // Respect #13707 no_data: never treat domestic 1331 postings or prior-period rows alone as import activity.
   const hasLedgerActivity =
-    Number(r33312?.row_count ?? '0') > 0 ||
-    Number(r1331?.row_count ?? '0') > 0 ||
-    Number(r3333?.row_count ?? '0') > 0 ||
-    Number(r3332?.row_count ?? '0') > 0 ||
-    Number(r33381?.row_count ?? '0') > 0;
+    Number(r33312?.period_row_count ?? '0') > 0 ||
+    Number(r3333?.period_row_count ?? '0') > 0 ||
+    Number(r3332?.period_row_count ?? '0') > 0 ||
+    Number(r33381?.period_row_count ?? '0') > 0 ||
+    !net.isZero();
 
-  const net = new Decimal(closingCredit).minus(closingDebit);
   return {
     ledger: {
       tb33312PeriodCredit: r33312?.period_credit ?? '0',
@@ -119,6 +200,12 @@ async function loadCustomsLedgerSnapshot(
   };
 }
 
+function draftTag(kind: CustomsDraftKind, period: string): string {
+  if (kind === 'import_vat_accrual') return `[CUSTOMS:33312:${period}]`;
+  if (kind === 'import_vat_payment') return `[CUSTOMS:GNT1702:${period}]`;
+  return `[CUSTOMS:3333:${period}]`;
+}
+
 function mapParseError(error: unknown): never {
   if (error instanceof CustomsParseError) {
     const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : error.code === 'TENANT_TAX_CODE_MISMATCH' ? 403 : 422;
@@ -129,7 +216,7 @@ function mapParseError(error: unknown): never {
 
 function mapTieOutError(error: unknown): never {
   if (error instanceof CustomsTieOutError) {
-    const status = error.code === 'TENANT_SCOPE_MISMATCH' ? 403 : 422;
+    const status = error.code === 'TENANT_SCOPE_MISMATCH' ? 403 : error.code === 'DUPLICATE_RECORD' ? 409 : 422;
     throw new DomainError(error.code, status, error.message);
   }
   throw error;
@@ -144,11 +231,7 @@ export const customsParseQuery = defineQuery({
       throw new DomainError('EMPTY_DECLARATION', 422, 'Provide either a VNACCS file (.xml, .xlsx, .csv) or structured declarations');
     }
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const org = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['tax_code'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
+    const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
 
     try {
       const source = input.file
@@ -167,7 +250,7 @@ export const customsParseQuery = defineQuery({
         orgId: ctx.orgId,
         legalEntityId,
         period: input.period,
-        ...(org?.tax_code ? { clientTaxCode: org.tax_code } : {}),
+        ...(entityTaxCode ? { clientTaxCode: entityTaxCode } : {}),
         numberLocale: input.numberLocale,
         outOfPeriodPolicy: input.outOfPeriodPolicy,
         ...(input.sheetName ? { sheetName: input.sheetName } : {}),
@@ -194,8 +277,9 @@ export const customsReconcileQuery = defineQuery({
   handler: async (ctx, input): Promise<CustomsReconcileOut> => {
     const period = vatPeriod(input.period);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const books = await booksOn(ctx, legalEntityId, period.to);
-    const regime = regimeOf(books);
+    const { regime } = await assertVndCustomsSupport(ctx, legalEntityId, period.to);
+    const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
+    assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
     const { ledger, hasLedgerActivity } = await loadCustomsLedgerSnapshot(ctx, legalEntityId, period.from, period.to);
 
     try {
@@ -218,6 +302,88 @@ export const customsReconcileQuery = defineQuery({
   },
 });
 
+export const customsXmlPreviewQuery = defineQuery({
+  name: 'finance.customs.xml_preview',
+  input: zCustomsXmlPreviewAsk,
+  access: ALL,
+  handler: async (ctx, input): Promise<CustomsXmlPreviewOut> => {
+    const period = vatPeriod(input.period);
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await assertVndCustomsSupport(ctx, legalEntityId, period.to);
+    const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
+    assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
+
+    const org = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['tax_code', 'name', 'address', 'slug'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const taxpayerTaxCode = entityTaxCode ?? org?.tax_code ?? null;
+    if (!taxpayerTaxCode) {
+      throw new DomainError('TAX_CODE_REQUIRED', 422, 'Organization or legal entity tax code is required to build 01/GTGT XML.');
+    }
+
+    let computed;
+    try {
+      computed = computeCustomsVat01Defaults({
+        orgId: ctx.orgId,
+        legalEntityId,
+        period: input.period,
+        declarations: input.declarations,
+        ...(input.gntReceipts !== undefined ? { gntReceipts: input.gntReceipts } : {}),
+      });
+    } catch (error) {
+      mapTieOutError(error);
+    }
+
+    const customsDefaults = computed
+      ? {
+          importedGoodsValue: computed.importedGoodsValue,
+          importedGoodsVat: computed.importedGoodsVat,
+          basis: computed.basis,
+        }
+      : undefined;
+
+    const resolved = resolveXmlCustomsIndicators(customsDefaults, {
+      ...(input.importedGoodsValue !== undefined ? { importedGoodsValue: input.importedGoodsValue } : {}),
+      ...(input.importedGoodsVat !== undefined ? { importedGoodsVat: input.importedGoodsVat } : {}),
+    });
+
+    const report = await loadVatReport(ctx, input.period, legalEntityId);
+    const carried = xmlCarryForward(report, input.carriedForward);
+    const xml = buildVat01Xml(
+      {
+        report,
+        taxpayer: {
+          taxCode: taxpayerTaxCode,
+          name: org?.name ?? '',
+          address: org?.address ?? null,
+        },
+      },
+      undefined,
+      {
+        carriedForward: carried.amount,
+        ...(input.deductSuggested ? { deductible: report.paymentChecks.suggested25 } : { deductInput: Boolean(input.deductInput) }),
+        ...(customsDefaults ? { customsDefaults } : {}),
+        ...(input.importedGoodsValue !== undefined ? { importedGoodsValue: resolved.importedGoodsValue } : {}),
+        ...(input.importedGoodsVat !== undefined ? { importedGoodsVat: resolved.importedGoodsVat } : {}),
+      },
+    );
+
+    return {
+      period: input.period,
+      legalEntityId,
+      filename: `ludy-01gtgt-${input.period}-${org?.slug ?? 'org'}.xml`,
+      xml,
+      ct23a: resolved.importedGoodsValue,
+      ct24a: resolved.importedGoodsVat,
+      ct23aSource: resolved.ct23aSource,
+      ct24aSource: resolved.ct24aSource,
+      ct24aBasis: computed?.basis ?? 'none',
+    };
+  },
+});
+
 export const customsStageProposalCommand = defineCommand({
   name: 'finance.customs.stage_proposal',
   input: zCustomsStageProposalAsk,
@@ -232,11 +398,63 @@ export const customsStageProposalCommand = defineCommand({
     if (input.entryDate < period.from || input.entryDate > period.to) {
       throw new DomainError('OUT_OF_PERIOD', 422, `Entry date ${input.entryDate} must fall within period ${input.period}`);
     }
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const books = await booksOn(ctx, legalEntityId, input.entryDate);
-    const regime = regimeOf(books);
-    const { ledger, hasLedgerActivity } = await loadCustomsLedgerSnapshot(ctx, legalEntityId, period.from, period.to);
+    if (input.bankAccountCode && !BANK_PREFIXES.some((p) => input.bankAccountCode!.startsWith(p))) {
+      throw new DomainError('INVALID_ACCOUNT', 422, 'bankAccountCode must be a cash or bank account (prefix 111 or 112)');
+    }
+    if (input.inventoryAccountCode && !INVENTORY_PREFIXES.some((p) => input.inventoryAccountCode!.startsWith(p))) {
+      throw new DomainError(
+        'INVALID_ACCOUNT',
+        422,
+        'inventoryAccountCode must be an inventory, asset, or cost account (prefix 15, 211, 241, 621, 627, or 632)',
+      );
+    }
 
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { regime } = await assertVndCustomsSupport(ctx, legalEntityId, input.entryDate);
+    const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
+    assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
+
+    // Serialize staging per (org, entity, period, draftKind) to prevent concurrent duplicate proposals.
+    const tag = draftTag(input.draftKind, input.period);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_customs:${ctx.orgId}:${legalEntityId}:${input.period}:${input.draftKind}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const existingEntry = await ctx.trx
+      .selectFrom('ludy_finance.journal_entry as e')
+      .select(['e.id'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.legal_entity_id', '=', legalEntityId)
+      .where('e.reverses_entry_id', 'is', null)
+      .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
+      .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+      .executeTakeFirst();
+    if (existingEntry) {
+      throw new DomainError(
+        'DUPLICATE_CUSTOMS_PROPOSAL',
+        409,
+        `A posted customs entry for ${tag} already exists; reverse it before staging a replacement.`,
+      );
+    }
+
+    const pendingProposal = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('command', '=', JOURNAL_VOUCHER_COMMAND)
+      .where('status', 'in', ['pending', 'approved'])
+      .where(sql<boolean>`pg_catalog.strpos(COALESCE(payload ->> 'description', ''), ${tag}) > 0`)
+      .executeTakeFirst();
+    if (pendingProposal) {
+      throw new DomainError(
+        'DUPLICATE_CUSTOMS_PROPOSAL',
+        409,
+        `A pending customs journal proposal for ${tag} already awaits approval.`,
+      );
+    }
+
+    const { ledger, hasLedgerActivity } = await loadCustomsLedgerSnapshot(ctx, legalEntityId, period.from, period.to);
     let reconciled: CustomsReconcileOut;
     try {
       reconciled = reconcileCustomsImportVat({
@@ -253,18 +471,27 @@ export const customsStageProposalCommand = defineCommand({
       mapTieOutError(error);
     }
 
+    // Subtract already-posted period turnover so partially booked accounts never double-post.
+    const remImportVat = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportVatVnd).minus(ledger.tb33312PeriodCredit));
+    const remImportDuty = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportDutyVnd).minus(ledger.tb3333PeriodCredit));
+    const remPaidVat = Decimal.max(0, new Decimal(reconciled.totals.gntImportVatPaidVnd).minus(ledger.tb33312PeriodDebit));
+
     const drafts = buildCustomsDraftVouchers({
       period: input.period,
       entryDate: input.entryDate,
-      vnaccsImportVatVnd: reconciled.totals.vnaccsImportVatVnd,
-      vnaccsImportDutyVnd: reconciled.totals.vnaccsImportDutyVnd,
-      gntImportVatPaidVnd: reconciled.totals.gntImportVatPaidVnd,
+      vnaccsImportVatVnd: remImportVat.isZero() ? '0' : remImportVat.toFixed(),
+      vnaccsImportDutyVnd: remImportDuty.isZero() ? '0' : remImportDuty.toFixed(),
+      gntImportVatPaidVnd: remPaidVat.isZero() ? '0' : remPaidVat.toFixed(),
       ...(input.bankAccountCode ? { bankAccountCode: input.bankAccountCode } : {}),
       ...(input.inventoryAccountCode ? { inventoryAccountCode: input.inventoryAccountCode } : {}),
     });
     const draft = selectCustomsDraftByKind(drafts, input.draftKind);
     if (!draft) {
-      throw new DomainError('EMPTY_DRAFT', 422, `No non-zero amount available for customs draft kind "${input.draftKind}"`);
+      throw new DomainError(
+        'ALREADY_BOOKED',
+        409,
+        `No unposted shortfall remains for customs draft kind "${input.draftKind}" in ${input.period}.`,
+      );
     }
 
     // Stage through existing Runtime.execute() approval workflow (zero auto-posting).
@@ -302,5 +529,5 @@ export const customsStageProposalCommand = defineCommand({
   },
 });
 
-export const customsQueries = [customsParseQuery, customsReconcileQuery] as const;
+export const customsQueries = [customsParseQuery, customsReconcileQuery, customsXmlPreviewQuery] as const;
 export const customsCommands = [customsStageProposalCommand] as const;

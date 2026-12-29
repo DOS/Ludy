@@ -54,9 +54,9 @@ export interface CustomsVat01AutoDefaults {
 }
 
 export class CustomsTieOutError extends Error {
-  readonly code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH';
+  readonly code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH' | 'DUPLICATE_RECORD';
 
-  constructor(code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH', message: string) {
+  constructor(code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH' | 'DUPLICATE_RECORD', message: string) {
     super(message);
     this.name = 'CustomsTieOutError';
     this.code = code;
@@ -147,23 +147,29 @@ export function sortCustomsGntReceipts(receipts: readonly CustomsGntReceipt[]): 
  */
 export function computeCustomsVat01Defaults(params: {
   readonly orgId: string;
-  readonly legalEntityId?: string;
+  readonly legalEntityId?: string | undefined;
   readonly period: string;
   readonly declarations: readonly VnaccsDeclaration[];
-  readonly gntReceipts?: readonly CustomsGntReceipt[];
+  readonly gntReceipts?: readonly CustomsGntReceipt[] | undefined;
 }): CustomsVat01AutoDefaults | undefined {
   const periodInfo = vatPeriod(params.period);
   let count = 0;
   let ct23a = new Decimal(0);
   let declVat = new Decimal(0);
   const knownDeclNos = new Set<string>();
+  const seenDeclNos = new Set<string>();
 
   for (const decl of params.declarations) {
     assertScope(params, decl, `Declaration ${decl.declarationNo}`);
+    const declKey = decl.declarationNo.trim();
+    if (seenDeclNos.has(declKey)) {
+      throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate declarationNo "${declKey}" in period ${params.period}`);
+    }
+    seenDeclNos.add(declKey);
     if (decl.direction !== 'import') continue;
     if (decl.clearanceDate < periodInfo.from || decl.clearanceDate > periodInfo.to) continue;
     count += 1;
-    knownDeclNos.add(decl.declarationNo.trim());
+    knownDeclNos.add(declKey);
     ct23a = ct23a
       .plus(decl.cifVnd)
       .plus(decl.importDutyVnd)
@@ -176,16 +182,25 @@ export function computeCustomsVat01Defaults(params: {
 
   if (params.gntReceipts !== undefined) {
     let gntImportVat = new Decimal(0);
-    let sawImportVatReceipt = false;
+    let sawMatchedImportVatReceipt = false;
+    const seenReceiptNos = new Set<string>();
     for (const receipt of params.gntReceipts) {
       assertScope(params, receipt, `GNT receipt ${receipt.receiptNo}`);
+      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}`;
+      if (seenReceiptNos.has(receiptKey)) {
+        throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
+      }
+      seenReceiptNos.add(receiptKey);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       if (classifyCustomsGntReceipt(receipt, knownDeclNos) === 'import_vat') {
-        sawImportVatReceipt = true;
+        if (receipt.declarationNo && !knownDeclNos.has(receipt.declarationNo.trim())) {
+          continue;
+        }
+        sawMatchedImportVatReceipt = true;
         gntImportVat = gntImportVat.plus(receipt.amount);
       }
     }
-    if (sawImportVatReceipt) {
+    if (sawMatchedImportVatReceipt) {
       const roundedDeclVat = roundVnd(declVat);
       const roundedGntVat = roundVnd(gntImportVat);
       return {
@@ -272,17 +287,18 @@ export function reconcileCustomsImportVat(input: {
   readonly period: string;
   readonly regime: string;
   readonly declarations: readonly VnaccsDeclaration[];
-  readonly gntReceipts?: readonly CustomsGntReceipt[];
+  readonly gntReceipts?: readonly CustomsGntReceipt[] | undefined;
   readonly ledger: CustomsLedgerSnapshot;
   readonly hasLedgerActivity: boolean;
-  readonly htkkCt23a?: string;
-  readonly htkkCt24a?: string;
-  readonly toleranceVnd?: string;
+  readonly htkkCt23a?: string | undefined;
+  readonly htkkCt24a?: string | undefined;
+  readonly toleranceVnd?: string | undefined;
 }): CustomsReconcileOut {
-  if (input.regime === 'TT58' || input.regime === 'tt58') {
+  const normalizedRegime = input.regime.toLowerCase();
+  if (normalizedRegime !== 'tt133' && normalizedRegime !== 'tt99') {
     throw new CustomsTieOutError(
       'UNSUPPORTED_REGIME',
-      'Customs import VAT (TK 33312) tie-out requires accounts 33312, 3333, 3332, 33381, and 1331, which do not exist in TT58.',
+      `Customs import VAT (TK 33312) tie-out supports TT133 and TT99 only (got "${input.regime}").`,
     );
   }
 
@@ -290,9 +306,15 @@ export function reconcileCustomsImportVat(input: {
   const tolerance = new Decimal(input.toleranceVnd ?? DEFAULT_CUSTOMS_VAT_TOLERANCE_VND);
 
   const importDecls: VnaccsDeclaration[] = [];
+  const seenDeclNos = new Set<string>();
   let excludedExportCount = 0;
   for (const decl of input.declarations) {
     assertScope(input, decl, `Declaration ${decl.declarationNo}`);
+    const declKey = decl.declarationNo.trim();
+    if (seenDeclNos.has(declKey)) {
+      throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate declarationNo "${declKey}" in period ${input.period}`);
+    }
+    seenDeclNos.add(declKey);
     if (decl.clearanceDate < periodInfo.from || decl.clearanceDate > periodInfo.to) continue;
     if (decl.direction === 'import') importDecls.push(decl);
     else excludedExportCount += 1;
@@ -304,24 +326,33 @@ export function reconcileCustomsImportVat(input: {
   let gntSct = new Decimal(0);
   let gntEnv = new Decimal(0);
   let excludedDomesticGntCount = 0;
-  let relevantGntCount = 0;
+  let hasGntImportVatReceipt = false;
+  let hasAnyRelevantGnt = false;
   const unmatchedLinkedReceipts: CustomsGntReceipt[] = [];
+  const seenReceiptNos = new Set<string>();
 
   if (input.gntReceipts !== undefined) {
     for (const receipt of sortCustomsGntReceipts(input.gntReceipts)) {
       assertScope(input, receipt, `GNT receipt ${receipt.receiptNo}`);
+      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}`;
+      if (seenReceiptNos.has(receiptKey)) {
+        throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
+      }
+      seenReceiptNos.add(receiptKey);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       const kind = classifyCustomsGntReceipt(receipt, knownImportDeclNos);
       if (kind === 'domestic_excluded') {
         excludedDomesticGntCount += 1;
         continue;
       }
-      relevantGntCount += 1;
+      hasAnyRelevantGnt = true;
       if (kind === 'import_vat') {
-        gntVat = gntVat.plus(receipt.amount);
         if (receipt.declarationNo && !knownImportDeclNos.has(receipt.declarationNo.trim())) {
           unmatchedLinkedReceipts.push(receipt);
+          continue;
         }
+        hasGntImportVatReceipt = true;
+        gntVat = gntVat.plus(receipt.amount);
       } else if (kind === 'import_duty') {
         gntDuty = gntDuty.plus(receipt.amount);
       } else if (kind === 'sct') {
@@ -346,10 +377,10 @@ export function reconcileCustomsImportVat(input: {
   }
 
   const hasDeclarations = importDecls.length > 0;
-  const hasGntReceipts = input.gntReceipts !== undefined && relevantGntCount > 0;
+  const hasGntReceipts = input.gntReceipts !== undefined && hasGntImportVatReceipt;
   const hasTrialBalance = input.hasLedgerActivity;
   const hasHtkkReturn = input.htkkCt23a !== undefined || input.htkkCt24a !== undefined;
-  const hasData = hasDeclarations || hasGntReceipts || hasTrialBalance || hasHtkkReturn;
+  const hasData = hasDeclarations || hasAnyRelevantGnt || unmatchedLinkedReceipts.length > 0 || hasTrialBalance || hasHtkkReturn;
 
   const ct23aComputed = canonical(roundVnd(vnaccsCif.plus(vnaccsDuty).plus(vnaccsSct).plus(vnaccsEnv)));
   let ct24aBasis: CustomsCt24aBasis = 'none';

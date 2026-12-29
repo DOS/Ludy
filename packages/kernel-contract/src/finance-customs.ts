@@ -2,9 +2,10 @@
 // Contracts for VNACCS customs declaration parsing, TK 33312 import VAT tie-out,
 // 01/GTGT [23a]/[24a] auto-defaults, and staged draft journal proposals (Refs #13836).
 import { z } from 'zod';
-import { zId, zVatPeriod } from './schemas.ts';
+import { isCalendarDate, zId, zVatPeriod } from './schemas.ts';
 
-export const CUSTOMS_MAX_FILE_BYTES = 15 * 1024 * 1024;
+// Kept under /api/rpc/* 1 MiB JSON bodyLimit after 4/3 base64 encoding (~956 KB envelope).
+export const CUSTOMS_MAX_FILE_BYTES = 700 * 1024;
 export const CUSTOMS_MAX_DECLARATIONS = 500;
 export const CUSTOMS_MAX_HS_LINES = 500;
 export const CUSTOMS_MAX_GNT_RECEIPTS = 500;
@@ -51,7 +52,11 @@ const CURRENCY_RE = /^[A-Z]{3}$/;
 
 export const zCustomsNonNegativeMoney = z.string().trim().regex(NON_NEGATIVE_DECIMAL_RE, 'Amount must be a non-negative decimal string');
 export const zCustomsPositiveDecimal = z.string().trim().regex(POSITIVE_DECIMAL_RE, 'Value must be a positive decimal string');
-export const zCustomsIsoDate = z.string().trim().regex(ISO_DATE_RE, 'Date must be YYYY-MM-DD');
+export const zCustomsIsoDate = z
+  .string()
+  .trim()
+  .regex(ISO_DATE_RE, 'Date must be YYYY-MM-DD')
+  .refine(isCalendarDate, 'Date must be a valid calendar date');
 export const zCustomsTaxCode = z.string().trim().regex(TAX_CODE_RE, 'Invalid Vietnamese tax code');
 export const zCustomsCurrency = z.string().trim().regex(CURRENCY_RE, 'Currency must be a 3-letter ISO-4217 code');
 
@@ -168,8 +173,9 @@ export const zCustomsParseTotals = z.object({
 });
 export type CustomsParseTotals = z.infer<typeof zCustomsParseTotals>;
 
-// Maximum base64 length for 15 MB binary file (4/3 * 15 MB rounded up).
-const MAX_BASE64_CHARS = 21_000_000;
+// Maximum base64 length for 700 KiB binary file (4/3 * 716,800 rounded up = 955,736 chars),
+// fitting safely inside /api/rpc/* 1 MiB bodyLimit.
+const MAX_BASE64_CHARS = 960_000;
 
 export const zCustomsParseAsk = z.object({
   period: zVatPeriod,
@@ -342,3 +348,29 @@ export const zCustomsStageProposalOut = z.object({
   status: z.literal('pending'),
 });
 export type CustomsStageProposalOut = z.infer<typeof zCustomsStageProposalOut>;
+
+export const zCustomsXmlPreviewAsk = z.object({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  declarations: z.array(zVnaccsDeclaration).max(CUSTOMS_MAX_DECLARATIONS).default([]),
+  gntReceipts: z.array(zCustomsGntReceipt).max(CUSTOMS_MAX_GNT_RECEIPTS).optional(),
+  importedGoodsValue: zCustomsNonNegativeMoney.optional(),
+  importedGoodsVat: zCustomsNonNegativeMoney.optional(),
+  carriedForward: zCustomsNonNegativeMoney.optional(),
+  deductInput: z.boolean().optional(),
+  deductSuggested: z.boolean().optional(),
+});
+export type CustomsXmlPreviewAsk = z.infer<typeof zCustomsXmlPreviewAsk>;
+
+export const zCustomsXmlPreviewOut = z.object({
+  period: zVatPeriod,
+  legalEntityId: z.string(),
+  filename: z.string(),
+  xml: z.string(),
+  ct23a: zCustomsNonNegativeMoney,
+  ct24a: zCustomsNonNegativeMoney,
+  ct23aSource: z.enum(['customs', 'edited', 'none']),
+  ct24aSource: z.enum(['customs', 'edited', 'none']),
+  ct24aBasis: zCustomsCt24aBasis,
+});
+export type CustomsXmlPreviewOut = z.infer<typeof zCustomsXmlPreviewOut>;

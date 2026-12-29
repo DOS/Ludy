@@ -214,6 +214,15 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     });
     expect(ledgerCount).toBe(0);
 
+    // Duplicate staging request is rejected with 409 DUPLICATE_CUSTOMS_PROPOSAL
+    const dupStageRes = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_accrual',
+      entryDate: '2026-09-30',
+      declarations: parsed.declarations,
+    });
+    expect(dupStageRes.status).toBe(409);
+
     // Reconcile reports missing GNT 1702 & missing ledger activity, and excludes domestic GNT 1701
     const recRes = await rpc('financeCustoms/reconcile', token, {
       period: '2026-09',
@@ -239,5 +248,28 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     expect(rec.vat01GtgtSummary.ct23aComputed).toBe('105000000');
     expect(rec.vat01GtgtSummary.ct24aComputed).toBe('10500000');
     expect(rec.vat01GtgtSummary.ct24aBasis).toBe('declarations_only');
+
+    // Set entity tax code and verify xmlPreview populates [23a]/[24a] auto-defaults and respects override
+    expect((await rpc('org/setTaxCode', await tokenFor(owner, { mfa: true }), { taxCode: '0101234564' })).status).toBe(200);
+    const xmlAuto = await rpc('financeCustoms/xmlPreview', token, {
+      period: '2026-09',
+      declarations: parsed.declarations,
+    });
+    expect(xmlAuto.status).toBe(200);
+    expect(xmlAuto.body.ct23a).toBe('105000000');
+    expect(xmlAuto.body.ct24a).toBe('10500000');
+    expect(xmlAuto.body.ct23aSource).toBe('customs');
+    expect(xmlAuto.body.xml).toContain('<ct23a>105000000</ct23a>');
+    expect(xmlAuto.body.xml).toContain('<ct24a>10500000</ct24a>');
+
+    const xmlOverride = await rpc('financeCustoms/xmlPreview', token, {
+      period: '2026-09',
+      declarations: parsed.declarations,
+      importedGoodsVat: '8000000',
+    });
+    expect(xmlOverride.status).toBe(200);
+    expect(xmlOverride.body.ct24a).toBe('8000000');
+    expect(xmlOverride.body.ct24aSource).toBe('edited');
+    expect(xmlOverride.body.xml).toContain('<ct24a>8000000</ct24a>');
   });
 });

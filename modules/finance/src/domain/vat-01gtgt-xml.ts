@@ -11,9 +11,11 @@
 // Ludy fills what it computes from invoices ([23], [24], [26] to [35], see form01Indicators) and the form's formulas
 // [22] is the previous return's [43] as marked filed (#1400), when the caller passes it. [23a]/[24a] auto-default
 // from staged VNACCS import customs totals when provided (#13836), while explicit accountant overrides always win;
-// without either, they stay 0 (#13707 no_data parity). What needs the accountant's judgement is 0: [21], [25] (so
-// [36] equals [35] until the accountant enters it), [37], [38], [39a], [40b] and [42]. So are the tax office and the
-// signer, which Ludy does not hold. The accountant completes them in HTKK before filing.
+// without either, they stay 0 (#13707 no_data parity). When customs are not already included in invoice-based
+// [23]/[24], positive [23a]/[24a] are added to domestic [23]/[24] so neither side is lost. What needs the
+// accountant's judgement is 0: [21], [25] (so [36] equals [35] until the accountant enters it), [37], [38], [39a],
+// [40b] and [42]. So are the tax office and the signer, which Ludy does not hold. The accountant completes them in
+// HTKK before filing.
 // Two choices of the accountant's (#692): the taxpayer's address is written when the org has one (#324), and [25]
 // may be filled with [24] (all input VAT deducted) for the accountant to reduce; it stays 0 unless asked.
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
@@ -74,6 +76,9 @@ export interface Vat01CustomsDefaults {
   importedGoodsValue: Money;
   importedGoodsVat: Money;
   basis?: 'gnt_verified_min' | 'declarations_only' | 'none';
+  // When true, [23]/[24] already include imports so they are floored to >= [23a]/[24a].
+  // Default false: Ludy's purchase_document working is domestic-only, so [23a]/[24a] are added to [23]/[24].
+  customsIncludedInInput?: boolean;
 }
 
 export interface Vat01Values {
@@ -122,31 +127,43 @@ export function form01XmlValues(indicators: ReadonlyArray<FormIndicator>, option
   }
 
   // [23a] and [24a] auto-defaults from VNACCS customs (#13836), with explicit accountant overrides taking precedence.
-  const preFloor24 = get('24');
+  const preCustoms24 = get('24');
   let usedUnverified24a = false;
   const raw23a = options.importedGoodsValue !== undefined ? options.importedGoodsValue : options.customsDefaults?.importedGoodsValue;
   const raw24a = options.importedGoodsVat !== undefined ? options.importedGoodsVat : options.customsDefaults?.importedGoodsVat;
+  const includedInInput = options.customsDefaults?.customsIncludedInInput === true;
 
   if (raw23a !== undefined) {
     const ct23a = wholeDong(raw23a);
     if (ct23a.isNegative()) throw new Error(`[23a] cannot be negative: ${ct23a.toFixed()}`);
     v.set('23a', ct23a);
-    if (get('23').lessThan(ct23a)) v.set('23', ct23a);
+    if (includedInInput) {
+      if (get('23').lessThan(ct23a)) v.set('23', ct23a);
+    } else if (ct23a.greaterThan(0)) {
+      v.set('23', get('23').plus(ct23a));
+    }
   }
   if (raw24a !== undefined) {
     const ct24a = wholeDong(raw24a);
     if (ct24a.isNegative()) throw new Error(`[24a] cannot be negative: ${ct24a.toFixed()}`);
     v.set('24a', ct24a);
-    if (get('24').lessThan(ct24a)) {
-      v.set('24', ct24a);
-      if (options.importedGoodsVat === undefined && options.customsDefaults?.basis === 'declarations_only') {
-        usedUnverified24a = true;
-      }
+    const prev24 = get('24');
+    if (includedInInput) {
+      if (prev24.lessThan(ct24a)) v.set('24', ct24a);
+    } else if (ct24a.greaterThan(0)) {
+      v.set('24', prev24.plus(ct24a));
+    }
+    if (
+      options.importedGoodsVat === undefined &&
+      options.customsDefaults?.basis === 'declarations_only' &&
+      !get('24').equals(prev24)
+    ) {
+      usedUnverified24a = true;
     }
   }
 
   if (options.deductible !== undefined) v.set('25', wholeDong(options.deductible));
-  else if (options.deductInput) v.set('25', usedUnverified24a ? preFloor24 : get('24'));
+  else if (options.deductInput) v.set('25', usedUnverified24a ? preCustoms24 : get('24'));
   // Re-derive the sums from the rounded parts, so the file obeys the form's formulas to the dong.
   v.set('27', get('29').plus(get('30')).plus(get('32')).plus(get('32a')));
   v.set('28', get('31').plus(get('33')));

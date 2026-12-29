@@ -23,7 +23,7 @@ import { vatPeriod } from './vat-return.ts';
 
 export const VNACCS_MAX_ROWS = 5_000;
 export const VNACCS_MAX_COLS = 64;
-export const VNACCS_MAX_XML_NODES = 25_000;
+export const VNACCS_MAX_XML_NODES = 120_000;
 export const VNACCS_MAX_XML_DEPTH = 48;
 export const VNACCS_MAX_ZIP_ENTRIES = 200;
 export const VNACCS_MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
@@ -73,6 +73,7 @@ export type CustomsParseErrorCode =
   | 'INVALID_CURRENCY'
   | 'INVALID_TAX_CODE'
   | 'TENANT_TAX_CODE_MISMATCH'
+  | 'DUPLICATE_DECLARATION'
   | 'OUT_OF_PERIOD'
   | 'EMPTY_DECLARATION';
 
@@ -90,40 +91,40 @@ export type CustomsNumberLocale = 'auto' | 'vi' | 'en';
 export type CustomsOutOfPeriodPolicy = 'reject' | 'skip';
 
 export interface StructuredCustomsHsLineInput {
-  readonly lineNo?: number;
-  readonly hsCode?: string;
-  readonly description?: string;
-  readonly quantity?: string;
-  readonly unit?: string;
-  readonly originCountry?: string;
-  readonly cifForeign?: string;
-  readonly cifVnd?: string;
-  readonly importDutyRatePct?: string;
-  readonly importDutyVnd?: string;
-  readonly sctRatePct?: string;
-  readonly sctVnd?: string;
-  readonly envTaxVnd?: string;
-  readonly vatRatePct?: string;
-  readonly importVatVnd?: string;
+  readonly lineNo?: number | undefined;
+  readonly hsCode?: string | undefined;
+  readonly description?: string | undefined;
+  readonly quantity?: string | undefined;
+  readonly unit?: string | undefined;
+  readonly originCountry?: string | undefined;
+  readonly cifForeign?: string | undefined;
+  readonly cifVnd?: string | undefined;
+  readonly importDutyRatePct?: string | undefined;
+  readonly importDutyVnd?: string | undefined;
+  readonly sctRatePct?: string | undefined;
+  readonly sctVnd?: string | undefined;
+  readonly envTaxVnd?: string | undefined;
+  readonly vatRatePct?: string | undefined;
+  readonly importVatVnd?: string | undefined;
 }
 
 export interface StructuredCustomsDeclarationInput {
-  readonly declarationNo?: string;
-  readonly direction?: string;
-  readonly clearanceDate?: string;
-  readonly registrationDate?: string;
-  readonly importerTaxCode?: string;
-  readonly supplierName?: string;
-  readonly customsOfficeCode?: string;
-  readonly currencyCode?: string;
-  readonly customsExchangeRate?: string;
-  readonly cifForeign?: string;
-  readonly cifVnd?: string;
-  readonly importDutyVnd?: string;
-  readonly sctVnd?: string;
-  readonly envTaxVnd?: string;
-  readonly importVatVnd?: string;
-  readonly hsLines?: readonly StructuredCustomsHsLineInput[];
+  readonly declarationNo?: string | undefined;
+  readonly direction?: string | undefined;
+  readonly clearanceDate?: string | undefined;
+  readonly registrationDate?: string | undefined;
+  readonly importerTaxCode?: string | undefined;
+  readonly supplierName?: string | undefined;
+  readonly customsOfficeCode?: string | undefined;
+  readonly currencyCode?: string | undefined;
+  readonly customsExchangeRate?: string | undefined;
+  readonly cifForeign?: string | undefined;
+  readonly cifVnd?: string | undefined;
+  readonly importDutyVnd?: string | undefined;
+  readonly sctVnd?: string | undefined;
+  readonly envTaxVnd?: string | undefined;
+  readonly importVatVnd?: string | undefined;
+  readonly hsLines?: readonly StructuredCustomsHsLineInput[] | undefined;
 }
 
 export type VnaccsCustomsInputSource =
@@ -131,24 +132,24 @@ export type VnaccsCustomsInputSource =
       readonly kind: 'file';
       readonly filename: string;
       readonly content: string | Uint8Array;
-      readonly mimeType?: string;
+      readonly mimeType?: string | undefined;
     }
   | {
       readonly kind: 'structured';
-      readonly filename?: string;
+      readonly filename?: string | undefined;
       readonly declarations: readonly StructuredCustomsDeclarationInput[];
     };
 
 export interface ParseVnaccsCustomsOptions {
   readonly orgId: string;
-  readonly legalEntityId?: string;
+  readonly legalEntityId?: string | undefined;
   readonly period: string;
-  readonly clientTaxCode?: string;
-  readonly numberLocale?: CustomsNumberLocale;
-  readonly outOfPeriodPolicy?: CustomsOutOfPeriodPolicy;
-  readonly sheetName?: string;
-  readonly sheetIndex?: number;
-  readonly maxBytes?: number;
+  readonly clientTaxCode?: string | undefined;
+  readonly numberLocale?: CustomsNumberLocale | undefined;
+  readonly outOfPeriodPolicy?: CustomsOutOfPeriodPolicy | undefined;
+  readonly sheetName?: string | undefined;
+  readonly sheetIndex?: number | undefined;
+  readonly maxBytes?: number | undefined;
 }
 
 export interface VnaccsCustomsParseResult {
@@ -181,6 +182,7 @@ export function sanitizeCustomsText(raw: string, maxLength = 300): string {
 
 function foldLabel(raw: string): string {
   return raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/gi, 'd')
@@ -212,6 +214,13 @@ function parseLocaleDecimal(raw: string, locale: CustomsNumberLocale, currencyCo
     .trim()
     .replace(/[\s\u00a0\u202f]+/g, '')
     .replace(/(?:VND|USD|EUR|JPY|CNY|KRW|GBP|SGD|AUD|THB|VNĐ|đ|₫)$/i, '');
+  if (/^\d+(?:\.\d+)?[eE][+-]?\d{1,3}$/.test(compact)) {
+    const sci = new Decimal(compact);
+    if (!sci.isFinite() || sci.isNegative() || sci.greaterThanOrEqualTo(AMOUNT_LIMIT)) {
+      throw new CustomsParseError('INVALID_MONEY', `Out-of-range value "${sanitizeCustomsText(raw, 40)}" for ${fieldName}`);
+    }
+    return sci;
+  }
   if (!compact || compact.length > 36 || /[a-zA-Z]/.test(compact)) {
     throw new CustomsParseError('INVALID_MONEY', `Invalid numeric value "${sanitizeCustomsText(raw, 40)}" for ${fieldName}`);
   }
@@ -741,8 +750,15 @@ function readZipEntryBytes(archive: Uint8Array, entry: ZipEntry): Uint8Array {
     return raw;
   }
   const cap = Math.min(VNACCS_MAX_ZIP_ENTRY_BYTES, Math.max(entry.uncompressedSize + 1024, 65_536));
-  const inflated = inflateRawSync(raw, { maxOutputLength: cap });
-  return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
+  try {
+    const inflated = inflateRawSync(raw, { maxOutputLength: cap });
+    return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
+  } catch (error) {
+    throw new CustomsParseError(
+      'ZIP_SECURITY_VIOLATION',
+      `Failed to safely inflate XLSX entry "${entry.name}": ${error instanceof Error ? error.message : 'corrupt stream'}`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -799,7 +815,7 @@ function isPercentNumFmt(numFmtId: number, fmtCode: string | undefined): boolean
 
 function readXlsxRows(
   bytes: Uint8Array,
-  options: { maxBytes: number; sheetName?: string; sheetIndex?: number },
+  options: { maxBytes: number; sheetName?: string | undefined; sheetIndex?: number | undefined },
 ): TabularCell[][] {
   const entries = readSafeZipEntries(bytes, options.maxBytes);
   const decoder = new TextDecoder('utf-8');
@@ -946,8 +962,30 @@ function readXlsxRows(
   return rows;
 }
 
+function detectCsvDelimiter(src: string): ',' | ';' {
+  let commas = 0;
+  let semis = 0;
+  let inQuotes = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') i += 1;
+        else inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') inQuotes = true;
+    else if (ch === ',') commas += 1;
+    else if (ch === ';') semis += 1;
+    else if (ch === '\n' || ch === '\r') break;
+  }
+  return semis > commas ? ';' : ',';
+}
+
 function parseCsvRows(text: string): TabularCell[][] {
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const delimiter = detectCsvDelimiter(src);
   const rows: TabularCell[][] = [];
   let row: TabularCell[] = [];
   let field = '';
@@ -970,7 +1008,7 @@ function parseCsvRows(text: string): TabularCell[][] {
     }
     if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',' || ch === ';') {
+    } else if (ch === delimiter) {
       if (row.length < VNACCS_MAX_COLS) row.push({ text: field.trim() });
       field = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -1134,12 +1172,30 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
       : null;
 
     if (existing) {
-      if (line) {
-        if (existing.lines.length >= CUSTOMS_MAX_HS_LINES) {
-          throw new CustomsParseError('PAYLOAD_TOO_LARGE', `Declaration ${declNo} exceeds ${CUSTOMS_MAX_HS_LINES} HS lines`);
+      const checkSame = (field: keyof StructuredCustomsDeclarationInput, nextVal: string | undefined) => {
+        const prevVal = existing.header[field];
+        if (typeof prevVal === 'string' && nextVal !== undefined && prevVal !== nextVal) {
+          throw new CustomsParseError(
+            'DUPLICATE_DECLARATION',
+            `Duplicate declarationNo "${declNo}" has conflicting ${String(field)} values ("${prevVal}" vs "${nextVal}")`,
+          );
         }
-        existing.lines.push(line);
+      };
+      checkSame('clearanceDate', val(row, 'clearanceDate'));
+      checkSame('direction', val(row, 'direction'));
+      checkSame('importerTaxCode', val(row, 'importerTaxCode'));
+      checkSame('currencyCode', val(row, 'currencyCode'));
+      checkSame('customsExchangeRate', val(row, 'customsExchangeRate'));
+      if (!line) {
+        throw new CustomsParseError(
+          'DUPLICATE_DECLARATION',
+          `Duplicate header-only row for declarationNo "${declNo}"`,
+        );
       }
+      if (existing.lines.length >= CUSTOMS_MAX_HS_LINES) {
+        throw new CustomsParseError('PAYLOAD_TOO_LARGE', `Declaration ${declNo} exceeds ${CUSTOMS_MAX_HS_LINES} HS lines`);
+      }
+      existing.lines.push(line);
       continue;
     }
 
@@ -1203,9 +1259,46 @@ const HS_LINE_TAGS = new Set([
   'commodity',
 ]);
 
+function collectOutermostContainers(root: XmlNode, tagLowerSet: ReadonlySet<string>): XmlNode[] {
+  const out: XmlNode[] = [];
+  const walk = (node: XmlNode) => {
+    if (tagLowerSet.has(node.tagLower)) {
+      out.push(node);
+      return;
+    }
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+function collectLeafHsLines(root: XmlNode, tagLowerSet: ReadonlySet<string>, maxLines: number): XmlNode[] {
+  const out: XmlNode[] = [];
+  const walk = (node: XmlNode): boolean => {
+    let descendantMatched = false;
+    for (const child of node.children) {
+      if (walk(child)) descendantMatched = true;
+    }
+    const isLine =
+      node !== root &&
+      tagLowerSet.has(node.tagLower) &&
+      findText(node, ['hsCode', 'maHS', 'maSoHangHoa']) !== undefined;
+    if (isLine && !descendantMatched) {
+      if (out.length >= maxLines) {
+        throw new CustomsParseError('PAYLOAD_TOO_LARGE', `Declaration exceeds ${maxLines} HS lines`);
+      }
+      out.push(node);
+      return true;
+    }
+    return isLine || descendantMatched;
+  };
+  walk(root);
+  return out;
+}
+
 function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[] {
   const root = parseSafeXml(xml);
-  let declNodes = collectNodes(root, DECL_CONTAINER_TAGS);
+  let declNodes = collectOutermostContainers(root, DECL_CONTAINER_TAGS);
   if (declNodes.length === 0) {
     // Allow a single flat declaration root if declarationNo is present
     if (findText(root, ['declarationNo', 'soToKhai', 'maToKhai', 'declarationNumber'])) {
@@ -1219,15 +1312,7 @@ function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[
   }
 
   return declNodes.map((node) => {
-    const rawLineNodes = collectNodes(node, HS_LINE_TAGS).filter(
-      (n) => n !== node && findText(n, ['hsCode', 'maHS', 'maSoHangHoa']),
-    );
-    const lineNodes = rawLineNodes.filter(
-      (n) => !rawLineNodes.some((other) => other !== n && collectNodes(n, HS_LINE_TAGS).includes(other)),
-    );
-    if (lineNodes.length > CUSTOMS_MAX_HS_LINES) {
-      throw new CustomsParseError('PAYLOAD_TOO_LARGE', `Declaration exceeds ${CUSTOMS_MAX_HS_LINES} HS lines`);
-    }
+    const lineNodes = collectLeafHsLines(node, HS_LINE_TAGS, CUSTOMS_MAX_HS_LINES);
     const hsLines: StructuredCustomsHsLineInput[] = lineNodes.map((ln, idx) => ({
       lineNo: idx + 1,
       hsCode: findText(ln, ['hsCode', 'maHS', 'maSoHangHoa']),
@@ -1275,15 +1360,15 @@ function normalizeDeclaration(
   raw: StructuredCustomsDeclarationInput,
   ctx: {
     orgId: string;
-    legalEntityId?: string;
+    legalEntityId?: string | undefined;
     period: string;
     periodFrom: string;
     periodTo: string;
-    clientTaxCode?: string;
+    clientTaxCode?: string | undefined;
     numberLocale: CustomsNumberLocale;
     outOfPeriodPolicy: CustomsOutOfPeriodPolicy;
     sourceFormat: CustomsSourceFormat;
-    filename?: string;
+    filename?: string | undefined;
   },
 ): { declaration?: VnaccsDeclaration; skipped?: true } {
   const declarationNo = sanitizeCustomsText(raw.declarationNo ?? '', 60);

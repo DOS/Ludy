@@ -14004,6 +14004,11 @@ export function createRpcHandler(
           runtime.execute('finance.customs.stage_proposal', input, { actor, orgId }),
         ),
       ),
+      xmlPreview: os.financeCustoms.xmlPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.customs.xml_preview', input, { actor, orgId }),
+        ),
+      ),
     },
     financeBadDebtProvision: {
       get: os.financeBadDebtProvision.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bad_debt.provision', input, { actor, orgId }))),
