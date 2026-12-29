@@ -254,6 +254,7 @@ const FIELD_KEYS = [
   "channel",
   "payToId",
   "invoiceKey",
+  "expectedRecipientEmail",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;

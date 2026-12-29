@@ -722,6 +722,48 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(onToggleStar).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards the latest message with its files, and only once it has loaded (#13633)', async () => {
+    const onComposerDraftChange = vi.fn();
+    const withFiles: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        ...SAMPLE_THREAD_DETAIL.messages.map((message) => ({
+          ...message,
+          attachments: message.attachments.map((att) => ({ ...att, sha256: 'a'.repeat(64), storageKey: `mail/org/${att.id}` })),
+        })),
+        // A reply that never went out is not the message to pass on.
+        { ...SAMPLE_MESSAGE_HTML, id: 'msg-failed', direction: 'outbound', status: 'failed', bodyText: 'Chưa gửi được', attachments: [] },
+      ],
+    };
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: null,
+      initialMobilePane: 'reader',
+      onComposerDraftChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    await act(async () => {
+      pressKey(workspace, 'f');
+    });
+    expect(onComposerDraftChange).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Chưa có nội dung thư');
+
+    await rerender(<MailWorkspace {...props} activeThreadDetail={withFiles} />);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-forward-btn"]')!);
+    });
+    const draft = onComposerDraftChange.mock.lastCall![0] as MailComposerDraft;
+    expect(draft).toMatchObject({ mode: 'forward', to: [], cc: [], subject: 'Fwd: Báo giá Q1 và hóa đơn điện tử' });
+    expect(draft.bodyText).toContain(SAMPLE_MESSAGE_HTML.bodyText);
+    expect(draft.bodyText).not.toContain('Chưa gửi được');
+    expect(draft.attachments.map((att) => att.id)).toEqual(['att-1', 'att-2']);
+    expect(container.querySelector('[data-testid="mail-composer-attachment-att-2"]')).not.toBeNull();
+  });
+
   it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
     const onArchiveThreads = vi.fn();
     const onTrashThreads = vi.fn();

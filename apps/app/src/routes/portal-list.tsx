@@ -427,7 +427,7 @@ export function PortalListPage() {
                 <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{tv('kind')}</span>
-          <NativeSelect aria-label={tv('kind')} className="mt-1 w-32 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
+          <NativeSelect aria-label={tv('kind')} className="mt-1 w-auto min-w-36 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
             <NativeSelectOption value="month">{tv('month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{tv('quarter')}</NativeSelectOption>
           </NativeSelect>
@@ -436,7 +436,7 @@ export function PortalListPage() {
           <span className="text-subtle-foreground">{choice.kind === 'month' ? tv('month') : tv('quarter')}</span>
           <NativeSelect
             aria-label={choice.kind === 'month' ? tv('month') : tv('quarter')}
-            className="mt-1 w-28 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11"
+            className="mt-1 w-auto min-w-36 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11"
             value={choice.index}
             onChange={(e) => setChoice({ ...choice, index: Number(e.target.value) })}>
             {indexes.map((n) => (
@@ -448,7 +448,7 @@ export function PortalListPage() {
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{tv('year')}</span>
-          <NativeSelect aria-label={tv('year')} className="mt-1 w-28 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
+          <NativeSelect aria-label={tv('year')} className="mt-1 w-auto min-w-28 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
             {yearOptions().map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}

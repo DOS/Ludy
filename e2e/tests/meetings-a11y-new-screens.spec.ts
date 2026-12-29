@@ -129,6 +129,8 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
         await p.getByTestId('meetings-tab-today').click();
         await expect(p.getByTestId('meeting-agenda')).toBeVisible();
         await expect(p.getByTestId('meeting-agenda-event')).toHaveCount(2);
+        // Clicking the tab below the Meetings home scrolls header buttons behind sticky PhoneHeader on 360px; scan from the top.
+        await p.evaluate(() => window.scrollTo(0, 0));
       },
     },
     {
@@ -138,6 +140,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
         await p.getByTestId('meetings-tab-upcoming').click();
         await expect(p.getByTestId('meeting-upcoming')).toBeVisible();
         await expect(p.getByTestId('meeting-upcoming-event').first()).toBeVisible();
+        await p.evaluate(() => window.scrollTo(0, 0));
       },
     },
     {
@@ -147,6 +150,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
         await p.getByTestId('meetings-tool-digest').click();
         await expect(p.getByTestId('meeting-digest')).toBeVisible();
         await expect(p.getByTestId('digest-meeting').first()).toBeVisible();
+        await p.evaluate(() => window.scrollTo(0, 0));
       },
     },
     {

@@ -404,6 +404,7 @@ export const zFlowTemplatesListInput = z.strictObject({});
 export const zFlowInstallTemplateInput = z.strictObject({
   templateKey: z.string().regex(/^[a-z0-9_]{1,64}$/),
   name: z.string().trim().min(1).max(120).optional(),
+  locale: z.enum(['vi', 'en']).optional(),
   enable: z.boolean().default(true),
   legalEntityId: zId.nullable().optional(),
   overrides: z

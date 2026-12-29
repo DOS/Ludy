@@ -339,6 +339,9 @@ const PENDING_TABLES = new Set<string>([
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain and definer-only ludy_mail.hosted_dkim_key (MACHINERY) graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #13619 (Epic #13392 Slice 3, Step 0, ADR-0049): 36h short-lived post-meeting summary email preview and per-recorder internal attendee opt-in setting. Land before their tables.
+  'ludy_meetings.summary_mail_preview',
+  'ludy_meetings.summary_mail_setting',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
@@ -626,6 +629,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
   ['ludy_meetings.next_meeting_block', () => 'false'], // Per-meeting link to the recorder's manual calendar blocks (#6239): read by that recorder alone in a user context; an agent context reads none.
   ['ludy_meetings.sample_dismissal', () => 'false'], // A member's own write-once dismissal of the first-use sample meeting, read by that member, a user (#6178); an agent context reads none.
+  ['ludy_meetings.summary_mail_preview', () => 'false'], // Short-lived 36h post-meeting summary email preview (#13619, ADR-0049); read in recorder user and member_briefing contexts only, member_vy reads none.
+  ['ludy_meetings.summary_mail_setting', () => 'false'], // A member's own opt-in to auto-email post-meeting summaries to internal org attendees (#13619), read by that member, a user; member_vy reads none.
   ['ludy_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
   ['ludy_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
   ['ludy_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
@@ -968,6 +973,10 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.next_meeting_block', 'false'],
   // A member's own write-once dismissal of the first-use sample meeting (#6178): the member's alone, users only; worker system context reads and writes nothing.
   ['ludy_meetings.sample_dismissal', 'false'],
+  // Short-lived 36h post-meeting summary email preview (#13619, ADR-0049): recorder user + member_briefing only; worker system context reads and writes nothing.
+  ['ludy_meetings.summary_mail_preview', 'false'],
+  // A member's own opt-in to auto-email post-meeting summaries to internal org attendees (#13619): the member's alone, users only; worker system context reads and writes nothing (its worker reader is a definer).
+  ['ludy_meetings.summary_mail_setting', 'false'],
   // A member's own opt-in to tracker alerts (#4873): the member's alone, users only; worker system context reads and writes nothing (its one reader is a definer).
   ['ludy_meetings.tracker_alert', 'false'],
   // The org's tracked keywords (meetings trackers, #4818): read by the members, written by an owner or admin, users only; worker system context reads and writes nothing.
@@ -12112,6 +12121,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner },
     }),
     noInsertControl: "one row per member (UNIQUE (org_id, user_id)) and the own-row policy admits only the acting member's own user id, so the seed already holds the owner's row and a second insert as that member would be a duplicate; insert, idempotency, UPDATE/DELETE refusal and viewer refusal are tested in meetings-sample.db.test.ts",
+  },
+  // #13619 (Epic #13392 Slice 3, Step 0, ADR-0049): short-lived 36h post-meeting summary email preview, readable in recorder user and member_briefing contexts only;
+  // worker system context and member_vy read none. Lands in PENDING_TABLES before its migration.
+  'ludy_meetings.summary_mail_preview': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          run_id: randomUUID(),
+          recorder_user_id: o.owner,
+          language: 'vi',
+          include_internal_attendees: 'false',
+          summary: 'RLS matrix post-meeting summary preview',
+          decisions: JSON.stringify(['RLS matrix decision']),
+          action_items: JSON.stringify([{ title: 'RLS matrix action item', who: '', when: '' }]),
+          expires_at: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(),
+        },
+      };
+    },
+  },
+  // #13619 (Epic #13392 Slice 3, Step 0): per-recorder opt-in to auto-email post-meeting summaries to internal org attendees, one row per member, read, written and deleted by that member alone;
+  // worker system context and member_vy read none. Lands in PENDING_TABLES before its migration.
+  'ludy_meetings.summary_mail_setting': {
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member inserts their own, through meetings.summary_mail.set',
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_to_internal_attendees: 'false' },
+    }),
   },
   // #4873 (meetings tracker alerts): a member's own opt-in to be told when a tracked keyword comes up in a meeting they may read, one row per member. Read, inserted and deleted by that member alone, all in a
   // user context; the system context and an agent context read none. No UPDATE for a login role. Its table landed in #4873 (step 2), which removed it from PENDING_TABLES.

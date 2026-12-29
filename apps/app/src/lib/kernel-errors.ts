@@ -130,11 +130,13 @@ export const KERNEL_ERROR_CODES = [
   'PROPOSAL_RESUBMITTED',
   'PROPOSAL_SUPERSEDED',
   'NOT_RESUBMITTABLE',
-  // Ludy Flows (#13408, #13365).
+  // Ludy Flows (#13408, #13365, #13615).
   'ACTION_NOT_ALLOWED',
   'ACTOR_REVOKED',
   'FLOW_ARCHIVED',
   'FLOW_LIMIT_REACHED',
+  'FLOW_TARGETS_INCOMPLETE',
+  'FLOW_TEMPLATE_ALREADY_INSTALLED',
   'UNKNOWN_CONDITION_FIELD',
   'STALE_REVISION',
   'NOT_EDITABLE',
@@ -525,6 +527,7 @@ export const KERNEL_ERROR_CODES = [
   'GIFT_CARD_RESTORE_FAILED',
   'GIFT_CARD_STATE_CHANGED',
   'GIFT_CARD_RECIPIENT_CHANGED',
+  'REMINDER_RECIPIENT_CHANGED',
   'GIFT_CARD_STILL_APPLIED',
   'GIFT_CARD_VOIDED',
   // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
@@ -4831,6 +4834,9 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'MESSENGER_OUTGOING_WEBHOOK_INVALID',
   'MESSENGER_OUTGOING_WEBHOOK_NOT_FOUND',
   'MESSENGER_OUTGOING_WEBHOOK_PING_RATE_LIMITED',
+  // Ludy Flows (#13615): English server messages translated by the SPA in every locale.
+  'FLOW_TARGETS_INCOMPLETE',
+  'FLOW_TEMPLATE_ALREADY_INSTALLED',
 ]);
 
 export function isKernelErrorCode(code: string): code is KernelErrorCode {

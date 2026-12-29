@@ -4461,7 +4461,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           } satisfies AutomationFlowAiJob,
           {
             singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowAi, `${pending.runId}:${pending.stepIndex}`),
-            retryLimit: 2,
+            // automation-flow-ai uses pg-boss 'standard' queue policy: pair singletonSeconds with singletonKey
+            // so duplicate waiting_ai re-emits coalesce inside the 120s claim lease window (#13631).
+            // retryLimit: 4 with 30s exponential backoff (30+60+120+240s) outlasts the 120s claim lease on worker restart/DB errors.
+            singletonSeconds: 120,
+            retryLimit: 4,
             retryDelay: 30,
             retryBackoff: true,
           },
@@ -4484,6 +4488,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         },
         job.data,
       );
+      if (!res.resume && res.reasonCode === 'AI_STEP_CLAIM_ACTIVE') {
+        // Throw so pg-boss retries with exponential backoff past the 120s claim lease if the active owner
+        // crashed or hit a transient DB error before committing record_ai_step (#13631).
+        // True duplicates remain harmless: once the first worker commits, the retry gets RUN_NOT_WAITING_AI / ALREADY_RECORDED.
+        throw new Error(`AUTOMATION_FLOW_AI_CLAIM_ACTIVE:${job.data.runId}:${job.data.stepIndex}`);
+      }
       if (res.resume && res.dispatchJob) {
         await boss.send(QUEUES.automationFlowRun, res.dispatchJob, {
           singletonKey: jobKey(

@@ -700,6 +700,13 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
     const keys = new Set(templates.map((t) => t.templateKey));
     expect(keys.size).toBe(12);
 
+    // Archive any template copies installed by earlier tests in this suite before verifying all 12 install cleanly (#13615).
+    for (const tpl of templates) {
+      for (const existingId of tpl.installedFlowIds) {
+        await app.execute('kernel.flow.archive', { flowId: existingId }, { orgId, actor: asUser(owner) });
+      }
+    }
+
     for (const tpl of templates) {
       const installed = await app.execute<FlowView>(
         'kernel.flow.install_template',
