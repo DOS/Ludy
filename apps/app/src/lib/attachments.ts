@@ -67,11 +67,17 @@ export async function postAttachmentFile<T>(
   orgSlug: string | null | undefined,
   onEmpty: () => ClientError,
   onTooLarge: () => ClientError,
+  extraFields?: Readonly<Record<string, string>>,
 ): Promise<T> {
   if (file.size === 0) throw onEmpty();
   if (file.size > maxBytes) throw onTooLarge();
   const form = new FormData();
   form.append('file', file, file.name || 'dinh-kem');
+  if (extraFields) {
+    for (const [key, value] of Object.entries(extraFields)) {
+      form.append(key, value);
+    }
+  }
   const response = await retryWhileBusy(() =>
     apiFetch(url, {
       method: 'POST',
@@ -88,6 +94,7 @@ export async function uploadProjectTaskAttachment(
   projectTaskId: string,
   file: File,
   orgSlug?: string | null,
+  commentId?: string | null,
 ): Promise<ProjectTaskAttachment> {
   return postAttachmentFile<ProjectTaskAttachment>(
     `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}/attachments`,
@@ -102,6 +109,7 @@ export async function uploadProjectTaskAttachment(
       new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
         t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
       ),
+    commentId ? { commentId } : undefined,
   );
 }
 

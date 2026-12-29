@@ -7,15 +7,27 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { runViewTransition } from '../../lib/view-transition.ts';
 import { Link } from '@tanstack/react-router';
 import {
+  PROJECT_TASK_ATTACHMENTS_MAX,
   countTaskChecklistSteps,
   type ProjectBoard,
   type ProjectGoalAlignmentBadge,
   type ProjectGoalView,
+  type ProjectTaskAttachment,
   type ProjectTaskGoalAlignmentResult,
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -26,6 +38,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   TASK_STATUSES,
@@ -41,8 +54,15 @@ import {
   type TaskStatus,
 } from '../../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  extractClipboardFiles,
+  fetchProjectTaskAttachmentBlob,
+  triggerBlobDownload,
+  uploadProjectTaskAttachment,
+} from '../../lib/attachments.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { useMessengerAppEnabled } from '../../lib/cross-app-modules.ts';
+import { formatFileSize } from '../../lib/format.ts';
 import { messengerMessageThreadPath, messengerObjectThreadPath } from '../../lib/messenger.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import {
@@ -53,6 +73,15 @@ import {
 } from '../../lib/notes-cache-guard.ts';
 import { projectsInstalled } from '../../lib/projects.ts';
 import { useRootAssigneeLabel } from '../../lib/root-assignee.ts';
+import {
+  filterMentionCandidates,
+  findActiveMentionRange,
+  insertMentionAtRange,
+  mentionCandidateLabel,
+  pruneMentionedUserIds,
+  resolveMentionDisplayNames,
+  type ActiveMentionRange,
+} from '../../lib/task-comment-mentions.ts';
 import { taskTitleHidden, taskTitleText } from '../../lib/task-title.ts';
 import { toast } from '../../lib/toast.ts';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
@@ -62,10 +91,10 @@ import { RecordNotesPanel, notesInstalled } from '../notes-panel.tsx';
 import { ProjectTaskCustomFieldsSection } from '../project-custom-fields-dialog.tsx';
 import { ProjectDependencies, shouldConfirmBlockedStatusMove, splitTaskDependencies } from '../project-dependencies.tsx';
 import { ProjectSubIssuesSection } from '../project-sub-issues.tsx';
-import { ProjectTaskAttachmentsSection } from '../project-task-attachments.tsx';
+import { ProjectTaskAttachmentsSection, validateProjectTaskAttachmentFile } from '../project-task-attachments.tsx';
 import { ProjectTaskGithubLinks } from '../project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from '../project-time-panel.tsx';
-import { ProjectTaskLinkedThreadsSection } from '../projects/project-comms-workspace.tsx';
+import { ProjectTaskLinkedThreadsSection, splitCommsMentions } from '../projects/project-comms-workspace.tsx';
 import {
   TaskChecklistSection,
   taskRevisionPrecondition,
@@ -104,15 +133,112 @@ type OrgMemberItem = NonNullable<OrgData>['members'][number];
 
 const EMPTY_CHECKLIST: readonly TaskChecklistStep[] = [];
 const EMPTY_MEMBERS: readonly OrgMemberItem[] = [];
+const EMPTY_ATTACHMENTS: readonly ProjectTaskAttachment[] = [];
+const COMMENT_IMAGE_PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+interface PendingCommentFile {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
 
 const refresh = () => void queryClient.invalidateQueries();
+
+const TaskCommentAttachmentItem = memo(function TaskCommentAttachmentItem({
+  attachment,
+  slug,
+}: {
+  attachment: ProjectTaskAttachment;
+  slug: string;
+}) {
+  const t = useTranslations('tasks');
+  const locale = useLocale() as Locale;
+  const isImage = COMMENT_IMAGE_PREVIEW_TYPES.has(attachment.contentType.toLowerCase());
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!isImage) return;
+    let active = true;
+    let createdUrl: string | null = null;
+    void fetchProjectTaskAttachmentBlob(attachment.id, slug)
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setPreviewUrl(createdUrl);
+      })
+      .catch(() => {
+        // Preview failure stays silent; download button remains available.
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [attachment.id, isImage, slug]);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await fetchProjectTaskAttachmentBlob(attachment.id, slug);
+      triggerBlobDownload(blob, attachment.filename);
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`task-comment-attachment-${attachment.id}`}
+      className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-2 text-xs"
+    >
+      {isImage && previewUrl && (
+        <img
+          src={previewUrl}
+          alt={t('commentComposer.attachmentImageAlt', { name: attachment.filename })}
+          data-testid={`task-comment-attachment-preview-${attachment.id}`}
+          className="max-h-48 w-auto max-w-full rounded border border-border object-contain"
+        />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ProjectIcon name="paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate font-medium text-foreground">{attachment.filename}</span>
+          <span className="shrink-0 text-muted-foreground tabular-nums">
+            ({formatFileSize(attachment.sizeBytes, locale)})
+          </span>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          loading={downloading}
+          disabled={downloading}
+          aria-label={`${t('commentComposer.downloadAttachment')}: ${attachment.filename}`}
+          onClick={() => void handleDownload()}
+          data-testid={`task-comment-attachment-download-${attachment.id}`}
+          className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+        >
+          <ProjectIcon name="download" className="size-3" />
+          <span>{t('commentComposer.downloadAttachment')}</span>
+        </Button>
+      </div>
+    </div>
+  );
+});
 
 const TaskCommentsList = memo(function TaskCommentsList({
   comments,
   members,
+  attachments,
+  slug,
 }: {
   comments: readonly TaskCommentItem[];
   members: readonly OrgMemberItem[];
+  attachments: readonly ProjectTaskAttachment[];
+  slug: string;
 }) {
   const t = useTranslations('tasks');
   const ta = useTranslations('agents');
@@ -125,6 +251,17 @@ const TaskCommentsList = memo(function TaskCommentsList({
     }
     return map;
   }, [members]);
+
+  const attachmentsByCommentId = useMemo(() => {
+    const map = new Map<string, ProjectTaskAttachment[]>();
+    for (const att of attachments) {
+      if (!att.commentId) continue;
+      const bucket = map.get(att.commentId);
+      if (bucket) bucket.push(att);
+      else map.set(att.commentId, [att]);
+    }
+    return map;
+  }, [attachments]);
 
   if (comments.length === 0) {
     return <p className="text-sm text-muted-foreground">{t('noComments')}</p>;
@@ -139,6 +276,8 @@ const TaskCommentsList = memo(function TaskCommentsList({
             : c.authorType === 'user'
               ? (c.authorId ? memberDisplayNameById.get(c.authorId) : undefined) ?? t('author.user')
               : t('author.system');
+        const mentionedNames = resolveMentionDisplayNames(c.mentionedUserIds, members);
+        const commentAttachments = attachmentsByCommentId.get(c.id) ?? EMPTY_ATTACHMENTS;
         return (
           <li key={c.id}>
             <Card className="gap-1.5 p-3" data-testid="comment">
@@ -148,7 +287,30 @@ const TaskCommentsList = memo(function TaskCommentsList({
                 {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
                 <span className="tabular-nums">{f.dateTime(c.createdAt)}</span>
               </div>
-              <p className="whitespace-pre-wrap break-words text-sm text-foreground">{c.body}</p>
+              <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+                {mentionedNames.length > 0
+                  ? splitCommsMentions(c.body, mentionedNames).map((seg, idx) =>
+                      seg.isMention ? (
+                        <span
+                          key={`${c.id}-seg-${idx}`}
+                          data-testid="task-comment-mention-chip"
+                          className="rounded bg-primary/10 px-1 py-0.5 font-medium text-primary"
+                        >
+                          {seg.text}
+                        </span>
+                      ) : (
+                        <span key={`${c.id}-seg-${idx}`}>{seg.text}</span>
+                      ),
+                    )
+                  : c.body}
+              </p>
+              {commentAttachments.length > 0 && (
+                <div className="mt-1 space-y-1.5" data-testid={`task-comment-attachments-${c.id}`}>
+                  {commentAttachments.map((att) => (
+                    <TaskCommentAttachmentItem key={att.id} attachment={att} slug={slug} />
+                  ))}
+                </div>
+              )}
             </Card>
           </li>
         );
@@ -159,12 +321,48 @@ const TaskCommentsList = memo(function TaskCommentsList({
 
 const TaskCommentComposer = memo(function TaskCommentComposer({
   taskId,
+  slug,
+  members,
+  projectId,
+  projectTaskId,
+  canAttach,
+  existingAttachmentCount,
 }: {
   taskId: string;
+  slug: string;
+  members: readonly OrgMemberItem[];
+  projectId: string | null;
+  projectTaskId: string | null;
+  canAttach: boolean;
+  existingAttachmentCount: number;
 }) {
   const t = useTranslations('tasks');
+  const locale = useLocale() as Locale;
+  const listboxId = useId();
+  const fileInputId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedMentionsRef = useRef<Map<string, string>>(new Map());
+  const pendingUrlsRef = useRef<Set<string>>(new Set());
+
   const [body, setBody] = useState('');
   const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
+  const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null);
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
+  const [pendingFiles, setPendingFiles] = useState<PendingCommentFile[]>([]);
+  const [pendingCommentId, setPendingCommentId] = useState<string | null>(null);
+  const [uploadingName, setUploadingName] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<unknown>(null);
+
+  useEffect(() => {
+    const urls = pendingUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
 
   const comment = useMutation(
     orpc.tasks.comment.mutationOptions({
@@ -172,44 +370,492 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
     }),
   );
 
+  const suggestions = useMemo(
+    () => (activeMention ? filterMentionCandidates(members, activeMention.query, 8) : []),
+    [activeMention, members],
+  );
+  const mentionMenuOpen = activeMention !== null && members.length > 0;
+  const clampedActiveIndex =
+    suggestions.length === 0 ? 0 : Math.min(activeMentionIndex, suggestions.length - 1);
+
+  const remainingAttachmentSlots = Math.max(
+    0,
+    PROJECT_TASK_ATTACHMENTS_MAX - existingAttachmentCount - pendingFiles.length,
+  );
+
+  const syncActiveMention = useCallback(
+    (value: string, caret: number) => {
+      const next = findActiveMentionRange(value, caret);
+      setActiveMention(next);
+      setActiveMentionIndex(0);
+    },
+    [],
+  );
+
+  const addPendingFiles = useCallback(
+    (files: readonly File[]) => {
+      if (!canAttach || files.length === 0) return;
+      setAttachError(null);
+      if (remainingAttachmentSlots <= 0) {
+        toast(t('commentComposer.attachmentLimitReached', { max: PROJECT_TASK_ATTACHMENTS_MAX }), 'error');
+        return;
+      }
+      const nextItems: PendingCommentFile[] = [];
+      for (const file of files) {
+        if (nextItems.length >= remainingAttachmentSlots) {
+          toast(t('commentComposer.attachmentLimitReached', { max: PROJECT_TASK_ATTACHMENTS_MAX }), 'error');
+          break;
+        }
+        const invalid = validateProjectTaskAttachmentFile(file);
+        if (invalid) {
+          for (const created of nextItems) {
+            if (created.previewUrl) {
+              URL.revokeObjectURL(created.previewUrl);
+              pendingUrlsRef.current.delete(created.previewUrl);
+            }
+          }
+          setAttachError(invalid);
+          return;
+        }
+        const isImage = COMMENT_IMAGE_PREVIEW_TYPES.has(file.type.toLowerCase());
+        const previewUrl =
+          isImage && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+        if (previewUrl) pendingUrlsRef.current.add(previewUrl);
+        nextItems.push({ id: crypto.randomUUID(), file, previewUrl });
+      }
+      if (nextItems.length > 0) {
+        setPendingFiles((prev) => [...prev, ...nextItems]);
+      }
+    },
+    [canAttach, remainingAttachmentSlots, t],
+  );
+
+  const removePendingFile = useCallback((id: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        pendingUrlsRef.current.delete(target.previewUrl);
+      }
+      const remaining = prev.filter((item) => item.id !== id);
+      if (remaining.length === 0) {
+        setPendingCommentId(null);
+        setAttachError(null);
+      }
+      return remaining;
+    });
+  }, []);
+
+  const clearAllPendingFiles = useCallback(() => {
+    setPendingFiles((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+          pendingUrlsRef.current.delete(item.previewUrl);
+        }
+      }
+      return [];
+    });
+    setPendingCommentId(null);
+    setAttachError(null);
+  }, []);
+
+  const selectMentionMember = useCallback(
+    (member: OrgMemberItem) => {
+      if (!activeMention) return;
+      const label = mentionCandidateLabel(member);
+      const { nextText, nextCaret } = insertMentionAtRange(body, activeMention, label);
+      selectedMentionsRef.current.set(member.userId, label);
+      setBody(nextText);
+      setActiveMention(null);
+      setActiveMentionIndex(0);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          if (typeof el.setSelectionRange === 'function') {
+            el.setSelectionRange(nextCaret, nextCaret);
+          }
+        });
+      }
+    },
+    [activeMention, body],
+  );
+
+  const triggerMentionInsert = useCallback(() => {
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? body.length;
+    const prefix = body.slice(0, caret);
+    const suffix = body.slice(caret);
+    const needsSpace = prefix.length > 0 && !/\s$/.test(prefix);
+    const inserted = needsSpace ? ' @' : '@';
+    const nextText = `${prefix}${inserted}${suffix}`;
+    const nextCaret = prefix.length + inserted.length;
+    setBody(nextText);
+    setActiveMention({ start: nextCaret - 1, end: nextCaret, query: '' });
+    setActiveMentionIndex(0);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const target = textareaRef.current;
+        if (!target) return;
+        target.focus();
+        if (typeof target.setSelectionRange === 'function') {
+          target.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    }
+  }, [body]);
+
+  const uploadFilesForComment = useCallback(
+    async (targetCommentId: string, files: readonly PendingCommentFile[]) => {
+      if (!projectId || !projectTaskId || files.length === 0) return;
+      setAttachError(null);
+      const failed: PendingCommentFile[] = [];
+      let lastErr: unknown = null;
+      for (const item of files) {
+        setUploadingName(item.file.name || 'dinh-kem');
+        try {
+          await uploadProjectTaskAttachment(projectId, projectTaskId, item.file, slug, targetCommentId);
+        } catch (err) {
+          failed.push(item);
+          lastErr = err;
+        }
+      }
+      setUploadingName(null);
+      if (failed.length === 0) {
+        for (const item of files) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+            pendingUrlsRef.current.delete(item.previewUrl);
+          }
+        }
+        setPendingFiles([]);
+        setPendingCommentId(null);
+        refresh();
+        return;
+      }
+      const failedIds = new Set(failed.map((f) => f.id));
+      for (const item of files) {
+        if (!failedIds.has(item.id) && item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+          pendingUrlsRef.current.delete(item.previewUrl);
+        }
+      }
+      setPendingFiles(failed);
+      setPendingCommentId(targetCommentId);
+      setAttachError(lastErr);
+      refresh();
+    },
+    [projectId, projectTaskId, slug],
+  );
+
+  const handleSubmit = useCallback(async () => {
+    if (comment.isPending || uploadingName !== null) return;
+    if (pendingCommentId !== null) {
+      await uploadFilesForComment(pendingCommentId, pendingFiles);
+      return;
+    }
+    const trimmed = body.trim();
+    if (!trimmed && pendingFiles.length === 0) return;
+    const effectiveBody =
+      trimmed ||
+      pendingFiles
+        .map((item) => item.file.name || 'dinh-kem')
+        .join(', ')
+        .slice(0, 10000);
+    const mentionedUserIds = pruneMentionedUserIds(effectiveBody, selectedMentionsRef.current);
+    const filesSnapshot = [...pendingFiles];
+
+    try {
+      const result = await comment.mutateAsync({
+        id: taskId,
+        body: effectiveBody,
+        ...(mentionedUserIds.length > 0 ? { mentionedUserIds } : {}),
+        idempotencyKey: commentKey,
+      });
+      setBody('');
+      setActiveMention(null);
+      setActiveMentionIndex(0);
+      selectedMentionsRef.current.clear();
+      setCommentKey(crypto.randomUUID());
+      if (filesSnapshot.length > 0 && result?.commentId) {
+        await uploadFilesForComment(result.commentId, filesSnapshot);
+      }
+    } catch {
+      // Mutation error is surfaced via comment.error.
+    }
+  }, [
+    body,
+    comment,
+    commentKey,
+    pendingCommentId,
+    pendingFiles,
+    taskId,
+    uploadFilesForComment,
+    uploadingName,
+  ]);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionMenuOpen) {
+      if (isImeComposing(event)) return;
+      if (event.key === 'ArrowDown' && suggestions.length > 0) {
+        event.preventDefault();
+        setActiveMentionIndex((prev) => (prev + 1) % suggestions.length);
+        return;
+      }
+      if (event.key === 'ArrowUp' && suggestions.length > 0) {
+        event.preventDefault();
+        setActiveMentionIndex((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && suggestions.length > 0) {
+        const picked = suggestions[clampedActiveIndex];
+        if (picked) {
+          event.preventDefault();
+          selectMentionMember(picked);
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setActiveMention(null);
+        setActiveMentionIndex(0);
+        return;
+      }
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !isImeComposing(event)) {
+      event.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canAttach) return;
+    const pasted = extractClipboardFiles(event.clipboardData);
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    addPendingFiles(pasted);
+  };
+
+  const isBusy = comment.isPending || uploadingName !== null;
+  const canSubmit = pendingCommentId !== null || body.trim().length > 0 || pendingFiles.length > 0;
+  const activeOptionId =
+    mentionMenuOpen && suggestions[clampedActiveIndex]
+      ? `${listboxId}-opt-${suggestions[clampedActiveIndex]!.userId}`
+      : undefined;
+
   return (
-    <>
+    <div className="space-y-2">
       <form
-        className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+        className="relative space-y-2 rounded-lg border border-border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!body.trim()) return;
-          comment.mutate(
-            { id: taskId, body: body.trim(), idempotencyKey: commentKey },
-            {
-              onSuccess: () => {
-                setBody('');
-                setCommentKey(crypto.randomUUID());
-              },
-            },
-          );
+          void handleSubmit();
         }}
       >
-        <Input
+        {mentionMenuOpen && (
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label={t('commentComposer.mentionSuggestionsLabel')}
+            data-testid="task-comment-mention-popover"
+            className="max-h-56 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-sm"
+          >
+            {suggestions.length === 0 ? (
+              <p className="px-2.5 py-2 text-xs text-muted-foreground">
+                {t('commentComposer.mentionEmpty')}
+              </p>
+            ) : (
+              suggestions.map((member, idx) => {
+                const label = mentionCandidateLabel(member);
+                const selected = idx === clampedActiveIndex;
+                return (
+                  <button
+                    key={member.userId}
+                    id={`${listboxId}-opt-${member.userId}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setActiveMentionIndex(idx)}
+                    onClick={() => selectMentionMember(member)}
+                    data-testid={`task-comment-mention-option-${member.userId}`}
+                    className={cn(
+                      'flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9',
+                      selected
+                        ? 'bg-primary/10 font-medium text-primary'
+                        : 'text-foreground hover:bg-muted',
+                    )}
+                  >
+                    <span className="truncate font-medium">@{label}</span>
+                    {member.displayName && member.email && (
+                      <span className="shrink-0 truncate text-muted-foreground">{member.email}</span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        <Textarea
+          ref={textareaRef}
+          rows={2}
           maxLength={10000}
           placeholder={t('commentPlaceholder')}
           aria-label={t('commentPlaceholder')}
+          aria-expanded={mentionMenuOpen}
+          aria-controls={mentionMenuOpen ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
           data-testid="task-detail-comment-input"
           value={body}
-          onChange={(e) => setBody(e.target.value)}
-          className="min-w-0 flex-1 max-md:min-h-11"
+          disabled={isBusy}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            setBody(nextVal);
+            syncActiveMention(nextVal, e.target.selectionStart ?? nextVal.length);
+          }}
+          onClick={(e) => {
+            syncActiveMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+          }}
+          onKeyUp={(e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Escape' || e.key === 'Tab') {
+              return;
+            }
+            if (isImeComposing(e)) return;
+            syncActiveMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+          }}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          className="min-h-16 resize-y border-0 bg-transparent p-1 text-sm shadow-none focus-visible:ring-0 max-md:min-h-20"
         />
-        <Button
-          type="submit"
-          disabled={comment.isPending || !body.trim()}
-          data-testid="task-detail-comment-submit"
-          className="shrink-0 max-md:min-h-11"
-        >
-          {t('send')}
-        </Button>
+
+        {pendingFiles.length > 0 && (
+          <div className="space-y-1.5" data-testid="task-comment-pending-attachments">
+            {pendingCommentId !== null && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-foreground">
+                <span>{t('commentComposer.uploadRetryHint', { count: pendingFiles.length })}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={clearAllPendingFiles}
+                  data-testid="task-comment-attachment-dismiss"
+                  className="min-h-11 px-2 text-xs md:min-h-7"
+                >
+                  {t('commentComposer.uploadDismissButton')}
+                </Button>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {pendingFiles.map((item) => (
+                <div
+                  key={item.id}
+                  data-testid={`task-comment-pending-file-${item.id}`}
+                  className="flex max-w-full items-center gap-2 rounded-md border border-border bg-muted/40 p-1.5 text-xs"
+                >
+                  {item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={t('commentComposer.attachmentImageAlt', { name: item.file.name })}
+                      className="size-10 shrink-0 rounded object-cover"
+                    />
+                  ) : (
+                    <ProjectIcon name="paperclip" className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="max-w-44 truncate font-medium text-foreground">{item.file.name}</p>
+                    <p className="text-muted-foreground tabular-nums">{formatFileSize(item.file.size, locale)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-label={t('commentComposer.removeAttachmentAria', { name: item.file.name })}
+                    onClick={() => removePendingFile(item.id)}
+                    data-testid={`task-comment-pending-remove-${item.id}`}
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7 md:min-w-7"
+                  >
+                    <ProjectIcon name="remove" className="size-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {members.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isBusy}
+                aria-label={t('commentComposer.mentionButton')}
+                onClick={triggerMentionInsert}
+                data-testid="task-comment-mention-trigger"
+                className="min-h-11 min-w-11 px-2 text-xs md:min-h-8 md:min-w-8"
+              >
+                <span aria-hidden="true" className="text-sm font-semibold">@</span>
+              </Button>
+            )}
+            {canAttach && (
+              <>
+                <input
+                  id={fileInputId}
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  aria-label={t('commentComposer.attachButton')}
+                  data-testid="task-comment-file-input"
+                  onChange={(e) => {
+                    const selected = Array.from(e.target.files ?? []);
+                    e.currentTarget.value = '';
+                    if (selected.length > 0) addPendingFiles(selected);
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy || remainingAttachmentSlots <= 0}
+                  aria-label={t('commentComposer.attachButton')}
+                  onClick={() => fileInputRef.current?.click()}
+                  data-testid="task-comment-attach-button"
+                  className="min-h-11 min-w-11 gap-1 px-2 text-xs md:min-h-8 md:min-w-8"
+                >
+                  <ProjectIcon name="paperclip" className="size-3.5" />
+                </Button>
+              </>
+            )}
+            {uploadingName ? (
+              <span className="text-xs text-muted-foreground" role="status">
+                {t('commentComposer.uploadingAttachment', { name: uploadingName })}
+              </span>
+            ) : (
+              <span className="hidden text-xs text-muted-foreground sm:inline">
+                {t('commentComposer.pasteHint')}
+              </span>
+            )}
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            loading={isBusy}
+            disabled={isBusy || !canSubmit}
+            data-testid="task-detail-comment-submit"
+            className="shrink-0 max-md:min-h-11"
+          >
+            {pendingCommentId !== null ? t('commentComposer.uploadRetryButton') : t('send')}
+          </Button>
+        </div>
       </form>
       {comment.error && <ErrorText>{errorMessage(comment.error)}</ErrorText>}
-    </>
+      {attachError !== null && <ErrorText>{errorMessage(attachError)}</ErrorText>}
+    </div>
   );
 });
 
@@ -983,6 +1629,19 @@ export function TaskDetailWorkspace({
   );
 
   const members = org?.members ?? EMPTY_MEMBERS;
+  const taskAttachments = attachmentsQuery.data?.attachments ?? EMPTY_ATTACHMENTS;
+  const resolvedProjectTaskId = attachmentsQuery.data?.projectTaskId ?? null;
+  const mentionableMembers = useMemo<readonly OrgMemberItem[]>(() => {
+    if (!hasProjects || !boardData || boardData.project.visibility !== 'private' || !Array.isArray(boardData.members)) {
+      return members;
+    }
+    const allowedIds = new Set(
+      boardData.members
+        .filter((m) => m.onProject || m.role === 'owner' || m.role === 'admin' || m.userId === boardData.project.ownerUserId)
+        .map((m) => m.userId),
+    );
+    return members.filter((m) => allowedIds.has(m.userId));
+  }, [hasProjects, boardData, members]);
   const taskChecklist = task.checklist ?? EMPTY_CHECKLIST;
 
   const assignablePositions = assignable(chart, task.assigneePositionId);
@@ -1511,9 +2170,25 @@ export function TaskDetailWorkspace({
               </h2>
             </div>
 
-            <TaskCommentsList comments={comments} members={members} />
+            <TaskCommentsList
+              comments={comments}
+              members={members}
+              attachments={taskAttachments}
+              slug={slug}
+            />
 
-            {perms.tasks && <TaskCommentComposer key={task.id} taskId={task.id} />}
+            {perms.tasks && (
+              <TaskCommentComposer
+                key={task.id}
+                taskId={task.id}
+                slug={slug}
+                members={mentionableMembers}
+                projectId={resolvedProjectId}
+                projectTaskId={resolvedProjectTaskId}
+                canAttach={canEdit && hasProjects && Boolean(resolvedProjectId) && Boolean(resolvedProjectTaskId)}
+                existingAttachmentCount={taskAttachments.length}
+              />
+            )}
           </section>
         </div>
 

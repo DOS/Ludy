@@ -2741,9 +2741,21 @@ export const zTask = z.object({
   createdAt: z.string(),
 });
 
+export const TASK_COMMENT_MENTIONS_MAX = 20;
+
 export const zTaskDetail = z.object({
   task: zTask.extend({ description: z.string().nullable(), fence: z.string(), checkedOut: z.boolean() }),
-  comments: z.array(z.object({ id: zId, body: z.string(), authorType: z.string(), authorId: zId.nullable(), tainted: z.boolean(), createdAt: z.string() })),
+  comments: z.array(
+    z.object({
+      id: zId,
+      body: z.string(),
+      authorType: z.string(),
+      authorId: zId.nullable(),
+      tainted: z.boolean(),
+      mentionedUserIds: z.array(zId).max(TASK_COMMENT_MENTIONS_MAX).optional(),
+      createdAt: z.string(),
+    }),
+  ),
   // The proposal a review task is about, with what its deterministic checks found (null when none are readable).
   proposal: z.object({ id: zId, title: z.string(), status: z.string(), checks: z.array(zCheck).nullable() }).nullable(),
 });

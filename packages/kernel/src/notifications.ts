@@ -38,6 +38,7 @@ export const NOTIFICATION_KIND = /^[a-z]+\.[a-z0-9_]+$/;
 export const APPROVAL_WAITING = 'kernel.approval_waiting';
 export const FILE_UNREADABLE = 'kernel.file_unreadable';
 export const TASK_ASSIGNED = 'kernel.task_assigned';
+export const TASK_COMMENT_MENTION = 'kernel.task_comment_mention';
 export const TASK_REROUTED = 'kernel.task_rerouted';
 export const CONVERSATION_NOTE_MENTION = 'kernel.conversation_note_mention';
 export const MESSENGER_MENTION = 'messenger.mention';
@@ -193,6 +194,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.file.read_failed',
   'kernel.task.created',
   'kernel.task.assigned',
+  'kernel.task.comment_mentioned',
   'kernel.task.rerouted',
   'kernel.personal_data.notified',
   'kernel.channel.expired',
@@ -472,6 +474,73 @@ export const notificationDispatch = defineCommand({
             databaseClock: true,
           });
         }
+        return { sent };
+      }
+      case 'kernel.task.comment_mentioned': {
+        const e = z
+          .object({
+            taskId: zId,
+            commentId: zId,
+            mentionedUserIds: z.array(zId).min(1).max(20),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const task = await ctx.trx
+          .selectFrom('ludy_kernel.task')
+          .select(['id', 'legal_entity_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.taskId)
+          .executeTakeFirst();
+        if (!task) return { sent: 0 };
+        const comment = await ctx.trx
+          .selectFrom('ludy_kernel.task_comment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.commentId)
+          .where('task_id', '=', task.id)
+          .executeTakeFirst();
+        if (!comment) return { sent: 0 };
+        const candidates = [...new Set(e.data.mentionedUserIds)];
+        let recipients = candidates;
+        if (ctx.installed('projects')) {
+          const { rows: eligibleRows } = await sql<{ user_id: string }>`
+            SELECT tm.user_id
+              FROM ludy_kernel.tenant_member tm
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.user_id = ANY(${candidates}::uuid[])
+               AND NOT EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.project_task pt
+                   JOIN ludy_projects.project p
+                     ON p.org_id = pt.org_id AND p.id = pt.project_id
+                  WHERE pt.org_id = ${ctx.orgId}::uuid
+                    AND pt.task_id = ${task.id}::uuid
+                    AND p.visibility <> 'org'
+                    AND tm.role NOT IN ('owner', 'admin')
+                    AND tm.user_id IS DISTINCT FROM p.owner_user_id
+                    AND NOT EXISTS (
+                      SELECT 1
+                        FROM ludy_projects.project_member pm
+                       WHERE pm.org_id = p.org_id
+                         AND pm.project_id = p.id
+                         AND pm.user_id = tm.user_id
+                    )
+               )`.execute(ctx.trx);
+          recipients = eligibleRows.map((r) => r.user_id);
+        }
+        if (recipients.length === 0) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: TASK_COMMENT_MENTION,
+          users: recipients,
+          key: `task_comment_mention:${e.data.commentId}`,
+          subject: { type: 'kernel.task', id: task.id },
+          legalEntityId: task.legal_entity_id,
+          // Never copy comment body or task title into detail (#1977); title is read live from kernel.task.
+          detail: { commentId: e.data.commentId },
+          eventId: event.id,
+          actor: event.actor,
+          databaseClock: true,
+        });
         return { sent };
       }
       case 'kernel.conversation.note_mentioned': {
