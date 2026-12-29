@@ -1009,7 +1009,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     descriptionVi:
       'Kích hoạt sau khi người dùng hoàn tất bước nhập bảng kê từ cổng thuế (giữ nguyên ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Tạo công việc đối chiếu nội bộ (R1) kèm bản tóm tắt số liệu tổng hợp có mẫu dự phòng khi tắt AI.',
     descriptionEn:
-      'Triggers after human-assisted GDT portal list import (ADR-0036 O3 intact: zero stored portal passwords or CAPTCHA handling). Creates an R1 internal reconciliation review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero auto-posting.',
+      'Triggers after human-assisted GDT portal list import, keeping ADR-0036 O3 intact with zero stored portal passwords or CAPTCHA handling. Creates an R1 internal reconciliation review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero auto-posting.',
     category: 'finance_ar',
     triggerType: 'event',
     triggerEvent: 'finance.portal_list.recorded',
