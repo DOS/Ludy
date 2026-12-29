@@ -9180,6 +9180,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.pit_finalization_summary');
     cover('hr.contractor_payout_check');
     cover('hr.preboarding_readiness');
+    cover('hr.journey_audit');
     cover('hr.shift_schedule_check');
     cover('hr.timesheet_freeze_check');
     cover('hr.payroll_variance_digest');

@@ -372,6 +372,31 @@ export const hrManifest = defineModule({
         ],
         { title: 'pii', issuer: 'pii', notes: 'pii' },
       ),
+      // Visual Onboarding Day 1-90 & Exit checklist journey items (#13685 Wave 36-3): HR/owner/admin manage; employees view own non-sensitive items only.
+      employee_journey_item: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'journey_kind',
+          'milestone',
+          'category',
+          'template_key',
+          'owner_role',
+          'assigned_user_id',
+          'due_on',
+          'status',
+          'is_sensitive',
+          'sort_order',
+          'completed_at',
+          'completed_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', description: 'pii' },
+      ),
       // Salted scrypt employee kiosk PIN credentials (#10094 Stage 38B S38B-1): definer-only MACHINERY, zero login-role grants, wiped on employee erasure.
       employee_kiosk_pin: columns(
         [
@@ -1073,6 +1098,8 @@ export const hrManifest = defineModule({
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_document', table: 'employee_document', legalEntityScoped: true, audit: 'command' },
+    // Visual Onboarding Day 1-90 & Exit checklist journey items (#13685 Wave 36-3).
+    { type: 'hr.employee_journey_item', table: 'employee_journey_item', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_kiosk_pin', table: 'employee_kiosk_pin', legalEntityScoped: true, audit: 'command' },
     // Effective-dated job and pay change requests (#12518 Stage 43 S43-1).
     { type: 'hr.employee_lifecycle_change', table: 'employee_lifecycle_change', legalEntityScoped: true, audit: 'command' },

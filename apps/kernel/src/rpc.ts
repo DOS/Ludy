@@ -483,6 +483,11 @@ import {
   type HrPreboardingAiPorts,
 } from './hr-preboarding-ai.ts';
 import {
+  auditHrJourneyWithLy,
+  hrJourneyAi,
+  type HrJourneyAiPorts,
+} from './hr-journey-ai.ts';
+import {
   checkHrShiftScheduleWithLy,
   hrShiftScheduleAi,
   type HrShiftScheduleAiPorts,
@@ -595,6 +600,7 @@ import type {
   HrContractorAiSource,
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
+  HrJourneyAiAuditSource,
   HrShiftScheduleAiSource,
   HrTimesheetFreezeAiSource,
   HrRecruitingBriefSnapshot,
@@ -2427,6 +2433,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const journeyAi = hrJourneyAi(
+    conversationReader?.hrJourneyAudit
+      ? {
+          hrJourneyAudit: conversationReader.hrJourneyAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const shiftScheduleAi = hrShiftScheduleAi(
     conversationReader?.hrShiftScheduleCheck
       ? {
@@ -4049,6 +4063,11 @@ export function createRpcHandler(
     recordAudit: (input) => runtime.execute('hr.preboarding.ai_readiness', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
+  const hrJourneyAiPorts = (orgId: string, actor: UserActor): HrJourneyAiPorts => ({
+    readSource: (input) => runtime.query<HrJourneyAiAuditSource>('hr.journey.ai_audit_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.journey.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
   const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
     readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
@@ -5403,6 +5422,28 @@ export function createRpcHandler(
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),
         approve: os.hr.onboarding.approve.handler(hrCommand('hr.onboarding.approve')),
         reject: os.hr.onboarding.reject.handler(hrCommand('hr.onboarding.reject')),
+      },
+      journey: {
+        list: os.hr.journey.list.handler(hrQuery('hr.journey.list')),
+        selfList: os.hr.journey.selfList.handler(hrQuery('hr.journey.self_list')),
+        createFromTemplate: os.hr.journey.createFromTemplate.handler(hrCommand('hr.journey.create_from_template')),
+        addItem: os.hr.journey.addItem.handler(hrCommand('hr.journey.add_item')),
+        completeItem: os.hr.journey.completeItem.handler(hrCommand('hr.journey.complete_item')),
+        reopenItem: os.hr.journey.reopenItem.handler(hrCommand('hr.journey.reopen_item')),
+        removeItem: os.hr.journey.removeItem.handler(hrCommand('hr.journey.remove_item')),
+        aiAudit: os.hr.journey.aiAudit.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            auditHrJourneyWithLy(
+              journeyAi,
+              hrJourneyAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
       preboarding: {
         list: os.hr.preboarding.list.handler(hrQuery('hr.preboarding.invite.list')),
