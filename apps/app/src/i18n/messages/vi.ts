@@ -2266,6 +2266,7 @@ export const vi = {
         too_large: 'Tệp vượt quá giới hạn dung lượng (2 MB cho CSV, 5 MB cho XLSX).',
         empty: 'Tệp không có dòng tiêu đề và dữ liệu để nhập.',
         unterminated_quote: 'Tệp CSV không đúng định dạng: có dấu ngoặc kép chưa đóng.',
+        row_column_overflow: 'Dòng có nhiều cột hơn tiêu đề. Hãy đặt số tiền có dấu phẩy (vd "1,500,000") trong dấu ngoặc kép rồi thử lại.',
         macro: 'Tệp Excel chứa macro nên không thể nhập.',
         formula: 'Tệp Excel chứa công thức. Hãy dán chỉ giá trị (values only) rồi thử lại.',
         invalid_xlsx: 'Không thể đọc tệp .xlsx này. Hãy kiểm tra lại tệp Excel.',
@@ -2311,6 +2312,7 @@ export const vi = {
       rowValid: 'Sẵn sàng',
       rowSaved: 'Đã lưu',
       rowInvalid: 'Lỗi',
+      noEndDate: 'Không kết thúc',
       rowErrors: {
         missing_label: 'thiếu tên khoản',
         label_too_long: 'tên quá dài',
