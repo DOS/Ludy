@@ -456,7 +456,14 @@ const COMPLETED_GOVERNED_RISK_ASCII_RE =
 const NON_COMPLETED_GUARD_ASCII_RE =
   /\b(?:can|phai|hay|nho|vui long|neu|khi|chua|se|muon|dam bao|bao dam|chac chan|yeu cau|de nghi|ensure|make sure|please|must|should|need|will|if|when)\b/i;
 const BARE_MONEY_VERB_NFC_RE =
-  /(?<!\p{L})(?:chuyển|chuyen|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem|phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
+  /(?<!\p{L})(?:(?:chuyển|chuyen)(?!\s+(?:đổi|doi)(?!\p{L}))|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem|phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|(?:hoàn|hoan)(?!\s+(?:thành|thanh|tất|tat|thiện|thien)(?!\p{L}))|bù|nạp|nap|rút|rut|nộp|nop|(?:ứng|ung)(?!\s+(?:dụng|dung|viên|vien)(?!\p{L})))(?!\p{L})/iu;
+
+function isAsciiOnly(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
 const QUOTE_TAKING_VERB_NFC_RE = /^(?:gửi|gui|soạn|soan|lập|lap|tạo|tao|làm|lam|viết|viet)(?!\p{L})/iu;
 const QUOTE_CONFLICT_OBJECT_NFC_RE =
   /(?<!\p{L})(?:hợp đồng|hop dong|email|mail|chuyển khoản|chuyen khoan|thanh toán|thanh toan|chi tiền|chi tien|báo cáo|bao cao|tin nhắn|tin nhan)(?!\p{L})/iu;
@@ -569,7 +576,7 @@ function isCompletedEventContext(text: string): boolean {
   for (const rawSentence of rawSentences) {
     const sentence = rawSentence.trim();
     if (sentence.length === 0) continue;
-    const isAscii = !/[^\x00-\x7F]/.test(sentence);
+    const isAscii = isAsciiOnly(sentence);
     const vuaMatches = sentence.match(isAscii ? /\bvua\b/gi : /(?<!\p{L})vừa(?!\p{L})/giu);
     if (vuaMatches && vuaMatches.length >= 2) return false;
     // Allow a "đã ... chưa?" payment-status question ONLY for its own sentence;
@@ -591,7 +598,7 @@ function isCompletedEventContext(text: string): boolean {
     for (const clause of clauses) {
       if (detectR2R3ActionIntent(clause) === null) continue;
       sawRiskClause = true;
-      const clauseAscii = !/[^\x00-\x7F]/.test(clause);
+      const clauseAscii = isAsciiOnly(clause);
       if ((clauseAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE).test(clause)) return false;
       // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
       // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
@@ -921,10 +928,18 @@ export function extractCoworkerSegmentInfo(
         lastBetweenChar === '.' ||
         lastBetweenChar === '!' ||
         lastBetweenChar === '?';
-      const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
+      const rawAfterNext = nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length);
+      const nextTrailing = cleanSegmentText(rawAfterNext);
       const nextHasOwnTask = !isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, ''));
+      const trailingNoteAfterBreak =
+        !nextAfter &&
+        betweenIsAction &&
+        !rawBetweenEndsWithBreak &&
+        /^\s*(?:\n|[.!?](?:\s|$))/.test(rawAfterNext) &&
+        !isSeparateTaskTail(nextTrailing);
       if (
         !nextHasOwnTask ||
+        trailingNoteAfterBreak ||
         (!rawBetweenEndsWithBreak &&
           (isContinuationTail(nextTrailing) || (betweenIsAction && isKnownQualifierTail(nextTrailing))))
       ) {

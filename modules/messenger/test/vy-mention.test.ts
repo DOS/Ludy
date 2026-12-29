@@ -1838,5 +1838,26 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Non-money compounds ("hoàn thành", "ứng dụng", "chuyển đổi") stay read-only after a completed lead.
+    for (const nonMoneyTail of ['kiểm tra đơn hoàn thành', 'xem báo cáo ứng dụng', 'phân tích chuyển đổi']) {
+      const nonMoneyMsg = `Khách ABC đã thanh toán. @Ly ${nonMoneyTail}, @Dy gửi email`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(nonMoneyMsg, 'finance').classificationText),
+      ).toBeNull();
+    }
+
+    // A closing note line after the last mention keeps the suffix deferral on the acting coworker.
+    const closingNoteSuffixMsg = 'Tóm tắt doanh thu @Vy\nchuyển khoản 5 triệu @Ly\nHạn chót thứ sáu nhé';
+    expect(extractCoworkerSegment(closingNoteSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(closingNoteSuffixMsg, 'gm').classificationText),
+    ).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(closingNoteSuffixMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
