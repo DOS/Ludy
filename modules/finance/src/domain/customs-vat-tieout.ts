@@ -186,7 +186,7 @@ export function computeCustomsVat01Defaults(params: {
     const seenReceiptNos = new Set<string>();
     for (const receipt of params.gntReceipts) {
       assertScope(params, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}`;
+      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}:${receipt.declarationNo?.trim() ?? ''}`;
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }
@@ -335,7 +335,7 @@ export function reconcileCustomsImportVat(input: {
   if (input.gntReceipts !== undefined) {
     for (const receipt of sortCustomsGntReceipts(input.gntReceipts)) {
       assertScope(input, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}`;
+      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}:${receipt.declarationNo?.trim() ?? ''}`;
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }

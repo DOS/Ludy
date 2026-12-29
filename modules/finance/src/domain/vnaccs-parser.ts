@@ -1260,8 +1260,12 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
           val(row, 'sctVnd') !== undefined ||
           val(row, 'envTaxVnd') !== undefined ||
           val(row, 'importVatVnd') !== undefined;
-        const rowText = row.map((c) => foldLabel(c.text)).join(' ');
-        const isTotalRow = /\b(tong cong|total|cong)\b/.test(rowText);
+        const supplierCol = colMap.get('supplierName');
+        const descCol = colMap.get('description');
+        const isTotalRow = row.some((c, idx) => {
+          if (idx === supplierCol || idx === descCol) return false;
+          return /^(tong cong|tong|cong|total|grand total)$/.test(foldLabel(c.text));
+        });
         if (hasMoney && !isTotalRow) {
           throw new CustomsParseError(
             'MISSING_REQUIRED_FIELD',
@@ -1718,8 +1722,17 @@ function normalizeDeclaration(
   }
 
   let cifVnd: DecimalValue;
-  if (headerCifVnd !== undefined) cifVnd = roundVnd(headerCifVnd);
-  else if (headerCifForeign !== undefined) cifVnd = roundVnd(headerCifForeign.times(rateDecimal));
+  if (headerCifVnd !== undefined) {
+    cifVnd = roundVnd(headerCifVnd);
+    if (hsLines.length > 0) {
+      const diff = cifVnd.minus(lineCifSum).abs();
+      if (diff.greaterThan(HEADER_VS_LINES_TOLERANCE_VND)) {
+        warnings.push(
+          `Declaration ${declarationNo}: cifVnd header (${canonical(cifVnd)}) differs from HS lines sum (${canonical(lineCifSum)}) by ${canonical(diff)} VND`,
+        );
+      }
+    }
+  } else if (headerCifForeign !== undefined) cifVnd = roundVnd(headerCifForeign.times(rateDecimal));
   else if (hsLines.length > 0) cifVnd = roundVnd(lineCifSum);
   else {
     throw new CustomsParseError('MISSING_REQUIRED_FIELD', `Declaration ${declarationNo} must provide cifVnd, cifForeign, or HS lines`);

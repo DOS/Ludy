@@ -406,13 +406,25 @@ describe('vnaccs-parser', () => {
     expect(parsed.warnings.some((w) => w.includes('ambiguous USD amount'))).toBe(true);
 
     const orphanMoneyCsv = [
-      'declarationNo,direction,clearanceDate,hsCode,cifVnd',
-      '105014,A11,2026-09-12,84713020,1000000',
-      ',,,,500000',
+      'declarationNo,direction,clearanceDate,supplierName,description,hsCode,cifVnd',
+      '105014,A11,2026-09-12,Công ty A,Thiết bị,84713020,1000000',
+      ',,,,,,500000',
     ].join('\n');
     expect(() =>
       parseVnaccsCustomsDeclarations(
         { kind: 'file', filename: 'orphan.csv', content: orphanMoneyCsv },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'MISSING_REQUIRED_FIELD' }));
+
+    const congTyOrphanCsv = [
+      'declarationNo,direction,clearanceDate,supplierName,description,hsCode,cifVnd',
+      '105015,A11,2026-09-12,Công ty A,Máy,84713020,1000000',
+      ',,,Công ty TNHH ABC,Máy công nghiệp,,500000',
+    ].join('\n');
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'congty-orphan.csv', content: congTyOrphanCsv },
         { orgId: 'org-1', period: '2026-09' },
       ),
     ).toThrow(expect.objectContaining({ code: 'MISSING_REQUIRED_FIELD' }));

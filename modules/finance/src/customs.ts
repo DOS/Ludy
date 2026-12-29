@@ -600,7 +600,9 @@ export const customsXmlPreviewQuery = defineQuery({
     // In additive mode with GNT-verified import VAT, include verified [24a] in suggested [25] to match deductInput.
     const suggestedDeductible =
       !customsIncludedInInput && computed?.basis === 'gnt_verified_min'
-        ? new Decimal(report.paymentChecks.suggested25).plus(resolved.importedGoodsVat).toFixed(0)
+        ? new Decimal(report.paymentChecks.suggested25)
+            .plus(Decimal.min(resolved.importedGoodsVat, computed.importedGoodsVat))
+            .toFixed(0)
         : report.paymentChecks.suggested25;
     const xml = buildVat01Xml(
       {
