@@ -1042,5 +1042,49 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(carryCashRisk.counts.cash_risk_has_data).toBe(true);
     expect(Number(carryCashRisk.counts.cash_risk_negative_cash_days)).toBeGreaterThanOrEqual(1);
     expect(carryCashRisk.counts.cash_risk_band).toBe('high_risk');
+
+    // Global (us_gaap) entity with credit balance on 1110 (allowance for doubtful accounts) must NOT
+    // treat 1110 as negative cash on hand (1000/1010/1020 only).
+    const globalOrg = await createOrg(appRt, asUser(ownerId), `GlobalW37 ${randomUUID().slice(0, 6)}`);
+    const globalEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [globalOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const gEntry = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2020-01-01'::date)`,
+        [globalOrg.orgId, globalEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 2, 'Allowance 1110', 'finance.manual', $3, $4)`,
+        [globalOrg.orgId, gEntry, randomUUID(), globalEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 1000000::numeric, 0, $3),
+                ($1, $2, 2, '1110', 0, 1000000::numeric, $3)`,
+        [globalOrg.orgId, gEntry, globalEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const globalCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: globalEntity },
+      { actor: asUser(ownerId), orgId: globalOrg.orgId },
+    );
+    expect(globalCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(globalCashRisk.counts.cash_risk_negative_cash_days).toBe(0);
+    expect(globalCashRisk.counts.cash_risk_booked_cash_amount).toBe('0');
+    expect(globalCashRisk.counts.cash_risk_band).toBe('low_risk');
   });
 });

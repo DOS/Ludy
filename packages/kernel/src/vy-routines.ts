@@ -9,6 +9,7 @@ import {
   ADVANCE_REQUEST_KIND,
   ANOMALY_CHECK_PREFIX,
   EXPENSE_CLAIM_KIND,
+  INTERNATIONAL_ACCOUNTING_REGIMES,
   JOURNAL_VOUCHER_KIND,
   MARKETPLACE_PAYOUT_COMMAND,
   MAX_BULK_APPROVE,
@@ -2720,8 +2721,18 @@ async function executeRoutineDomainReadSql(
         };
       }
 
+      const intlRegimes = [...INTERNATIONAL_ACCOUNTING_REGIMES];
       const [cashRowsRes, apRowsRes, negCashRes, bankRes, pendingFin] = await Promise.all([
         sql<{ legal_entity_id: string; account_code: string; net_amount: string }>`
+          WITH entity_regimes AS (
+            SELECT DISTINCT ON (b.legal_entity_id)
+              b.legal_entity_id,
+              b.regime
+            FROM ludy_finance.legal_entity_books b
+            WHERE b.org_id = ${orgId}::uuid
+              AND b.effective_from <= ${today}::date
+            ORDER BY b.legal_entity_id, b.effective_from DESC
+          )
           SELECT
             jl.legal_entity_id::text AS legal_entity_id,
             jl.account_code,
@@ -2729,12 +2740,19 @@ async function executeRoutineDomainReadSql(
           FROM ludy_finance.journal_line jl
           JOIN ludy_finance.journal_entry je
             ON je.org_id = jl.org_id AND je.legal_entity_id = jl.legal_entity_id AND je.id = jl.entry_id
+          LEFT JOIN entity_regimes er
+            ON er.legal_entity_id = jl.legal_entity_id
           WHERE jl.org_id = ${orgId}::uuid
             AND je.entry_date <= ${today}::date
             AND (
-              jl.account_code LIKE '111%'
-              OR jl.account_code LIKE '112%'
-              OR jl.account_code IN ('1000', '1010', '1020')
+              (
+                COALESCE(er.regime, 'tt133') = ANY(${intlRegimes}::text[])
+                AND jl.account_code IN ('1000', '1010', '1020')
+              )
+              OR (
+                NOT (COALESCE(er.regime, 'tt133') = ANY(${intlRegimes}::text[]))
+                AND (jl.account_code LIKE '111%' OR jl.account_code LIKE '112%')
+              )
             )
             ${finEntitySql('jl')}
           GROUP BY jl.legal_entity_id, jl.account_code`.execute(trx),
@@ -2762,7 +2780,16 @@ async function executeRoutineDomainReadSql(
             ${finEntitySql('sp')}
           GROUP BY sp.legal_entity_id`.execute(trx),
         sql<{ neg_days: string }>`
-          WITH acct_daily AS (
+          WITH entity_regimes AS (
+            SELECT DISTINCT ON (b.legal_entity_id)
+              b.legal_entity_id,
+              b.regime
+            FROM ludy_finance.legal_entity_books b
+            WHERE b.org_id = ${orgId}::uuid
+              AND b.effective_from <= ${today}::date
+            ORDER BY b.legal_entity_id, b.effective_from DESC
+          ),
+          acct_daily AS (
             SELECT
               jl.legal_entity_id,
               jl.account_code,
@@ -2771,9 +2798,20 @@ async function executeRoutineDomainReadSql(
             FROM ludy_finance.journal_line jl
             JOIN ludy_finance.journal_entry je
               ON je.org_id = jl.org_id AND je.legal_entity_id = jl.legal_entity_id AND je.id = jl.entry_id
+            LEFT JOIN entity_regimes er
+              ON er.legal_entity_id = jl.legal_entity_id
             WHERE jl.org_id = ${orgId}::uuid
               AND je.entry_date <= ${today}::date
-              AND (jl.account_code LIKE '111%' OR jl.account_code = '1000')
+              AND (
+                (
+                  COALESCE(er.regime, 'tt133') = ANY(${intlRegimes}::text[])
+                  AND jl.account_code = '1000'
+                )
+                OR (
+                  NOT (COALESCE(er.regime, 'tt133') = ANY(${intlRegimes}::text[]))
+                  AND jl.account_code LIKE '111%'
+                )
+              )
               ${finEntitySql('jl')}
             GROUP BY jl.legal_entity_id, jl.account_code, je.entry_date
           ),
@@ -3110,8 +3148,10 @@ async function executeRoutineDomainReadSql(
         (vatFiled === false ? 1 : 0) +
         (!periodLocked ? 1 : 0);
 
-      const closeBand: 'low_risk' | 'needs_review' | 'high_risk' =
-        openItems === 0 ? 'low_risk' : openItems <= 2 ? 'needs_review' : 'high_risk';
+      // Partial core-5 blocker check only (proposals, unbooked bank lines, stock close, VAT filed, period lock).
+      // Never emit a false all-clear 'low_risk' because portal invoice diffs, bank balance mismatches,
+      // negative cash days, staff advances, marketplace settlements, and depreciation live on finance.month_close.
+      const closeBand: 'needs_review' | 'high_risk' = openItems > 2 ? 'high_risk' : 'needs_review';
 
       const recordsReadCount = pendingProposals + unbookedBankLines + (stockNeedsClose ? 1 : 0) + (vatFiled === false ? 1 : 0) + (!periodLocked ? 1 : 0);
       return {
@@ -3119,6 +3159,7 @@ async function executeRoutineDomainReadSql(
         counts: {
           month_close_month: targetMonth,
           month_close_has_data: true,
+          month_close_partial_check: true,
           month_close_band: closeBand,
           month_close_open_items: openItems,
           month_close_pending_proposals: pendingProposals,
@@ -3128,7 +3169,7 @@ async function executeRoutineDomainReadSql(
           month_close_stock_closed: stockClosed,
           month_close_portal_lists_count: portalListsCount,
         },
-        summary: `Trạng thái chốt sổ (${targetMonth}, ${closeBand}): ${openItems} hạng mục còn mở (${pendingProposals} đề xuất, ${unbookedBankLines} sao kê chưa hạch toán, khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'})`,
+        summary: `Trạng thái chốt sổ (${targetMonth}, ${closeBand}): ${openItems} nhóm lõi đang mở trong 5 nhóm đã kiểm (${pendingProposals} đề xuất, ${unbookedBankLines} sao kê chưa hạch toán, khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'}). Vui lòng kiểm tra đầy đủ tại màn hình Chốt sổ cuối tháng.`,
         privateRead: false,
       };
     }
