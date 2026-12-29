@@ -1295,6 +1295,8 @@ export const vi = {
       meetings_minutes_published: 'Xuất bản biên bản cuộc họp',
       hr_leave_approved: 'Đơn nghỉ phép được duyệt',
       hr_payslip_published: 'Phát hành phiếu lương',
+      hr_probation_ending_soon: 'Nhân sự sắp hết hạn thử việc (định kỳ)',
+      hr_contract_expiring_soon: 'Hợp đồng lao động sắp hết hạn (định kỳ)',
       kernel_conversation_inbound_recorded: 'Nhận tin nhắn mới từ khách hàng',
       social_variant_outperforming: 'Bài đăng có tương tác vượt trội',
       schedule_cron: 'Chạy theo lịch định kỳ',
@@ -65812,6 +65814,9 @@ export const vi = {
         list: 'Xem danh sách khen thưởng, kudos và kỷ luật lao động trong tổ chức',
         revoke: 'Thu hồi bản ghi khen thưởng, kudos hoặc kỷ luật lao động',
         summary_audit: 'Ghi nhận một lần Ly soạn ghi chú hoặc rà soát thủ tục kỷ luật (không lưu dữ liệu cá nhân)',
+      },
+      flow: {
+        lifecycle_candidates: 'Liệt kê ứng viên thử việc và hợp đồng sắp hết hạn (không chứa PII) cho Ludy Flows',
       },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',
