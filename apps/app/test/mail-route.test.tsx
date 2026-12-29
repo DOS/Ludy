@@ -39,6 +39,7 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
+  mergeSavedAttachments,
   mergeThreadPages,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
@@ -1213,8 +1214,22 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(resolveThreadFolderKind(['f-trash'], folders, 'inbox')).toBe('trash');
     expect(resolveThreadFolderKind(['f-spam'], folders, 'inbox')).toBe('spam');
     expect(resolveThreadFolderKind(['f-drafts'], folders, 'inbox')).toBe('drafts');
+    // Multi-folder thread viewed from Inbox must stay in Inbox (never show Restore / hide Trash or Spam).
+    expect(resolveThreadFolderKind(['f-trash', 'f-inbox'], folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind(['f-spam', 'f-inbox'], folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind(['f-trash', 'f-inbox'], folders, 'trash')).toBe('trash');
     expect(resolveThreadFolderKind(undefined, folders, 'inbox')).toBe('inbox');
     expect(resolveThreadFolderKind([], folders, 'inbox')).toBe('inbox');
+
+    // Saved attachments uploaded during A->B->A merge into the restored draft without re-adding removed files.
+    const existingAtt = { id: 'a1', filename: 'old.pdf', sizeBytes: 10, contentType: 'application/pdf', sha256: 's1', storageKey: 'k1' };
+    const uploadedAtt = { id: 'a2', filename: 'new.pdf', sizeBytes: 20, contentType: 'application/pdf', sha256: 's2', storageKey: 'k2' };
+    const removedAtt = { id: 'a3', filename: 'gone.pdf', sizeBytes: 30, contentType: 'application/pdf', sha256: 's3', storageKey: 'k3' };
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['s3:k3']))).toEqual([
+      existingAtt,
+      uploadedAtt,
+    ]);
+    expect(mergeSavedAttachments([existingAtt], [uploadedAtt], new Set(['a2']))).toEqual([existingAtt]);
 
     const mapped = mapThreadDetailToUi(
       {

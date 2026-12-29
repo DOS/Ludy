@@ -21,6 +21,7 @@ import type {
   MailAiCategory,
   MailAiReplyDraftProposal,
   MailAttachmentView,
+  MailComposerAttachment,
   MailComposerDraft,
   MailDraftConflict,
   MailFolderKind,
@@ -874,8 +875,10 @@ const READER_FOLDER_PRIORITY: readonly MailFolderKind[] = [
 
 /**
  * Resolves a thread's effective folder kind from its real `thread_folder` memberships (#13694).
- * Deep links without `?folder=` default the list to Inbox; the reader must still know whether the
- * thread lives in Archive, Spam, or Trash so Restore appears and duplicate moves stay hidden.
+ * When the thread belongs to the primary folder currently being viewed (e.g. a trashed thread
+ * that received a new reply and is also in Inbox), honor the viewed folder. Deep links without
+ * `?folder=` default to Inbox; when the thread is only in Archive, Spam, or Trash, return that
+ * folder so Restore appears and duplicate moves stay hidden.
  */
 export function resolveThreadFolderKind(
   folderIds: readonly string[] | undefined,
@@ -888,10 +891,36 @@ export function resolveThreadFolderKind(
     const folder = folders.find((f) => f.id === id);
     if (folder) matched.add(folder.kind);
   }
+  if (fallbackKind !== 'sent' && fallbackKind !== 'drafts' && matched.has(fallbackKind)) {
+    return fallbackKind;
+  }
   for (const kind of READER_FOLDER_PRIORITY) {
     if (matched.has(kind)) return kind;
   }
   return fallbackKind;
+}
+
+/**
+ * Merges attachments saved by a background switch-save into a restored composer draft (#13694),
+ * preserving files uploaded during A->B->A while never re-adding files the user removed after returning.
+ */
+export function mergeSavedAttachments(
+  current: readonly MailComposerAttachment[],
+  saved: readonly MailComposerAttachment[],
+  removedKeys?: ReadonlySet<string>,
+): MailComposerAttachment[] {
+  const keyOf = (att: MailComposerAttachment) =>
+    att.sha256 && att.storageKey ? `${att.sha256}:${att.storageKey}` : att.id;
+  const merged = [...current];
+  const seen = new Set(current.map(keyOf));
+  for (const att of saved) {
+    const key = keyOf(att);
+    if (removedKeys?.has(att.id) || removedKeys?.has(key)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(att);
+  }
+  return merged;
 }
 
 export interface MailReplyContext {

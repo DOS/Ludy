@@ -51,6 +51,7 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
+  mergeSavedAttachments,
   mergeThreadPages,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
@@ -253,6 +254,7 @@ export function MailPage() {
   const nextParkedSaveTokenRef = useRef(1);
   const activeDraftTokenRef = useRef<number | null>(null);
   const activeChainTokenRef = useRef<number | null>(null);
+  const removedAttachmentsByTokenRef = useRef<Map<number, Set<string>>>(new Map());
   const activeSendOriginSessionRef = useRef<number | null>(null);
   const inFlightSendSessionsRef = useRef<Set<number>>(new Set());
   const parkedSendsRef = useRef<Map<number, { mailboxId: string; token: number; chainToken: number }>>(new Map());
@@ -1228,6 +1230,7 @@ export function MailPage() {
           const current = latestDraftRef.current;
           const currentIsNewer =
             current.draftId === saved.message.id && current.draftVersion > saved.draftVersion;
+          const removedKeys = removedAttachmentsByTokenRef.current.get(parkedOrigin.chainToken);
           latestDraftRef.current = {
             ...current,
             draftId: saved.message.id,
@@ -1235,6 +1238,7 @@ export function MailPage() {
             draftVersion: currentIsNewer ? current.draftVersion : saved.draftVersion,
             draftContentHash: currentIsNewer ? current.draftContentHash : saved.draftContentHash,
             visibility: currentIsNewer ? current.visibility : saved.draftVisibility,
+            attachments: mergeSavedAttachments(current.attachments, effectiveDraft.attachments, removedKeys),
           };
         }
         if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
@@ -1279,6 +1283,13 @@ export function MailPage() {
             const current = latestDraftRef.current ?? prev;
             const currentIsNewer =
               current.draftId === res.message.id && current.draftVersion > res.draftVersion;
+            const savedAtts =
+              vars.parkedOrigin
+                ? (draftStateByTokenRef.current.get(vars.parkedOrigin.chainToken)?.attachments ?? [])
+                : [];
+            const removedKeys = vars.parkedOrigin
+              ? removedAttachmentsByTokenRef.current.get(vars.parkedOrigin.chainToken)
+              : undefined;
             const next: MailComposerDraft = {
               ...prev,
               ...current,
@@ -1287,6 +1298,7 @@ export function MailPage() {
               draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
               draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
               visibility: currentIsNewer ? current.visibility : res.draftVisibility,
+              attachments: mergeSavedAttachments(current.attachments, savedAtts, removedKeys),
             };
             latestDraftRef.current = next;
             return next;
@@ -1436,10 +1448,13 @@ export function MailPage() {
                   chainState.draftVersion >= rawLatest.draftVersion
                     ? chainState.draftContentHash
                     : rawLatest.draftContentHash,
-                attachments:
-                  chainState.draftVersion > rawLatest.draftVersion
-                    ? chainState.attachments
-                    : rawLatest.attachments,
+                attachments: mergeSavedAttachments(
+                  rawLatest.attachments,
+                  chainState.attachments,
+                  sendChainToken !== null
+                    ? removedAttachmentsByTokenRef.current.get(sendChainToken)
+                    : undefined,
+                ),
               }
             : rawLatest;
         const draftToSave: MailComposerDraft = {
@@ -2490,6 +2505,20 @@ export function MailPage() {
           onRemoveAttachment={(attachmentId) => {
             const base = latestDraftRef.current ?? composerDraft;
             if (!base) return;
+            const removed = base.attachments.find((item) => item.id === attachmentId);
+            if (removed && activeChainTokenRef.current !== null) {
+              const token = activeChainTokenRef.current;
+              const set = removedAttachmentsByTokenRef.current.get(token) ?? new Set<string>();
+              set.add(removed.id);
+              if (removed.sha256 && removed.storageKey) {
+                set.add(`${removed.sha256}:${removed.storageKey}`);
+              }
+              removedAttachmentsByTokenRef.current.set(token, set);
+              if (removedAttachmentsByTokenRef.current.size > 8) {
+                const oldestKey = removedAttachmentsByTokenRef.current.keys().next().value;
+                if (oldestKey !== undefined) removedAttachmentsByTokenRef.current.delete(oldestKey);
+              }
+            }
             const next: MailComposerDraft = {
               ...base,
               attachments: base.attachments.filter((item) => item.id !== attachmentId),
