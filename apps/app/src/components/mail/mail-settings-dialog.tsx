@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mailbox connection, settings, shared-mailbox member management, and company-domain slot dialog for Ludy Mail (#13558).
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
@@ -30,6 +30,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { rememberOAuthAttempt } from '../../lib/oauth.ts';
+import { MailboxPreferencesForm, canEditMailboxPreferences } from './mail-mailbox-preferences.tsx';
 import { canDisconnectMailbox } from './mail-mappers.ts';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
@@ -283,6 +284,9 @@ export function MailSettingsDialog({
   const [imapPassword, setImapPassword] = useState('');
   const [signatureMarkdown, setSignatureMarkdown] = useState('');
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const [oauthRedirectError, setOauthRedirectError] = useState<string | null>(null);
 
   const scopeFieldId = useId();
@@ -367,6 +371,14 @@ export function MailSettingsDialog({
     },
   });
 
+  // Closing the form puts the keyboard back on the button that opened it.
+  const closePreferences = (mailboxId: string, saved: boolean) => {
+    setEditingId(null);
+    setSavedId(saved ? mailboxId : null);
+    if (saved) onStatusAnnouncement?.(t('prefsSaved'));
+    editButtonRefs.current.get(mailboxId)?.focus();
+  };
+
   const handleSandboxSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!sandboxEmail.trim() || connectSandboxMutation.isPending) return;
@@ -385,6 +397,8 @@ export function MailSettingsDialog({
     if (!open) return;
     setTab(initialTab);
     setDisconnectingId(null);
+    setEditingId(null);
+    setSavedId(null);
     setOauthRedirectError(null);
     startOAuthMutation.reset();
     connectSandboxMutation.reset();
@@ -751,6 +765,8 @@ export function MailSettingsDialog({
                   const statusKey =
                     mailbox.status === 'disconnecting' ? 'disconnected' : mailbox.status;
                   const canDisconnect = canDisconnectMailbox(mailbox, canManageShared, canConnect);
+                  const canEdit = canEditMailboxPreferences(mailbox, canManageShared, canConnect);
+                  const editing = canEdit && editingId === mailbox.id;
                   return (
                     <li
                       key={mailbox.id}
@@ -776,9 +792,30 @@ export function MailSettingsDialog({
                           </div>
                         </div>
 
-                        {canDisconnect && (
-                          <div className="flex items-center gap-1.5">
-                            {disconnectingId === mailbox.id ? (
+                        {(canEdit || canDisconnect) && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {canEdit && (
+                              <Button
+                                ref={(node: HTMLButtonElement | null) => {
+                                  if (node) editButtonRefs.current.set(mailbox.id, node);
+                                  else editButtonRefs.current.delete(mailbox.id);
+                                }}
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                aria-label={t('prefsEditAria', { email: mailbox.emailAddress })}
+                                aria-expanded={editing}
+                                onClick={() => {
+                                  setSavedId(null);
+                                  setEditingId(editing ? null : mailbox.id);
+                                }}
+                                data-testid={`mail-prefs-edit-${mailbox.id}`}
+                                className="max-md:min-h-11"
+                              >
+                                {t('prefsEditBtn')}
+                              </Button>
+                            )}
+                            {canDisconnect && (disconnectingId === mailbox.id ? (
                               <>
                                 <Button
                                   type="button"
@@ -812,10 +849,23 @@ export function MailSettingsDialog({
                               >
                                 {t('disconnectBtn')}
                               </Button>
-                            )}
+                            ))}
                           </div>
                         )}
                       </div>
+
+                      {editing && (
+                        <MailboxPreferencesForm
+                          mailbox={mailbox}
+                          onSaved={() => closePreferences(mailbox.id, true)}
+                          onCancel={() => closePreferences(mailbox.id, false)}
+                        />
+                      )}
+                      {savedId === mailbox.id && (
+                        <p role="status" className="mt-2 text-xs text-muted-foreground">
+                          {t('prefsSaved')}
+                        </p>
+                      )}
 
                       {mailbox.scope === 'shared' &&
                         (canManageShared || mailbox.callerRole === 'manager') && (

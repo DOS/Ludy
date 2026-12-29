@@ -440,6 +440,67 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     ).rejects.toThrow(/MAILBOX_SCOPE_IMMUTABLE/);
   });
 
+  it('lets only the owner of a private mailbox, or an admin or manager of a shared one, change its settings (#13645)', async () => {
+    const owner = await newUser('owner-set');
+    const manager = await newUser('mgr-set');
+    const sender = await newUser('sender-set');
+    const outsider = await newUser('outsider-set');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Settings Org');
+    await addMember(orgId, owner.id, manager, 'member');
+    await addMember(orgId, owner.id, sender, 'member');
+    await addMember(orgId, owner.id, outsider, 'member');
+    const update = (userId: string, input: Record<string, unknown>) =>
+      api.execute<MailMailboxView>('mail.mailbox.update', input, { actor: asUser(userId), orgId });
+
+    // Private: a field left out keeps its value, and nobody else can change it, the org owner included.
+    const connectPrivate = { provider: 'sandbox', emailAddress: 'sender-set@example.com', displayName: 'Sender' };
+    const box = await api.execute<MailMailboxView>('mail.mailbox.connect', connectPrivate, { actor: asUser(sender.id), orgId });
+    const signed = await update(sender.id, { mailboxId: box.id, signatureMarkdown: 'Best regards,\r\nSender\u0000' });
+    expect(signed).toMatchObject({ displayName: 'Sender', signatureMarkdown: 'Best regards,\nSender', autoAiTriageEnabled: true, callerRole: 'owner' });
+    expect(await update(sender.id, { mailboxId: box.id, autoAiTriageEnabled: false })).toMatchObject({
+      signatureMarkdown: 'Best regards,\nSender',
+      autoAiTriageEnabled: false,
+    });
+    await expect(update(owner.id, { mailboxId: box.id, displayName: 'Taken' })).rejects.toMatchObject({ status: 404 });
+    await expect(update(sender.id, { mailboxId: box.id })).rejects.toThrow();
+
+    // The audit row names the changed settings, never the signature itself.
+    const audit = await withAdmin((c) =>
+      c.query<{ row: string }>(`SELECT to_jsonb(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'mail.mailbox.update'`, [orgId]),
+    );
+    expect(audit.rows.length).toBeGreaterThanOrEqual(2);
+    expect(audit.rows.some((r) => r.row.includes('Best regards'))).toBe(false);
+
+    // Reconnecting without a signature keeps the saved one; an empty signature removes it.
+    const again = await api.execute<MailMailboxView>('mail.mailbox.connect', connectPrivate, { actor: asUser(sender.id), orgId });
+    expect(again).toMatchObject({ id: box.id, signatureMarkdown: 'Best regards,\nSender', autoAiTriageEnabled: false });
+    expect((await update(sender.id, { mailboxId: box.id, signatureMarkdown: '' })).signatureMarkdown).toBe('');
+
+    // Shared: a manager and an org admin may, a sender and an outsider may not.
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales-set@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: manager.id, role: 'manager' }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: sender.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+    expect(await update(manager.id, { mailboxId: shared.id, displayName: 'Sales team' })).toMatchObject({ displayName: 'Sales team', callerRole: 'manager' });
+    await expect(update(sender.id, { mailboxId: shared.id, displayName: 'Hijacked' })).rejects.toMatchObject({ status: 403 });
+    await expect(update(outsider.id, { mailboxId: shared.id, displayName: 'Hijacked' })).rejects.toMatchObject({ status: 404 });
+    await api.execute('mail.mailbox.member_remove', { mailboxId: shared.id, userId: owner.id }, { actor: asUser(owner.id), orgId });
+    expect(await update(owner.id, { mailboxId: shared.id, signatureMarkdown: 'Sales' })).toMatchObject({
+      displayName: 'Sales team',
+      signatureMarkdown: 'Sales',
+      callerRole: 'org_admin',
+    });
+
+    // A manager the org later made a viewer can no longer change it, and a disconnected mailbox is closed.
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgId, manager.id]));
+    await expect(update(manager.id, { mailboxId: shared.id, displayName: 'Late' })).rejects.toMatchObject({ status: 403 });
+    await api.execute('mail.mailbox.disconnect', { mailboxId: shared.id }, { actor: asUser(owner.id), orgId });
+    await expect(update(owner.id, { mailboxId: shared.id, displayName: 'Late' })).rejects.toMatchObject({ status: 404 });
+  });
+
   it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {
     const ownerA = await newUser('owner-seal-a');
     const ownerB = await newUser('owner-seal-b');
