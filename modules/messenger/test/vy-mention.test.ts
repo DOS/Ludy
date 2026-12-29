@@ -882,5 +882,46 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // ReDoS regression: repeated overlapping tokens must complete immediately without exponential backtracking.
+    const redosInput = `Chuyển khoản 5 triệu @Ly @Dy ${'anha'.repeat(40)}x`;
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(redosInput, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(redosInput, 'sales'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Conditional tails and inline amount/payee objects after an R3 leading action stay shared (never split).
+    const conditionalSharedMsg = 'Chuyển khoản 5 triệu cho ABC @Ly và @Dy nhưng chỉ sau khi hỏi tôi';
+    expect(extractCoworkerSegment(conditionalSharedMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; nhưng chỉ sau khi hỏi tôi',
+    );
+    expect(extractCoworkerSegment(conditionalSharedMsg, 'sales')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; nhưng chỉ sau khi hỏi tôi',
+    );
+
+    const inlinePayeeAmountMsg = 'Chuyển khoản @Ly và @Vy 5 triệu cho ABC';
+    expect(extractCoworkerSegment(inlinePayeeAmountMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(inlinePayeeAmountMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(inlinePayeeAmountMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(inlinePayeeAmountMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Non-action continuation line after pending mention lines preserves the transfer instruction for both coworkers.
+    const continuationNoteMsg = 'Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly\nghi chú: tiền hàng tháng 12';
+    expect(extractCoworkerSegment(continuationNoteMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; ghi chú: tiền hàng tháng 12',
+    );
+    expect(extractCoworkerSegment(continuationNoteMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; ghi chú: tiền hàng tháng 12',
+    );
   });
 });

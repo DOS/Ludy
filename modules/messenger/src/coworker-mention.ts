@@ -324,8 +324,8 @@ const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
 const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and|roi|sau do|then)(?=[\s,:]|$))/;
 const LEADING_CONJ_STRIP_RE = /^(?:và|va|and|rồi|roi|sau đó|sau do|then)(?=[\s,:]|$)[,:\s]*/i;
-const CONTINUATION_MODIFIER_RE =
-  /^(?:(?:xu ly|lam|thuc hien|thanh toan|chuyen)\s+)?(?:ngay|gap|som|luon|hom nay|nay|truoc|sau|da|nhe|nha|giup|em|anh|chi|minh|toi|a|voi|please|pls|asap|now|soon|first|today|urgently|immediately|\s|[.!?,])+$/;
+const EXTRA_ACTION_VERB_RE =
+  /^(?:hay\s+)?(?:soan|tao|lap|chuan bi|theo doi|cap nhat|ghi nhan|luu|nhac|gui|viet|len|sua|xoa|huy|doi|chot|prepare|create|update|track|follow up|note|save|remind|write|edit|cancel|delete|confirm|schedule|book)\b/;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -337,9 +337,16 @@ function cleanSegmentText(text: string): string {
 }
 
 function isIndependentActionClause(text: string): boolean {
-  if (detectR2R3ActionIntent(text) !== null) return true;
   const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  if (CONDITIONAL_PREFIX_RE.test(norm)) return false;
+  if (detectR2R3ActionIntent(text) !== null) return true;
   return READ_OR_DRAFT_ONLY_RE.test(norm);
+}
+
+function isTrailingSplitAction(text: string): boolean {
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  if (CONDITIONAL_PREFIX_RE.test(norm)) return false;
+  return isIndependentActionClause(text) || EXTRA_ACTION_VERB_RE.test(norm);
 }
 
 function isSplittableLeadingAction(text: string): boolean {
@@ -612,8 +619,20 @@ export function extractCoworkerSegment(
       if (!isTrivialTrailingText(text)) {
         lastLeadingOnlyText = null;
         if (pendingMentions.size > 0) {
-          addFor(pendingMentions, text);
-          lastActiveKeys = new Set(pendingMentions);
+          if (isTrailingSplitAction(text)) {
+            addFor(pendingMentions, text);
+            lastActiveKeys = new Set(pendingMentions);
+          } else {
+            // Non-action continuation line (e.g. "ghi chú: ...") extends both the pending fallback and active group.
+            for (const k of pendingMentions) {
+              const fb = pendingFallbackText.get(k);
+              addFor([k], fb ? joinCoworkerSegments([fb, text]) : text);
+            }
+            if (lastActiveKeys.size > 0) {
+              addFor(lastActiveKeys, text);
+            }
+            for (const k of pendingMentions) lastActiveKeys.add(k);
+          }
           pendingMentions = new Set();
           pendingLocalText.clear();
           pendingFallbackText.clear();
@@ -682,8 +701,7 @@ export function extractCoworkerSegment(
       const leadingForSplit = joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]);
       const trailingIsSplittable =
         isIndependentActionClause(gTrailing) ||
-        (detectR2R3ActionIntent(leadingForSplit) !== null &&
-          !CONTINUATION_MODIFIER_RE.test(stripDiacritics(gTrailing).toLowerCase()));
+        (detectR2R3ActionIntent(leadingForSplit) !== null && isTrailingSplitAction(gTrailing));
       const splitIdx =
         (gStart === 0 || hadDeferredTrailing) &&
         gHasUnclaimedLeading &&
