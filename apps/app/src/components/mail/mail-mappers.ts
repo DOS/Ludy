@@ -609,15 +609,26 @@ export function mergeComposerFieldChange(
   };
 }
 
+/**
+ * Conversation a draft is saved in. A new email has none before its first save, unless it is a failed one written again:
+ * that one stays where it was.
+ */
+export function resolveDraftSaveThreadId(
+  draft: Pick<MailComposerDraft, 'mode' | 'threadId'>,
+  replyContextThreadId: string | null | undefined,
+  activeThreadId: string | null | undefined,
+): string | null {
+  if (draft.threadId) return draft.threadId;
+  if (draft.mode === 'new') return null;
+  return replyContextThreadId ?? activeThreadId ?? null;
+}
+
 export function resolveDraftReloadThreadId(
   draft: Pick<MailComposerDraft, 'mode' | 'threadId'> | null | undefined,
   replyContextThreadId: string | null | undefined,
   activeThreadId: string | null | undefined,
 ): string | null {
-  if (!draft) return null;
-  if (draft.threadId) return draft.threadId;
-  if (draft.mode === 'new') return null;
-  return replyContextThreadId ?? activeThreadId ?? null;
+  return draft ? resolveDraftSaveThreadId(draft, replyContextThreadId, activeThreadId) : null;
 }
 
 export function computePreviewTicketRefreshDelayMs(

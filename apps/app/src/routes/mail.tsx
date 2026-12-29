@@ -59,6 +59,7 @@ import {
   recordDraftSaved,
   resolveActiveThreadId,
   resolveDraftReloadThreadId,
+  resolveDraftSaveThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
   resolveServerDraftMode,
@@ -1087,13 +1088,11 @@ export function MailPage() {
           ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
           : effectiveDraft.bodyText;
         const capturedReply = sameSession ? composerReplyContextRef.current : capturedReplyAtEnqueue;
-        const resolvedThreadId =
-          effectiveDraft.mode !== 'new'
-            ? (effectiveDraft.threadId ??
-                capturedReply?.threadId ??
-                (sameSession ? activeThreadId : activeThreadAtEnqueue))
-            : // Set before the first save only when a failed new email is written again: keep it in its conversation.
-              (effectiveDraft.threadId ?? null);
+        const resolvedThreadId = resolveDraftSaveThreadId(
+          effectiveDraft,
+          capturedReply?.threadId,
+          sameSession ? activeThreadId : activeThreadAtEnqueue,
+        );
         const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
           mode: effectiveDraft.mode,
           draftId: effectiveDraft.draftId,

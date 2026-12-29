@@ -46,6 +46,7 @@ import {
   recordDraftSaved,
   resolveActiveThreadId,
   resolveDraftReloadThreadId,
+  resolveDraftSaveThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
   resolveServerDraftMode,
@@ -611,6 +612,11 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(draft.attachments).toEqual([
       expect.objectContaining({ sha256: 'a'.repeat(64), storageKey: failed.attachments[0]!.storageKey }),
     ]);
+    expect(resolveDraftSaveThreadId(draft, null, 'thr-open')).toBe(failed.threadId);
+    // An ordinary new email never joins the conversation that happens to be open.
+    expect(resolveDraftSaveThreadId({ mode: 'new', threadId: null }, 'thr-reply', 'thr-open')).toBeNull();
+    expect(resolveDraftSaveThreadId({ mode: 'reply', threadId: null }, 'thr-reply', 'thr-open')).toBe('thr-reply');
+    expect(resolveDraftSaveThreadId({ mode: 'reply', threadId: null }, null, 'thr-open')).toBe('thr-open');
     // Already signed when it was first sent.
     expect(draft.signatureId).toBeNull();
     expect(mapFailedMessageToComposer({ ...failed, inReplyTo: '<goc@partner.example>' }, 8).mode).toBe('reply_all');
