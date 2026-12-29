@@ -80,6 +80,10 @@ export interface MailWorkspaceProps {
   onArchiveThreads?: ((threadIds: string[]) => void) | undefined;
   onTrashThreads?: ((threadIds: string[]) => void) | undefined;
   onMarkThreadsRead?: ((threadIds: string[]) => void) | undefined;
+  onMarkThreadsUnread?: ((threadIds: string[]) => void) | undefined;
+  /** Moves threads out of Archive, Spam or Trash, back to the inbox. */
+  onRestoreThreads?: ((threadIds: string[]) => void) | undefined;
+  onSpamThreads?: ((threadIds: string[]) => void) | undefined;
   onSendEmail?: ((payload: MailComposerSendPayload) => void) | undefined;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onReloadDraft?: (() => void) | undefined;
@@ -269,6 +273,9 @@ export function MailWorkspace({
   onArchiveThreads,
   onTrashThreads,
   onMarkThreadsRead,
+  onMarkThreadsUnread,
+  onRestoreThreads,
+  onSpamThreads,
   onSendEmail,
   onSaveDraft,
   onReloadDraft,
@@ -354,6 +361,22 @@ export function MailWorkspace({
   const folderTitle = activeFolder
     ? activeFolder.name.trim() || MAIL_FOLDER_LABELS[activeFolder.kind]
     : 'Hộp thư đến';
+
+  // Offer only the moves that change something: never the folder the threads are already in.
+  const folderKind = activeFolder?.kind ?? 'inbox';
+  const canArchive = canSend && Boolean(onArchiveThreads) && folderKind !== 'archive';
+  const canTrash = canSend && Boolean(onTrashThreads) && folderKind !== 'trash';
+  const canRestore =
+    canSend &&
+    Boolean(onRestoreThreads) &&
+    (folderKind === 'archive' || folderKind === 'spam' || folderKind === 'trash');
+  const canMarkSpam =
+    canSend &&
+    Boolean(onSpamThreads) &&
+    folderKind !== 'spam' &&
+    folderKind !== 'sent' &&
+    folderKind !== 'drafts';
+  const canMarkUnread = canSend && Boolean(onMarkThreadsUnread) && folderKind !== 'drafts';
 
   const mailboxThreads = useMemo(
     () => (effectiveMailboxId ? threads.filter((t) => t.mailboxId === effectiveMailboxId) : []),
@@ -618,23 +641,44 @@ export function MailWorkspace({
 
   const handleArchive = useCallback(
     (ids: string[]) => {
-      if (!canSend || !onArchiveThreads || ids.length === 0) return;
+      if (!canArchive || !onArchiveThreads || ids.length === 0) return;
       onArchiveThreads(ids);
       setSelectedBulkIds([]);
       setAnnouncement(`Đã lưu trữ ${ids.length} hội thoại.`);
     },
-    [canSend, onArchiveThreads],
+    [canArchive, onArchiveThreads],
   );
 
   const handleTrash = useCallback(
     (ids: string[]) => {
-      if (!canSend || !onTrashThreads || ids.length === 0) return;
+      if (!canTrash || !onTrashThreads || ids.length === 0) return;
       onTrashThreads(ids);
       setSelectedBulkIds([]);
       setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thùng rác.`);
     },
-    [canSend, onTrashThreads],
+    [canTrash, onTrashThreads],
   );
+
+  // Shared by the reader and the bulk bar, so only the threads acted on lose their tick.
+  const untick = (ids: string[]) => setSelectedBulkIds((prev) => prev.filter((id) => !ids.includes(id)));
+
+  const handleRestore = (ids: string[]) => {
+    onRestoreThreads?.(ids);
+    untick(ids);
+    setAnnouncement(`Đã chuyển ${ids.length} hội thoại về hộp thư đến.`);
+  };
+
+  const handleSpam = (ids: string[]) => {
+    onSpamThreads?.(ids);
+    untick(ids);
+    setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thư rác.`);
+  };
+
+  const handleMarkUnread = (ids: string[]) => {
+    onMarkThreadsUnread?.(ids);
+    untick(ids);
+    setAnnouncement(`Đã đánh dấu chưa đọc ${ids.length} hội thoại.`);
+  };
 
   const handleSend = useCallback(
     (payload: MailComposerSendPayload) => {
@@ -861,8 +905,11 @@ export function MailWorkspace({
           hasMore={hasMoreThreads}
           loadingMore={loadingMoreThreads}
           onLoadMore={onLoadMoreThreads}
-          onBulkArchive={canSend && onArchiveThreads ? handleArchive : undefined}
-          onBulkTrash={canSend && onTrashThreads ? handleTrash : undefined}
+          onBulkArchive={canArchive ? handleArchive : undefined}
+          onBulkTrash={canTrash ? handleTrash : undefined}
+          onBulkRestore={canRestore ? handleRestore : undefined}
+          onBulkSpam={canMarkSpam ? handleSpam : undefined}
+          onBulkMarkUnread={canMarkUnread ? handleMarkUnread : undefined}
           onBulkMarkRead={
             canSend && onMarkThreadsRead
               ? (ids) => {
@@ -904,19 +951,46 @@ export function MailWorkspace({
           onOpenAiDraft={handleOpenAiDraft}
           onRequestAiSummary={onRequestAiSummary}
           onToggleStar={canSend ? onToggleStar : undefined}
+          // On a phone the reader covers the list: go back to it, so a second tap cannot hit the next thread.
           onArchiveThread={
-            canSend && onArchiveThreads
+            canArchive && onArchiveThreads
               ? (id) => {
                   onArchiveThreads([id]);
+                  setMobilePane('list');
                   setAnnouncement('Đã lưu trữ hội thoại.');
                 }
               : undefined
           }
           onTrashThread={
-            canSend && onTrashThreads
+            canTrash && onTrashThreads
               ? (id) => {
                   onTrashThreads([id]);
+                  setMobilePane('list');
                   setAnnouncement('Đã chuyển hội thoại vào thùng rác.');
+                }
+              : undefined
+          }
+          onRestoreThread={
+            canRestore
+              ? (id) => {
+                  handleRestore([id]);
+                  setMobilePane('list');
+                }
+              : undefined
+          }
+          onSpamThread={
+            canMarkSpam
+              ? (id) => {
+                  handleSpam([id]);
+                  setMobilePane('list');
+                }
+              : undefined
+          }
+          onMarkThreadUnread={
+            canMarkUnread
+              ? (id) => {
+                  handleMarkUnread([id]);
+                  setMobilePane('list');
                 }
               : undefined
           }

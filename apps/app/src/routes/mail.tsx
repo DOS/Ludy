@@ -58,6 +58,7 @@ import {
   resolveServerDraftMode,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
+  shouldAutoMarkRead,
   type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
@@ -224,6 +225,8 @@ export function MailPage() {
     async () => undefined,
   );
   const autoMarkedReadRef = useRef<Map<string, string>>(new Map());
+  // Threads the user marked unread: not marked read again by themselves until the user opens them again.
+  const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<string>>(new Set());
   const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
   composerConflictRef.current = composerConflict;
 
@@ -688,6 +691,34 @@ export function MailPage() {
     onError: (err) => setActionError(errorMessage(err)),
   });
 
+  const releaseHeldUnread = useCallback((threadIds: string[]) => {
+    setHeldUnreadIds((prev) =>
+      threadIds.some((id) => prev.has(id)) ? new Set([...prev].filter((id) => !threadIds.includes(id))) : prev,
+    );
+  }, []);
+
+  const markUnreadMutation = useMutation({
+    mutationFn: (threadIds: string[]) =>
+      Promise.allSettled(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: false }))),
+    onMutate: (threadIds) => {
+      setHeldUnreadIds((prev) => new Set([...prev, ...threadIds]));
+      // The counts can come back equal to the last automatic mark, which would then skip the next opening.
+      for (const id of threadIds) autoMarkedReadRef.current.delete(id);
+    },
+    onSuccess: (results, threadIds) => {
+      // One failure must not undo the threads that were marked: release only the failed ones.
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          patchHeldThreads([result.value.id], { unreadCount: result.value.unreadCount });
+          return;
+        }
+        releaseHeldUnread([threadIds[index]!]);
+        setActionError(errorMessage(result.reason));
+      });
+      invalidateMailQueries();
+    },
+  });
+
   const markReadMutation = useMutation({
     mutationFn: async (threadIds: string[]) => {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: true })));
@@ -700,18 +731,25 @@ export function MailPage() {
   });
 
   const moveThreadsMutation = useMutation({
-    mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'archive' | 'trash' }) => {
-      await Promise.all(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind })));
-    },
-    onSuccess: (_, { threadIds }) => {
-      const idSet = new Set(threadIds);
-      setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
-      setKeptThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
-      // A filtered list keeps an unlisted thread open, so close the moved one here.
-      if (quickFilter !== 'all' && search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
+    mutationFn: ({
+      threadIds,
+      targetFolderKind,
+    }: {
+      threadIds: string[];
+      targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
+    }) =>
+      Promise.allSettled(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind }))),
+    onSuccess: (results, { threadIds }) => {
+      // One failure must not keep the threads that did move in the list.
+      const movedIds = new Set(threadIds.filter((_, index) => results[index]?.status === 'fulfilled'));
+      setExtraThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
+      setKeptThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
+      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
+      if (search.thread && movedIds.has(search.thread)) updateSearch({ thread: undefined });
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
     },
-    onError: (err) => setActionError(errorMessage(err)),
   });
 
   const resendAmbiguousMutation = useMutation({
@@ -868,7 +906,8 @@ export function MailPage() {
   // (explicitly selected via search.thread or desktop >= 1024px split view).
   useEffect(() => {
     const thread = threadDetailQuery.data?.thread;
-    if (!thread || thread.unreadCount === 0) return;
+    if (!thread) return;
+    if (!shouldAutoMarkRead({ thread, heldUnreadIds, lastMarkKey: autoMarkedReadRef.current.get(thread.id) })) return;
     if (!activeMailbox || activeMailbox.callerRole === 'viewer') return;
     const isDesktopReaderVisible =
       typeof window !== 'undefined' &&
@@ -876,7 +915,6 @@ export function MailPage() {
       window.matchMedia('(min-width: 1024px)').matches;
     if (!isDesktopReaderVisible && search.thread !== thread.id) return;
     const markKey = buildAutoMarkReadKey(thread);
-    if (autoMarkedReadRef.current.get(thread.id) === markKey) return;
     autoMarkedReadRef.current.set(thread.id, markKey);
     void client.mail
       .threadMarkRead({ threadId: thread.id, read: true })
@@ -889,7 +927,7 @@ export function MailPage() {
           autoMarkedReadRef.current.delete(thread.id);
         }
       });
-  }, [activeMailbox, invalidateMailQueries, patchHeldThreads, search.thread, threadDetailQuery.data?.thread]);
+  }, [activeMailbox, heldUnreadIds, invalidateMailQueries, patchHeldThreads, search.thread, threadDetailQuery.data?.thread]);
 
   const recordSessionDraftState = useCallback(
     (
@@ -1881,6 +1919,7 @@ export function MailPage() {
           onSelectThread={(threadId) => {
             flushComposerDraftEdits();
             setDirectOpenThreadId(null);
+            releaseHeldUnread([threadId]);
             keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
             updateSearch({ thread: threadId, view: undefined });
           }}
@@ -1888,7 +1927,19 @@ export function MailPage() {
             toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
           }}
           onMarkThreadsRead={(threadIds) => {
+            releaseHeldUnread(threadIds);
             markReadMutation.mutate(threadIds);
+          }}
+          onMarkThreadsUnread={(threadIds) => {
+            markUnreadMutation.mutate(threadIds);
+          }}
+          onRestoreThreads={(threadIds) => {
+            flushComposerDraftEdits();
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'inbox' });
+          }}
+          onSpamThreads={(threadIds) => {
+            flushComposerDraftEdits();
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'spam' });
           }}
           onArchiveThreads={(threadIds) => {
             flushComposerDraftEdits();
@@ -2058,6 +2109,7 @@ export function MailPage() {
                 onOpenThread={(threadId) => {
                   flushComposerDraftEdits();
                   setDirectOpenThreadId(threadId);
+                  releaseHeldUnread([threadId]);
                   updateSearch({ thread: threadId, view: undefined });
                 }}
                 onDownload={(item) => void handleDownloadAttachment(item)}

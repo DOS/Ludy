@@ -47,6 +47,7 @@ import {
   resolveServerDraftMode,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
+  shouldAutoMarkRead,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -568,6 +569,18 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(
       resolveActiveThreadId({ ...base, directOpenThreadId: 't-9', requestedThreadId: 't-9', quickFilter: 'all' }),
     ).toBe('t-9');
+  });
+
+  it('keeps a thread the user marked unread until it is opened again (#13641)', () => {
+    const thread = { id: 't-1', lastMessageAt: '2026-12-28T03:15:00.000Z', messageCount: 1, unreadCount: 1 };
+    const none = new Set<string>();
+    expect(shouldAutoMarkRead({ thread, heldUnreadIds: none, lastMarkKey: undefined })).toBe(true);
+    expect(shouldAutoMarkRead({ thread, heldUnreadIds: new Set(['t-1']), lastMarkKey: undefined })).toBe(false);
+    expect(shouldAutoMarkRead({ thread, heldUnreadIds: new Set(['t-2']), lastMarkKey: undefined })).toBe(true);
+    expect(shouldAutoMarkRead({ thread, heldUnreadIds: none, lastMarkKey: buildAutoMarkReadKey(thread) })).toBe(false);
+    expect(
+      shouldAutoMarkRead({ thread: { ...thread, unreadCount: 0 }, heldUnreadIds: none, lastMarkKey: undefined }),
+    ).toBe(false);
   });
 
   it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {
