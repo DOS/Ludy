@@ -2443,7 +2443,11 @@ async function hydrateTriggerSnapshot(
       }
       const expiryDateIso = row.expiry_date.slice(0, 10);
       const todayVn = vietnamDateIso(now);
-      const daysUntilRenewal = Math.max(0, daysBetweenIsoDates(todayVn, expiryDateIso));
+      const rawDaysUntilRenewal = daysBetweenIsoDates(todayVn, expiryDateIso);
+      if (rawDaysUntilRenewal < 0) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const daysUntilRenewal = rawDaysUntilRenewal;
       const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
       values['obligation.id'] = row.id;
       values['obligation.expiryDate'] = expiryDateIso;
@@ -7514,6 +7518,20 @@ export const flowScheduleCandidates = defineCommand({
             WHERE r.org_id = ${ctx.orgId}::uuid
               AND r.flow_id = ${flow.id}::uuid
               AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.exp_key || ':' || el.bucket
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.source_flow_id = ${flow.id}::uuid
+              AND p.status = 'pending'
+              AND p.payload ->> 'sourceEnvelopeId' = el.envelope_id::text
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_sign.envelope child
+            WHERE child.org_id = ${ctx.orgId}::uuid
+              AND child.parent_envelope_id = el.envelope_id
+              AND child.relationship_kind = 'renewal'
+              AND child.status NOT IN ('voided', 'declined', 'expired')
           )
           ORDER BY el.days_left ASC, el.id ASC
           LIMIT ${effectiveLimit}`.execute(ctx.trx);

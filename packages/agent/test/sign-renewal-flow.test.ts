@@ -103,5 +103,12 @@ describe('Wave 37-5 sign renewal brief flow fallback & sign_ops_pulse (#13755)',
       locale: 'en',
     });
     expect(enDraft.coworkerPlan.some((step) => step.domainRead === 'sign_ops_pulse')).toBe(true);
+
+    // Ensure accounting phrase "cuối kỳ kết chuyển" never triggers eSign ops pulse.
+    const closingDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Cuối kỳ kết chuyển doanh thu chi phí và rà soát sổ sách',
+      locale: 'vi',
+    });
+    expect(closingDraft.coworkerPlan.some((step) => step.domainRead === 'sign_ops_pulse')).toBe(false);
   });
 });

@@ -897,7 +897,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasProjects = /\b(?:du\s+an|dau\s+viec|teamwork|cham\s+tien\s+do|blocker|blockers|tasks?|project|projects)\b/.test(folded);
   const hasWeeklySummary = /\b(?:tong\s+ket\s+tuan|weekly\s+(?:summary|brief|report))\b/.test(folded);
   const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(folded);
-  const hasSignOps = /\b(?:esign|ky\s+ket|gia\s+han\s+hop\s+dong|niem\s+phong|post[- ]?seal|contract\s+renewals?)\b/.test(folded);
+  const hasSignOps = /\b(?:esign|ky\s+ket(?!\s+chuyen)|gia\s+han\s+hop\s+dong|niem\s+phong|post[- ]?seal|contract\s+renewals?)\b/.test(folded);
   if (hasProjects) addStep('projects_today', reviewAction);
   if (hasWeeklySummary) addStep('today_weekly', 'none');
   if (hasSignals) addStep('signals_open', 'none');

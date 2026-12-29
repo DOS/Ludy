@@ -598,6 +598,10 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       },
     );
     expect(d14Ai.executionMode).toBe('ai_executed');
+    expect(d14Ai.dispatchJob).toBeDefined();
+    const d14Resumed = await runAutomationFlowJob({ runtime: worker }, d14Ai.dispatchJob!);
+    expect(d14Resumed.status).toBe('waiting_approval');
+    expect(d14Resumed.proposalsEnqueued).toBe(1);
     expect(capturedReqs).toHaveLength(1);
     const capturedReq = capturedReqs[0]!;
     expect(capturedReq.purpose).toBe('renewal_brief');
@@ -636,6 +640,66 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
     expect(sweep2.candidates.map((c) => c.rawPayload.obligationId)).toEqual([obD30]);
+
+    // Bucket-transition dedupe: even when expiry_date shifts to a fresh bucket (d3 -> new exp_key),
+    // neither obD14 (pending proposal) nor obD7 (approved live renewal draft) queues another proposal.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_sign.envelope_obligation
+         SET expiry_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 3
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgA, [obD14, obD7]],
+      );
+    });
+    const sweepAfterBucketShift = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepAfterBucketShift.candidates.map((c) => c.rawPayload.obligationId)).toEqual([obD30]);
+
+    // Restore obD14 and obD7 expiry dates and verify already-expired obligations fail hydration cleanly.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_sign.envelope_obligation
+         SET expiry_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1
+         WHERE org_id = $1 AND id = $2`,
+        [orgA, obD30],
+      );
+    });
+    const expiredBlocked = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.obligation.renewal_due',
+        rawPayload: { obligationId: obD30, envelopeId: envD30 },
+        idempotencyKey: `direct-expired:${randomUUID()}`,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(expiredBlocked.status).toBe('blocked');
+    expect(expiredBlocked.reasonCode).toBe('RECORD_UNREADABLE');
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_sign.envelope_obligation
+         SET expiry_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 25
+         WHERE org_id = $1 AND id = $2`,
+        [orgA, obD30],
+      );
+      await c.query(
+        `UPDATE ludy_sign.envelope_obligation
+         SET expiry_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 12
+         WHERE org_id = $1 AND id = $2`,
+        [orgA, obD14],
+      );
+      await c.query(
+        `UPDATE ludy_sign.envelope_obligation
+         SET expiry_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 5
+         WHERE org_id = $1 AND id = $2`,
+        [orgA, obD7],
+      );
+    });
 
     // Direct dispatch targeting hr_contract or meeting_minutes is strictly blocked.
     for (const [label, obId, envId] of [
