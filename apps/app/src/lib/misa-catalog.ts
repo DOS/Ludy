@@ -4,6 +4,7 @@ import {
   EXPORT_TEMPLATE_BUILTIN_IDS,
   MISA_CATALOG_MAX_BYTES,
   MISA_CATALOG_SLOTS,
+  MISA_CATALOG_STALE_PENDING_MINUTES,
   type ExportTemplateBuiltinId,
   type ExportTemplateVoucherKind,
   type MisaCatalogSlot,
@@ -32,6 +33,7 @@ export type MisaCatalogFileValidationError = 'empty' | 'too_large' | 'invalid_ty
 export interface MisaCatalogDisplayRow {
   readonly catalogSlot: MisaCatalogSlot;
   readonly entryCount: number;
+  readonly skippedCount: number;
   readonly syncMode: MisaCatalogSyncMode | null;
   readonly updatedAt: string | null;
   readonly synced: boolean;
@@ -43,10 +45,24 @@ export interface MisaCatalogDisplayRow {
   readonly syncRequestedAt: string | null;
 }
 
-export function hasPendingMisaCatalogSync(
-  summaries: readonly Pick<MisaCatalogSlotSummary, 'syncStatus'>[] | undefined,
+export function isMisaCatalogPendingStale(
+  summary: Pick<MisaCatalogSlotSummary, 'syncStatus' | 'syncRequestedAt'>,
+  nowMs: number = Date.now(),
 ): boolean {
-  return Boolean(summaries?.some((row) => row.syncStatus === 'pending'));
+  if (summary.syncStatus !== 'pending') return false;
+  if (!summary.syncRequestedAt) return true;
+  const requestedMs = Date.parse(summary.syncRequestedAt);
+  if (!Number.isFinite(requestedMs)) return true;
+  return nowMs - requestedMs >= MISA_CATALOG_STALE_PENDING_MINUTES * 60_000;
+}
+
+export function hasPendingMisaCatalogSync(
+  summaries: readonly Pick<MisaCatalogSlotSummary, 'syncStatus' | 'syncRequestedAt'>[] | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  return Boolean(
+    summaries?.some((row) => row.syncStatus === 'pending' && !isMisaCatalogPendingStale(row, nowMs)),
+  );
 }
 
 export function canManageMisaCatalog(role: string | null | undefined): boolean {
@@ -93,6 +109,7 @@ export function buildMisaCatalogSlotRows(
       return {
         catalogSlot: slot,
         entryCount: 0,
+        skippedCount: 0,
         syncMode: null,
         updatedAt: null,
         synced: false,
@@ -107,6 +124,7 @@ export function buildMisaCatalogSlotRows(
     return {
       catalogSlot: slot,
       entryCount: found.entryCount,
+      skippedCount: found.skippedCount,
       syncMode: found.syncMode,
       updatedAt: found.updatedAt,
       synced: found.entryCount > 0,

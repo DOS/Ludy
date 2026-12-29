@@ -26,11 +26,18 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { decimalCell, textCell } from './export.ts';
+import {
+  resolveCatalogItemCode,
+  resolveCatalogPartnerCode,
+  resolveCatalogUnitCode,
+  type MisaCatalogCodeIndex,
+} from './domain/misa-catalog.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
   MISA_SME_CASH_RECEIPT,
   MISA_SME_PURCHASE_SERVICE,
   MISA_SME_SALES,
+  applyMisaCatalogToTemplate,
   buildMisaWorkbook,
   cashLineCreditAccount,
   cashLineDebitAccount,
@@ -59,7 +66,12 @@ const textVal = (value: string | null | undefined): ExportCellValue => (value ? 
 const decimalVal = (value: string | null | undefined): ExportCellValue => (value ? { kind: 'decimal', value } : blank());
 const dateVal = (value: string | null | undefined): ExportCellValue => (value ? { kind: 'date', value } : blank());
 
-export function resolvePurchaseField(row: PurchaseRow, key: CanonicalVoucherFieldKey, staticValue?: string | undefined): ExportCellValue {
+export function resolvePurchaseField(
+  row: PurchaseRow,
+  key: CanonicalVoucherFieldKey,
+  staticValue?: string | undefined,
+  catalogIndex?: MisaCatalogCodeIndex,
+): ExportCellValue {
   switch (key) {
     case 'entryDate': return dateVal(row.voucher.entryDate);
     case 'voucherNo': return textVal(row.voucherNo);
@@ -67,13 +79,15 @@ export function resolvePurchaseField(row: PurchaseRow, key: CanonicalVoucherFiel
     case 'invoice.series': return textVal(row.voucher.invoice.series);
     case 'invoice.number': return textVal(row.voucher.invoice.number);
     case 'invoice.date': return dateVal(row.voucher.invoice.date);
+    case 'party.code': return textVal(resolveCatalogPartnerCode(catalogIndex, row.voucher.vendor));
     case 'party.name': return textVal(row.voucher.vendor.name);
     case 'party.taxCode': return textVal(row.voucher.vendor.taxCode);
     case 'party.address': return textVal(row.voucher.vendor.address);
     case 'personName': return blank();
     case 'line.lineNo': return textVal(String(row.line.lineNo));
+    case 'line.itemCode': return textVal(resolveCatalogItemCode(catalogIndex, row.line.description));
     case 'line.description': return textVal(row.line.description);
-    case 'line.unit': return textVal(row.line.unit);
+    case 'line.unit': return textVal(resolveCatalogUnitCode(catalogIndex, row.line.unit) ?? row.line.unit);
     case 'line.quantity': return decimalVal(row.line.quantity);
     case 'line.unitPrice': return decimalVal(row.line.unitPrice);
     case 'line.amount': return decimalVal(row.line.amount);
@@ -87,7 +101,12 @@ export function resolvePurchaseField(row: PurchaseRow, key: CanonicalVoucherFiel
   }
 }
 
-export function resolveSalesField(row: SalesRow, key: CanonicalVoucherFieldKey, staticValue?: string | undefined): ExportCellValue {
+export function resolveSalesField(
+  row: SalesRow,
+  key: CanonicalVoucherFieldKey,
+  staticValue?: string | undefined,
+  catalogIndex?: MisaCatalogCodeIndex,
+): ExportCellValue {
   switch (key) {
     case 'entryDate': return dateVal(row.voucher.entryDate);
     case 'voucherNo': return textVal(row.voucherNo);
@@ -95,13 +114,15 @@ export function resolveSalesField(row: SalesRow, key: CanonicalVoucherFieldKey, 
     case 'invoice.series': return textVal(row.voucher.invoice.series);
     case 'invoice.number': return textVal(row.voucher.invoice.number);
     case 'invoice.date': return dateVal(row.voucher.invoice.date);
+    case 'party.code': return textVal(resolveCatalogPartnerCode(catalogIndex, row.voucher.customer));
     case 'party.name': return textVal(row.voucher.customer.name);
     case 'party.taxCode': return textVal(row.voucher.customer.taxCode);
     case 'party.address': return textVal(row.voucher.customer.address);
     case 'personName': return blank();
     case 'line.lineNo': return textVal(String(row.line.lineNo));
+    case 'line.itemCode': return textVal(resolveCatalogItemCode(catalogIndex, row.line.description));
     case 'line.description': return textVal(row.line.description);
-    case 'line.unit': return textVal(row.line.unit);
+    case 'line.unit': return textVal(resolveCatalogUnitCode(catalogIndex, row.line.unit) ?? row.line.unit);
     case 'line.quantity': return decimalVal(row.line.quantity);
     case 'line.unitPrice': return decimalVal(row.line.unitPrice);
     case 'line.amount': return decimalVal(row.line.amount);
@@ -115,7 +136,12 @@ export function resolveSalesField(row: SalesRow, key: CanonicalVoucherFieldKey, 
   }
 }
 
-export function resolveCashField(row: CashRow, key: CanonicalVoucherFieldKey, staticValue?: string | undefined): ExportCellValue {
+export function resolveCashField(
+  row: CashRow,
+  key: CanonicalVoucherFieldKey,
+  staticValue?: string | undefined,
+  catalogIndex?: MisaCatalogCodeIndex,
+): ExportCellValue {
   switch (key) {
     case 'entryDate': return dateVal(row.voucher.date);
     case 'voucherNo': return textVal(row.voucherNo);
@@ -123,11 +149,13 @@ export function resolveCashField(row: CashRow, key: CanonicalVoucherFieldKey, st
     case 'invoice.series': return blank();
     case 'invoice.number': return blank();
     case 'invoice.date': return blank();
+    case 'party.code': return textVal(resolveCatalogPartnerCode(catalogIndex, row.voucher.party));
     case 'party.name': return textVal(row.voucher.party?.name);
     case 'party.taxCode': return textVal(row.voucher.party?.taxCode);
     case 'party.address': return textVal(row.voucher.party?.address);
     case 'personName': return textVal(row.voucher.personName);
     case 'line.lineNo': return textVal(String(row.line.lineNo));
+    case 'line.itemCode': return blank();
     case 'line.description': return textVal(row.line.memo || row.voucher.description);
     case 'line.unit': return blank();
     case 'line.quantity': return blank();
@@ -247,6 +275,8 @@ const FAST_ACCOUNTING_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'Thuế suất', fieldKey: 'vat.code' },
       { header: 'Tiền thuế', fieldKey: 'vatAmount' },
       { header: 'TK thuế', fieldKey: 'vatAccount' },
+      { header: 'Mã nhà cung cấp', fieldKey: 'party.code' },
+      { header: 'Mã hàng hóa/dịch vụ', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -275,6 +305,8 @@ const FAST_ACCOUNTING_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'Thuế suất', fieldKey: 'vat.code' },
       { header: 'Tiền thuế', fieldKey: 'vatAmount' },
       { header: 'TK thuế', fieldKey: 'vatAccount' },
+      { header: 'Mã khách hàng', fieldKey: 'party.code' },
+      { header: 'Mã hàng hóa/dịch vụ', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -323,6 +355,8 @@ const BRAVO_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'TaxRate', fieldKey: 'vat.code' },
       { header: 'TaxAmount', fieldKey: 'vatAmount' },
       { header: 'TaxAccount', fieldKey: 'vatAccount' },
+      { header: 'CustomerCode', fieldKey: 'party.code' },
+      { header: 'ItemCode', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -350,6 +384,8 @@ const BRAVO_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'TaxRate', fieldKey: 'vat.code' },
       { header: 'TaxAmount', fieldKey: 'vatAmount' },
       { header: 'TaxAccount', fieldKey: 'vatAccount' },
+      { header: 'CustomerCode', fieldKey: 'party.code' },
+      { header: 'ItemCode', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -398,6 +434,8 @@ const SMART_PRO_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'THUE_SUAT', fieldKey: 'vat.code' },
       { header: 'TIEN_THUE', fieldKey: 'vatAmount' },
       { header: 'TK_THUE', fieldKey: 'vatAccount' },
+      { header: 'MA_DT', fieldKey: 'party.code' },
+      { header: 'MA_HH', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -426,6 +464,8 @@ const SMART_PRO_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'THUE_SUAT', fieldKey: 'vat.code' },
       { header: 'TIEN_THUE', fieldKey: 'vatAmount' },
       { header: 'TK_THUE', fieldKey: 'vatAccount' },
+      { header: 'MA_KH', fieldKey: 'party.code' },
+      { header: 'MA_HH', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -475,6 +515,8 @@ const EASYBOOKS_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'Thuế suất GTGT', fieldKey: 'vat.code' },
       { header: 'Tiền thuế GTGT', fieldKey: 'vatAmount' },
       { header: 'TK thuế GTGT', fieldKey: 'vatAccount' },
+      { header: 'Mã nhà cung cấp', fieldKey: 'party.code' },
+      { header: 'Mã hàng hóa/DV', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -503,6 +545,8 @@ const EASYBOOKS_PRESETS: readonly ExportTemplatePreset[] = [
       { header: 'Thuế suất GTGT', fieldKey: 'vat.code' },
       { header: 'Tiền thuế GTGT', fieldKey: 'vatAmount' },
       { header: 'TK thuế GTGT', fieldKey: 'vatAccount' },
+      { header: 'Mã khách hàng', fieldKey: 'party.code' },
+      { header: 'Mã hàng hóa/DV', fieldKey: 'line.itemCode' },
     ],
   },
   {
@@ -575,61 +619,95 @@ export function safeExportText(value: string | null | undefined): string {
 export function buildCustomExportWorkbook<Row>(
   spec: CustomExportSpec,
   rows: readonly Row[],
-  resolve: (row: Row, key: CanonicalVoucherFieldKey, staticValue?: string | undefined) => ExportCellValue,
+  resolve: (
+    row: Row,
+    key: CanonicalVoucherFieldKey,
+    staticValue?: string | undefined,
+    catalogIndex?: MisaCatalogCodeIndex,
+  ) => ExportCellValue,
   brand = 'Ludy',
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<Uint8Array> {
-  return streamWorkbook((workbook) => writeCustomExport(workbook, spec, rows, resolve, brand));
+  return streamWorkbook((workbook) => writeCustomExport(workbook, spec, rows, resolve, brand, catalogIndex));
 }
 
 /**
  * Exports a built-in preset by delegating misa_sme directly to existing MISA SME templates
- * (zero behavior change) and streaming Fast Accounting / Bravo via buildCustomExportWorkbook.
+ * (with optional catalog code mapping) and streaming Fast Accounting / Bravo / Smart Pro / EasyBooks
+ * via buildCustomExportWorkbook.
  */
 export function buildPresetExportWorkbook(
   presetId: ExportTemplateBuiltinId,
   voucherKind: 'purchase',
   rows: readonly PurchaseRow[],
   brand?: string,
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<Uint8Array>;
 export function buildPresetExportWorkbook(
   presetId: ExportTemplateBuiltinId,
   voucherKind: 'sale',
   rows: readonly SalesRow[],
   brand?: string,
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<Uint8Array>;
 export function buildPresetExportWorkbook(
   presetId: ExportTemplateBuiltinId,
   voucherKind: 'cash',
   rows: readonly CashRow[],
   brand?: string,
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<Uint8Array>;
 export function buildPresetExportWorkbook(
   presetId: ExportTemplateBuiltinId,
   voucherKind: ExportTemplateVoucherKind,
   rows: readonly PurchaseRow[] | readonly SalesRow[] | readonly CashRow[],
   brand = 'Ludy',
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<Uint8Array> {
   if (presetId === 'misa_sme') {
-    if (voucherKind === 'purchase') return buildMisaWorkbook(MISA_SME_PURCHASE_SERVICE, rows as readonly PurchaseRow[], brand);
-    if (voucherKind === 'sale') return buildMisaWorkbook(MISA_SME_SALES, rows as readonly SalesRow[], brand);
-    return buildMisaWorkbook(MISA_SME_CASH_RECEIPT, rows as readonly CashRow[], brand);
+    if (voucherKind === 'purchase') {
+      const template = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_SERVICE, catalogIndex, {
+        party: (r) => r.voucher.vendor,
+        itemDescription: (r) => r.line.description,
+        unit: (r) => r.line.unit,
+      });
+      return buildMisaWorkbook(template, rows as readonly PurchaseRow[], brand);
+    }
+    if (voucherKind === 'sale') {
+      const template = applyMisaCatalogToTemplate(MISA_SME_SALES, catalogIndex, {
+        party: (r) => r.voucher.customer,
+        itemDescription: (r) => r.line.description,
+        unit: (r) => r.line.unit,
+      });
+      return buildMisaWorkbook(template, rows as readonly SalesRow[], brand);
+    }
+    const template = applyMisaCatalogToTemplate(MISA_SME_CASH_RECEIPT, catalogIndex, {
+      party: (r) => r.voucher.party,
+    });
+    return buildMisaWorkbook(template, rows as readonly CashRow[], brand);
   }
   const preset = builtinPreset(presetId, voucherKind);
   if (voucherKind === 'purchase') {
-    return buildCustomExportWorkbook(preset, rows as readonly PurchaseRow[], resolvePurchaseField, brand);
+    return buildCustomExportWorkbook(preset, rows as readonly PurchaseRow[], resolvePurchaseField, brand, catalogIndex);
   }
   if (voucherKind === 'sale') {
-    return buildCustomExportWorkbook(preset, rows as readonly SalesRow[], resolveSalesField, brand);
+    return buildCustomExportWorkbook(preset, rows as readonly SalesRow[], resolveSalesField, brand, catalogIndex);
   }
-  return buildCustomExportWorkbook(preset, rows as readonly CashRow[], resolveCashField, brand);
+  return buildCustomExportWorkbook(preset, rows as readonly CashRow[], resolveCashField, brand, catalogIndex);
 }
 
 async function writeCustomExport<Row>(
   workbook: StreamedWorkbook,
   spec: CustomExportSpec,
   rows: readonly Row[],
-  resolve: (row: Row, key: CanonicalVoucherFieldKey, staticValue?: string | undefined) => ExportCellValue,
+  resolve: (
+    row: Row,
+    key: CanonicalVoucherFieldKey,
+    staticValue?: string | undefined,
+    catalogIndex?: MisaCatalogCodeIndex,
+  ) => ExportCellValue,
   brand: string,
+  catalogIndex?: MisaCatalogCodeIndex,
 ): Promise<void> {
   workbook.creator = brand;
   workbook.lastModifiedBy = brand;
@@ -650,7 +728,7 @@ async function writeCustomExport<Row>(
   for (const row of rows) {
     const excelRow = sheet.addRow([]);
     spec.columns.forEach((col, i) => {
-      const value = resolve(row, col.fieldKey, col.staticValue);
+      const value = resolve(row, col.fieldKey, col.staticValue, catalogIndex);
       const cell = excelRow.getCell(i + 1);
       if (value.kind === 'text') {
         cell.value = safeExportText(value.value);

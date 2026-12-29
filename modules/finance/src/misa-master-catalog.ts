@@ -12,7 +12,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { readAccessibleOrgFile } from '@ludy/kernel';
-import { zId } from '@ludy/kernel-contract';
+import { MISA_CATALOG_STALE_PENDING_MINUTES, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   EMPTY_MISA_CATALOG_STORE,
@@ -102,6 +102,7 @@ export interface MisaMasterCatalogSlotView {
   readonly legalEntityId: string;
   readonly catalogSlot: MisaCatalogSlot;
   readonly entryCount: number;
+  readonly skippedCount: number;
   readonly syncMode: MisaCatalogSyncMode;
   readonly sourceSha256: string | null;
   readonly entries: ReadonlyArray<MisaCatalogEntry>;
@@ -144,11 +145,24 @@ function normalizePendingMode(raw: string | null | undefined): MisaCatalogSyncMo
   return raw === 'merge' || raw === 'replace' ? raw : null;
 }
 
+function isStalePending(
+  syncStatus: string | undefined,
+  syncRequestedAt: Date | null | undefined,
+  now: Date,
+): boolean {
+  if (syncStatus !== 'pending') return false;
+  if (!syncRequestedAt) return true;
+  const requestedMs = new Date(syncRequestedAt).getTime();
+  if (!Number.isFinite(requestedMs)) return true;
+  return now.getTime() - requestedMs >= MISA_CATALOG_STALE_PENDING_MINUTES * 60_000;
+}
+
 function toSlotView(row: {
   legal_entity_id: string;
   catalog_slot: MisaCatalogSlot;
   catalog_entries: unknown;
   entry_count: number;
+  skipped_count?: number;
   sync_mode: MisaCatalogSyncMode;
   source_sha256: string | null;
   updated_at: Date;
@@ -163,6 +177,7 @@ function toSlotView(row: {
     legalEntityId: row.legal_entity_id,
     catalogSlot: row.catalog_slot,
     entryCount: row.entry_count,
+    skippedCount: row.skipped_count ?? 0,
     syncMode: row.sync_mode,
     sourceSha256: row.source_sha256,
     entries: parseStoredEntries(row.catalog_entries),
@@ -219,6 +234,7 @@ export const misaMasterCatalogList = defineQuery({
           'legal_entity_id',
           'catalog_slot',
           'entry_count',
+          'skipped_count',
           'sync_mode',
           'source_sha256',
           'updated_at',
@@ -239,6 +255,7 @@ export const misaMasterCatalogList = defineQuery({
         legalEntityId: row.legal_entity_id,
         catalogSlot: row.catalog_slot,
         entryCount: row.entry_count,
+        skippedCount: row.skipped_count,
         syncMode: row.sync_mode,
         sourceSha256: row.source_sha256,
         entries: [],
@@ -258,6 +275,7 @@ export const misaMasterCatalogList = defineQuery({
         'catalog_slot',
         'catalog_entries',
         'entry_count',
+        'skipped_count',
         'sync_mode',
         'source_sha256',
         'updated_at',
@@ -291,6 +309,7 @@ export const misaMasterCatalogGet = defineQuery({
         'catalog_slot',
         'catalog_entries',
         'entry_count',
+        'skipped_count',
         'sync_mode',
         'source_sha256',
         'updated_at',
@@ -371,6 +390,7 @@ export const misaMasterCatalogSync = defineCommand({
     detectedSlot: zMisaCatalogSlot,
     mode: zMisaCatalogSyncMode,
     truncated: z.boolean().optional(),
+    skippedCount: z.number().int().min(0).max(MAX_ENTRIES_PER_SLOT + 1000).optional(),
     sourceSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
     entries: z.array(zMisaCatalogEntryInput).max(MAX_ENTRIES_PER_SLOT),
   }),
@@ -446,6 +466,7 @@ export const misaMasterCatalogSync = defineCommand({
     }
 
     const sourceSha256 = input.sourceSha256 ?? null;
+    const skippedCount = input.skippedCount ?? 0;
     const serialized = JSON.stringify(nextEntries);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_SLOT_JSON_BYTES) {
       throw new DomainError('MISA_CATALOG_TOO_LARGE', 422, `Danh mục ${input.expectedSlot} vượt quá giới hạn dung lượng 8 MB`);
@@ -458,6 +479,7 @@ export const misaMasterCatalogSync = defineCommand({
         .set({
           catalog_entries: serialized,
           entry_count: syncResult.totalCount,
+          skipped_count: skippedCount,
           sync_mode: input.mode,
           source_sha256: sourceSha256,
           updated_by: ctx.actor.userId,
@@ -483,6 +505,7 @@ export const misaMasterCatalogSync = defineCommand({
           catalog_slot: input.expectedSlot,
           catalog_entries: serialized,
           entry_count: syncResult.totalCount,
+          skipped_count: skippedCount,
           sync_mode: input.mode,
           source_sha256: sourceSha256,
           updated_by: ctx.actor.userId,
@@ -503,6 +526,7 @@ export const misaMasterCatalogSync = defineCommand({
       updated_count: syncResult.updatedCount,
       unchanged_count: syncResult.unchangedCount,
       replaced_count: syncResult.replacedCount,
+      skipped_count: skippedCount,
       total_count: syncResult.totalCount,
     });
 
@@ -571,6 +595,20 @@ export const misaMasterCatalogRequestSync = defineCommand({
     }
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const file = await readAccessibleOrgFile(ctx, input.fileId);
+    // Defense-in-depth: readAccessibleOrgFile only refuses erased_at for HR evidence files; reject erased import/upload files up front.
+    const fileState = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', file.id)
+      .executeTakeFirst();
+    if (!fileState || fileState.erased_at !== null) {
+      throw new DomainError(
+        'MISA_CATALOG_FILE_MISSING',
+        404,
+        'Không tìm thấy tệp Excel danh mục đã tải lên; hãy tải lên lại rồi thử lại',
+      );
+    }
     if (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== legalEntityId.toLowerCase()) {
       throw new DomainError('FORBIDDEN', 403, 'Tệp đã tải lên thuộc pháp nhân khác với danh mục đang chọn');
     }
@@ -594,12 +632,15 @@ export const misaMasterCatalogRequestSync = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
-      .select(['id'])
+      .select(['id', 'sync_status', 'sync_requested_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('catalog_slot', '=', input.expectedSlot)
       .forUpdate()
       .executeTakeFirst();
+    const recoveredStalePending = Boolean(
+      existing && isStalePending(existing.sync_status, existing.sync_requested_at, ctx.now),
+    );
 
     const pendingFileName = file.filename.slice(0, 255);
     if (existing) {
@@ -648,6 +689,7 @@ export const misaMasterCatalogRequestSync = defineCommand({
       sync_mode: input.mode,
       file_id: file.id,
       sync_status: 'pending',
+      ...(recoveredStalePending ? { recovered_stale_pending: true } : {}),
     });
 
     await ctx.emit('finance.misa_master_catalog.sync_requested', {
@@ -681,6 +723,7 @@ export const misaMasterCatalogRecordSync = defineCommand({
       detectedSlot: zMisaCatalogSlot,
       mode: zMisaCatalogSyncMode,
       truncated: z.boolean().optional(),
+      skippedCount: z.number().int().min(0).max(MAX_ENTRIES_PER_SLOT + 1000).optional(),
       sourceSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
       entries: z.array(zMisaCatalogEntryInput).max(MAX_ENTRIES_PER_SLOT),
     }),
@@ -805,11 +848,13 @@ export const misaMasterCatalogRecordSync = defineCommand({
       );
     }
 
+    const skippedCount = input.skippedCount ?? 0;
     await ctx.trx
       .updateTable('ludy_finance.misa_master_catalog')
       .set({
         catalog_entries: serialized,
         entry_count: syncResult.totalCount,
+        skipped_count: skippedCount,
         sync_mode: input.mode,
         source_sha256: input.sourceSha256 ?? null,
         updated_by: existing.sync_requested_by,
@@ -836,6 +881,7 @@ export const misaMasterCatalogRecordSync = defineCommand({
       updated_count: syncResult.updatedCount,
       unchanged_count: syncResult.unchangedCount,
       replaced_count: syncResult.replacedCount,
+      skipped_count: skippedCount,
       total_count: syncResult.totalCount,
     });
 

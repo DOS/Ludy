@@ -4959,6 +4959,7 @@ export interface FinanceMisaMasterCatalogTable {
   sync_error_message: string | null;
   sync_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sync_requested_by: string | null;
+  skipped_count: Generated<number>;
 }
 
 /** ludy_finance.opening_invoice */

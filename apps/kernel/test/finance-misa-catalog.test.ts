@@ -75,6 +75,7 @@ describe('finance-misa-catalog async worker bridge (#13538)', () => {
       legalEntityId: ENTITY_ID,
       catalogSlot: 'items',
       entryCount: 3,
+      skippedCount: 0,
       syncMode: 'merge',
       sourceSha256: FAKE_XLSX_SHA,
       updatedAt: '2026-12-28T10:00:00.000Z',
@@ -410,6 +411,7 @@ describe('finance-misa-catalog async worker bridge (#13538)', () => {
         detectedSlot: 'partners',
         mode: 'merge',
         truncated: false,
+        skippedCount: 0,
         sourceSha256: FAKE_XLSX_SHA,
         entries: [
           {

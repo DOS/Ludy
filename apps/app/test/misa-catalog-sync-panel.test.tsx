@@ -63,11 +63,15 @@ vi.mock('../src/lib/api.ts', async () => {
 const { MisaCatalogSyncPanel } = await import('../src/components/finance/misa-catalog-sync-panel.tsx');
 const { ExportTemplateDrawer } = await import('../src/components/export-template-drawer.tsx');
 
+const FRESH_PENDING_ISO = new Date(Date.now() - 60_000).toISOString();
+const STALE_PENDING_ISO = new Date(Date.now() - 20 * 60_000).toISOString();
+
 const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
   {
     legalEntityId: '01950000-0000-7000-8000-000000000010',
     catalogSlot: 'partners',
     entryCount: 42,
+    skippedCount: 3,
     syncMode: 'merge',
     sourceSha256: 'a'.repeat(64),
     updatedAt: '2026-12-20T08:00:00.000Z',
@@ -82,6 +86,7 @@ const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
     legalEntityId: '01950000-0000-7000-8000-000000000010',
     catalogSlot: 'general_ledger',
     entryCount: 1250,
+    skippedCount: 0,
     syncMode: 'replace',
     sourceSha256: 'b'.repeat(64),
     updatedAt: '2026-12-25T09:30:00.000Z',
@@ -90,12 +95,28 @@ const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
     pendingMode: 'merge',
     syncErrorCode: null,
     syncErrorMessage: null,
-    syncRequestedAt: '2026-12-28T10:00:00.000Z',
+    syncRequestedAt: FRESH_PENDING_ISO,
+  },
+  {
+    legalEntityId: '01950000-0000-7000-8000-000000000010',
+    catalogSlot: 'accounts',
+    entryCount: 0,
+    skippedCount: 0,
+    syncMode: 'merge',
+    sourceSha256: null,
+    updatedAt: STALE_PENDING_ISO,
+    syncStatus: 'pending',
+    pendingFileName: 'tk-stale.xlsx',
+    pendingMode: 'replace',
+    syncErrorCode: null,
+    syncErrorMessage: null,
+    syncRequestedAt: STALE_PENDING_ISO,
   },
   {
     legalEntityId: '01950000-0000-7000-8000-000000000010',
     catalogSlot: 'units',
     entryCount: 0,
+    skippedCount: 4,
     syncMode: 'merge',
     sourceSha256: null,
     updatedAt: '2026-12-28T09:00:00.000Z',
@@ -214,9 +235,14 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
       expect(html).toContain('data-testid="misa-catalog-export-preset-misa_sme-goods"');
       expect(html).toContain('data-testid="misa-catalog-export-from"');
       expect(html).toContain('data-testid="misa-catalog-export-to"');
+      expect(html).toContain('data-testid="misa-catalog-skipped-partners"');
+      // Skipped count must still render when entryCount === 0 so users see why the slot stayed empty.
+      expect(html).toContain('data-testid="misa-catalog-skipped-units"');
       expect(html).toContain('data-testid="misa-catalog-status-pending-general_ledger"');
+      expect(html).toContain('data-testid="misa-catalog-status-stale-accounts"');
       expect(html).toContain('data-testid="misa-catalog-status-failed-units"');
       expect(html).toContain('nkc-2026.xlsx');
+      expect(html).toContain('tk-stale.xlsx');
       expect(html).toContain('Smart Pro');
       expect(html).toContain('EasyBooks');
       expect(html).toContain('min-h-11');
@@ -224,6 +250,8 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
     }
     expect(hasPendingMisaCatalogSync(SAMPLE_SLOTS)).toBe(true);
     expect(hasPendingMisaCatalogSync([SAMPLE_SLOTS[0]!])).toBe(false);
+    // Stale pending (>15 min) must stop 2s polling.
+    expect(hasPendingMisaCatalogSync([SAMPLE_SLOTS[2]!])).toBe(false);
   });
 
   it('hides upload form and clear controls for read-only viewers while keeping export presets visible', () => {
@@ -271,6 +299,10 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
 
   it('maintains strict EN/VI copy parity with zero em dashes and zero coworker chat labels', () => {
     expect(collectLeafKeys(en.misaCatalog).sort()).toEqual(collectLeafKeys(viMessages.misaCatalog).sort());
+    expect(en.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
+    expect(en.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
+    expect(viMessages.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
+    expect(viMessages.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
     expect(viMessages.exportTemplates.subtitle).toContain('Smart Pro');
     expect(viMessages.exportTemplates.subtitle).toContain('EasyBooks');
     expect(en.exportTemplates.subtitle).toContain('Smart Pro');
