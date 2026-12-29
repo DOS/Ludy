@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   plainLine,
+  plainText,
   zMailMailboxConnectInput,
   zMailMailboxConnectSharedInput,
   zMailMailboxDisconnectInput,
@@ -17,6 +18,7 @@ import {
   zMailMailboxMemberView,
   zMailMailboxMembersInput,
   zMailMailboxRevokeForMemberInput,
+  zMailMailboxUpdateInput,
   zMailMailboxView,
   zMailMailboxWorkerContextInput,
   zMailMailboxWorkerContextView,
@@ -235,7 +237,8 @@ export const mailMailboxConnect = defineCommand({
         .updateTable('ludy_mail.mailbox_account')
         .set({
           display_name: displayName,
-          signature_markdown: signatureMarkdown,
+          // Reconnecting without a signature keeps the saved one (#13645).
+          signature_markdown: input.signatureMarkdown ?? existing.signature_markdown,
           status: 'active',
           auto_ai_triage_enabled: input.autoAiTriageEnabled ?? existing.auto_ai_triage_enabled,
           imap_host: input.imapHost ?? null,
@@ -355,7 +358,8 @@ export const mailMailboxConnectShared = defineCommand({
         .updateTable('ludy_mail.mailbox_account')
         .set({
           display_name: displayName,
-          signature_markdown: signatureMarkdown,
+          // Reconnecting without a signature keeps the saved one (#13645).
+          signature_markdown: input.signatureMarkdown ?? existing.signature_markdown,
           status: 'active',
           auto_ai_triage_enabled: input.autoAiTriageEnabled ?? existing.auto_ai_triage_enabled,
           imap_host: input.imapHost ?? null,
@@ -441,6 +445,85 @@ export const mailMailboxConnectShared = defineCommand({
       provider: row.provider,
     });
     return toMailboxView(row, 'manager');
+  },
+});
+
+export const mailMailboxUpdate = defineCommand({
+  name: 'mail.mailbox.update',
+  input: zMailMailboxUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailMailboxView> => {
+    const { userId, orgRole } = requireHumanUser(ctx);
+
+    // No row lock before the permission check: a reader of a shared mailbox may read this row but not lock it.
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'scope', 'owner_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst();
+    if (!mailbox) {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
+    }
+
+    let callerRole: MailCallerRole = 'owner';
+    if (mailbox.scope === 'private') {
+      if (mailbox.owner_user_id !== userId) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ hộp thư cá nhân mới được sửa cài đặt hộp thư');
+      }
+    } else {
+      const priv = await resolveSharedManagerPrivilege(ctx, mailbox.id, userId, orgRole);
+      if (!priv.isOrgAdmin && priv.memberRole !== 'manager') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc quản lý hộp thư chung mới được sửa cài đặt hộp thư');
+      }
+      callerRole = priv.memberRole ?? 'org_admin';
+    }
+
+    const locked = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'status', 'email_address'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailbox.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked || locked.status === 'disconnected') {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
+    }
+    if (locked.status === 'disconnecting') {
+      throw new DomainError('MAILBOX_DISCONNECTING', 409, 'Hộp thư đang ngắt kết nối; không thể sửa cài đặt');
+    }
+
+    const row = await ctx.trx
+      .updateTable('ludy_mail.mailbox_account')
+      .set({
+        ...(input.displayName !== undefined
+          ? { display_name: plainLine(input.displayName, 200) || locked.email_address }
+          : {}),
+        ...(input.signatureMarkdown !== undefined
+          ? { signature_markdown: plainText(input.signatureMarkdown, 4000).text }
+          : {}),
+        ...(input.autoAiTriageEnabled !== undefined ? { auto_ai_triage_enabled: input.autoAiTriageEnabled } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailbox.id)
+      .returningAll()
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa cài đặt hộp thư');
+    }
+
+    // The name and signature are personal data: the audit row says which settings changed, never their text.
+    ctx.audit({
+      mailboxId: row.id,
+      scope: row.scope,
+      displayNameChanged: input.displayName !== undefined,
+      signatureChanged: input.signatureMarkdown !== undefined,
+      ...(input.autoAiTriageEnabled !== undefined ? { autoAiTriageEnabled: input.autoAiTriageEnabled } : {}),
+    });
+    return toMailboxView(row, callerRole);
   },
 });
 
@@ -1206,6 +1289,7 @@ export const mailMailboxWorkerContext = defineQuery({
 export const mailboxCommands = [
   mailMailboxConnect,
   mailMailboxConnectShared,
+  mailMailboxUpdate,
   mailMailboxDisconnect,
   mailMailboxFinishDisconnect,
   mailMailboxRevokeForMember,
