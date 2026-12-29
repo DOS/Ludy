@@ -16,6 +16,7 @@
 // budget. Only then does a query run, and the runtime checks the grant once more in that query's own transaction. The answer is released only after its
 // audit row is written; a failure to write it fails the call.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as querystring from 'node:querystring';
 import { Readable } from 'node:stream';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
@@ -275,7 +276,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'cache-control': 'no-store',
 };
 const MAX_OAUTH_BODY_BYTES = 64 * 1024;
-const MAX_TOKEN_CAPTURE_BYTES = 32 * 1024;
+const MAX_FORM_PARAMS = 1000;
 const CORS_EXPOSED = 'x-request-id, retry-after, www-authenticate';
 const CORS_ALLOWED_REQUEST_HEADERS = 'authorization, content-type';
 const GRACE_INVALID_GRANT_JSON = { error: 'invalid_grant', error_description: 'the grant is no longer valid' } as const;
@@ -283,7 +284,7 @@ const GRACE_INVALID_GRANT_JSON = { error: 'invalid_grant', error_description: 't
 async function readIncomingLimited(incoming: IncomingMessage, max: number): Promise<Buffer | null> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of incoming) {
+  for await (const chunk of incoming.iterator({ destroyOnReturn: false })) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.byteLength;
     if (size > max) return null;
@@ -310,25 +311,47 @@ function createReplayRequest(incoming: IncomingMessage, rawBody: Buffer): Incomi
   return replay;
 }
 
+// Match oidc-provider/lib/shared/selective_body.js parsing: only UTF-8 form-encoded bodies, fewer than 1,000 params
+// (below querystring.parse's default truncation limit), and no duplicate keys. Anything else bypasses the grace cache.
 function parseRefreshGraceRequest(contentType: string | undefined, authorization: string | undefined, rawBody: Buffer): RefreshGraceRequest | null {
   if (authorization !== undefined) return null;
-  const mediaType = (contentType ?? '').split(';')[0]?.trim().toLowerCase();
+  const parts = (contentType ?? '').split(';');
+  const mediaType = parts[0]?.trim().toLowerCase();
   if (mediaType !== 'application/x-www-form-urlencoded') return null;
-  const params = new URLSearchParams(rawBody.toString('utf8'));
-  const seen = new Set<string>();
-  for (const key of params.keys()) {
-    if (seen.has(key)) return null;
-    seen.add(key);
+  for (let i = 1; i < parts.length; i += 1) {
+    const param = parts[i]?.trim();
+    if (!param) continue;
+    const eq = param.indexOf('=');
+    if (eq === -1) continue;
+    if (param.slice(0, eq).trim().toLowerCase() === 'charset') {
+      const charset = param.slice(eq + 1).trim().replace(/^["']|["']$/g, '').toLowerCase();
+      if (charset !== 'utf-8' && charset !== 'utf8') return null;
+    }
   }
-  if (params.get('grant_type') !== 'refresh_token') return null;
-  const clientId = params.get('client_id') ?? '';
-  const refreshToken = params.get('refresh_token') ?? '';
+  const rawText = rawBody.toString('utf8');
+  if (rawText.length === 0) return null;
+  let ampCount = 0;
+  for (let i = 0; i < rawText.length; i += 1) {
+    if (rawText.charCodeAt(i) === 38 /* & */) {
+      ampCount += 1;
+      if (ampCount >= MAX_FORM_PARAMS - 1) return null;
+    }
+  }
+  const parsed = querystring.parse(rawText);
+  for (const value of Object.values(parsed)) {
+    if (typeof value !== 'string') return null;
+  }
+  if (parsed.grant_type !== 'refresh_token') return null;
+  const clientId = typeof parsed.client_id === 'string' ? parsed.client_id : '';
+  const refreshToken = typeof parsed.refresh_token === 'string' ? parsed.refresh_token : '';
   if (clientId.length === 0 || clientId !== clientId.trim() || refreshToken.length === 0) return null;
+  const hasResource = Object.hasOwn(parsed, 'resource');
+  const hasScope = Object.hasOwn(parsed, 'scope');
   return {
     clientId,
     refreshToken,
-    requestedResource: params.has('resource') ? `\x01${params.get('resource') ?? ''}` : '',
-    requestedScope: params.has('scope') ? `\x01${params.get('scope') ?? ''}` : '',
+    requestedResource: hasResource ? `\x01${String(parsed.resource ?? '')}` : '',
+    requestedScope: hasScope ? `\x01${String(parsed.scope ?? '')}` : '',
   };
 }
 
@@ -525,6 +548,7 @@ export function mountOauthProvider(
     const prepareTokenOutgoing = (forceNoStore: boolean) => {
       for (const [name, value] of Object.entries(SECURITY_HEADERS)) outgoing.setHeader(name, value);
       outgoing.setHeader('cache-control', 'no-store');
+      outgoing.setHeader('pragma', 'no-cache');
       outgoing.setHeader('x-request-id', requestId);
       const origin = c.req.header('origin');
       if (origin !== undefined && deps.allowedOrigins.includes(origin)) {
@@ -534,12 +558,26 @@ export function mountOauthProvider(
       }
       const origSetHeader = outgoing.setHeader.bind(outgoing);
       const origWriteHead = outgoing.writeHead.bind(outgoing);
+      const origRemoveHeader = outgoing.removeHeader.bind(outgoing);
+      const origAppendHeader = typeof outgoing.appendHeader === 'function' ? outgoing.appendHeader.bind(outgoing) : null;
       outgoing.setHeader = ((name: string, value: unknown) => {
         const lower = name.toLowerCase();
         if (lower.startsWith('access-control-')) return outgoing;
         if (forceNoStore && lower === 'cache-control') return outgoing;
         return origSetHeader(name, value as never);
       }) as typeof outgoing.setHeader;
+      outgoing.removeHeader = ((name: string) => {
+        if (forceNoStore && name.toLowerCase() === 'cache-control') return;
+        origRemoveHeader(name);
+      }) as typeof outgoing.removeHeader;
+      if (origAppendHeader) {
+        outgoing.appendHeader = ((name: string, value: unknown) => {
+          const lower = name.toLowerCase();
+          if (lower.startsWith('access-control-')) return outgoing;
+          if (forceNoStore && lower === 'cache-control') return outgoing;
+          return origAppendHeader(name, value as never);
+        }) as typeof outgoing.appendHeader;
+      }
       outgoing.writeHead = ((statusCode: number, arg2?: unknown, arg3?: unknown) => {
         if (typeof arg2 === 'string') {
           const filtered = arg3 && typeof arg3 === 'object' ? filterOauthTokenHeaders(arg3 as Record<string, unknown> | readonly unknown[]) : undefined;
@@ -550,7 +588,7 @@ export function mountOauthProvider(
         }
         return origWriteHead(statusCode);
       }) as typeof outgoing.writeHead;
-      return { origSetHeader, origWriteHead };
+      return { origSetHeader, origWriteHead, origRemoveHeader };
     };
 
     const mediaType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
@@ -565,6 +603,7 @@ export function mountOauthProvider(
       return sendTokenJson(400, { error: 'invalid_request', error_description: 'failed to parse the request body' });
     }
     if (rawBody === null) {
+      c.header('connection', 'close');
       return sendTokenJson(413, { error: 'invalid_request', error_description: 'Request body too large' });
     }
 
@@ -590,26 +629,9 @@ export function mountOauthProvider(
     }
 
     const { leader } = claim;
-    const { origSetHeader } = prepareTokenOutgoing(true);
-    const origWrite = outgoing.write.bind(outgoing);
+    const { origSetHeader, origRemoveHeader } = prepareTokenOutgoing(true);
     const origEnd = outgoing.end.bind(outgoing);
-    const chunks: Buffer[] = [];
-    let capturedBytes = 0;
-    let overflow = false;
     let finalized = false;
-
-    const recordChunk = (chunk: unknown, encoding: unknown): void => {
-      if (overflow || chunk === undefined || chunk === null) return;
-      if (typeof chunk === 'function') return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
-      capturedBytes += buf.byteLength;
-      if (capturedBytes > MAX_TOKEN_CAPTURE_BYTES) {
-        overflow = true;
-        chunks.length = 0;
-        return;
-      }
-      chunks.push(buf);
-    };
 
     const writeEvictedAndEnd = (cb?: unknown): ServerResponse => {
       const payload = Buffer.from(JSON.stringify(GRACE_INVALID_GRANT_JSON), 'utf8');
@@ -617,60 +639,18 @@ export function mountOauthProvider(
       origSetHeader('content-type', 'application/json; charset=utf-8');
       origSetHeader('cache-control', 'no-store');
       origSetHeader('pragma', 'no-cache');
-      outgoing.removeHeader('content-length');
+      origRemoveHeader('content-length');
       if (typeof cb === 'function') return origEnd(payload, cb as () => void);
       return origEnd(payload);
     };
 
-    outgoing.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
-      recordChunk(chunk, encoding);
-      return origWrite(chunk as never, encoding as never, cb as never);
-    }) as typeof outgoing.write;
-
     outgoing.end = ((arg1?: unknown, arg2?: unknown, arg3?: unknown) => {
       if (!finalized) {
         finalized = true;
-        const cb = typeof arg1 === 'function' ? arg1 : typeof arg2 === 'function' ? arg2 : typeof arg3 === 'function' ? arg3 : undefined;
-        if (typeof arg1 !== 'function') recordChunk(arg1, typeof arg2 === 'string' ? arg2 : undefined);
-        const status = outgoing.statusCode;
-        if (leader.isEvicted() && status === 200) {
+        if (leader.isEvicted() && outgoing.statusCode === 200 && !outgoing.headersSent) {
+          const cb = typeof arg1 === 'function' ? arg1 : typeof arg2 === 'function' ? arg2 : typeof arg3 === 'function' ? arg3 : undefined;
           leader.completeHttp(400, { ...GRACE_INVALID_GRANT_JSON });
-          if (!outgoing.headersSent) return writeEvictedAndEnd(cb);
-        } else if (!overflow && status === 200 && leader.capture.grant !== null) {
-          let parsed: Record<string, unknown> | null = null;
-          try {
-            const candidate = JSON.parse(Buffer.concat(chunks, capturedBytes).toString('utf8')) as unknown;
-            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate as Record<string, unknown>;
-          } catch {
-            parsed = null;
-          }
-          if (
-            parsed &&
-            typeof parsed.access_token === 'string' &&
-            parsed.access_token.length > 0 &&
-            typeof parsed.refresh_token === 'string' &&
-            parsed.refresh_token.length > 0 &&
-            typeof parsed.expires_in === 'number' &&
-            Number.isFinite(parsed.expires_in) &&
-            parsed.expires_in > 0
-          ) {
-            const stored = leader.completeOk(leader.capture.grant, parsed, parsed.expires_in);
-            if (!stored && !outgoing.headersSent) return writeEvictedAndEnd(cb);
-          } else {
-            leader.completeError();
-          }
-        } else if (!overflow) {
-          let parsed: Record<string, unknown> | null = null;
-          try {
-            const candidate = JSON.parse(Buffer.concat(chunks, capturedBytes).toString('utf8')) as unknown;
-            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate as Record<string, unknown>;
-          } catch {
-            parsed = null;
-          }
-          if (parsed) leader.completeHttp(status, parsed);
-          else leader.completeError();
-        } else {
-          leader.completeError();
+          return writeEvictedAndEnd(cb);
         }
       }
       if (arg3 !== undefined) return origEnd(arg1 as never, arg2 as never, arg3 as never);
@@ -679,15 +659,16 @@ export function mountOauthProvider(
       return origEnd();
     }) as typeof outgoing.end;
 
+    const replayReq = createReplayRequest(incoming, rawBody);
+    refreshGrace.bindRequest(replayReq, leader.capture);
     outgoing.once('finish', () => logRequest('POST', '/oauth/token', outgoing.statusCode, started));
     try {
-      await refreshGrace.runWithCapture(leader.capture, () =>
-        runWithLogContext({ requestId }, () => callback(createReplayRequest(incoming, rawBody), outgoing)),
-      );
+      await runWithLogContext({ requestId }, () => callback(replayReq, outgoing));
     } catch (error) {
       leader.completeError();
       throw error;
     } finally {
+      refreshGrace.unbindRequest(replayReq);
       leader.release();
     }
     return RESPONSE_ALREADY_SENT;
@@ -803,8 +784,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
     });
   });
 
-  // Proactively evict in-memory refresh grace entries when a grant is revoked via RPC (in addition to live DB re-checks and revokeByGrantId).
-  app.use('/api/rpc/mcp/grant/revoke', async (c, next) => {
+  // Proactively evict in-memory refresh grace entries when an MCP or Partner Connect grant is revoked via RPC
+  // (in addition to live DB re-checks, grant.revoked, and revokeByGrantId).
+  const evictOnRevokeRpc = async (c: Context, next: () => Promise<void>) => {
     await next();
     if (c.req.method === 'POST' && c.res.ok && oauth.refreshGrace) {
       const body = (await c.res.clone().json().catch(() => null)) as { json?: { grantId?: unknown; revoked?: unknown } } | null;
@@ -812,7 +794,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
         oauth.refreshGrace.evictByAgentGrantId(body.json.grantId);
       }
     }
-  });
+  };
+  app.use('/api/rpc/mcp/grant/revoke', evictOnRevokeRpc);
+  app.use('/api/rpc/financePartnerConnect/partnerGrantRevoke', evictOnRevokeRpc);
 
   // --- the consent page's two calls: made by the SPA, with the signed-in user's own bearer and the interaction cookie the provider set ---
   const details = async (c: Context) => {

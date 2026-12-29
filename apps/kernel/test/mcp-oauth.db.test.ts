@@ -4,8 +4,9 @@
 // stopped org and a reused refresh token each close access at once. The invariants (default-deny scope, no command, token separation) are in
 // test/invariant/mcp-*.test.ts.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, ServerResponse, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -421,6 +422,12 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
       expect(wrongClient.body.access_token).toBeUndefined();
       expect(await sAboutStatus(String(next.body.access_token))).toBe(200);
 
+      // Mismatched resource bypasses the grace cache and never returns the cached token pair.
+      const wrongResource = await refreshWith(clientId, originalRefresh, s.url, 'https://other.example.com/mcp');
+      expect(wrongResource.status).toBe(400);
+      expect(wrongResource.cacheControl).toContain('no-store');
+      expect(wrongResource.body.access_token).toBeUndefined();
+
       // Replay after 30s bypasses the grace cache, hits oidc-provider reuse detection, and revokes the entire grant immediately.
       clockMs += REFRESH_GRACE_SECONDS * 1000 + 1000;
       const expiredReplay = await refreshWith(clientId, originalRefresh, s.url, sResource);
@@ -429,6 +436,104 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
       expect(expiredReplay.body.error).toBe('invalid_grant');
       expect(await sAboutStatus(String(next.body.access_token))).toBe(401);
       expect((await refreshWith(clientId, String(next.body.refresh_token), s.url, sResource)).status).toBe(400);
+    } finally {
+      s.close();
+    }
+  });
+
+  it('advances predecessor grace entries across R0 -> R1 -> R2 rotations and never returns a consumed refresh token (#13664)', async () => {
+    const c = await connect();
+    const r1 = await refreshWith(c.clientId, c.refresh);
+    expect(r1.status).toBe(200);
+    const rt1 = String(r1.body.refresh_token);
+    const r2 = await refreshWith(c.clientId, rt1);
+    expect(r2.status).toBe(200);
+    const rt2 = String(r2.body.refresh_token);
+    expect(rt2).not.toBe(rt1);
+    // Retrying R0 within 30s returns the latest live unconsumed RT2, never consumed RT1.
+    const replayR0 = await refreshWith(c.clientId, c.refresh);
+    expect(replayR0.status).toBe(200);
+    expect(replayR0.cacheControl).toContain('no-store');
+    expect(replayR0.body.refresh_token).toBe(rt2);
+    expect(replayR0.body.access_token).toBe(r2.body.access_token);
+    // Using RT2 still succeeds and rotates cleanly.
+    const r3 = await refreshWith(c.clientId, rt2);
+    expect(r3.status).toBe(200);
+    expect(await aboutStatus(String(r3.body.access_token))).toBe(200);
+  });
+
+  it('captures the rotated token pair on grant.success even when the response stream is already non-writable (#13664)', async () => {
+    const s = await secondServer({});
+    try {
+      const sResource = `${s.url}/mcp`;
+      const reg = await fetch(`${s.url}/oauth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: 'Disconnect MCP client', redirect_uris: ['http://127.0.0.1:39999/callback'], application_type: 'native', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }),
+      });
+      const clientId = String(((await reg.json()) as Record<string, unknown>).client_id);
+      const verifier = randomBytes(32).toString('base64url');
+      const authUrl = new URL(`${s.url}/oauth/authorize`);
+      authUrl.search = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: 'http://127.0.0.1:39999/callback', scope: 'ludy.read', resource: sResource, code_challenge: challengeOf(verifier), code_challenge_method: 'S256', state: 'disc-1' }).toString();
+      const started = await fetch(authUrl, { redirect: 'manual' });
+      const uid = new URL(started.headers.get('location') ?? '', s.url).pathname.split('/').pop() as string;
+      const startCookie = cookiesOf(started);
+      const approved = await fetch(`${s.url}/oauth/interaction/${uid}/consent`, {
+        method: 'POST',
+        headers: { ...(await asBrowser('owner', null)), cookie: startCookie },
+        body: JSON.stringify({ decision: 'approve', orgId }),
+      });
+      const { redirectTo } = (await approved.json()) as { redirectTo: string };
+      const resumed = await fetch(redirectTo, { redirect: 'manual', headers: { cookie: `${startCookie}; ${cookiesOf(approved)}` } });
+      const code = new URL(resumed.headers.get('location') ?? 'http://none/', s.url).searchParams.get('code') ?? '';
+      const initialRes = await fetch(`${s.url}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: 'http://127.0.0.1:39999/callback', code_verifier: verifier, client_id: clientId, resource: sResource }).toString(),
+      });
+      const initial = (await initialRes.json()) as Record<string, unknown>;
+      const originalRefresh = String(initial.refresh_token);
+
+      // Simulate a client disconnecting before Koa writes the response body (Koa sees !ctx.writable and calls res.end() with no body).
+      const rawBody = Buffer.from(new URLSearchParams({ grant_type: 'refresh_token', refresh_token: originalRefresh, client_id: clientId, resource: sResource }).toString(), 'utf8');
+      const fakeReq = Readable.from([rawBody], { objectMode: false }) as unknown as IncomingMessage;
+      Object.defineProperties(fakeReq, {
+        method: { value: 'POST', configurable: true },
+        url: { value: '/oauth/token', configurable: true },
+        httpVersion: { value: '1.1', configurable: true },
+        httpVersionMajor: { value: 1, configurable: true },
+        httpVersionMinor: { value: 1, configurable: true },
+        headers: { value: { host: new URL(s.url).host, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(rawBody.byteLength) }, configurable: true },
+        rawHeaders: { value: ['host', new URL(s.url).host, 'content-type', 'application/x-www-form-urlencoded', 'content-length', String(rawBody.byteLength)], configurable: true },
+        socket: { value: { encrypted: false, remoteAddress: '127.0.0.1', writable: false, destroyed: true }, configurable: true },
+        complete: { value: true, configurable: true },
+      });
+      const fakeRes = new ServerResponse(fakeReq);
+      fakeRes.on('error', () => undefined);
+      fakeRes.destroy();
+      const claim = await s.oauth.refreshGrace.claim({ clientId, refreshToken: originalRefresh, requestedResource: `\x01${sResource}`, requestedScope: '' });
+      expect(claim.kind).toBe('leader');
+      if (claim.kind === 'leader') {
+        s.oauth.refreshGrace.bindRequest(fakeReq, claim.leader.capture);
+        try {
+          await s.oauth.provider.callback()(fakeReq, fakeRes);
+        } finally {
+          s.oauth.refreshGrace.unbindRequest(fakeReq);
+          claim.leader.release();
+        }
+      }
+
+      // Retry within 30s must succeed with 200 and keep the grant alive instead of revoking it.
+      const retry = await refreshWith(clientId, originalRefresh, s.url, sResource);
+      expect(retry.status).toBe(200);
+      expect(retry.cacheControl).toContain('no-store');
+      expect(String(retry.body.refresh_token)).not.toBe(originalRefresh);
+      const about = await fetch(`${s.url}/mcp`, {
+        method: 'POST',
+        headers: modernHeaders(String(retry.body.access_token), 'tools/call', 'ludy_about'),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ludy_about', arguments: {}, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } }),
+      });
+      expect(about.status).toBe(200);
     } finally {
       s.close();
     }
@@ -1040,7 +1145,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const app = createHttpApp({ config: second, oauth, runtime: sharedRuntime, store: new MemoryStore(), authenticate: createAuthenticator(second, sharedDb), pool, aiEnabled: false });
     const running = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }) as unknown as Server;
     await new Promise((resolve) => setTimeout(resolve, 100));
-    return { url, close: () => running.close() };
+    return { url, oauth, close: () => running.close() };
   }
 
   it('gives the provider routes what the global chain gives the others: request id, security headers, CORS, body limit', async () => {

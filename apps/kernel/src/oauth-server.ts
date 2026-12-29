@@ -15,7 +15,6 @@
 //   - a code lives 60 seconds, a refresh token 30 days and rotates (concurrent or within-30s retries with the same client_id share a fail-closed in-memory grace window; a replay after 30s destroys the grant's tokens), the authorization server's own
 //     session 15 minutes, an interaction 10 minutes;
 //   - the consent page is the SPA's, strictly first-party on PUBLIC_URL (in split-origin HTTPS deployments where APP_URL is another origin, issuer, metadata, consent, and interaction cookies stay on PUBLIC_URL).
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql } from 'kysely';
 import { createLocalJWKSet, exportJWK, importJWK, jwtVerify, type JSONWebKeySet, type JWK } from 'jose';
 import Provider, { errors, type Configuration } from 'oidc-provider';
@@ -57,7 +56,7 @@ function classifyScopes(raw: unknown): { hasMcp: boolean; hasPartner: boolean } 
 export const ACCESS_TOKEN_SECONDS = 3600;
 export const REFRESH_GRACE_SECONDS = 30;
 const REFRESH_GRACE_MS = REFRESH_GRACE_SECONDS * 1000;
-const MAX_REFRESH_GRACE_ENTRIES = 10_000;
+const MAX_REFRESH_GRACE_ENTRIES = 2_000;
 const CODE_SECONDS = 60;
 const REFRESH_SECONDS = 30 * 24 * 3600;
 const SESSION_SECONDS = 900;
@@ -102,8 +101,15 @@ export type RefreshGraceOutcome =
   | { kind: 'unavailable' }
   | { kind: 'error' };
 
+export interface RefreshGraceCapture {
+  grant: RefreshGrantCapture | null;
+  onCaptured?: (grant: RefreshGrantCapture) => void;
+  onSuccess?: (grant: RefreshGrantCapture, body: Record<string, unknown>, expiresIn: number) => boolean;
+  onError?: (status: number, body: Record<string, unknown>) => void;
+}
+
 export interface RefreshGraceLeader {
-  readonly capture: { grant: RefreshGrantCapture | null; onCaptured?: (grant: RefreshGrantCapture) => void };
+  readonly capture: RefreshGraceCapture;
   readonly isEvicted: () => boolean;
   completeOk(grant: RefreshGrantCapture, body: Record<string, unknown>, expiresIn: number): boolean;
   completeHttp(status: number, body: Record<string, unknown>): void;
@@ -118,7 +124,8 @@ export type RefreshGraceClaim =
 
 export interface RefreshGraceController {
   claim(req: RefreshGraceRequest): Promise<RefreshGraceClaim>;
-  runWithCapture<T>(capture: RefreshGraceLeader['capture'], fn: () => Promise<T>): Promise<T>;
+  bindRequest(req: object, capture: RefreshGraceCapture): void;
+  unbindRequest(req: object): void;
   evictByOauthGrantId(oauthGrantId: string): void;
   evictByAgentGrantId(agentGrantId: string): void;
 }
@@ -176,10 +183,13 @@ interface GraceCacheEntry {
   expiresIn: number;
   createdAt: number;
   expiresAt: number;
+  returnedRefreshKey: string;
+  returnedRefreshHash: Buffer;
+  evicted: boolean;
 }
 
 type FlightResult =
-  | { kind: 'ok'; grant: RefreshGrantCapture; body: Record<string, unknown>; expiresIn: number; createdAt: number }
+  | { kind: 'ok'; entry: GraceCacheEntry }
   | { kind: 'http'; status: number; body: Record<string, unknown> }
   | { kind: 'error' };
 
@@ -199,6 +209,10 @@ interface InFlightRefresh {
 const INVALID_GRANT_BODY = { error: 'invalid_grant', error_description: 'the grant is no longer valid' } as const;
 const INVALID_GRANT_OUTCOME: RefreshGraceOutcome = { kind: 'http', status: 400, body: { ...INVALID_GRANT_BODY } };
 
+// Injective cache key: length-prefixed UTF-8 client_id prevents ':' collisions with CIMD URLs.
+const refreshGraceKey = (clientId: string, refreshToken: string): string =>
+  keyHash(`${Buffer.byteLength(clientId, 'utf8')}:${clientId}:${refreshToken}`).toString('hex');
+
 function addToIndex(index: Map<string, Set<string>>, id: string, key: string): void {
   let set = index.get(id);
   if (!set) {
@@ -213,6 +227,22 @@ function removeFromIndex(index: Map<string, Set<string>>, id: string, key: strin
   if (!set) return;
   set.delete(key);
   if (set.size === 0) index.delete(id);
+}
+
+function addEntryToReturnedIndex(index: Map<string, Set<GraceCacheEntry>>, returnedKey: string, entry: GraceCacheEntry): void {
+  let set = index.get(returnedKey);
+  if (!set) {
+    set = new Set();
+    index.set(returnedKey, set);
+  }
+  set.add(entry);
+}
+
+function removeEntryFromReturnedIndex(index: Map<string, Set<GraceCacheEntry>>, returnedKey: string, entry: GraceCacheEntry): void {
+  const set = index.get(returnedKey);
+  if (!set) return;
+  set.delete(entry);
+  if (set.size === 0) index.delete(returnedKey);
 }
 
 function addFlightToIndex(index: Map<string, Set<InFlightRefresh>>, id: string, flight: InFlightRefresh): void {
@@ -244,10 +274,12 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   const accountAccess = createAccountEmailAccess(config.AUTH_ALLOWED_EMAILS);
   const cookieKeys = (config.OAUTH_COOKIE_KEYS ?? '').split(',').map((k) => k.trim()).filter((k) => k.length > 0);
 
-  // Per-request capture box populated by extraTokenClaims so the refresh grace cache binds each response to its exact grant id.
-  const captureStore = new AsyncLocalStorage<RefreshGraceLeader['capture']>();
-  const captureGrant = (grant: RefreshGrantCapture): void => {
-    const box = captureStore.getStore();
+  // Per-request capture map keyed by the Node IncomingMessage object so extraTokenClaims and grant.success/grant.error
+  // correlate without AsyncLocalStorage or any `.run()` call (keeps invariant job-egress static scan clean).
+  const captureByReq = new WeakMap<object, RefreshGraceCapture>();
+  const captureGrant = (req: object | undefined, grant: RefreshGrantCapture): void => {
+    if (!req) return;
+    const box = captureByReq.get(req);
     if (!box) return;
     box.grant = grant;
     box.onCaptured?.(grant);
@@ -257,37 +289,94 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   const graceCache = new Map<string, GraceCacheEntry>();
   const entriesByOauthGrant = new Map<string, Set<string>>();
   const entriesByAgentGrant = new Map<string, Set<string>>();
+  const entriesByReturnedRefresh = new Map<string, Set<GraceCacheEntry>>();
   const inFlight = new Map<string, InFlightRefresh>();
   const flightsByOauthGrant = new Map<string, Set<InFlightRefresh>>();
   const flightsByAgentGrant = new Map<string, Set<InFlightRefresh>>();
-  let nextSweepAt = 0;
+  let sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopSweepIfEmpty = (): void => {
+    if (graceCache.size === 0 && sweepTimer !== null) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+  };
 
   const deleteGraceEntry = (entry: GraceCacheEntry): void => {
     if (graceCache.get(entry.key) === entry) graceCache.delete(entry.key);
     removeFromIndex(entriesByOauthGrant, entry.grant.oauthGrantId, entry.key);
     removeFromIndex(entriesByAgentGrant, entry.grant.grantId, entry.key);
+    removeEntryFromReturnedIndex(entriesByReturnedRefresh, entry.returnedRefreshKey, entry);
+    stopSweepIfEmpty();
+  };
+
+  const sweepExpired = (): void => {
+    const currentNow = now();
+    for (const candidate of graceCache.values()) {
+      if (candidate.expiresAt <= currentNow) deleteGraceEntry(candidate);
+      else break;
+    }
+    stopSweepIfEmpty();
+  };
+
+  const ensureSweepTimer = (): void => {
+    if (sweepTimer !== null) return;
+    sweepTimer = setInterval(() => {
+      const currentNow = now();
+      for (const candidate of graceCache.values()) {
+        if (candidate.expiresAt <= currentNow) deleteGraceEntry(candidate);
+      }
+      stopSweepIfEmpty();
+    }, REFRESH_GRACE_MS);
+    sweepTimer.unref?.();
   };
 
   const storeGraceEntry = (entry: GraceCacheEntry): void => {
     const existing = graceCache.get(entry.key);
     if (existing) deleteGraceEntry(existing);
-    const currentNow = now();
-    if (graceCache.size >= MAX_REFRESH_GRACE_ENTRIES) {
-      if (currentNow >= nextSweepAt) {
-        nextSweepAt = currentNow + 1000;
-        for (const candidate of graceCache.values()) {
-          if (candidate.expiresAt <= currentNow) deleteGraceEntry(candidate);
-        }
-      }
-      while (graceCache.size >= MAX_REFRESH_GRACE_ENTRIES) {
-        const oldest = graceCache.values().next().value;
-        if (!oldest) break;
-        deleteGraceEntry(oldest);
-      }
+    // Prune expired head entries on insert (insertion order matches expiresAt under monotonic clocks) and cap size.
+    sweepExpired();
+    while (graceCache.size >= MAX_REFRESH_GRACE_ENTRIES) {
+      const oldest = graceCache.values().next().value;
+      if (!oldest) break;
+      deleteGraceEntry(oldest);
     }
     graceCache.set(entry.key, entry);
     addToIndex(entriesByOauthGrant, entry.grant.oauthGrantId, entry.key);
     addToIndex(entriesByAgentGrant, entry.grant.grantId, entry.key);
+    addEntryToReturnedIndex(entriesByReturnedRefresh, entry.returnedRefreshKey, entry);
+    ensureSweepTimer();
+  };
+
+  // Advance any cached predecessor whose returned refresh token was just rotated to a new token (R0 -> R1 -> R2 within 30s)
+  // without extending the predecessor's original 30s deadline. Predecessors with a different resource/scope are dropped so
+  // a retry never receives either a consumed refresh token or a token for a different scope/resource.
+  const advancePredecessors = (consumedKey: string, nextKey: string, nextHash: Buffer, req: RefreshGraceRequest, grant: RefreshGrantCapture, body: Record<string, unknown>, expiresIn: number, createdAt: number): void => {
+    const predecessors = entriesByReturnedRefresh.get(consumedKey);
+    if (!predecessors) return;
+    const currentNow = now();
+    for (const pred of predecessors) {
+      removeEntryFromReturnedIndex(entriesByReturnedRefresh, consumedKey, pred);
+      if (pred.evicted || pred.expiresAt <= currentNow) {
+        deleteGraceEntry(pred);
+        continue;
+      }
+      if (
+        pred.clientId === req.clientId &&
+        pred.requestedResource === req.requestedResource &&
+        pred.requestedScope === req.requestedScope &&
+        pred.grant.oauthGrantId === grant.oauthGrantId
+      ) {
+        pred.body = { ...body };
+        pred.expiresIn = expiresIn;
+        pred.createdAt = createdAt;
+        pred.returnedRefreshKey = nextKey;
+        pred.returnedRefreshHash = nextHash;
+        addEntryToReturnedIndex(entriesByReturnedRefresh, nextKey, pred);
+      } else {
+        deleteGraceEntry(pred);
+      }
+    }
   };
 
   const evictByOauthGrantId = (oauthGrantId: string): void => {
@@ -295,7 +384,10 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
     if (keys) {
       for (const key of keys) {
         const entry = graceCache.get(key);
-        if (entry) deleteGraceEntry(entry);
+        if (entry) {
+          entry.evicted = true;
+          deleteGraceEntry(entry);
+        }
       }
     }
     const flights = flightsByOauthGrant.get(oauthGrantId);
@@ -309,7 +401,10 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
     if (keys) {
       for (const key of keys) {
         const entry = graceCache.get(key);
-        if (entry) deleteGraceEntry(entry);
+        if (entry) {
+          entry.evicted = true;
+          deleteGraceEntry(entry);
+        }
       }
     }
     const flights = flightsByAgentGrant.get(agentGrantId);
@@ -318,54 +413,131 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
     }
   };
 
-  const verifyRefreshGrantStanding = async (grant: RefreshGrantCapture): Promise<boolean> => {
+  type StandingCheckResult = 'ok' | 'invalid_grant' | 'refresh_consumed';
+
+  // Single combined DB round-trip: verifies live grant standing, optional AUTH_ALLOWED_EMAILS allow-list,
+  // and confirms the returned refresh token still exists and is unconsumed (so we never return a stale token).
+  const verifyRefreshGrantStanding = async (grant: RefreshGrantCapture, returnedRefreshHash: Buffer): Promise<StandingCheckResult> => {
     if (grant.isPartner) {
-      const { rows } = await run((db) =>
-        sql<{ grant_id: string; org_id: string; user_id: string; client_id: string; expires_at: Date | null }>`
-          SELECT grant_id, org_id, user_id, client_id, expires_at FROM ludy_kernel.partner_grant_for_oauth(${grant.oauthGrantId}::text)
-        `.execute(db),
-      );
+      const { rows } = accountAccess
+        ? await run((db) =>
+            sql<{ grant_id: string; org_id: string; client_id: string; expires_at: Date | null; email: string | null; refresh_present: boolean | null; refresh_consumed_at: Date | null }>`
+              SELECT g.grant_id, g.org_id, g.client_id, g.expires_at,
+                     ludy_kernel.partner_grant_account_email(g.grant_id) AS email,
+                     r.present AS refresh_present,
+                     r.consumed_at AS refresh_consumed_at
+              FROM ludy_kernel.partner_grant_for_oauth(${grant.oauthGrantId}::text) g
+              LEFT JOIN (
+                SELECT true AS present, consumed_at
+                FROM ludy_kernel.oauth_record_find('RefreshToken'::text, ${returnedRefreshHash}::bytea)
+                LIMIT 1
+              ) r ON true
+            `.execute(db),
+          )
+        : await run((db) =>
+            sql<{ grant_id: string; org_id: string; client_id: string; expires_at: Date | null; email: string | null; refresh_present: boolean | null; refresh_consumed_at: Date | null }>`
+              SELECT g.grant_id, g.org_id, g.client_id, g.expires_at,
+                     NULL::text AS email,
+                     r.present AS refresh_present,
+                     r.consumed_at AS refresh_consumed_at
+              FROM ludy_kernel.partner_grant_for_oauth(${grant.oauthGrantId}::text) g
+              LEFT JOIN (
+                SELECT true AS present, consumed_at
+                FROM ludy_kernel.oauth_record_find('RefreshToken'::text, ${returnedRefreshHash}::bytea)
+                LIMIT 1
+              ) r ON true
+            `.execute(db),
+          );
       const row = rows[0];
-      if (!row || row.grant_id !== grant.grantId || row.org_id !== grant.orgId || row.client_id !== grant.clientId) return false;
-      if (row.expires_at !== null && new Date(row.expires_at).getTime() <= now()) return false;
+      if (!row || row.grant_id !== grant.grantId || row.org_id !== grant.orgId || row.client_id !== grant.clientId) return 'invalid_grant';
+      if (row.expires_at !== null && new Date(row.expires_at).getTime() <= now()) return 'invalid_grant';
       if (accountAccess) {
-        const { rows: owner } = await run((db) =>
-          sql<{ email: string | null }>`SELECT ludy_kernel.partner_grant_account_email(${row.grant_id}::uuid) AS email`.execute(db),
-        );
         try {
-          accountAccess(owner[0]?.email);
+          accountAccess(row.email);
         } catch {
-          return false;
+          return 'invalid_grant';
         }
       }
-      return true;
+      if (row.refresh_present !== true || row.refresh_consumed_at !== null) return 'refresh_consumed';
+      return 'ok';
     }
-    const { rows } = await run((db) =>
-      sql<{ grant_id: string; org_id: string; client_id: string }>`
-        SELECT grant_id, org_id, client_id FROM ludy_kernel.mcp_grant_for_oauth(${grant.oauthGrantId}::text)
-      `.execute(db),
-    );
+    const { rows } = accountAccess
+      ? await run((db) =>
+          sql<{ grant_id: string; org_id: string; client_id: string; email: string | null; refresh_present: boolean | null; refresh_consumed_at: Date | null }>`
+            SELECT g.grant_id, g.org_id, g.client_id,
+                   ludy_kernel.mcp_grant_account_email(g.grant_id) AS email,
+                   r.present AS refresh_present,
+                   r.consumed_at AS refresh_consumed_at
+            FROM ludy_kernel.mcp_grant_for_oauth(${grant.oauthGrantId}::text) g
+            LEFT JOIN (
+              SELECT true AS present, consumed_at
+              FROM ludy_kernel.oauth_record_find('RefreshToken'::text, ${returnedRefreshHash}::bytea)
+              LIMIT 1
+            ) r ON true
+          `.execute(db),
+        )
+      : await run((db) =>
+          sql<{ grant_id: string; org_id: string; client_id: string; email: string | null; refresh_present: boolean | null; refresh_consumed_at: Date | null }>`
+            SELECT g.grant_id, g.org_id, g.client_id,
+                   NULL::text AS email,
+                   r.present AS refresh_present,
+                   r.consumed_at AS refresh_consumed_at
+            FROM ludy_kernel.mcp_grant_for_oauth(${grant.oauthGrantId}::text) g
+            LEFT JOIN (
+              SELECT true AS present, consumed_at
+              FROM ludy_kernel.oauth_record_find('RefreshToken'::text, ${returnedRefreshHash}::bytea)
+              LIMIT 1
+            ) r ON true
+          `.execute(db),
+        );
     const row = rows[0];
-    if (!row || row.grant_id !== grant.grantId || row.org_id !== grant.orgId || row.client_id !== grant.clientId) return false;
+    if (!row || row.grant_id !== grant.grantId || row.org_id !== grant.orgId || row.client_id !== grant.clientId) return 'invalid_grant';
     if (accountAccess) {
-      const { rows: owner } = await run((db) =>
-        sql<{ email: string | null }>`SELECT ludy_kernel.mcp_grant_account_email(${row.grant_id}::uuid) AS email`.execute(db),
-      );
       try {
-        accountAccess(owner[0]?.email);
+        accountAccess(row.email);
       } catch {
-        return false;
+        return 'invalid_grant';
       }
     }
-    return true;
+    if (row.refresh_present !== true || row.refresh_consumed_at !== null) return 'refresh_consumed';
+    return 'ok';
   };
 
   const remainingExpiresIn = (expiresIn: number, createdAt: number): number =>
     Math.max(1, expiresIn - Math.floor(Math.max(0, now() - createdAt) / 1000));
 
+  const serveVerifiedEntry = async (entry: GraceCacheEntry, flight?: InFlightRefresh): Promise<RefreshGraceOutcome> => {
+    let standing: StandingCheckResult;
+    try {
+      standing = await verifyRefreshGrantStanding(entry.grant, entry.returnedRefreshHash);
+    } catch {
+      return { kind: 'unavailable' };
+    }
+    if (standing === 'invalid_grant') {
+      evictByOauthGrantId(entry.grant.oauthGrantId);
+      return INVALID_GRANT_OUTCOME;
+    }
+    if (entry.evicted || flight?.evicted) {
+      evictByOauthGrantId(entry.grant.oauthGrantId);
+      return INVALID_GRANT_OUTCOME;
+    }
+    if (standing === 'refresh_consumed') {
+      deleteGraceEntry(entry);
+      return { kind: 'bypass' };
+    }
+    if (now() >= entry.expiresAt) {
+      deleteGraceEntry(entry);
+      return { kind: 'bypass' };
+    }
+    if (graceCache.get(entry.key) !== entry) {
+      return { kind: 'bypass' };
+    }
+    return { kind: 'ok', status: 200, body: { ...entry.body, expires_in: remainingExpiresIn(entry.expiresIn, entry.createdAt) } };
+  };
+
   const refreshGrace: RefreshGraceController = {
     async claim(req: RefreshGraceRequest): Promise<RefreshGraceClaim> {
-      const key = keyHash(`${req.clientId}:${req.refreshToken}`).toString('hex');
+      const key = refreshGraceKey(req.clientId, req.refreshToken);
       const cached = graceCache.get(key);
       if (cached) {
         if (now() >= cached.expiresAt) {
@@ -373,27 +545,7 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
         } else if (cached.clientId !== req.clientId || cached.requestedResource !== req.requestedResource || cached.requestedScope !== req.requestedScope) {
           return { kind: 'bypass' };
         } else {
-          let alive: boolean;
-          try {
-            alive = await verifyRefreshGrantStanding(cached.grant);
-          } catch {
-            return { kind: 'hit', outcome: { kind: 'unavailable' } };
-          }
-          if (!alive) {
-            evictByOauthGrantId(cached.grant.oauthGrantId);
-            return { kind: 'hit', outcome: INVALID_GRANT_OUTCOME };
-          }
-          if (graceCache.get(key) !== cached) {
-            return { kind: 'hit', outcome: INVALID_GRANT_OUTCOME };
-          }
-          if (now() >= cached.expiresAt) {
-            deleteGraceEntry(cached);
-            return { kind: 'bypass' };
-          }
-          return {
-            kind: 'hit',
-            outcome: { kind: 'ok', status: 200, body: { ...cached.body, expires_in: remainingExpiresIn(cached.expiresIn, cached.createdAt) } },
-          };
+          return { kind: 'hit', outcome: await serveVerifiedEntry(cached) };
         }
       }
 
@@ -404,21 +556,8 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
         }
         const settled = await existing.promise;
         if (settled.kind === 'ok') {
-          if (existing.evicted) return { kind: 'hit', outcome: INVALID_GRANT_OUTCOME };
-          let alive: boolean;
-          try {
-            alive = await verifyRefreshGrantStanding(settled.grant);
-          } catch {
-            return { kind: 'hit', outcome: { kind: 'unavailable' } };
-          }
-          if (!alive || existing.evicted) {
-            evictByOauthGrantId(settled.grant.oauthGrantId);
-            return { kind: 'hit', outcome: INVALID_GRANT_OUTCOME };
-          }
-          return {
-            kind: 'hit',
-            outcome: { kind: 'ok', status: 200, body: { ...settled.body, expires_in: remainingExpiresIn(settled.expiresIn, settled.createdAt) } },
-          };
+          if (existing.evicted || settled.entry.evicted) return { kind: 'hit', outcome: INVALID_GRANT_OUTCOME };
+          return { kind: 'hit', outcome: await serveVerifiedEntry(settled.entry, existing) };
         }
         if (settled.kind === 'http') {
           return { kind: 'hit', outcome: { kind: 'http', status: settled.status, body: settled.body } };
@@ -443,7 +582,41 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
         resolve: resolveFlight,
       };
       inFlight.set(key, flight);
-      const capture: RefreshGraceLeader['capture'] = {
+      const settle = (result: FlightResult): void => {
+        if (flight.settled) return;
+        flight.settled = true;
+        flight.resolve(result);
+      };
+      const completeOk = (grant: RefreshGrantCapture, body: Record<string, unknown>, expiresIn: number): boolean => {
+        if (flight.settled) return !flight.evicted;
+        if (flight.evicted || grant.clientId !== req.clientId) {
+          settle({ kind: 'http', status: 400, body: { ...INVALID_GRANT_BODY } });
+          return false;
+        }
+        const nextRefreshToken = String(body.refresh_token);
+        const returnedRefreshKey = refreshGraceKey(req.clientId, nextRefreshToken);
+        const returnedRefreshHash = keyHash(nextRefreshToken);
+        const createdAt = now();
+        advancePredecessors(key, returnedRefreshKey, returnedRefreshHash, req, grant, body, expiresIn, createdAt);
+        const entry: GraceCacheEntry = {
+          key,
+          clientId: req.clientId,
+          requestedResource: req.requestedResource,
+          requestedScope: req.requestedScope,
+          grant,
+          body: { ...body },
+          expiresIn,
+          createdAt,
+          expiresAt: createdAt + REFRESH_GRACE_MS,
+          returnedRefreshKey,
+          returnedRefreshHash,
+          evicted: false,
+        };
+        storeGraceEntry(entry);
+        settle({ kind: 'ok', entry });
+        return true;
+      };
+      const capture: RefreshGraceCapture = {
         grant: null,
         onCaptured: (grant) => {
           if (flight.oauthGrantId !== grant.oauthGrantId) {
@@ -457,42 +630,15 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
             addFlightToIndex(flightsByAgentGrant, grant.grantId, flight);
           }
         },
-      };
-      const settle = (result: FlightResult): void => {
-        if (flight.settled) return;
-        flight.settled = true;
-        flight.resolve(result);
+        onSuccess: (grant, body, expiresIn) => completeOk(grant, body, expiresIn),
+        onError: (status, body) => settle({ kind: 'http', status, body }),
       };
       const leader: RefreshGraceLeader = {
         capture,
         isEvicted: () => flight.evicted,
-        completeOk: (grant, body, expiresIn) => {
-          if (flight.settled) return false;
-          if (flight.evicted || grant.clientId !== req.clientId) {
-            settle({ kind: 'http', status: 400, body: { ...INVALID_GRANT_BODY } });
-            return false;
-          }
-          const createdAt = now();
-          storeGraceEntry({
-            key,
-            clientId: req.clientId,
-            requestedResource: req.requestedResource,
-            requestedScope: req.requestedScope,
-            grant,
-            body: { ...body },
-            expiresIn,
-            createdAt,
-            expiresAt: createdAt + REFRESH_GRACE_MS,
-          });
-          settle({ kind: 'ok', grant, body: { ...body }, expiresIn, createdAt });
-          return true;
-        },
-        completeHttp: (status, body) => {
-          settle({ kind: 'http', status, body });
-        },
-        completeError: () => {
-          settle({ kind: 'error' });
-        },
+        completeOk,
+        completeHttp: (status, body) => settle({ kind: 'http', status, body }),
+        completeError: () => settle({ kind: 'error' }),
         release: () => {
           if (inFlight.get(key) === flight) inFlight.delete(key);
           if (flight.oauthGrantId) removeFlightFromIndex(flightsByOauthGrant, flight.oauthGrantId, flight);
@@ -502,7 +648,12 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
       };
       return { kind: 'leader', leader };
     },
-    runWithCapture: <T>(capture: RefreshGraceLeader['capture'], fn: () => Promise<T>): Promise<T> => captureStore.run(capture, fn),
+    bindRequest: (req, capture) => {
+      captureByReq.set(req, capture);
+    },
+    unbindRequest: (req) => {
+      captureByReq.delete(req);
+    },
     evictByOauthGrantId,
     evictByAgentGrantId,
   };
@@ -648,7 +799,7 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
     },
     // The access token names the live grant and org. Without one (revoked, expired, stopped, the person no longer an owner or admin) no token is
     // signed, so a refresh after a revoke fails here as well as at its destroyed refresh token.
-    extraTokenClaims: async (_ctx, token) => {
+    extraTokenClaims: async (ctx, token) => {
       const grantId = (token as { grantId?: string }).grantId;
       if (!grantId) throw new errors.InvalidGrant('no grant');
       const aud = (token as { aud?: string | string[] }).aud;
@@ -709,7 +860,7 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
             }
           }
         }
-        captureGrant({ oauthGrantId: grantId, grantId: row.grant_id, orgId: row.org_id, clientId: row.client_id, isPartner: true });
+        captureGrant(ctx.req, { oauthGrantId: grantId, grantId: row.grant_id, orgId: row.org_id, clientId: row.client_id, isPartner: true });
         return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };
       }
       const { rows } = await run((db) =>
@@ -725,7 +876,7 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
           throw new errors.InvalidGrant('the account is not allowed to use this deployment');
         }
       }
-      captureGrant({ oauthGrantId: grantId, grantId: row.grant_id, orgId: row.org_id, clientId: row.client_id, isPartner: false });
+      captureGrant(ctx.req, { oauthGrantId: grantId, grantId: row.grant_id, orgId: row.org_id, clientId: row.client_id, isPartner: false });
       return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };
     },
     // Errors are JSON with the OAuth error code, never a page: the clients are programs, and nothing of the server's state is shown.
@@ -738,6 +889,36 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   const provider = new Provider(issuer, configuration);
   provider.on('grant.revoked', (_ctx, grantId) => {
     if (typeof grantId === 'string') evictByOauthGrantId(grantId);
+  });
+  // Capture the rotated token pair directly from oidc-provider before Koa checks socket writability, so a client
+  // disconnect after token consumption still populates the 30s grace cache instead of causing a grant-revoking retry.
+  provider.on('grant.success', (ctx) => {
+    const capture = captureByReq.get(ctx.req);
+    if (!capture || !capture.grant) return;
+    const body = ctx.body as Record<string, unknown> | undefined;
+    if (
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      typeof body.access_token === 'string' &&
+      body.access_token.length > 0 &&
+      typeof body.refresh_token === 'string' &&
+      body.refresh_token.length > 0 &&
+      typeof body.expires_in === 'number' &&
+      Number.isFinite(body.expires_in) &&
+      body.expires_in > 0
+    ) {
+      capture.onSuccess?.(capture.grant, body, body.expires_in);
+    }
+  });
+  provider.on('grant.error', (ctx, err) => {
+    const capture = captureByReq.get(ctx.req);
+    if (!capture) return;
+    const body = ctx.body as Record<string, unknown> | undefined;
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      const status = typeof ctx.status === 'number' && ctx.status >= 400 ? ctx.status : ((err as { statusCode?: number }).statusCode ?? 400);
+      capture.onError?.(status, body);
+    }
   });
   // Behind a TLS-terminating proxy the provider has to read the original scheme and host from the forwarded headers (the same hop count the edge uses).
   if (config.TRUSTED_PROXY_HOPS > 0) provider.proxy = true;
