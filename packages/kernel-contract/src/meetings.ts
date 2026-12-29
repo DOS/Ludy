@@ -2122,7 +2122,13 @@ export const zPostCallSummaryReady = z.strictObject({
 });
 export type PostCallSummaryReady = z.infer<typeof zPostCallSummaryReady>;
 // The outbox event: ids and the meeting's language, never a word. The recorder is the one who made the run (the command checks it), so the worker's notice reads the recipient here.
-export const zSummaryReadyEvent = z.strictObject({ meetingId: zId, runId: zId, recorderUserId: zId, language: z.enum(['vi', 'en']) });
+export const zSummaryReadyEvent = z.strictObject({
+  meetingId: zId,
+  runId: zId,
+  recorderUserId: zId,
+  language: z.enum(['vi', 'en']),
+  includeInternalAttendees: z.boolean().optional(),
+});
 export type SummaryReadyEvent = z.infer<typeof zSummaryReadyEvent>;
 // The worker's dispatch is told the event's id only and reads the event itself.
 export const zSummaryReadyDispatch = z.strictObject({ eventId: zId });

@@ -11,6 +11,7 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { FOLLOWUP_FREE_MAIL_DOMAINS } from '@ludy/kernel-contract';
 import { Runtime, memberBriefingRuntime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -324,10 +325,21 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     });
     try {
       const meetingId = await seedMeeting('recorder');
-      // Add active internal member + demoted viewer as meeting_reader rows: only active member may ever receive mail.
+      // Add active internal member + demoted viewer + external-domain (free-mail) member as meeting_reader rows:
+      // only active internal org-domain member may receive automatic opt-in summary mail.
+      const externalMemberId = await upsertIdentity(createDb(pools[0]!), {
+        issuer: 'summary-run',
+        subject: 'external-freemail-reader',
+        email: `outsider-reader@${FOLLOWUP_FREE_MAIL_DOMAINS[0]}`,
+        name: 'External Reader',
+      });
       await sqlAdmin(
-        'INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6)',
-        [orgId, randomUUID(), meetingId, users.attendee, randomUUID(), users.viewer],
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
+        [orgId, externalMemberId],
+      );
+      await sqlAdmin(
+        'INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6), ($1, $7, $3, $8)',
+        [orgId, randomUUID(), meetingId, users.attendee, randomUUID(), users.viewer, randomUUID(), externalMemberId],
       );
       const out = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
       expect(out.state).toBe('ready');

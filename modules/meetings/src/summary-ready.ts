@@ -9,7 +9,7 @@
 // (meeting_reader rows) also receive the summary email while respecting each attendee's own meetings.summary_ready mute.
 // External guests NEVER receive automatic emails; they require explicit 1-tap human approval via meetings.followup.send.
 import { sql } from 'kysely';
-import { createMailMessage, notifyMembers, outboxEvent, uploaderEntity } from '@ludy/kernel';
+import { batchCreateMailMessages, createMailMessage, notifyMembers, outboxEvent, uploaderEntity } from '@ludy/kernel';
 import {
   SUMMARY_MAIL_PREVIEW_CAPS,
   SUMMARY_READY_EVENT,
@@ -17,6 +17,8 @@ import {
   SUMMARY_READY_MAIL_CONTENT_COMMAND,
   SUMMARY_READY_MAIL_SOURCE,
   SUMMARY_READY_MAIL_TEMPLATE,
+  followupIsExternalAddress,
+  followupOwnDomainsOf,
   isMailAddress,
   zPostCallSummaryReady,
   zSummaryMailPreviewActionItem,
@@ -39,7 +41,7 @@ import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 // Fixed one-line mail subjects: never carry a meeting title or draft text.
 const SUBJECT = { vi: 'Bản nháp biên bản đã sẵn sàng để bạn xem', en: 'Your minutes draft is ready for review' } as const;
 const ATTENDEE_SUBJECT = { vi: 'Tóm tắt cuộc họp đã sẵn sàng', en: 'Meeting summary is ready' } as const;
-const PREVIEW_TTL_MS = 36 * 60 * 60 * 1000;
+const ORG_DOMAIN_MEMBER_LIMIT = 200;
 const ORG_NAME_MAX = 200;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const INLINE_BREAK_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
@@ -119,6 +121,7 @@ export const summaryReady = defineCommand({
       .executeTakeFirst();
     if (!row) throw new DomainError('NOT_FOUND', 404, 'Meeting not found');
     const lang = row.language === 'en' ? 'en' : 'vi';
+    let sharePreviewWithInternal = false;
     if (input.preview) {
       const setting = await ctx.trx
         .selectFrom('ludy_meetings.summary_mail_setting')
@@ -127,7 +130,6 @@ export const summaryReady = defineCommand({
         .where('user_id', '=', userId)
         .executeTakeFirst();
       const includeInternal = setting?.send_to_internal_attendees === true;
-      const expiresAt = new Date(now.getTime() + PREVIEW_TTL_MS).toISOString();
       await sql`
         SELECT ludy_meetings.summary_mail_preview_upsert(
           ${ctx.orgId}::uuid,
@@ -139,12 +141,28 @@ export const summaryReady = defineCommand({
           ${input.preview.summary}::text,
           ${JSON.stringify(input.preview.decisions)}::jsonb,
           ${JSON.stringify(input.preview.actionItems)}::jsonb,
-          ${expiresAt}::timestamptz
+          pg_catalog.now() + interval '36 hours'
         )`.execute(ctx.trx);
+      if (includeInternal) {
+        const stored = await ctx.trx
+          .selectFrom('ludy_meetings.summary_mail_preview')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', meetingId)
+          .where('run_id', '=', runId)
+          .executeTakeFirst();
+        sharePreviewWithInternal = stored !== undefined;
+      }
     }
     await ctx.emit(
       'meetings.summary.ready',
-      zSummaryReadyEvent.parse({ meetingId, runId, recorderUserId: userId, language: lang }),
+      zSummaryReadyEvent.parse({
+        meetingId,
+        runId,
+        recorderUserId: userId,
+        language: lang,
+        ...(sharePreviewWithInternal ? { includeInternalAttendees: true } : {}),
+      }),
     );
     ctx.audit({ meetingId, runId });
     return { queued: true };
@@ -173,11 +191,11 @@ export const postCallSummaryReady = defineCommand({
       return { queued: false };
     }
     const recorder = rawRecorder.trim().toLowerCase();
+    let sharePreviewWithInternal = false;
     if (input.preview) {
       const { rows: optRows } = await sql<{ opt_in: boolean }>`
         SELECT ludy_meetings.summary_mail_internal_opt_in(${ctx.orgId}::uuid, ${recorder}::uuid) AS opt_in`.execute(ctx.trx);
       const includeInternal = optRows[0]?.opt_in === true;
-      const expiresAt = new Date(clockNow(ctx).getTime() + PREVIEW_TTL_MS).toISOString();
       await sql`
         SELECT ludy_meetings.summary_mail_preview_upsert(
           ${ctx.orgId}::uuid,
@@ -189,12 +207,19 @@ export const postCallSummaryReady = defineCommand({
           ${input.preview.summary}::text,
           ${JSON.stringify(input.preview.decisions)}::jsonb,
           ${JSON.stringify(input.preview.actionItems)}::jsonb,
-          ${expiresAt}::timestamptz
+          pg_catalog.now() + interval '36 hours'
         )`.execute(ctx.trx);
+      sharePreviewWithInternal = includeInternal;
     }
     await ctx.emit(
       'meetings.summary.ready',
-      zSummaryReadyEvent.parse({ meetingId, runId, recorderUserId: recorder, language: input.language }),
+      zSummaryReadyEvent.parse({
+        meetingId,
+        runId,
+        recorderUserId: recorder,
+        language: input.language,
+        ...(sharePreviewWithInternal ? { includeInternalAttendees: true } : {}),
+      }),
     );
     ctx.audit({ meetingId, runId, queued: true });
     return { queued: true };
@@ -222,6 +247,7 @@ export const summaryReadyNotice = defineCommand({
     const recorderUserId = ready.recorderUserId.trim().toLowerCase();
     const readyLanguage = ready.language;
 
+    const recorderEntity = await uploaderEntity(ctx, recorderUserId);
     const sent = await notifyMembers(ctx, {
       kind: SUMMARY_READY_KIND,
       users: [recorderUserId],
@@ -230,12 +256,16 @@ export const summaryReadyNotice = defineCommand({
       // Nothing besides the subject: no title and no draft.
       detail: {},
       eventId,
-      legalEntityId: await uploaderEntity(ctx, recorderUserId),
+      legalEntityId: recorderEntity,
     });
 
-    const { rows: optRows } = await sql<{ opt_in: boolean }>`
-      SELECT ludy_meetings.summary_mail_internal_opt_in(${ctx.orgId}::uuid, ${recorderUserId}::uuid) AS opt_in`.execute(ctx.trx);
-    const includeInternal = optRows[0]?.opt_in === true;
+    // Only notify/email internal org attendees when BOTH the preview was created with sharing enabled AND the recorder's opt-in is still ON now.
+    let includeInternal = false;
+    if (ready.includeInternalAttendees === true) {
+      const { rows: optRows } = await sql<{ opt_in: boolean }>`
+        SELECT ludy_meetings.summary_mail_internal_opt_in(${ctx.orgId}::uuid, ${recorderUserId}::uuid) AS opt_in`.execute(ctx.trx);
+      includeInternal = optRows[0]?.opt_in === true;
+    }
 
     // Turned off, left the org, or told already for this run (and no internal opt-in to process): no in-app line, so no mail either.
     if (sent === 0 && !includeInternal) return { notified: false, mailed: false };
@@ -286,42 +316,99 @@ export const summaryReadyNotice = defineCommand({
     if (includeInternal) {
       const { rows: attendeeRows } = await sql<{ user_id: string }>`
         SELECT user_id FROM ludy_meetings.meeting_internal_attendees(${ctx.orgId}::uuid, ${readyMeetingId}::uuid)`.execute(ctx.trx);
-      for (const row of attendeeRows) {
-        const attendeeId = typeof row.user_id === 'string' ? row.user_id.trim().toLowerCase() : '';
-        if (!attendeeId || attendeeId === recorderUserId) continue;
-        // Respect each internal attendee's own meetings.summary_ready mute and run-level deduplication.
-        const attSent = await notifyMembers(ctx, {
-          kind: SUMMARY_READY_KIND,
-          users: [attendeeId],
-          key: `summary:${readyRunId}`,
-          subject: { type: 'meetings.meeting', id: readyMeetingId },
-          detail: {},
-          eventId,
-          legalEntityId: await uploaderEntity(ctx, attendeeId),
+      const attendeeIds = [
+        ...new Set(
+          attendeeRows
+            .map((row) => (typeof row.user_id === 'string' ? row.user_id.trim().toLowerCase() : ''))
+            .filter((id) => id !== '' && id !== recorderUserId),
+        ),
+      ];
+      if (attendeeIds.length > 0) {
+        // Compute org own domains from active non-viewer org members (excluding free-mail & public suffixes),
+        // matching followupIsExternalAddress so free-mail or outside-domain addresses are NEVER auto-emailed.
+        const orgMembers = await ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('role', 'in', ['owner', 'admin', 'member'])
+          .orderBy('created_at')
+          .orderBy('user_id')
+          .limit(ORG_DOMAIN_MEMBER_LIMIT)
+          .execute();
+        const orgMemberIds = [...new Set([...orgMembers.map((m) => m.user_id.trim().toLowerCase()), ...attendeeIds])];
+        const { rows: allEmailRows } = await sql<{ user_id: string; email: string | null }>`
+          SELECT user_id, email FROM ludy_kernel.member_emails(${orgMemberIds}::uuid[])`.execute(ctx.trx);
+        const emailByUser = new Map<string, string>();
+        const allOrgEmails: string[] = [];
+        for (const r of allEmailRows) {
+          const uid = typeof r.user_id === 'string' ? r.user_id.trim().toLowerCase() : '';
+          const clean = sanitizeSummaryReadyEmail(r.email);
+          if (uid !== '' && clean !== null) {
+            emailByUser.set(uid, clean);
+            allOrgEmails.push(clean);
+          }
+        }
+        const orgDomains = followupOwnDomainsOf(allOrgEmails);
+        const internalEligibleIds = attendeeIds.filter((uid) => {
+          const attEmail = emailByUser.get(uid);
+          return attEmail !== undefined && !followupIsExternalAddress(attEmail, orgDomains);
         });
-        if (attSent === 0) continue;
-        const { rows: emailRows } = await sql<{ email: string | null }>`SELECT email FROM ludy_kernel.member_emails(${[attendeeId]}::uuid[])`.execute(ctx.trx);
-        const attEmail = sanitizeSummaryReadyEmail(emailRows[0]?.email);
-        if (attEmail === null) continue;
-        const attPayload = zSummaryReadyMail.safeParse({
-          lang: readyLanguage,
-          org: orgName,
-          path,
-          runId: readyRunId,
-          recipientUserId: attendeeId,
-        });
-        if (!attPayload.success) continue;
-        const attMail = await createMailMessage(ctx, {
-          stream: 'transactional',
-          source: SUMMARY_READY_MAIL_SOURCE,
-          sourceId: readyMeetingId,
-          templateKey: SUMMARY_READY_MAIL_TEMPLATE,
-          to: attEmail,
-          subject: ATTENDEE_SUBJECT[readyLanguage],
-          payload: attPayload.data,
-          status: 'queued',
-        });
-        if (attMail?.status === 'queued') internalAttendeesMailed += 1;
+        if (internalEligibleIds.length > 0) {
+          // Batch-filter out muted and already-notified attendees in one query before notifyMembers + batchCreateMailMessages.
+          const dedupeKey = `summary:${readyRunId}`;
+          const { rows: toNotifyRows } = await sql<{ user_id: string }>`
+            SELECT m.user_id
+              FROM ludy_kernel.tenant_member m
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND m.user_id = ANY(${internalEligibleIds}::uuid[])
+               AND NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.notification_mute x
+                  WHERE x.org_id = m.org_id AND x.user_id = m.user_id AND x.kind = ${SUMMARY_READY_KIND}
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.notification n
+                  WHERE n.org_id = m.org_id AND n.user_id = m.user_id AND n.dedupe_key = ${dedupeKey}
+               )`.execute(ctx.trx);
+          const toNotifyIds = toNotifyRows.map((r) => r.user_id.trim().toLowerCase()).filter((id) => id !== '');
+          if (toNotifyIds.length > 0) {
+            await notifyMembers(ctx, {
+              kind: SUMMARY_READY_KIND,
+              users: toNotifyIds,
+              key: dedupeKey,
+              subject: { type: 'meetings.meeting', id: readyMeetingId },
+              detail: {},
+              eventId,
+              legalEntityId: recorderEntity,
+            });
+            const attendeeMails: Parameters<typeof batchCreateMailMessages>[1][number][] = [];
+            for (const attendeeId of toNotifyIds) {
+              const attEmail = emailByUser.get(attendeeId);
+              if (!attEmail) continue;
+              const attPayload = zSummaryReadyMail.safeParse({
+                lang: readyLanguage,
+                org: orgName,
+                path,
+                runId: readyRunId,
+                recipientUserId: attendeeId,
+              });
+              if (!attPayload.success) continue;
+              attendeeMails.push({
+                stream: 'transactional',
+                source: SUMMARY_READY_MAIL_SOURCE,
+                sourceId: readyMeetingId,
+                templateKey: SUMMARY_READY_MAIL_TEMPLATE,
+                to: attEmail,
+                subject: ATTENDEE_SUBJECT[readyLanguage],
+                payload: attPayload.data,
+                status: 'queued',
+              });
+            }
+            if (attendeeMails.length > 0) {
+              const queued = await batchCreateMailMessages(ctx, attendeeMails);
+              internalAttendeesMailed = queued.filter((m) => m.status === 'queued').length;
+            }
+          }
+        }
       }
     }
 

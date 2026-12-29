@@ -401,6 +401,8 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_recorder uuid;
   v_text_retention date;
+  v_run_started_at timestamptz;
+  v_expires_at timestamptz;
 BEGIN
   IF v_actor = 'agent' OR (v_ctx ->> 'kind') IS NOT NULL THEN
     RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
@@ -442,7 +444,7 @@ BEGIN
      OR EXISTS (
        SELECT 1 FROM pg_catalog.jsonb_array_elements(p_action_items) e(v)
        WHERE pg_catalog.jsonb_typeof(e.v) <> 'object'
-          OR pg_catalog.jsonb_typeof(e.v -> 'title') <> 'string'
+          OR pg_catalog.jsonb_typeof(e.v -> 'title') IS DISTINCT FROM 'string'
           OR pg_catalog.char_length(e.v ->> 'title') > 300
           OR (e.v ? 'who' AND (pg_catalog.jsonb_typeof(e.v -> 'who') <> 'string' OR pg_catalog.char_length(e.v ->> 'who') > 200))
           OR (e.v ? 'when' AND (pg_catalog.jsonb_typeof(e.v -> 'when') <> 'string' OR pg_catalog.char_length(e.v ->> 'when') > 200))
@@ -451,9 +453,10 @@ BEGIN
   END IF;
   IF p_expires_at IS NULL
      OR p_expires_at <= pg_catalog.now()
-     OR p_expires_at > pg_catalog.now() + interval '36 hours' THEN
+     OR p_expires_at > pg_catalog.now() + interval '36 hours 5 minutes' THEN
     RAISE EXCEPTION 'SUMMARY_PREVIEW_EXPIRY_INVALID' USING ERRCODE = '22023';
   END IF;
+  v_expires_at := LEAST(p_expires_at, pg_catalog.now() + interval '36 hours');
 
   IF NOT EXISTS (
     SELECT 1
@@ -489,13 +492,52 @@ BEGIN
     RAISE EXCEPTION 'SUMMARY_PREVIEW_MEETING_MISSING' USING ERRCODE = '22023';
   END IF;
 
+  SELECT r.started_at
+    INTO v_run_started_at
+    FROM ludy_kernel.ai_run r
+    JOIN ludy_kernel.agent a ON a.org_id = r.org_id AND a.id = r.agent_id
+   WHERE r.org_id = p_org_id
+     AND r.id = p_run_id
+     AND r.feature = 'meetings.summary'
+     AND r.status IN ('running', 'succeeded')
+     AND a.kind = 'member_vy'
+     AND a.member_user_id = p_recorder_user_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'SUMMARY_PREVIEW_RUN_MISSING' USING ERRCODE = '22023';
+  END IF;
+
+  -- Under the shared summary_preview advisory lock and meeting FOR SHARE lock, refuse to resurrect preview
+  -- text if a redaction on this meeting or an org-wide PDPL erasure committed at or after the summary run started.
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_kernel.audit_event ev
+     WHERE ev.org_id = p_org_id
+       AND ev.target_type = 'meetings.meeting'
+       AND ev.target_id = p_meeting_id::text
+       AND ev.command = 'meetings.transcript.redact'
+       AND ev.outcome = 'ok'
+       AND ev.occurred_at >= v_run_started_at
+  ) THEN
+    RETURN;
+  END IF;
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_kernel.audit_event ev
+     WHERE ev.org_id = p_org_id
+       AND ev.command = 'kernel.personal_data.erase'
+       AND ev.outcome = 'ok'
+       AND ev.occurred_at >= v_run_started_at
+  ) THEN
+    RETURN;
+  END IF;
+
   INSERT INTO ludy_meetings.summary_mail_preview (
     org_id, meeting_id, run_id, recorder_user_id, language,
     include_internal_attendees, summary, decisions, action_items, expires_at
   )
   VALUES (
     p_org_id, p_meeting_id, p_run_id, p_recorder_user_id, p_language,
-    p_include_internal_attendees, p_summary, p_decisions, p_action_items, p_expires_at
+    p_include_internal_attendees, p_summary, p_decisions, p_action_items, v_expires_at
   )
   ON CONFLICT (org_id, meeting_id, run_id) DO UPDATE
     SET recorder_user_id = EXCLUDED.recorder_user_id,
@@ -823,7 +865,7 @@ BEGIN
     AND u.email IS NOT NULL
     AND pg_catalog.btrim(u.email) <> ''
   ORDER BY r.user_id
-  LIMIT 50;
+  LIMIT 200;
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.meeting_internal_attendees(uuid, uuid) FROM PUBLIC;
 DO $$

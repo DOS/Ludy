@@ -1,41 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 1-tap human approval card for sending the post-meeting summary email to linked external guests (#13619, Refs #13392 Slice 3).
-// AI NEVER auto-emails external guests: this card surfaces unsent external guests from meetings.followup.draft and requires an
-// explicit human tap to execute meetings.followup.send via Runtime.execute() with full audit trail.
+// AI NEVER auto-emails external guests: this card surfaces unsent linked external contacts (kind === 'party') from
+// meetings.followup.draft with an inline preview of the subject and summary facts, and requires an explicit human tap
+// (plus an explicit unpublished-draft tick when stage === 'draft') to execute meetings.followup.send via Runtime.execute().
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FOLLOWUP_RECIPIENTS_MAX, type FollowupDraft } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { sanitizeFollowupDisplayInline } from './meeting-followup.tsx';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 
-function stableUuidFromSeed(seed: string): string {
-  // Deterministic UUID v4-shaped key per (meetingId, factsKey, recipients) so double-taps deduplicate cleanly.
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  let h3 = 0x85ebca77;
-  let h4 = 0xc2b2ae3d;
-  for (let i = 0; i < seed.length; i += 1) {
-    const ch = seed.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ ch, 0x27d4eb2d) >>> 0;
-    h3 = Math.imul(h3 ^ ch, 0x165667b1) >>> 0;
-    h4 = Math.imul(h4 ^ ch, 0x01000193) >>> 0;
+function freshUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
   }
-  const hex = (n: number) => n.toString(16).padStart(8, '0');
-  const raw = `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
-  return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-a${raw.slice(17, 20)}-${raw.slice(20, 32)}`;
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.externalGuestApproval');
   const queryClient = useQueryClient();
   const [sentCount, setSentCount] = useState<number | null>(null);
+  const [confirmUnpublished, setConfirmUnpublished] = useState(false);
 
   const draftQuery = useQuery({
     ...orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }),
@@ -46,55 +47,68 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   });
 
   const draft: FollowupDraft | undefined = draftQuery.data;
+  // Restrict 1-tap approval to linked external party contacts (kind === 'party'), which meetings.followup.send
+  // does not require per-outsider ticks for; external-domain attendee readers stay in the full follow-up dialog
+  // so per-address outsider confirmation is never bypassed.
   const externalGuests = useMemo(() => {
     if (!draft) return [];
     return draft.recipients
-      .filter((r) => r.external === true && !r.alreadySent)
+      .filter((r) => r.kind === 'party' && r.external === true && !r.alreadySent)
       .slice(0, FOLLOWUP_RECIPIENTS_MAX);
   }, [draft]);
 
   const recipientEmails = useMemo(() => externalGuests.map((r) => r.email), [externalGuests]);
-  const confirmedOutsiders = useMemo(
-    () => externalGuests.filter((r) => r.kind === 'attendee').map((r) => r.email),
-    [externalGuests],
-  );
-  const idempotencyKey = useMemo(
-    () => stableUuidFromSeed(`${meetingId}:${draft?.factsKey ?? ''}:${recipientEmails.join(',')}`),
-    [meetingId, draft?.factsKey, recipientEmails],
-  );
+  const attemptSignature = `${meetingId}:${draft?.factsKey ?? ''}:${recipientEmails.join(',')}`;
+  const attemptRef = useRef<{ signature: string; key: string } | null>(null);
+  const getAttemptKey = () => {
+    if (!attemptRef.current || attemptRef.current.signature !== attemptSignature) {
+      attemptRef.current = { signature: attemptSignature, key: freshUuid() };
+    }
+    return attemptRef.current.key;
+  };
+
+  const stage = draft?.stage ?? 'published';
+  const needsUnpublishedTick = stage === 'draft';
 
   const send = useMutation({
     mutationFn: async () => {
       if (!draft || recipientEmails.length === 0) return null;
+      if (needsUnpublishedTick && !confirmUnpublished) return null;
       return client.meetings.followup.send({
         meetingId,
-        idempotencyKey,
+        idempotencyKey: getAttemptKey(),
         style: 'structured',
-        stage: draft.stage ?? 'published',
+        stage,
         factsKey: draft.factsKey,
         subject: draft.words.subject,
         greeting: draft.words.greeting,
         lead: draft.words.lead,
         closing: draft.words.closing,
-        confirmUnpublished: (draft.stage ?? 'published') === 'draft',
+        confirmUnpublished: needsUnpublishedTick ? confirmUnpublished : false,
         recipients: recipientEmails,
-        confirmedOutsiders,
+        confirmedOutsiders: [],
         confirmRepeat: false,
         fromVy: false,
-        reviewed: true,
+        reviewed: false,
       });
     },
     onSuccess: (res) => {
       if (!res) return;
+      // Rotate key after a completed send so a later retry after a delivery failure creates a fresh mail.
+      attemptRef.current = null;
       setSentCount(res.queued);
       toast(t('sentToast', { count: res.queued }), 'success');
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }).queryKey });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.followupReplies.list.queryOptions({ input: { meetingId } }).queryKey });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }).queryKey });
     },
   });
 
   if (draftQuery.isPending || draftQuery.error || !draft) return null;
   if (externalGuests.length === 0 && sentCount === null) return null;
+
+  const subjectPreview = sanitizeFollowupDisplayInline(draft.words.subject);
+  const summaryPreview = sanitizeFollowupDisplayInline(draft.facts.summary);
+  const clippedSummary = summaryPreview.length > 180 ? `${summaryPreview.slice(0, 177).trimEnd()}...` : summaryPreview;
 
   return (
     <Card className="block space-y-3 border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/60 dark:bg-amber-950/20" data-testid="meeting-external-guest-approval">
@@ -112,6 +126,17 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
         </p>
       ) : (
         <>
+          <div className="space-y-1 rounded-md border border-border/70 bg-background/80 p-3 text-xs" data-testid="external-guest-email-preview">
+            <p className="font-medium text-foreground">{subjectPreview}</p>
+            {clippedSummary !== '' && <p className="text-muted-foreground">{clippedSummary}</p>}
+            <p className="text-muted-foreground">
+              {t('previewMeta', {
+                decisions: draft.facts.decisions.length,
+                actions: draft.facts.items.length,
+              })}
+            </p>
+          </div>
+
           <ul className="space-y-1.5" aria-label={t('listLabel')}>
             {externalGuests.map((guest) => {
               const displayName = sanitizeFollowupDisplayInline(guest.name);
@@ -130,18 +155,30 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
             })}
           </ul>
 
+          {needsUnpublishedTick && (
+            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-xs text-foreground">
+              <Checkbox
+                checked={confirmUnpublished}
+                onCheckedChange={(checked) => setConfirmUnpublished(checked === true)}
+                disabled={send.isPending}
+                data-testid="external-guest-confirm-unpublished"
+              />
+              <span>{t('confirmUnpublished')}</span>
+            </label>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               className="min-h-11 px-4"
-              disabled={send.isPending || externalGuests.length === 0 || draft.sendsLeftMeeting <= 0 || draft.sendsLeftMember <= 0}
+              disabled={send.isPending || externalGuests.length === 0 || draft.sendsLeft <= 0 || (needsUnpublishedTick && !confirmUnpublished)}
               onClick={() => send.mutate()}
               data-testid="external-guest-approve-send"
             >
               {send.isPending ? t('sending') : t('approveButton', { count: externalGuests.length })}
             </Button>
-            {draft.stage === 'draft' && <span className="text-xs text-muted-foreground">{t('draftNote')}</span>}
+            {draft.sendsLeft <= 0 && <span className="text-xs text-muted-foreground">{t('limitReached')}</span>}
           </div>
         </>
       )}
