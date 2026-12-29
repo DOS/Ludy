@@ -89,6 +89,10 @@ export interface MailThreadReaderProps {
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  /** Asks to delete a saved draft of this conversation. */
+  onDiscardDraft?: ((messageId: string) => void) | undefined;
+  /** Asks to delete the draft open in the composer. */
+  onDiscardComposer?: (() => void) | undefined;
   /** Opens a new draft with the content of an email that failed to send. */
   onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
@@ -144,6 +148,8 @@ export function MailThreadReader({
   onCloseComposer,
   onResendAmbiguous,
   onEditDraft,
+  onDiscardDraft,
+  onDiscardComposer,
   onReopenFailed,
   onMessageExpand,
   overrideContent,
@@ -808,20 +814,35 @@ export function MailThreadReader({
                       canSend &&
                       onEditDraft &&
                       composerDraft?.draftId !== message.id && (
-                        <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
                           <span className="text-xs text-muted-foreground">
                             Bản nháp đã lưu trên máy chủ.
                           </span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => onEditDraft(message.id)}
-                            data-testid={`mail-resume-draft-${message.id}`}
-                            className="max-md:min-h-11"
-                          >
-                            Tiếp tục soạn
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {onDiscardDraft && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => onDiscardDraft(message.id)}
+                                data-testid={`mail-discard-draft-${message.id}`}
+                                className="max-md:min-h-11"
+                              >
+                                <MailTrashIcon />
+                                <span>Bỏ nháp</span>
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onEditDraft(message.id)}
+                              data-testid={`mail-resume-draft-${message.id}`}
+                              className="max-md:min-h-11"
+                            >
+                              Tiếp tục soạn
+                            </Button>
+                          </div>
                         </div>
                       )}
                     <MailMessageFrame
@@ -869,6 +890,7 @@ export function MailThreadReader({
                   ? onRequestAiDraft
                   : undefined
               }
+              onDiscard={onDiscardComposer}
               onClose={onCloseComposer}
             />
           </div>

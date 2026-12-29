@@ -579,12 +579,29 @@ export const mailThreadList = defineQuery({
     }
 
     if (input.folderId) {
+      // Drafts lists only threads where the caller can read a message kept there (a draft, or an email not sent yet):
+      // in a shared mailbox the placement can stand for another member's private draft (#13741).
       q = q.where(sql<boolean>`EXISTS (
-        SELECT 1 FROM ludy_mail.thread_folder tf
+        SELECT 1
+        FROM ludy_mail.thread_folder tf
+        JOIN ludy_mail.folder f
+          ON f.org_id = tf.org_id
+         AND f.mailbox_id = tf.mailbox_id
+         AND f.id = tf.folder_id
         WHERE tf.org_id = t.org_id
           AND tf.mailbox_id = t.mailbox_id
           AND tf.thread_id = t.id
           AND tf.folder_id = ${input.folderId}::uuid
+          AND (
+            f.kind <> 'drafts'
+            OR EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = tf.org_id
+                AND m.mailbox_id = tf.mailbox_id
+                AND m.thread_id = tf.thread_id
+                AND m.folder_id = tf.folder_id
+            )
+          )
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {

@@ -12,7 +12,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
-import type { MailMailboxMemberView, MailMailboxView } from '@ludy/kernel-contract';
+import type {
+  MailDraftDiscardResult,
+  MailDraftSaveResult,
+  MailFolderView,
+  MailMailboxMemberView,
+  MailMailboxView,
+  MailThreadDetailView,
+  MailThreadListResult,
+} from '@ludy/kernel-contract';
 import { LocalDiskStore, Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
 import { orgPurgeCommand } from '../src/org-purge.ts';
@@ -499,6 +507,100 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await expect(update(manager.id, { mailboxId: shared.id, displayName: 'Late' })).rejects.toMatchObject({ status: 403 });
     await api.execute('mail.mailbox.disconnect', { mailboxId: shared.id }, { actor: asUser(owner.id), orgId });
     await expect(update(owner.id, { mailboxId: shared.id, displayName: 'Late' })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('discards one draft, keeps the conversation and never touches a draft the caller cannot see (#13741)', async () => {
+    const owner = await newUser('owner-discard');
+    const sender = await newUser('sender-discard');
+    const reader = await newUser('reader-discard');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Discard Org');
+    await addMember(orgId, owner.id, sender, 'member');
+    await addMember(orgId, owner.id, reader, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const [user, role] of [[sender, 'sender'], [reader, 'viewer']] as const) {
+      await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
+    }
+    const save = (userId: string, mailboxId: string, input: Record<string, unknown>) =>
+      api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        { mailboxId, toAddresses: [{ email: 'khach@partner.example' }], bodyText: 'Nội dung nháp', ...input },
+        { actor: asUser(userId), orgId },
+      );
+    const discard = (userId: string, messageId: string, expectedDraftVersion = 1) =>
+      api.execute<MailDraftDiscardResult>('mail.draft.discard', { messageId, expectedDraftVersion }, { actor: asUser(userId), orgId });
+    const draftsOf = async (userId: string, mailboxId: string) => {
+      const folders = await api.query<MailFolderView[]>('mail.folder.list', { mailboxId }, { actor: asUser(userId), orgId });
+      const folderId = folders.find((f) => f.kind === 'drafts')!.id;
+      const list = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId, folderId }, { actor: asUser(userId), orgId });
+      return list.items.map((item) => item.id);
+    };
+    const rows = (table: 'message' | 'thread', id: string) =>
+      withAdmin(async (c) => (await c.query(`SELECT 1 FROM ludy_mail.${table} WHERE org_id = $1 AND id = $2`, [orgId, id])).rowCount);
+
+    // Two members answer the same customer email. The Drafts folder shows the thread to each for their own draft.
+    const seed = await seedThreadAndMessage(orgId, shared.id, { subject: 'Hỏi giá' });
+    const mine = await save(owner.id, shared.id, { threadId: seed.threadId, subject: 'Re: Hỏi giá' });
+    const theirs = await save(sender.id, shared.id, { threadId: seed.threadId, subject: 'Re: Hỏi giá' });
+    expect(await draftsOf(owner.id, shared.id)).toEqual([seed.threadId]);
+    expect(await draftsOf(reader.id, shared.id)).toEqual([]);
+
+    // Not another member's private draft, not a received email, not a draft changed since.
+    await expect(discard(owner.id, theirs.message.id)).rejects.toMatchObject({ code: 'MAIL_DRAFT_NOT_FOUND' });
+    await expect(discard(owner.id, seed.messageId)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    await expect(discard(owner.id, mine.message.id, 2)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    expect(await rows('message', mine.message.id)).toBe(1);
+
+    expect(await discard(owner.id, mine.message.id)).toEqual({
+      messageId: mine.message.id,
+      threadId: seed.threadId,
+      threadEmptied: false,
+    });
+    const detail = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: seed.threadId }, { actor: asUser(owner.id), orgId });
+    expect(detail.messages.map((m) => m.id)).toEqual([seed.messageId]);
+    expect(detail.thread).toMatchObject({ subject: 'Hỏi giá', messageCount: 1 });
+    expect(detail.folderIds).toContain(seed.folderId);
+    expect(await draftsOf(owner.id, shared.id)).toEqual([]);
+    expect(await draftsOf(sender.id, shared.id)).toEqual([seed.threadId]);
+    await expect(discard(owner.id, mine.message.id)).rejects.toMatchObject({ status: 404 });
+
+    // A shared draft: a viewer of the mailbox cannot discard it. Once its author does, a colleague's hidden draft in
+    // the same thread is still there and still theirs to open.
+    const open = await save(owner.id, shared.id, { subject: 'Báo giá chung', draftVisibility: 'shared' });
+    const hidden = await save(sender.id, shared.id, { threadId: open.threadId, subject: 'Ý kiến riêng' });
+    await expect(discard(reader.id, open.message.id)).rejects.toMatchObject({ status: 404 });
+    expect((await discard(owner.id, open.message.id)).threadEmptied).toBe(true);
+    expect(await rows('message', hidden.message.id)).toBe(1);
+    expect(await draftsOf(owner.id, shared.id)).toEqual([]);
+    expect(await draftsOf(sender.id, shared.id)).toContain(open.threadId);
+    const scrubbed = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: open.threadId }, { actor: asUser(sender.id), orgId });
+    expect(scrubbed.thread).toMatchObject({ subject: '', snippet: '' });
+    expect((await discard(sender.id, hidden.message.id)).threadEmptied).toBe(true);
+    expect(await draftsOf(sender.id, shared.id)).toEqual([seed.threadId]);
+
+    // A new email in a private mailbox goes with its empty conversation.
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const fresh = await save(owner.id, privateBox.id, { subject: 'Thư mới' });
+    await expect(discard(sender.id, fresh.message.id)).rejects.toMatchObject({ status: 404 });
+    expect((await discard(owner.id, fresh.message.id)).threadEmptied).toBe(true);
+    expect(await rows('thread', fresh.threadId)).toBe(0);
+
+    // An email already handed to the send queue is not a draft any more.
+    const queued = await save(owner.id, privateBox.id, { subject: 'Gửi đi' });
+    await api.execute(
+      'mail.message.send',
+      { messageId: queued.message.id, expectedDraftVersion: queued.draftVersion, expectedContentHash: queued.draftContentHash },
+      { actor: asUser(owner.id), orgId },
+    );
+    await expect(discard(owner.id, queued.message.id)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    expect(await rows('message', queued.message.id)).toBe(1);
   });
 
   it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {

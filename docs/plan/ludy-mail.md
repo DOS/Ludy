@@ -193,6 +193,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
 ### 5.2 Outbound Send Pipeline (`mail-send` Worker Queue)
 
 1. User edits draft (`mail.draft.save`, R1, user actor with `manager` or `sender` role; increments `draft_version` and recomputes `draft_content_hash` over canonical `to`/`cc`/`bcc`, subject, body, and attachment IDs/SHA-256s; defaults `draft_visibility = 'author_only'` until explicitly shared) and clicks **Gửi** (`mail.message.send`, R2, `sideEffect: 'external'`, user actor only).
+   - `Bỏ nháp` (`mail.draft.discard`, R1, same roles) deletes one saved draft after a confirmation, checked against `expectedDraftVersion`. The rest of the conversation stays, a conversation that held only that draft goes with it, and another member's private draft is never deleted (#13741).
 2. `mail.message.send` validates `expectedDraftVersion` and `expectedContentHash` (rejecting concurrent shared-mailbox edits with `409 DRAFT_CONFLICT`), validates recipients (linear-time RFC 5322 validator, max 100 total recipients, strips CR/LF header injection), checks attachment ownership/caps, locks the draft row, freezes that exact revision, transitions `status` from `draft` -> `queued`, writes an `outbox_event` (`mail.message.send_queued`), and commits.
 3. Worker consumes `mail-send`:
    - Opens sealed credentials via `ludy_mail.mailbox_credential_open_for_sync` (verifying active org, `org_app_on(org_id, 'mail')`, and active `owner_user_id` for private mailboxes).

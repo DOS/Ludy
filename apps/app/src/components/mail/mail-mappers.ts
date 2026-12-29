@@ -796,6 +796,28 @@ export function shouldSaveDraftBeforeClosing(input: {
   return Boolean(draft.draftId) || hasDraftContent(draft);
 }
 
+interface SavedDraftRef {
+  draftId?: string | null | undefined;
+  draftVersion: number;
+}
+
+/**
+ * The saved draft to delete when the person discards the composer, or null when nothing was saved yet. A save that was
+ * still running when the composer closed is known only from the records kept per session and per draft chain (#13741).
+ */
+export function resolveDiscardTarget(
+  open: SavedDraftRef | null,
+  recorded: ReadonlyArray<SavedDraftRef | undefined>,
+): { messageId: string; expectedDraftVersion: number } | null {
+  const known = [open, ...recorded].filter((ref): ref is SavedDraftRef & { draftId: string } => Boolean(ref?.draftId));
+  const messageId = known[0]?.draftId;
+  if (!messageId) return null;
+  return {
+    messageId,
+    expectedDraftVersion: Math.max(...known.filter((ref) => ref.draftId === messageId).map((ref) => ref.draftVersion)),
+  };
+}
+
 export interface MailViewAddress {
   mailbox?: string | undefined;
   folder?: string | undefined;

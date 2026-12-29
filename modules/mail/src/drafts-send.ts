@@ -7,6 +7,8 @@ import type { MemberRole } from '@ludy/db';
 import {
   zMailDraftAttachInput,
   zMailDraftAttachResult,
+  zMailDraftDiscardInput,
+  zMailDraftDiscardResult,
   zMailDraftSaveInput,
   zMailDraftSaveResult,
   zMailMessageBeginSendInput,
@@ -17,6 +19,7 @@ import {
   zMailMessageSendResult,
   type MailAddress,
   type MailDraftAttachResult,
+  type MailDraftDiscardResult,
   type MailDraftSaveResult,
   type MailDraftVisibility,
   type MailMessageBeginSendResult,
@@ -1447,8 +1450,144 @@ export const mailDraftAttach = defineCommand({
   },
 });
 
+export const mailDraftDiscard = defineCommand({
+  name: 'mail.draft.discard',
+  input: zMailDraftDiscardInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailDraftDiscardResult> => {
+    // Row security hides another member's private draft, so it reads as not found.
+    const draft = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'mailbox_id', 'thread_id', 'folder_id', 'status', 'draft_visibility', 'draft_author_user_id', 'draft_version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!draft) {
+      throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
+    }
+    const { mailbox, userId } = await requireMailboxAccess(ctx, draft.mailbox_id, 'write');
+    if (draft.status !== 'draft') {
+      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
+    }
+    if (draft.draft_visibility === 'author_only' && draft.draft_author_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Không có quyền bỏ bản nháp riêng của thành viên khác');
+    }
+    if (draft.draft_version !== input.expectedDraftVersion) {
+      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
+    }
+
+    // Locked before the count, as a new draft in the thread takes the same lock.
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select(['id', 'provider_thread_id', 'private_draft_author_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', draft.thread_id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    // The attachment rows go with the message (ON DELETE CASCADE).
+    await ctx.trx
+      .deleteFrom('ludy_mail.message')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', draft.id)
+      .execute();
+
+    const visibleLeft = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('thread_id', '=', draft.thread_id)
+      .limit(1)
+      .executeTakeFirst();
+    const threadEmptied = visibleLeft === undefined;
+
+    // In a shared mailbox the caller cannot see another member's private draft in this thread, and deleting the thread
+    // would delete that draft too. So the thread itself goes only when it was the caller's own unsent private draft.
+    const nothingHidden =
+      mailbox.scope === 'private' ||
+      (thread !== undefined &&
+        thread.provider_thread_id.startsWith('draft:') &&
+        thread.private_draft_author_user_id === userId);
+
+    if (nothingHidden) {
+      const draftsLeft = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('thread_id', '=', draft.thread_id)
+        .where('folder_id', '=', draft.folder_id)
+        .limit(1)
+        .executeTakeFirst();
+      if (!draftsLeft) {
+        await ctx.trx
+          .deleteFrom('ludy_mail.thread_folder')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('folder_id', '=', draft.folder_id)
+          .where('thread_id', '=', draft.thread_id)
+          .execute();
+      }
+    }
+
+    if (!threadEmptied || nothingHidden) {
+      // Deletes the thread when no message is left.
+      await recomputeThreadMetadata(ctx, mailbox.id, draft.thread_id);
+    } else {
+      // Keep the thread for a draft the caller cannot see, without the text of the discarded one. It stays out of every
+      // folder but Drafts, which lists it only for a member who can read a message in it.
+      await ctx.trx
+        .deleteFrom('ludy_mail.thread_folder')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('thread_id', '=', draft.thread_id)
+        .where('folder_id', '<>', draft.folder_id)
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({
+          subject: '',
+          snippet: '',
+          participants: JSON.stringify([]),
+          message_count: 0,
+          unread_count: 0,
+          has_attachments: false,
+          has_invoice_candidate: false,
+          ai_summary: null,
+          ai_action_items: null,
+          ai_category: null,
+          private_draft_author_user_id: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', '=', draft.thread_id)
+        .execute();
+    }
+    await refreshFolderUnreadCounts(ctx, mailbox.id);
+
+    ctx.audit({
+      mailboxId: mailbox.id,
+      threadId: draft.thread_id,
+      messageId: draft.id,
+      draftVersion: draft.draft_version,
+      draftVisibility: draft.draft_visibility,
+      threadEmptied,
+    });
+
+    return zMailDraftDiscardResult.parse({ messageId: draft.id, threadId: draft.thread_id, threadEmptied });
+  },
+});
+
 export const draftSendCommands = [
   mailDraftSave,
+  mailDraftDiscard,
   mailDraftAttach,
   mailMessageSend,
   mailMessageResendAmbiguous,

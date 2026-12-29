@@ -62976,6 +62976,7 @@ export const vi = {
       draft: {
         save: 'Lưu bản nháp email trong Mail',
         attach: 'Đính kèm tệp vào bản nháp email trong Mail',
+        discard: 'Bỏ bản nháp email trong Mail',
       },
       attachment: {
         list: 'Xem danh sách tệp đính kèm của hộp thư trong Mail',
@@ -84606,6 +84607,12 @@ export const vi = {
     sendQueuedAnnouncement: 'Email đã được đưa vào hàng đợi gửi.',
     sendFailedAnnouncement: 'Không thể gửi email.',
     draftSavedAnnouncement: 'Đã lưu bản nháp.',
+    draftDiscardTitle: 'Bỏ bản nháp này?',
+    draftDiscardDescription: 'Bản nháp và các tệp đính kèm trong đó sẽ bị xóa, không khôi phục được. Các email khác trong hội thoại vẫn giữ nguyên.',
+    draftDiscardCancel: 'Giữ bản nháp',
+    draftDiscardSubmit: 'Bỏ nháp',
+    draftDiscarded: 'Đã bỏ bản nháp.',
+    draftDiscardFailed: 'Chưa bỏ được bản nháp. {reason} Nếu còn, bản nháp vẫn nằm trong mục Nháp.',
     draftConflictReloaded: 'Đã tải lại bản nháp mới nhất từ máy chủ.',
     draftConflictNotFound: 'Không tìm thấy bản nháp trên máy chủ (có thể đã được gửi hoặc xóa ở phiên khác).',
     draftConflictOverwritten: 'Đã ghi đè bản nháp bằng nội dung của bạn.',

@@ -852,6 +852,63 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(openNew).not.toContain('data-testid="mail-reopen-failed-msg-failed"');
   });
 
+  it('asks to discard a saved draft or the open composer, and offers neither to a viewer (#13741)', async () => {
+    const onDiscardDraft = vi.fn();
+    const onDiscardComposer = vi.fn();
+    const saved = { ...SAMPLE_MESSAGE_HTML, id: 'msg-draft', direction: 'outbound' as const, status: 'draft' as const };
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: { ...SAMPLE_THREAD_DETAIL, messages: [SAMPLE_MESSAGE_HTML, saved] },
+      initialMobilePane: 'reader',
+      composerDraft: null,
+      onEditDraft: vi.fn(),
+      onDiscardDraft,
+      onDiscardComposer,
+      onSendEmail: vi.fn(),
+    };
+    const savedSelector = '[data-testid="mail-discard-draft-msg-draft"]';
+    const composerSelector = '[data-testid="mail-composer-discard-btn"]';
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    await act(async () => {
+      clickNode(container.querySelector(savedSelector)!);
+    });
+    expect(onDiscardDraft).toHaveBeenCalledExactlyOnceWith('msg-draft');
+    expect(container.querySelector(composerSelector)).toBeNull();
+
+    // The same draft open in the composer: one button, in the composer.
+    const open: MailComposerDraft = {
+      draftId: 'msg-draft',
+      threadId: 'th-1',
+      mode: 'reply',
+      replyToMessageId: null,
+      to: ['a@partner.example'],
+      cc: [],
+      bcc: [],
+      subject: 'Re',
+      bodyText: 'Đang viết dở',
+      attachments: [],
+      signatureId: null,
+      draftVersion: 2,
+      draftContentHash: '',
+      visibility: 'author_only',
+    };
+    await rerender(<MailWorkspace {...props} composerDraft={open} />);
+    expect(container.querySelector(savedSelector)).toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector(composerSelector)!);
+    });
+    expect(onDiscardComposer).toHaveBeenCalledOnce();
+    expect(props.onSendEmail).not.toHaveBeenCalled();
+
+    await rerender(
+      <MailWorkspace {...props} mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))} />,
+    );
+    expect(container.querySelector(savedSelector)).toBeNull();
+  });
+
   it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
     const onArchiveThreads = vi.fn();
     const onTrashThreads = vi.fn();
