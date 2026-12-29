@@ -1244,4 +1244,419 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     expect(privateBoxOrgB.id).toBeTruthy();
   });
+
+  it('revalidates caller mailbox ACL and thread PDPL erasure state on mail.ai.idempotency_replay (#13578)', async () => {
+    const replaySharedBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      {
+        provider: 'sandbox',
+        emailAddress: 'replay-guard@acme.test',
+        displayName: 'Replay Guard Shared',
+        autoAiTriageEnabled: true,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: replaySharedBox.id, userId: memberB.userId, role: 'sender' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const aclSeed = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-acl-1',
+      providerThreadId: 'replay-acl-thread-1',
+      fromAddress: 'alice@partner.test',
+      fromName: 'Alice Partner',
+      subject: 'Hop dong dich vu quy 2',
+      bodyText: 'Chao team, ben em gui de xuat hop dong dich vu quy 2.',
+    });
+
+    const eraseSeed = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-erase-1',
+      providerThreadId: 'replay-erase-thread-1',
+      fromAddress: 'bob@partner.test',
+      fromName: 'Bob Partner',
+      subject: 'Thong tin ca nhan can bao mat',
+      bodyText: 'So dien thoai va thong tin ca nhan cua Bob.',
+    });
+
+    const summaryRedactSeed = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-sumredact-1',
+      providerThreadId: 'replay-sumredact-thread-1',
+      fromAddress: 'carol@partner.test',
+      fromName: 'Carol Partner',
+      subject: 'Trao doi du an moi',
+      bodyText: 'Carol trao doi tien do du an.',
+    });
+
+    let sumCalls = 0;
+    let draftCalls = 0;
+    const budget = new DraftBudget({ perUserPerMinute: 30, perOrgPerMinute: 60 });
+    const mockAiPort: Pick<MailAiPort, 'summarizeThread' | 'draftReply'> = {
+      summarizeThread: async (input) => {
+        sumCalls += 1;
+        return summarizeMailThread(FAKE_AI_CONFIG, input, {
+          generator: async () => ({
+            output: {
+              summary: `Tom tat: ${input.threadSubject}`,
+              bullets: ['Diem chinh 1'],
+              keyDecisions: [],
+              openQuestions: [],
+              nextSteps: ['Phan hoi doi tac'],
+            },
+            usage: { inputTokens: 60, outputTokens: 30 },
+          }),
+        });
+      },
+      draftReply: async (input) => {
+        draftCalls += 1;
+        return draftMailReply(FAKE_AI_CONFIG, input, {
+          generator: async () => ({
+            output: {
+              subject: `Re: ${input.threadSubject}`,
+              bodyText: 'Chao anh chi, ben em da tiep nhan thong tin.',
+              cautionNote: null,
+            },
+            usage: { inputTokens: 70, outputTokens: 35 },
+          }),
+        });
+      },
+    };
+
+    const depsForMemberB = () => ({
+      runtime: api,
+      aiPort: mockAiPort,
+      aiEnabled: true,
+      meter: memberMeter(api, asUser(memberB), {}),
+      budget,
+    });
+
+    const aclSumKey = randomUUID();
+    const aclDraftKey = randomUUID();
+
+    // 1. Seed cached summary and draft idempotency keys for memberB, and confirm healthy replays spend 0 LLM calls.
+    const aclSum1 = await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: aclSeed.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: aclSumKey,
+    });
+    const aclDraft1 = await draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: aclSeed.threadId,
+      language: 'vi',
+      tone: 'professional',
+      replyAll: false,
+      idempotencyKey: aclDraftKey,
+    });
+    expect(sumCalls).toBe(1);
+    expect(draftCalls).toBe(1);
+
+    // Background mail.ai.triage_apply completing between summarize and retry must preserve ai_updated_at
+    // so an unchanged summarize_thread idempotency replay still hits with 0 extra LLM calls.
+    await workerRuntime.execute(
+      'mail.ai.triage_apply',
+      {
+        mailboxId: replaySharedBox.id,
+        threadId: aclSeed.threadId,
+        priority: 'action_needed',
+        category: 'customer',
+        intent: 'quote_request',
+        reason: 'Customer contract proposal',
+        actionItems: [],
+        invoiceAttachmentNames: [],
+        mode: 'deterministic',
+      },
+      { actor: SYSTEM_SYNC, orgId: orgA },
+    );
+
+    const aclSumReplay = await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: aclSeed.threadId.toUpperCase(),
+      language: 'vi',
+      persist: true,
+      idempotencyKey: aclSumKey,
+    });
+    const aclDraftReplay = await draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: aclSeed.threadId.toUpperCase(),
+      language: 'vi',
+      tone: 'professional',
+      replyAll: false,
+      idempotencyKey: aclDraftKey,
+    });
+    expect(aclSumReplay.summary).toBe(aclSum1.summary);
+    expect(aclDraftReplay.draft.message.id).toBe(aclDraft1.draft.message.id);
+    expect(sumCalls).toBe(1);
+    expect(draftCalls).toBe(1);
+
+    // 2. Downgrading memberB from sender to viewer MUST block cached write replays with 403 FORBIDDEN (0 LLM calls).
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: replaySharedBox.id, userId: memberB.userId, role: 'viewer' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: aclSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: aclSumKey,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: aclSeed.threadId,
+        language: 'vi',
+        tone: 'professional',
+        replyAll: false,
+        idempotencyKey: aclDraftKey,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    expect(sumCalls).toBe(1);
+    expect(draftCalls).toBe(1);
+
+    // 3. Removing memberB from the shared mailbox MUST fail closed with 404 MAIL_THREAD_NOT_FOUND (0 LLM calls).
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: replaySharedBox.id, userId: memberB.userId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: aclSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: aclSumKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND', status: 404 });
+    await expect(
+      draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: aclSeed.threadId,
+        language: 'vi',
+        tone: 'professional',
+        replyAll: false,
+        idempotencyKey: aclDraftKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND', status: 404 });
+    expect(sumCalls).toBe(1);
+    expect(draftCalls).toBe(1);
+
+    // 4. Restore sender access and verify PDPL message erasure invalidates both summary and draft replays (409 MAIL_THREAD_CHANGED).
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: replaySharedBox.id, userId: memberB.userId, role: 'sender' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const eraseSumKey = randomUUID();
+    const eraseDraftKey = randomUUID();
+    await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: eraseSeed.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: eraseSumKey,
+    });
+    await draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: eraseSeed.threadId,
+      language: 'vi',
+      tone: 'professional',
+      replyAll: false,
+      idempotencyKey: eraseDraftKey,
+    });
+    expect(sumCalls).toBe(2);
+    expect(draftCalls).toBe(2);
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message
+            SET pii_erased_at = pg_catalog.now(),
+                body_text = '[đã xóa]',
+                updated_at = pg_catalog.now()
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, eraseSeed.messageId],
+      );
+    });
+
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: eraseSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: eraseSumKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    await expect(
+      draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: eraseSeed.threadId,
+        language: 'vi',
+        tone: 'professional',
+        replyAll: false,
+        idempotencyKey: eraseDraftKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    expect(sumCalls).toBe(2);
+    expect(draftCalls).toBe(2);
+
+    // 5. Thread-level ai_summary PDPL redaction alone MUST invalidate summary replay (409 MAIL_THREAD_CHANGED),
+    // even if a later re-summarization overwrites ai_summary with unredacted text.
+    const sumRedactKey = randomUUID();
+    await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: summaryRedactSeed.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: sumRedactKey,
+    });
+    expect(sumCalls).toBe(3);
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.thread
+            SET ai_summary = '[đã xóa]',
+                updated_at = pg_catalog.now()
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, summaryRedactSeed.threadId],
+      );
+    });
+
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: summaryRedactSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: sumRedactKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    expect(sumCalls).toBe(3);
+
+    // Overwrite ai_summary cleanly via a fresh summarize call; the pre-erasure key must stay invalidated.
+    await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: summaryRedactSeed.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: randomUUID(),
+    });
+    expect(sumCalls).toBe(4);
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: summaryRedactSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: sumRedactKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    expect(sumCalls).toBe(4);
+
+    // 5b. Erased source message later hard-deleted by sync MUST still invalidate replay (409 MAIL_THREAD_CHANGED).
+    const delSeed1 = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-del-1',
+      providerThreadId: 'replay-del-thread-1',
+      fromAddress: 'dave@partner.test',
+      fromName: 'Dave Partner',
+      subject: 'Bao gia du an X',
+      bodyText: 'Thong tin ca nhan cua Dave can xoa.',
+    });
+    await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-del-2',
+      providerThreadId: 'replay-del-thread-1',
+      fromAddress: 'ops@partner.test',
+      fromName: 'Ops Partner',
+      subject: 'Re: Bao gia du an X',
+      bodyText: 'Tiep tuc trao doi tien do.',
+    });
+    const delAfterEraseKey = randomUUID();
+    await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: delSeed1.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: delAfterEraseKey,
+    });
+    expect(sumCalls).toBe(5);
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET pii_erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+        [orgA, delSeed1.messageId],
+      );
+      await c.query(`DELETE FROM ludy_mail.message WHERE org_id = $1 AND id = $2`, [orgA, delSeed1.messageId]);
+    });
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: delSeed1.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: delAfterEraseKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    expect(sumCalls).toBe(5);
+
+    // 5c. A second PDPL redaction on an already-partially-redacted attachment filename MUST invalidate replay.
+    const attSeed = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: replaySharedBox.id,
+      providerMessageId: 'replay-att-1',
+      providerThreadId: 'replay-att-thread-1',
+      fromAddress: 'finance@partner.test',
+      fromName: 'Finance Partner',
+      subject: 'Hop dong dinh kem',
+      bodyText: 'Gui file hop dong dinh kem.',
+      attachments: [
+        {
+          filename: 'contract_[đã xóa]_Bob.pdf',
+          contentType: 'application/pdf',
+          bytes: Buffer.from('%PDF-1.4 contract', 'utf8'),
+        },
+      ],
+    });
+    const attRedactKey = randomUUID();
+    await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+      threadId: attSeed.threadId,
+      language: 'vi',
+      persist: true,
+      idempotencyKey: attRedactKey,
+    });
+    expect(sumCalls).toBe(6);
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message_attachment
+            SET filename = 'contract_[đã xóa]_[đã xóa].pdf'
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, attSeed.attachmentIds[0]!],
+      );
+    });
+    await expect(
+      summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: attSeed.threadId,
+        language: 'vi',
+        persist: true,
+        idempotencyKey: attRedactKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+    expect(sumCalls).toBe(6);
+
+    // 6. Disconnecting the mailbox MUST reject cached draft_reply replay with 409 MAILBOX_INACTIVE (0 LLM calls).
+    await api.execute(
+      'mail.mailbox.disconnect',
+      { mailboxId: replaySharedBox.id },
+      { actor: asMfa(ownerA), orgId: orgA },
+    );
+    await expect(
+      draftMailReplyInteractive(depsForMemberB(), orgA, asUser(memberB), {
+        threadId: aclSeed.threadId,
+        language: 'vi',
+        tone: 'professional',
+        replyAll: false,
+        idempotencyKey: aclDraftKey,
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_INACTIVE', status: 409 });
+    expect(draftCalls).toBe(2);
+  });
 });

@@ -441,4 +441,91 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(detail.thread.aiCategory).toBe('customer');
     expect(detail.thread.aiTainted).toBe(true);
   });
+
+  it('does not trigger 409 MAIL_THREAD_CHANGED when marking a thread read or flagged mid-LLM call (#13578)', async () => {
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: sharedBox.id,
+        folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+        messages: [
+          {
+            providerMessageId: 'flow-readflag-1',
+            providerThreadId: 'flow-thread-readflag-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'buyer@partner.test',
+            fromName: 'Buyer Partner',
+            toAddresses: [{ email: 'support@flow.test', name: 'Support' }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Xac nhan lich giao hang',
+            bodyText: 'Ben em xac nhan lich giao hang vao thu 5 tuan nay.',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date().toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: SYSTEM_SYNC, orgId },
+    );
+
+    const threadId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'flow-thread-readflag-1'`,
+        [orgId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const summarySource = await api.query<{ sourceDigest?: string }>(
+      'mail.ai.summary_source',
+      { threadId },
+      { actor: asOwner(), orgId },
+    );
+    const draftSource = await api.query<{ sourceMessageId: string | null; sourceDigest?: string }>(
+      'mail.ai.draft_reply_source',
+      { threadId },
+      { actor: asOwner(), orgId },
+    );
+    expect(summarySource.sourceDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(draftSource.sourceDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(draftSource.sourceMessageId).not.toBeNull();
+
+    // Mark the thread read and flagged mid-flight (updates message.updated_at and thread.updated_at).
+    await api.execute('mail.thread.mark_read', { threadId, read: true }, { actor: asOwner(), orgId });
+    await api.execute('mail.thread.set_flagged', { threadId, flagged: true }, { actor: asOwner(), orgId });
+
+    // Both persists using the pre-toggle sourceDigest must succeed without 409 MAIL_THREAD_CHANGED.
+    const savedSummary = await api.execute<{ result: { persisted: boolean; summary: string } }>(
+      'mail.ai.summarize_thread',
+      {
+        threadId,
+        summary: 'Khach hang xac nhan lich giao hang thu 5.',
+        source: 'ai',
+        aiState: 'used',
+        sourceDigest: summarySource.sourceDigest,
+      },
+      { actor: asOwner(), orgId },
+    );
+    expect(savedSummary.result.persisted).toBe(true);
+
+    const savedDraft = await api.execute<{ result: { draft: { message: { status: string } } } }>(
+      'mail.ai.draft_reply',
+      {
+        threadId,
+        subject: 'Re: Xac nhan lich giao hang',
+        bodyText: 'Cam on anh chi, ben em da ghi nhan lich giao hang thu 5.',
+        replyAll: false,
+        sourceMessageId: draftSource.sourceMessageId,
+        sourceDigest: draftSource.sourceDigest,
+        source: 'ai',
+        aiState: 'used',
+      },
+      { actor: asOwner(), orgId },
+    );
+    expect(savedDraft.result.draft.message.status).toBe('draft');
+  });
 });

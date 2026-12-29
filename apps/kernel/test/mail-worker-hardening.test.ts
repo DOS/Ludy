@@ -2003,7 +2003,8 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\nBcc: x@y.z')).toBeNull();
     expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\n')).toBeNull();
 
-    // AI thread digest freshness considers created_at, updated_at, sent_at, and recipients.
+    // AI thread digest freshness excludes message.updated_at (#13578) so read/flag toggles mid-LLM call
+    // do not trigger 409 MAIL_THREAD_CHANGED, while content, address, timestamp, and attachment changes still invalidate it.
     const baseRow: DigestMessageRow = {
       id: '00000000-0000-4000-8000-000000000099',
       created_at: '2026-12-28T09:00:00.000Z',
@@ -2022,9 +2023,25 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     const dUpdated = digestVisibleMessages([{ ...baseRow, updated_at: '2026-12-28T09:05:00.000Z' }], emptyAtts);
     const dCreated = digestVisibleMessages([{ ...baseRow, created_at: '2026-12-28T09:01:00.000Z' }], emptyAtts);
     const dSent = digestVisibleMessages([{ ...baseRow, sent_at: '2026-12-28T09:02:00.000Z' }], emptyAtts);
-    expect(dUpdated).not.toBe(dBase);
+    const dFrom = digestVisibleMessages([{ ...baseRow, from_address: 'other@example.com' }], emptyAtts);
+    const dSubject = digestVisibleMessages([{ ...baseRow, subject: 'Order #2' }], emptyAtts);
+    const dBody = digestVisibleMessages([{ ...baseRow, body_text: 'Updated body' }], emptyAtts);
+    const dAtt = digestVisibleMessages(
+      [baseRow],
+      new Map([
+        [
+          baseRow.id,
+          [{ id: '00000000-0000-4000-8000-000000000101', filename: 'inv.pdf', contentType: 'application/pdf', sizeBytes: 120 }],
+        ],
+      ]),
+    );
+    expect(dUpdated).toBe(dBase);
     expect(dCreated).not.toBe(dBase);
     expect(dSent).not.toBe(dBase);
+    expect(dFrom).not.toBe(dBase);
+    expect(dSubject).not.toBe(dBase);
+    expect(dBody).not.toBe(dBase);
+    expect(dAtt).not.toBe(dBase);
   });
 
   it('classifies Gmail/Outlook definite 4xx send failures as failed and 5xx/408 as ambiguous in runMailSendJob', async () => {
