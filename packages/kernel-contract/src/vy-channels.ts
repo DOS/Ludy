@@ -50,11 +50,13 @@ export type VyChannelView = z.infer<typeof zVyChannelView>;
 export const zVyChannelListInput = z.object({
   includeArchived: z.boolean().optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  offset: z.number().int().min(0).max(10_000).optional(),
 });
 export type VyChannelListInput = z.infer<typeof zVyChannelListInput>;
 
 export const zVyChannelListResult = z.object({
   channels: z.array(zVyChannelView),
+  hasMore: z.boolean(),
 });
 export type VyChannelListResult = z.infer<typeof zVyChannelListResult>;
 

@@ -73,8 +73,7 @@ const VY_CHANNEL_TABLES = {
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const VY_CHANNEL_MAX_PER_MEMBER = 100;
-const VY_OUTPUTS_ATTACHMENT_LIMIT = 50;
-const VY_OUTPUTS_PROPOSAL_LIMIT = 50;
+const VY_OUTPUTS_MIN_SOURCE_LIMIT = 50;
 
 function requireUser(ctx: Pick<CommandContext | QueryContext, 'actor'>): string {
   if (ctx.actor.type !== 'user') {
@@ -410,7 +409,8 @@ export const vyChannelList = defineQuery({
   handler: async (ctx, input): Promise<VyChannelListResult> => {
     const userId = requireUser(ctx);
     const includeArchived = input.includeArchived === true;
-    const limit = input.limit ?? 50;
+    const limit = input.limit ?? VY_CHANNEL_MAX_PER_MEMBER;
+    const offset = input.offset ?? 0;
 
     const { rows } = await sql<{
       id: string;
@@ -441,11 +441,15 @@ export const vyChannelList = defineQuery({
        WHERE c.org_id = ${ctx.orgId}::uuid
          AND c.member_user_id = ${userId}::uuid
          AND (${includeArchived} OR c.archived_at IS NULL)
-       ORDER BY c.created_at ASC, c.id ASC
-       LIMIT ${limit}`.execute(ctx.trx);
+       ORDER BY (c.archived_at IS NULL) DESC, c.updated_at DESC, c.created_at DESC, c.id DESC
+       LIMIT ${limit + 1}
+       OFFSET ${offset}`.execute(ctx.trx);
 
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
     return {
-      channels: rows.map((row) => toChannelView(row, Number(row.thread_count ?? 0))),
+      channels: page.map((row) => toChannelView(row, Number(row.thread_count ?? 0))),
+      hasMore,
     };
   },
 });
@@ -751,27 +755,11 @@ export const vyOutputsList = defineQuery({
       scopedThread = threadRow;
     }
 
+    const perSourceLimit = Math.max(limit, VY_OUTPUTS_MIN_SOURCE_LIMIT);
+
     // 1. Caller's own non-deleted, non-expired Vy chat attachments (own_member_coworker_attachment + own_member_coworker_thread RLS).
-    const { rows: attachmentRows } = await sql<{
-      id: string;
-      thread_id: string;
-      channel_id: string | null;
-      filename: string;
-      content_type: string;
-      size_bytes: string;
-      extraction_status: string;
-      attached_message_id: string | null;
-      created_at: Date;
-    }>`
-      SELECT a.id,
-             a.thread_id,
-             t.channel_id,
-             a.filename,
-             a.content_type,
-             a.size_bytes::text AS size_bytes,
-             a.extraction_status,
-             a.attached_message_id,
-             a.created_at
+    const { rows: attachmentCountRows } = await sql<{ count: string }>`
+      SELECT pg_catalog.count(*)::text AS count
         FROM ludy_kernel.member_coworker_attachment a
         JOIN ludy_kernel.member_coworker_thread t
           ON t.org_id = a.org_id
@@ -782,9 +770,47 @@ export const vyOutputsList = defineQuery({
          AND a.deleted_at IS NULL
          AND a.expires_at > pg_catalog.now()
          AND (${input.threadId ?? null}::uuid IS NULL OR a.thread_id = ${input.threadId ?? null}::uuid)
-         AND (${input.channelId ?? null}::uuid IS NULL OR t.channel_id = ${input.channelId ?? null}::uuid)
-       ORDER BY a.created_at DESC, a.id DESC
-       LIMIT ${VY_OUTPUTS_ATTACHMENT_LIMIT}`.execute(ctx.trx);
+         AND (${input.channelId ?? null}::uuid IS NULL OR t.channel_id = ${input.channelId ?? null}::uuid)`.execute(ctx.trx);
+    const totalAttachmentCount = Number(attachmentCountRows[0]?.count ?? 0);
+
+    const attachmentRows =
+      kindFilter === 'proposal_draft' || totalAttachmentCount === 0
+        ? []
+        : (
+            await sql<{
+              id: string;
+              thread_id: string;
+              channel_id: string | null;
+              filename: string;
+              content_type: string;
+              size_bytes: string;
+              extraction_status: string;
+              attached_message_id: string | null;
+              created_at: Date;
+            }>`
+              SELECT a.id,
+                     a.thread_id,
+                     t.channel_id,
+                     a.filename,
+                     a.content_type,
+                     a.size_bytes::text AS size_bytes,
+                     a.extraction_status,
+                     a.attached_message_id,
+                     a.created_at
+                FROM ludy_kernel.member_coworker_attachment a
+                JOIN ludy_kernel.member_coworker_thread t
+                  ON t.org_id = a.org_id
+                 AND t.id = a.thread_id
+                 AND t.member_user_id = a.member_user_id
+               WHERE a.org_id = ${ctx.orgId}::uuid
+                 AND a.member_user_id = ${userId}::uuid
+                 AND a.deleted_at IS NULL
+                 AND a.expires_at > pg_catalog.now()
+                 AND (${input.threadId ?? null}::uuid IS NULL OR a.thread_id = ${input.threadId ?? null}::uuid)
+                 AND (${input.channelId ?? null}::uuid IS NULL OR t.channel_id = ${input.channelId ?? null}::uuid)
+               ORDER BY a.created_at DESC, a.id DESC
+               LIMIT ${perSourceLimit}`.execute(ctx.trx)
+          ).rows;
 
     const items: VyOutputItem[] = [];
     for (const row of attachmentRows) {
@@ -815,21 +841,8 @@ export const vyOutputsList = defineQuery({
 
     // 2. Caller-visible proposal drafts & outputs pushed down BEFORE LIMIT (respecting proposal RLS,
     //    source_task_id private_project_scope, offApps, and strict scopedThread / channelScope filtering).
-    let proposalQuery = ctx.trx
+    let proposalBaseQuery = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select([
-        'id',
-        'kind',
-        'command',
-        'status',
-        'title',
-        'source_task_id',
-        'requested_by_agent',
-        'requested_by_run',
-        'mcp_coworker',
-        'created_at',
-        'decided_at',
-      ])
       .where('org_id', '=', ctx.orgId)
       .where((eb) =>
         eb.or([
@@ -851,10 +864,10 @@ export const vyOutputsList = defineQuery({
       );
 
     if (offApps.length > 0) {
-      proposalQuery = proposalQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
+      proposalBaseQuery = proposalBaseQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
     }
     if (scopedThread) {
-      proposalQuery = proposalQuery.where(
+      proposalBaseQuery = proposalBaseQuery.where(
         vyThreadProposalMatchSql(
           ctx.orgId,
           scopedThread,
@@ -863,7 +876,7 @@ export const vyOutputsList = defineQuery({
         ),
       );
     } else if (channelScope) {
-      proposalQuery = proposalQuery.where(
+      proposalBaseQuery = proposalBaseQuery.where(
         vyChannelProposalMatchSql(
           ctx.orgId,
           userId,
@@ -876,11 +889,32 @@ export const vyOutputsList = defineQuery({
       );
     }
 
-    const proposalRows = await proposalQuery
-      .orderBy(sql`COALESCE(decided_at, created_at) DESC`)
-      .orderBy('id', 'desc')
-      .limit(VY_OUTPUTS_PROPOSAL_LIMIT)
-      .execute();
+    const proposalCountRow = await proposalBaseQuery
+      .select(sql<string>`pg_catalog.count(*)::text`.as('count'))
+      .executeTakeFirst();
+    const totalProposalCount = Number(proposalCountRow?.count ?? 0);
+
+    const proposalRows =
+      kindFilter === 'attachment' || totalProposalCount === 0
+        ? []
+        : await proposalBaseQuery
+            .select([
+              'id',
+              'kind',
+              'command',
+              'status',
+              'title',
+              'source_task_id',
+              'requested_by_agent',
+              'requested_by_run',
+              'mcp_coworker',
+              'created_at',
+              'decided_at',
+            ])
+            .orderBy(sql`COALESCE(decided_at, created_at) DESC`)
+            .orderBy('id', 'desc')
+            .limit(perSourceLimit)
+            .execute();
 
     // Resolve caller's own thread links for visible proposals (batch query, zero N+1).
     const proposalIds = proposalRows.map((p) => p.id);
@@ -895,7 +929,7 @@ export const vyOutputsList = defineQuery({
            AND archived_at IS NULL
            AND proposal_id = ANY(${proposalIds}::uuid[])
          ORDER BY proposal_id, updated_at DESC, id DESC
-         LIMIT ${VY_OUTPUTS_PROPOSAL_LIMIT}`.execute(ctx.trx);
+         LIMIT ${perSourceLimit}`.execute(ctx.trx);
       for (const row of propThreads) {
         threadLinkByProposalId.set(row.proposal_id, { threadId: row.id, channelId: row.channel_id });
       }
@@ -946,9 +980,9 @@ export const vyOutputsList = defineQuery({
     });
 
     const counts = {
-      all: items.length,
-      attachment: items.filter((item) => item.kind === 'attachment').length,
-      proposal_draft: items.filter((item) => item.kind === 'proposal_draft').length,
+      all: totalAttachmentCount + totalProposalCount,
+      attachment: totalAttachmentCount,
+      proposal_draft: totalProposalCount,
     };
     const filtered = kindFilter === 'all' ? items : items.filter((item) => item.kind === kindFilter);
     return {

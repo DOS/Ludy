@@ -647,7 +647,12 @@ function agentFields(
 
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
-  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }),
+  input: z.object({
+    status: zProposalStatus.optional(),
+    sourceFlowId: zId.optional(),
+    fromFlowOnly: z.boolean().optional(),
+    ids: z.array(zId).max(200).optional(),
+  }),
   access: ALL,
   handler: async (ctx, input) => {
     const countChecksSql = (status: 'fail' | 'warn') =>
@@ -708,6 +713,10 @@ export const inboxList = defineQuery({
     const orgBookCurrency = normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
+    if (input.ids !== undefined) {
+      if (input.ids.length === 0) return [];
+      query = query.where('id', 'in', input.ids);
+    }
     if (input.sourceFlowId) query = query.where('source_flow_id', '=', input.sourceFlowId);
     else if (input.fromFlowOnly) query = query.where('source_flow_id', 'is not', null);
     const rows = await query.execute();
