@@ -15,6 +15,7 @@ import {
   hasAutonomousActionDirective,
   hasInvisibleFormat,
   hasNegativeNumberSign,
+  hasNumberWords,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
@@ -104,6 +105,7 @@ const EM_DASH_RE = /\u2014/;
 const FOREIGN_SCRIPT_RE = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
 const ANY_DIGIT_RE = /\d/;
 const CURRENCY_TOKEN_RE = /(?<![\p{L}])(?:vnd|usd|eur|đồng|vnđ)(?![\p{L}])|₫|\$|€|¥/iu;
+const SPELLED_COUNT_NOUN_RE = /(?<![\p{L}])(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand|million|billion)\s+(?:hóa\s+đơn|chứng\s+từ|mục|dòng|giao\s+dịch|tờ|invoice|invoices|item|items|line|lines|document|documents|voucher|vouchers|transaction|transactions)(?![\p{L}])/iu;
 
 const PROMISE_OR_DONE_RE = [
   /(?<![\p{L}])(?:sẽ|cam kết|hứa|đảm bảo|bảo đảm|đã hạch toán|đã ghi sổ|đã nộp|đã thanh toán|đã sửa xong|đã hoàn tất|tự động xử lý|tự động ghi sổ)(?![\p{L}])/iu,
@@ -322,8 +324,10 @@ export function validatePortalThreeWayBriefOutput(
     MARKDOWN_FORMAT_RE.test(cleaned) ||
     ANY_DIGIT_RE.test(cleaned) ||
     CURRENCY_TOKEN_RE.test(cleaned) ||
+    SPELLED_COUNT_NOUN_RE.test(cleaned) ||
+    hasNumberWords(cleaned) ||
     hasNegativeNumberSign(cleaned) ||
-    hasUngroundedMoneyOrScaleWords(cleaned, []) ||
+    hasUngroundedMoneyOrScaleWords(cleaned) ||
     hasPromptMarkupLeak(cleaned) ||
     hasPromptTagOrFenceLeak(cleaned) ||
     hasAddress(cleaned) ||
@@ -404,7 +408,7 @@ export async function generatePortalThreeWayBriefWithLy(
               system: built.system,
               prompt: built.prompt,
               output: Output.object({ schema: zPortalThreeWayBriefAiOut }),
-              maxOutputTokens: 220,
+              maxOutputTokens: 320,
               abortSignal: AbortSignal.timeout(deps.config!.timeoutMs ?? 45_000),
               ...(deps.config!.maxRetries === undefined ? {} : { maxRetries: deps.config!.maxRetries }),
             }),

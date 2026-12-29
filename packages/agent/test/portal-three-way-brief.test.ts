@@ -27,11 +27,6 @@ const baseFacts: PortalThreeWayBriefFacts = {
   unmatchedBankLines: 3,
 };
 
-const openMeter: AiMeter = {
-  admit: async () => undefined,
-  record: async () => {},
-};
-
 const exhaustedMeter: AiMeter = {
   admit: async () => {
     throw new AiBudgetExhaustedError('org', '2026-12-01T00:00:00Z');
@@ -113,25 +108,37 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
     expect(generator).not.toHaveBeenCalled();
   });
 
-  it('accepts valid hedged words-only Vietnamese output and marks it tainted', async () => {
+  it('accepts valid hedged words-only Vietnamese output, meters via admit/record, and marks it tainted', async () => {
+    const admit = vi.fn(async () => undefined);
+    const record = vi.fn(async () => {});
+    const spyMeter: AiMeter = { admit, record };
     const summary = 'Nên ưu tiên rà soát các mục lệch số tiền và thiếu trên sổ trước khi đối chiếu các dòng sao kê chưa gắn chứng từ.';
     const generator = vi.fn(async () => ({
       output: { summary },
       usage: { inputTokens: 30, outputTokens: 20 },
     }));
-    const res = await withAiScope({ orgId: 'org-1', meter: openMeter }, () =>
+    const res = await withAiScope({ orgId: 'org-1', meter: spyMeter }, () =>
       generatePortalThreeWayBriefWithLy({ config: null, generator }, baseFacts),
     );
     expect(res.ai).toBe('used');
     expect(res.fallback).toBe(false);
     expect(res.tainted).toBe(true);
     expect(res.summary).toBe(summary);
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ feature: 'finance.portal_three_way_brief' }));
+    expect(record).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects digits, scale words, multiline markdown, links, HTML, em dashes, promises, and unhedged outputs', () => {
+  it('rejects digits, spelled-out counts, scale words, multiline markdown, links, HTML, em dashes, promises, and unhedged outputs', () => {
     expect(
       validatePortalThreeWayBriefOutput(
         { summary: 'Nên rà soát 3 hóa đơn thiếu trên sổ.' },
+        baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: 'Nên rà soát hai hóa đơn thiếu trên sổ.' },
         baseFacts,
       ).kind,
     ).toBe('refused');
@@ -145,6 +152,12 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
       validatePortalThreeWayBriefOutput(
         { summary: 'Nên rà soát chênh lệch vài triệu.' },
         baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: 'Should review three million discrepancy.' },
+        { ...baseFacts, language: 'en' },
       ).kind,
     ).toBe('refused');
     expect(
@@ -167,7 +180,7 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Nên rà soát — có mục thiếu.' },
+        { summary: 'Nên rà soát \u2014 có mục thiếu.' },
         baseFacts,
       ).kind,
     ).toBe('refused');

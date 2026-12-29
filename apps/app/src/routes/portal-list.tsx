@@ -78,23 +78,16 @@ function PortalThreeWayBriefCard({
   legalEntityId,
   direction,
   enabled,
-  doneListIdsKey,
 }: {
   period: string;
   legalEntityId: string | undefined;
   direction: PortalListDirection;
   enabled: boolean;
-  doneListIdsKey: string;
 }) {
   const t = useTranslations('portalList.threeWayBrief');
   const f = useFormat();
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const [requested, setRequested] = useState(false);
-
-  // Reset lazy request whenever scope or completed list set changes so stale counts never stay mounted.
-  useEffect(() => {
-    setRequested(false);
-  }, [period, legalEntityId, direction, doneListIdsKey]);
 
   const brief = useQuery({
     ...orpc.portalList.threeWayBrief.queryOptions({
@@ -497,7 +490,7 @@ export function PortalListPage() {
   const doneListIdsKey = doneLists.map((l) => l.id).sort().join(',');
   useEffect(() => {
     if (!doneListIdsKey) return;
-    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key(), refetchType: 'none' });
   }, [doneListIdsKey]);
   // Rows of the period's lists that name an invoice but could not be read: the comparison misses them.
   const skipped = doneLists.flatMap((l) => l.skipped.map((s) => ({ ...s, filename: l.filename })));
@@ -849,11 +842,11 @@ export function PortalListPage() {
                   ))}
                 </div>
                 <PortalThreeWayBriefCard
+                  key={`${period}:${activeEntityId ?? ''}:${direction}:${doneListIdsKey}`}
                   period={period}
                   legalEntityId={activeEntityId}
                   direction={direction}
                   enabled={entity.ready && doneLists.length > 0}
-                  doneListIdsKey={doneListIdsKey}
                 />
               </section>
               <div className="space-y-1 text-sm text-muted-foreground">

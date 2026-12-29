@@ -101,7 +101,7 @@ describe('portal-three-way-ai (Wave 36-2, #13684)', () => {
     const portalThreeWayBrief = vi.fn(async () => ({
       ai: 'used' as const,
       severity: 'critical' as const,
-      summary: 'Kỳ 2026-11 nên ưu tiên rà soát 2 mục thiếu trên sổ và 1 mục lệch số tiền.',
+      summary: 'Nên ưu tiên rà soát các mục thiếu trên sổ và lệch số tiền.',
       buckets: [],
       fallback: false,
       tainted: true,
