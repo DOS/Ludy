@@ -578,8 +578,34 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await draftsOf(sender.id, shared.id)).toContain(open.threadId);
     const scrubbed = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: open.threadId }, { actor: asUser(sender.id), orgId });
     expect(scrubbed.thread).toMatchObject({ subject: '', snippet: '' });
+    // Neither a colleague's action on the blank thread nor a sync removes it while the hidden draft is there.
+    const sync = () =>
+      worker.execute('mail.sync.apply', { mailboxId: shared.id }, { actor: { type: 'system', component: 'mail.sync' }, orgId });
+    await api.execute('mail.thread.mark_read', { threadId: open.threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await sync();
+    expect(await rows('message', hidden.message.id)).toBe(1);
     expect((await discard(sender.id, hidden.message.id)).threadEmptied).toBe(true);
     expect(await draftsOf(sender.id, shared.id)).toEqual([seed.threadId]);
+    await sync();
+    expect(await rows('thread', open.threadId)).toBe(0);
+
+    // The thread is marked as the owner's own private one, yet holds a colleague's draft: that draft still survives.
+    const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', draftVisibility: 'shared' });
+    const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý' });
+    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung', draftVisibility: 'author_only' });
+    expect((await discard(owner.id, narrowed.message.id, madePrivate.draftVersion)).threadEmptied).toBe(true);
+    expect(await rows('message', inside.message.id)).toBe(1);
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+
+    // The caller keeps a private draft of their own in the thread: it is not claimed as theirs alone.
+    const both = await save(owner.id, shared.id, { subject: 'Bản chung', draftVisibility: 'shared' });
+    const ownPrivate = await save(owner.id, shared.id, { threadId: both.threadId, subject: 'Bản riêng' });
+    const colleague = await save(sender.id, shared.id, { threadId: both.threadId, subject: 'Bản của đồng nghiệp' });
+    expect((await discard(owner.id, both.message.id)).threadEmptied).toBe(false);
+    expect(await draftsOf(sender.id, shared.id)).toContain(both.threadId);
+    await discard(owner.id, ownPrivate.message.id);
+    expect(await rows('message', colleague.message.id)).toBe(1);
+    expect(await draftsOf(sender.id, shared.id)).toContain(both.threadId);
 
     // A new email in a private mailbox goes with its empty conversation.
     const privateBox = await api.execute<MailMailboxView>(

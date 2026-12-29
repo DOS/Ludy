@@ -25,6 +25,7 @@ import {
   type MailMessageBeginSendResult,
   type MailMessageSendResult,
 } from '@ludy/kernel-contract';
+import { sql } from 'kysely';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import {
   parseAddressList,
@@ -1482,7 +1483,7 @@ export const mailDraftDiscard = defineCommand({
     // Locked before the count, as a new draft in the thread takes the same lock.
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'provider_thread_id', 'private_draft_author_user_id'])
+      .select(['id', 'private_draft_author_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .where('id', '=', draft.thread_id)
@@ -1497,35 +1498,23 @@ export const mailDraftDiscard = defineCommand({
       .where('id', '=', draft.id)
       .execute();
 
-    const visibleLeft = await ctx.trx
+    // What the caller can still read. In a shared mailbox another member's private draft is not in these counts.
+    const left = await ctx.trx
       .selectFrom('ludy_mail.message')
-      .select('id')
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('readable'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as('for_everyone'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE folder_id = ${draft.folder_id}::uuid)::int`.as('in_drafts'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .where('thread_id', '=', draft.thread_id)
-      .limit(1)
-      .executeTakeFirst();
-    const threadEmptied = visibleLeft === undefined;
+      .executeTakeFirstOrThrow();
+    const threadEmptied = left.readable === 0;
 
-    // In a shared mailbox the caller cannot see another member's private draft in this thread, and deleting the thread
-    // would delete that draft too. So the thread itself goes only when it was the caller's own unsent private draft.
-    const nothingHidden =
-      mailbox.scope === 'private' ||
-      (thread !== undefined &&
-        thread.provider_thread_id.startsWith('draft:') &&
-        thread.private_draft_author_user_id === userId);
-
-    if (nothingHidden) {
-      const draftsLeft = await ctx.trx
-        .selectFrom('ludy_mail.message')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('thread_id', '=', draft.thread_id)
-        .where('folder_id', '=', draft.folder_id)
-        .limit(1)
-        .executeTakeFirst();
-      if (!draftsLeft) {
+    if (mailbox.scope === 'private') {
+      // Nobody else writes here, so nothing is hidden from the caller.
+      if (left.in_drafts === 0) {
         await ctx.trx
           .deleteFrom('ludy_mail.thread_folder')
           .where('org_id', '=', ctx.orgId)
@@ -1534,14 +1523,22 @@ export const mailDraftDiscard = defineCommand({
           .where('thread_id', '=', draft.thread_id)
           .execute();
       }
-    }
-
-    if (!threadEmptied || nothingHidden) {
-      // Deletes the thread when no message is left.
+      if (threadEmptied) {
+        await ctx.trx
+          .deleteFrom('ludy_mail.thread')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('id', '=', draft.thread_id)
+          .execute();
+      } else {
+        await recomputeThreadMetadata(ctx, mailbox.id, draft.thread_id);
+      }
+    } else if (left.for_everyone > 0 || (!threadEmptied && thread?.private_draft_author_user_id === userId)) {
       await recomputeThreadMetadata(ctx, mailbox.id, draft.thread_id);
     } else {
-      // Keep the thread for a draft the caller cannot see, without the text of the discarded one. It stays out of every
-      // folder but Drafts, which lists it only for a member who can read a message in it.
+      // The thread may hold a colleague's private draft, and deleting it would delete that draft too (ON DELETE CASCADE).
+      // Keep it for them, without any text of the discarded draft and out of every folder but Drafts, which lists it only
+      // for a member who can read a message in it. The next sync sees every draft and removes it when it is really empty.
       await ctx.trx
         .deleteFrom('ludy_mail.thread_folder')
         .where('org_id', '=', ctx.orgId)
@@ -1557,6 +1554,9 @@ export const mailDraftDiscard = defineCommand({
           participants: JSON.stringify([]),
           message_count: 0,
           unread_count: 0,
+          is_flagged: false,
+          is_important: false,
+          labels: [],
           has_attachments: false,
           has_invoice_candidate: false,
           ai_summary: null,

@@ -316,7 +316,7 @@ function makeSnippet(bodyText: string): string {
  *   author's userId so RLS hides the thread row completely from all other mailbox members.
  */
 export async function recomputeThreadMetadata(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
   mailboxId: string,
   threadId: string,
 ): Promise<void> {
@@ -337,6 +337,8 @@ export async function recomputeThreadMetadata(
 
   const totalCount = counts?.total_count ?? 0;
   if (totalCount === 0) {
+    // A person's count leaves out other members' private drafts, which deleting the thread would delete too (#13741).
+    if (ctx.actor.type !== 'system') return;
     // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
     await ctx.trx
       .deleteFrom('ludy_mail.thread_folder')
