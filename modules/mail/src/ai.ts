@@ -861,7 +861,15 @@ export const mailAiTriageApply = defineCommand({
 
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'mailbox_id', 'has_invoice_candidate', 'is_important', 'private_draft_author_user_id'])
+      .select([
+        'id',
+        'mailbox_id',
+        'has_invoice_candidate',
+        'is_important',
+        'private_draft_author_user_id',
+        'ai_summary',
+        'ai_updated_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.threadId)
@@ -927,7 +935,9 @@ export const mailAiTriageApply = defineCommand({
         ai_category: input.category,
         ai_action_items: JSON.stringify(input.actionItems),
         ai_tainted: true,
-        ai_updated_at: ctx.now,
+        // Preserve existing summary timestamp so background triage completing between summarize and retry
+        // does not falsely invalidate a summarize_thread idempotency replay (#13578).
+        ai_updated_at: thread.ai_summary === null ? ctx.now : (thread.ai_updated_at ?? ctx.now),
         is_important: thread.is_important || input.priority === 'urgent',
         has_invoice_candidate: invoiceFlagged,
         updated_at: ctx.now,

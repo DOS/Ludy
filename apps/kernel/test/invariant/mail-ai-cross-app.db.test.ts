@@ -1252,7 +1252,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         provider: 'sandbox',
         emailAddress: 'replay-guard@acme.test',
         displayName: 'Replay Guard Shared',
-        autoAiTriageEnabled: false,
+        autoAiTriageEnabled: true,
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
@@ -1297,7 +1297,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     let sumCalls = 0;
     let draftCalls = 0;
-    const budget = new DraftBudget();
+    const budget = new DraftBudget({ perUserPerMinute: 30, perOrgPerMinute: 60 });
     const mockAiPort: Pick<MailAiPort, 'summarizeThread' | 'draftReply'> = {
       summarizeThread: async (input) => {
         sumCalls += 1;
@@ -1356,6 +1356,24 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     });
     expect(sumCalls).toBe(1);
     expect(draftCalls).toBe(1);
+
+    // Background mail.ai.triage_apply completing between summarize and retry must preserve ai_updated_at
+    // so an unchanged summarize_thread idempotency replay still hits with 0 extra LLM calls.
+    await workerRuntime.execute(
+      'mail.ai.triage_apply',
+      {
+        mailboxId: replaySharedBox.id,
+        threadId: aclSeed.threadId,
+        priority: 'action_needed',
+        category: 'customer',
+        intent: 'quote_request',
+        reason: 'Customer contract proposal',
+        actionItems: [],
+        invoiceAttachmentNames: [],
+        mode: 'deterministic',
+      },
+      { actor: SYSTEM_SYNC, orgId: orgA },
+    );
 
     const aclSumReplay = await summarizeMailThreadInteractive(depsForMemberB(), orgA, asUser(memberB), {
       threadId: aclSeed.threadId.toUpperCase(),
