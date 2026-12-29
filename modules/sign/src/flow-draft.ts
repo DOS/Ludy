@@ -1064,8 +1064,10 @@ export const signFlowProposeDraft = defineCommand({
     }
 
     // Validate template role bindings strictly at proposal time so broken proposals are never queued.
-    if (tplMeta && tplMeta.roles.length > 0) {
-      await resolveTemplateRolesStrict(ctx, tplMeta.roles, preparedPayload.recipients);
+    if (tplMeta) {
+      if (tplMeta.roles.length > 0) {
+        await resolveTemplateRolesStrict(ctx, tplMeta.roles, preparedPayload.recipients);
+      }
     } else if (!preparedPayload.sourceFileId) {
       throw new DomainError(
         'SIGN_INVALID_SOURCE',

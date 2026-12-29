@@ -4,12 +4,8 @@
 //   - Human approval via kernel.proposal.approve creates a DRAFT envelope ONLY (never auto-sends,
 //     never auto-signs, zero signing tokens, sealed source envelope stays untouched, and mandatory
 //     round-0 template approvers are preserved)
-//   - Confidentiality invariant: hr_contract, meeting_minutes, private retained envelopes, and
-//     their source/sealed/certificate files fail closed with SIGN_CONFIDENTIAL_FLOW_BLOCKED (403),
-//     including flow dispatch when a template-only step interpolates a confidential trigger
-//   - Cross-org isolation: Org B cannot propose/create drafts using Org A's template, envelope, or file
-//   - AI-off fallback: flow with Vy ai.summarize step + sign.envelope_draft.create_approved degrades
-//     cleanly with flowAiRunner = null and still produces the deterministic draft proposal
+//   - Security invariants (confidentiality refusal, circuit-breaker exemption, cross-org isolation)
+//     live in apps/kernel/test/invariant/sign-flow-draft-security.db.test.ts
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -29,7 +25,7 @@ import {
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
   type FlowView,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { systemMeter } from '../src/ai-meter.ts';
@@ -57,14 +53,9 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
   let entityA = '';
   let partyA = '';
   let dealA = '';
-  let safeFileA = '';
   let safeTemplateA = '';
   let completedEnvA = '';
-  let hrEnvA = '';
-  let hrFileA = '';
-  let hrSealedFileA = '';
-  let meetingEnvA = '';
-  let meetingFileA = '';
+  let zeroRoleTemplateA = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -214,13 +205,6 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     });
 
     const fSafe = await seedPdfFile(orgA, ownerA, 'service-contract');
-    const fHr = await seedPdfFile(orgA, ownerA, 'hr-contract');
-    const fHrSealed = await seedPdfFile(orgA, ownerA, 'hr-contract-sealed');
-    const fMeeting = await seedPdfFile(orgA, ownerA, 'meeting-minutes');
-    safeFileA = fSafe.id;
-    hrFileA = fHr.id;
-    hrSealedFileA = fHrSealed.id;
-    meetingFileA = fMeeting.id;
 
     await admin(async (c) => {
       safeTemplateA = (
@@ -229,6 +213,17 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
              org_id, title, routing_mode, allow_delegation, source_file_id, source_storage_key,
              source_generation, source_sha256, inspect_status, page_count, status, created_by
            ) VALUES ($1, 'Mẫu hợp đồng dịch vụ', 'sequential', false, $2, $3, $4, $5, 'passed', 2, 'active', $6)
+           RETURNING id`,
+          [orgA, fSafe.id, fSafe.storageKey, fSafe.generation, fSafe.sha256, ownerA],
+        )
+      ).rows[0]!.id;
+
+      zeroRoleTemplateA = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.template (
+             org_id, title, routing_mode, allow_delegation, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, page_count, status, created_by
+           ) VALUES ($1, 'Mẫu chưa cấu hình vai trò', 'sequential', false, $2, $3, $4, $5, 'passed', 1, 'active', $6)
            RETURNING id`,
           [orgA, fSafe.id, fSafe.storageKey, fSafe.generation, fSafe.sha256, ownerA],
         )
@@ -268,40 +263,6 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
          ) VALUES ($1, $2, 'r1', 1, 'signer', 'Bên B', 'Nguyễn Văn An', 'an@saomai.example.test', 'email', 'signed')`,
         [orgA, completedEnvA],
       );
-
-      hrEnvA = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.envelope (
-             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-             source_generation, source_sha256, sealed_file_id, sealed_storage_key, sealed_generation,
-             sealed_sha256, inspect_status, seal_status, completed_at, created_by
-           ) VALUES ($1, 'Hợp đồng lao động mật', 'completed', 'sequential', 'hr_contract', $2, $3, $4, $5, $6, $7, $8, $9, 'passed', 'sealed', now(), $10)
-           RETURNING id`,
-          [
-            orgA,
-            fHr.id,
-            fHr.storageKey,
-            fHr.generation,
-            fHr.sha256,
-            fHrSealed.id,
-            fHrSealed.storageKey,
-            fHrSealed.generation,
-            fHrSealed.sha256,
-            ownerA,
-          ],
-        )
-      ).rows[0]!.id;
-
-      meetingEnvA = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.envelope (
-             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, retained_org_visible, retained_reader_ids, created_by
-           ) VALUES ($1, 'Biên bản họp kín', 'completed', 'sequential', 'meeting_minutes', $2, $3, $4, $5, 'passed', false, ARRAY[$6]::uuid[], $6)
-           RETURNING id`,
-          [orgA, fMeeting.id, fMeeting.storageKey, fMeeting.generation, fMeeting.sha256, ownerA],
-        )
-      ).rows[0]!.id;
     });
   });
 
@@ -319,128 +280,21 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     }
   });
 
-  it('refuses hr_contract, meeting_minutes envelopes, and their source/sealed files', async () => {
-    for (const [label, payload] of [
-      ['hr_contract envelope', { sourceEnvelopeId: hrEnvA }],
-      ['meeting_minutes envelope', { sourceEnvelopeId: meetingEnvA }],
-      ['hr_contract source file', { sourceFileId: hrFileA }],
-      ['hr_contract sealed file', { sourceFileId: hrSealedFileA }],
-      ['meeting_minutes file', { sourceFileId: meetingFileA }],
-      ['explicit hr_contract sourceKind', { templateId: safeTemplateA, sourceKind: 'hr_contract' }],
-      ['explicit meeting_minutes sourceKind', { templateId: safeTemplateA, sourceKind: 'meeting_minutes' }],
-    ] as const) {
-      await expect(
-        worker.execute(
-          SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-          { actingUserId: ownerA, payload },
-          { actor: SYSTEM_ACTOR, orgId: orgA },
-        ),
-        label,
-      ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
-    }
-  });
-
-  it('blocks template-only draft proposal steps triggered by confidential hr_contract events', async () => {
-    const flow = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'Chặn đề xuất từ HĐLĐ',
-        triggerType: 'event',
-        triggerEvent: 'sign.envelope.completed',
-        legalEntityId: entityA,
-        steps: [
-          {
-            id: 'propose_from_tpl_only',
-            kind: 'action',
-            actionType: SIGN_FLOW_DRAFT_COMMAND,
-            config: {
-              payload: {
-                templateId: safeTemplateA,
-                title: 'Draft {{trigger.envelope.id}}',
-              },
-            },
-          },
-        ],
-      },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+  it('allows proposing a draft from a valid template with zero configured signer roles', async () => {
+    const prepared = await worker.execute<{
+      kind: string;
+      command: string;
+      payload: { templateId: string | null; sourceFileId: string | null; recipients: unknown[] };
+    }>(
+      SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+      { actingUserId: ownerA, payload: { templateId: zeroRoleTemplateA } },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
     );
-    await app.execute(
-      'kernel.flow.enable',
-      { flowId: flow.id },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-
-    const res = await runAutomationFlowJob(
-      { runtime: worker },
-      {
-        orgId: orgA,
-        flowId: flow.id,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'sign.envelope.completed',
-        rawPayload: { envelopeId: hrEnvA, sourceKind: 'hr_contract' },
-        triggerActorUserId: ownerA,
-      },
-    );
-    expect(res.proposalsEnqueued).toHaveLength(0);
-    expect(res.reasonCode).toBe('SIGN_CONFIDENTIAL_FLOW_BLOCKED');
-
-    // Verify 10+ confidential refusals never trip the consecutive-failures circuit breaker.
-    for (let i = 0; i < 10; i += 1) {
-      const repeat = await runAutomationFlowJob(
-        { runtime: worker },
-        {
-          orgId: orgA,
-          flowId: flow.id,
-          triggerEventId: randomUUID(),
-          triggerEventType: 'sign.envelope.completed',
-          rawPayload: { envelopeId: hrEnvA, sourceKind: 'hr_contract' },
-          triggerActorUserId: ownerA,
-        },
-      );
-      expect(repeat.reasonCode).toBe('SIGN_CONFIDENTIAL_FLOW_BLOCKED');
-    }
-    const flowAfter = await admin(async (c) => {
-      const r = await c.query<{ status: string; consecutive_fails: number; paused_reason: string | null }>(
-        'SELECT status, consecutive_fails, paused_reason FROM ludy_kernel.automation_flow WHERE org_id = $1 AND id = $2',
-        [orgA, flow.id],
-      );
-      return r.rows[0]!;
-    });
-    expect(flowAfter.status).toBe('enabled');
-    expect(flowAfter.consecutive_fails).toBe(0);
-    expect(flowAfter.paused_reason).toBeNull();
-
-    await app.execute(
-      'kernel.flow.archive',
-      { flowId: flow.id },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-  });
-
-  it('enforces cross-org isolation on template, envelope, and file references', async () => {
-    await expect(
-      worker.execute(
-        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerB, payload: { templateId: safeTemplateA } },
-        { actor: SYSTEM_ACTOR, orgId: orgB },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_TEMPLATE_NOT_FOUND', status: 404 });
-
-    await expect(
-      worker.execute(
-        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerB, payload: { sourceEnvelopeId: completedEnvA } },
-        { actor: SYSTEM_ACTOR, orgId: orgB },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
-
-    await expect(
-      worker.execute(
-        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerB, payload: { sourceFileId: safeFileA } },
-        { actor: SYSTEM_ACTOR, orgId: orgB },
-      ),
-    ).rejects.toBeInstanceOf(DomainError);
+    expect(prepared.kind).toBe(SIGN_FLOW_DRAFT_PROPOSAL_KIND);
+    expect(prepared.command).toBe(SIGN_FLOW_DRAFT_COMMAND);
+    expect(prepared.payload.templateId).toBe(zeroRoleTemplateA);
+    expect(prepared.payload.sourceFileId).toBeNull();
+    expect(prepared.payload.recipients).toEqual([]);
   });
 
   it('queues a single-approval proposal via Ludy Flow with AI-off fallback and creates a DRAFT envelope ONLY upon approval', async () => {
