@@ -129,9 +129,10 @@ const NOT_SHOWN: Record<string, string> = {
   TENANT_NOT_ACTIVE: 'worker',
   BRIEF_LINES_NOT_ELIGIBLE: 'worker',
   BRIEF_SOURCE_STALE: 'worker',
-  // The operator's org-purge command (#1024) runs in the worker's container, never from a browser.
+  // The operator's org-purge command (#1024, #13566) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
+  ORG_PURGE_MAIL_PROVISIONING_FAILED: 'operator',
   // CRM batch enrichment sweep (#9546): only system scheduled starts check whether the org schedule is due.
   ENRICHMENT_SCHEDULE_NOT_DUE: 'crm batch enrichment sweep',
   // Auto-opening a first-stage deal from a Meta Lead Ads submission (#8175): background system command, never called by SPA screens.
@@ -275,6 +276,8 @@ const NOT_SHOWN: Record<string, string> = {
   OAUTH_EXPIRED: 'rep mailbox worker token refresh',
   OAUTH_REFRESH_FAILED: 'rep mailbox worker token refresh',
   SANDBOX_ONLY: 'rep mailbox sandbox adapter',
+  // Ludy Mail Phase 2 (#13566): system-only durable claim-release guard, never returned to the SPA.
+  HOSTED_MAILBOX_REVOKE_INCOMPLETE: 'hosted domain claim release worker',
   // Ludy Flows Slice 1b (#13408): internal system-actor record readability and legal-entity scope refusal caught inside flow dispatch, never returned to the SPA.
   RECORD_UNREADABLE: 'automation flows worker',
 };

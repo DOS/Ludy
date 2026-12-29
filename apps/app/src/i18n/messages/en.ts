@@ -58688,6 +58688,7 @@ export const en = {
       HOSTED_DOMAIN_MX_INVALID: 'The target MX host must be a valid public domain name.',
       HOSTED_DOMAIN_NOT_FOUND: 'Hosted custom domain was not found.',
       HOSTED_DOMAIN_NOT_VERIFIED: 'This domain has not passed all required DNS checks (MX, SPF, DKIM, DMARC) yet.',
+      HOSTED_DOMAIN_RELEASING: 'This domain is releasing its claim after losing ownership; wait for release to finish before continuing.',
       HOSTED_DOMAIN_SPF_INVALID: 'The SPF include value must be a valid public DNS name.',
       HOSTED_MAILBOX_EXISTS: 'This company mailbox address already exists.',
       HOSTED_MAILBOX_INVALID: 'The company mailbox address is invalid.',

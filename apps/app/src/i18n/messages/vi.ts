@@ -58721,6 +58721,7 @@ export const vi = {
       HOSTED_DOMAIN_MX_INVALID: 'Máy chủ MX đích phải là tên miền công khai hợp lệ.',
       HOSTED_DOMAIN_NOT_FOUND: 'Không tìm thấy tên miền hộp thư công ty.',
       HOSTED_DOMAIN_NOT_VERIFIED: 'Tên miền chưa xác minh đủ 4 bản ghi DNS xác thực thư.',
+      HOSTED_DOMAIN_RELEASING: 'Tên miền đang trong quá trình giải phóng sau khi mất quyền sở hữu; hãy chờ hoàn tất trước khi tiếp tục.',
       HOSTED_DOMAIN_SPF_INVALID: 'Miền gửi thư được ủy quyền phải là tên miền DNS công khai hợp lệ.',
       HOSTED_MAILBOX_EXISTS: 'Địa chỉ hộp thư công ty này đã tồn tại.',
       HOSTED_MAILBOX_INVALID: 'Địa chỉ hộp thư công ty không hợp lệ.',

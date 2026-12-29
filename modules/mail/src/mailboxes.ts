@@ -910,7 +910,7 @@ export const mailMailboxMemberRemove = defineCommand({
   name: 'mail.mailbox.member_remove',
   input: zMailMailboxMemberRemoveInput,
   risk: 'R2',
-  sideEffect: 'internal',
+  sideEffect: 'external',
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ mailboxId: string; userId: string; removed: boolean }> => {
     const { userId, orgRole } = requireHumanUser(ctx);
