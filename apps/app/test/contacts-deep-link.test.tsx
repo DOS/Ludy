@@ -75,7 +75,12 @@ vi.mock('../src/components/contact-attention.tsx', () => ({
 vi.mock('../src/components/contact-deals.tsx', () => ({ ContactDeals: () => null }));
 vi.mock('../src/components/linked-meetings.tsx', () => ({ LinkedMeetings: () => null, meetingsInstalled: () => false }));
 vi.mock('../src/components/notes-panel.tsx', () => ({ RecordNotesPanel: () => null, notesInstalled: () => false }));
-vi.mock('../src/components/party-edit.tsx', () => ({ EditParty: () => null }));
+vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
+  EditParty: () => null,
+  MergeParty: () => null,
+  PartyDuplicates: () => null,
+}));
 
 const { ContactsPage, CompaniesPage } = await import('../src/routes/contacts.tsx');
 const { ContactDetailPage } = await import('../src/routes/contact-detail.tsx');

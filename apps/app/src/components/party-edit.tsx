@@ -1,7 +1,7 @@
 // Editing a party (#887), shared by the vendors and customers (#670) screens: its name and contact details, and marking
 // it as a duplicate of another or separating its duplicates. `ns` picks the screen's own words (a vendor, a customer).
 // The server enforces the roles and every rule; these forms show its reason when it refuses.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { normalizePartyWebsite, normalizeTaxCode, type Party } from '@ludy/kernel-contract';
@@ -17,16 +17,19 @@ import { ErrorText, FieldError, fieldControl, fieldHintId, focusFirstInvalid, is
 export type PartyScreen = 'vendors' | 'customers' | 'contacts';
 // What the forms need of a party: a vendor of the vendors list or a customer of the customers list.
 export type EditableParty = Pick<Party, 'id' | 'name' | 'taxCode' | 'address' | 'email' | 'phone' | 'version' | 'duplicates'>;
+// Minimal target shape required by the merge picker so CRM contacts/companies can reuse MergeParty directly.
+export type MergePartyTarget = Pick<Party, 'id' | 'name' | 'taxCode'>;
 // What the edit form needs: the contacts list has no duplicates to show, and carries optional profile fields.
 export type EditableFields = Omit<EditableParty, 'duplicates'> & {
   jobTitle?: string | null;
   website?: string | null;
 };
 
-// Both lists, and the duplicate hints, show parties.
+// All party lists, CRM detail/list queries, deals showing party names, and duplicate hints refresh together.
 export const refreshParties = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.key() });
   // The deal form's customer search reads the parties too: a contact just added must be found by it.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.parties.key() });
@@ -176,17 +179,110 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
   );
 }
 
+// Pairs of parties that look like one (same enterprise tax code, same phone, or names alike), strongest first, each
+// with a guarded merge action for owners and admins. Shared by vendors, contacts, companies, and CRM detail pages.
+export function DuplicateHints({
+  canManage,
+  enabled,
+  ns = 'vendors',
+  partyId,
+  onMerged,
+  testId = 'vendor-duplicate-merge',
+}: {
+  canManage: boolean;
+  enabled: boolean;
+  ns?: 'vendors' | 'contacts';
+  partyId?: string | undefined;
+  onMerged?: ((merged: { partyId: string; keepId: string }) => void) | undefined;
+  testId?: string | undefined;
+}) {
+  const t = useTranslations(ns);
+  const hints = useQuery({
+    ...orpc.parties.duplicateHints.queryOptions({ input: {} }),
+    enabled,
+  });
+  const mark = useMutation(
+    orpc.parties.markDuplicate.mutationOptions({
+      onSuccess: (_res, variables) => {
+        refreshParties();
+        if (variables) onMerged?.(variables);
+      },
+    }),
+  );
+  const rows = !enabled || !hints.data
+    ? []
+    : partyId
+      ? hints.data.filter((h) => h.keep.id === partyId || h.duplicate.id === partyId)
+      : hints.data;
+  if (rows.length === 0) return null;
+  const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
+  return (
+    <section
+      aria-label={t('hintsTitle')}
+      className="accounting-panel-reveal mb-4 rounded-xl border bg-card p-4"
+      data-testid={ns === 'contacts' ? 'contact-duplicate-hints' : undefined}
+    >
+      <h2 className="text-sm font-medium text-foreground">{t('hintsTitle')}</h2>
+      <p className="mb-2 text-xs text-subtle-foreground">{t('hintsIntro')}</p>
+      <ul className="flex flex-col gap-2 text-sm">
+        {rows.map((h) => (
+          <li key={`${h.keep.id}-${h.duplicate.id}`} className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 break-words text-foreground">
+              {t('hint', { duplicate: label(h.duplicate), keep: label(h.keep) })}
+              <span className="ml-2 text-xs text-subtle-foreground">{h.reasons.map((r) => t(`reasons.${r}`)).join(', ')}</span>
+            </span>
+            {canManage && (
+              <ConfirmDialog
+                disabled={mark.isPending}
+                title={t('mergeConfirmTitle')}
+                description={t('mergeConfirmDescription', { duplicate: label(h.duplicate), keep: label(h.keep) })}
+                confirm={t('mergeConfirmAction')}
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words py-2 text-left pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    loading={mark.isPending && mark.variables?.partyId === h.duplicate.id}
+                    disabled={mark.isPending}
+                    data-testid={testId}
+                  />
+                }
+                onConfirm={() => mark.mutate({ partyId: h.duplicate.id, keepId: h.keep.id })}
+              >
+                {t('mergeHint', { keep: h.keep.name })}
+              </ConfirmDialog>
+            )}
+          </li>
+        ))}
+      </ul>
+      {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
+    </section>
+  );
+}
+
 // Owners and admins mark this party as a duplicate of another: it leaves the list, and its documents and ledger lines
-// count under the one kept. Nothing is deleted; "Tách" on the kept party undoes it.
-export function MergeParty({ party, others, ns }: { party: EditableParty; others: readonly EditableParty[]; ns: 'vendors' | 'customers' }) {
+// count under the one kept. Nothing is deleted; "Tách" / "Separate" on the kept party undoes it.
+export function MergeParty({
+  party,
+  others,
+  ns,
+  onMerged,
+}: {
+  party: EditableParty;
+  others: readonly MergePartyTarget[];
+  ns: PartyScreen;
+  onMerged?: ((merged: { partyId: string; keepId: string }) => void) | undefined;
+}) {
   const t = useTranslations(ns);
   const [keepId, setKeepId] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const mark = useMutation(
     orpc.parties.markDuplicate.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_res, variables) => {
         setKeepId('');
         refreshParties();
+        if (variables) onMerged?.(variables);
       },
     }),
   );
@@ -202,12 +298,12 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
           if (keepId && keepParty && !mark.isPending) setConfirmOpen(true);
         }}
       >
-        <div className="flex flex-col gap-1">
+        <div className="flex w-full min-w-0 flex-col gap-1 sm:w-auto">
           <Label htmlFor={`merge-${party.id}`}>{t('mergeInto')}</Label>
           <NativeSelect
             id={`merge-${party.id}`}
             size="sm"
-            className="min-h-11 w-72 max-w-full"
+            className="min-h-11 w-full max-w-full sm:w-72"
             disabled={mark.isPending}
             value={keepId}
             onChange={(e) => setKeepId(e.target.value)}
@@ -226,7 +322,7 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
           type="submit"
           variant="outline"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 pointer-coarse:min-h-11"
           loading={mark.isPending}
           disabled={!keepId || !keepParty || mark.isPending}
           data-testid="party-merge-submit"
@@ -253,18 +349,25 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
   );
 }
 
-// The parties marked as duplicates of this one, each with "Tách" for owners and admins.
-export function PartyDuplicates({ party, canManage, ns }: { party: EditableParty; canManage: boolean; ns: PartyScreen }) {
+// The parties marked as duplicates of this one, each with "Tách" / "Separate" for owners and admins.
+export function PartyDuplicates({ party, canManage, ns }: { party: Pick<EditableParty, 'duplicates'>; canManage: boolean; ns: PartyScreen }) {
   const t = useTranslations(ns);
   const unmark = useMutation(orpc.parties.unmarkDuplicate.mutationOptions({ onSuccess: refreshParties }));
   if (party.duplicates.length === 0) return null;
   return (
-    <ul className="mt-1 flex flex-col gap-1 text-xs text-subtle-foreground">
+    <ul className="mt-1 flex flex-col gap-1 text-xs text-subtle-foreground" data-testid={ns === 'contacts' ? 'contact-party-duplicates' : undefined}>
       {party.duplicates.map((d) => (
-        <li key={d.id} className="flex items-center gap-2">
-          <span>{t('merged', { name: d.taxCode ? `${d.name} · ${d.taxCode}` : d.name })}</span>
+        <li key={d.id} className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 break-words">{t('merged', { name: d.taxCode ? `${d.name} · ${d.taxCode}` : d.name })}</span>
           {canManage && (
-            <Button variant="ghost" size="sm" disabled={unmark.isPending} onClick={() => unmark.mutate({ partyId: d.id })} aria-label={t('unmergeOf', { name: d.name })}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-11 shrink-0 pointer-coarse:min-h-11"
+              disabled={unmark.isPending}
+              onClick={() => unmark.mutate({ partyId: d.id })}
+              aria-label={t('unmergeOf', { name: d.name })}
+            >
               {t('unmerge')}
             </Button>
           )}
