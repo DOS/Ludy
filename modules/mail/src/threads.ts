@@ -680,6 +680,37 @@ export const mailThreadList = defineQuery({
       q = q.where('t.has_attachments', '=', true);
     }
 
+    const sender = input.sender?.trim();
+    if (sender && sender.length > 0) {
+      // Sender filtering runs strictly through RLS-protected ludy_mail.message on from_address/from_name
+      // so To/Cc/subject/body matches and other users' author_only drafts are never returned (#13864).
+      const escapedSender = sender.replace(/[%_\\]/g, '\\$&');
+      const senderPattern = `%${escapedSender}%`;
+      const canFoldSender = !/[@.]/.test(sender);
+      const foldedSenderWords = canFoldSender ? foldableWords(sender).slice(0, SEARCH_QUERY_WORDS) : [];
+      q = q.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = t.org_id
+          AND m.mailbox_id = t.mailbox_id
+          AND m.thread_id = t.id
+          AND (
+            m.from_address ILIKE ${senderPattern} ESCAPE '\\'
+            OR m.from_name ILIKE ${senderPattern} ESCAPE '\\'
+            ${
+              foldedSenderWords.length > 0
+                ? sql`OR (${sql.join(
+                    foldedSenderWords.map(
+                      (word) =>
+                        sql`pg_catalog.strpos(ludy_kernel.search_fold(m.from_address || ' ' || COALESCE(m.from_name, '')), ludy_kernel.search_fold(${word})) > 0`,
+                    ),
+                    sql` AND `,
+                  )})`
+                : sql``
+            }
+          )
+      )`);
+    }
+
     const search = input.search?.trim();
     if (search && search.length > 0) {
       // Search runs through RLS-protected ludy_mail.message so other users' author_only drafts are never matched.

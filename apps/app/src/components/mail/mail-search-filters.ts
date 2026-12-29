@@ -93,14 +93,18 @@ export function parseMailSearchQuery(raw: string): ParsedMailSearchQuery {
       }
       i = valueEnd;
       if (value.length > 0) {
-        fromTerms.push(value);
-        tokens.push({
-          id: `from:${start}:${value.toLowerCase()}`,
-          kind: 'from',
-          value,
-          start,
-          end: valueEnd,
-        });
+        if (fromTerms.length === 0) {
+          fromTerms.push(value);
+          tokens.push({
+            id: `from:${start}:${value.toLowerCase()}`,
+            kind: 'from',
+            value,
+            start,
+            end: valueEnd,
+          });
+        } else {
+          freeParts.push(value);
+        }
       }
       continue;
     }
@@ -174,14 +178,22 @@ export function hasParsedMailSearchFilters(parsed: ParsedMailSearchQuery): boole
 }
 
 /**
- * Combines free-text keywords and `from:` sender terms into the server `search` query
- * while stripping filter operators (`has:attachment`, `is:unread`, bare `from:`) so
- * Postgres full-text search (#13745) never looks for literal operator syntax.
+ * Returns only free-text keywords for the server `search` query while stripping
+ * operator syntax (`has:attachment`, `is:unread`, `from:...`) so Postgres full-text
+ * search (#13745) never looks for literal operator tokens and `from:` stays scoped
+ * strictly to the server `sender` filter (#13864).
  */
 export function composeMailServerSearchQuery(parsed: ParsedMailSearchQuery): string | undefined {
-  const parts = [parsed.freeText, ...parsed.fromTerms].map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 0) return undefined;
-  return parts.join(' ').slice(0, 200);
+  const free = parsed.freeText.trim();
+  return free.length > 0 ? free.slice(0, 200) : undefined;
+}
+
+/**
+ * Returns the active `from:` sender filter for the server `sender` parameter in `mail.thread.list`.
+ */
+export function composeMailServerSenderQuery(parsed: ParsedMailSearchQuery): string | undefined {
+  const first = parsed.fromTerms[0]?.trim();
+  return first && first.length > 0 ? first.slice(0, 200) : undefined;
 }
 
 /**

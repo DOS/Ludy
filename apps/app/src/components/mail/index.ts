@@ -26,6 +26,7 @@ export {
 } from './mail-export.ts';
 export {
   composeMailServerSearchQuery,
+  composeMailServerSenderQuery,
   foldMailSearchText,
   hasParsedMailSearchFilters,
   insertMailSearchToken,

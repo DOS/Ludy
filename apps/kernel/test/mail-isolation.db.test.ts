@@ -783,6 +783,122 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await find('bao gia')).toEqual(['quote']);
   });
 
+  it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
+    const owner = await newUser('owner-sender');
+    const peer = await newUser('peer-sender');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Sender Filter Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const mail = (key: string, over: Record<string, unknown>) => ({
+      providerMessageId: key,
+      providerThreadId: key,
+      providerFolderIds: ['SENDER'],
+      direction: 'inbound',
+      fromAddress: 'someone@other.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: key,
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 2, 8)).toISOString(),
+      attachments: [],
+      ...over,
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: [{ providerFolderId: 'SENDER', name: 'Sender', kind: 'custom', sortOrder: 91 }],
+        messages: [
+          mail('from-lan', {
+            subject: 'Hóa đơn tháng 12',
+            fromAddress: 'lan@congty.vn',
+            fromName: 'Nguyễn Văn Lan',
+          }),
+          mail('to-lan-only', {
+            subject: 'Hóa đơn gửi Lan',
+            direction: 'outbound',
+            fromAddress: 'sales@example.com',
+            fromName: 'Sales Team',
+            toAddresses: [{ email: 'lan@congty.vn', name: 'Nguyễn Văn Lan' }],
+          }),
+          mail('cc-lan-only', {
+            subject: 'Báo giá có CC',
+            fromAddress: 'minh@partner.test',
+            ccAddresses: [{ email: 'lan@congty.vn', name: 'Nguyễn Văn Lan' }],
+            bodyText: 'Hỏi chị Lan (lan@congty.vn) kiểm tra.',
+          }),
+          mail('wild-card', {
+            subject: 'Wildcard test',
+            fromAddress: 'a_b%c@wild.test',
+          }),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+
+    const bySender = async (sender: string, search?: string, userId = owner.id) => {
+      const list = await api.query<MailThreadListResult>(
+        'mail.thread.list',
+        { mailboxId: shared.id, sender, ...(search ? { search } : {}) },
+        { actor: asUser(userId), orgId },
+      );
+      return list.items.map((item) => item.providerThreadId).sort();
+    };
+
+    expect(await bySender('lan@congty.vn')).toEqual(['from-lan']);
+    expect(await bySender('congty.vn')).toEqual(['from-lan']);
+    expect(await bySender('nguyen lan')).toEqual(['from-lan']);
+    expect(await bySender('nguyen lan', 'hoa don')).toEqual(['from-lan']);
+    expect(await bySender('nguyen lan', 'hop dong')).toEqual([]);
+    // LIKE wildcards must match literally, not every row.
+    expect(await bySender('%')).toEqual(['wild-card']);
+    expect(await bySender('a_b%c@wild.test')).toEqual(['wild-card']);
+    // Peer cannot see private-mailbox messages through sender filter.
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'rieng@example.com', displayName: 'Riêng' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: privateBox.id,
+        folders: [{ providerFolderId: 'PRIV', name: 'Private', kind: 'custom', sortOrder: 92 }],
+        messages: [
+          mail('private-secret', {
+            providerFolderIds: ['PRIV'],
+            subject: 'Private',
+            fromAddress: 'secret@congty.vn',
+          }),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    const ownerPrivate = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { sender: 'secret@congty.vn' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(ownerPrivate.items.map((item) => item.providerThreadId)).toEqual(['private-secret']);
+    const crossList = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { sender: 'secret@congty.vn' },
+      { actor: asUser(peer.id), orgId },
+    );
+    expect(crossList.items).toHaveLength(0);
+  });
+
   it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {
     const ownerA = await newUser('owner-seal-a');
     const ownerB = await newUser('owner-seal-b');

@@ -18,10 +18,20 @@ import { MailPrintIcon } from './mail-icons.tsx';
 import {
   formatAttachmentSize,
   formatMailAddress,
-  formatMailTimestamp,
   sanitizeAttachmentFilename,
 } from './mail-utils.ts';
 import type { MailThreadDetailView } from './types.ts';
+
+/**
+ * Formats an ISO timestamp with a full 4-digit year (`dd/MM/yyyy HH:mm`) for
+ * accounting/audit print archives where omitting the year is ambiguous.
+ */
+export function formatMailPrintTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 export interface MailThreadPrintLabels {
   title: string;
@@ -190,7 +200,7 @@ export function MailThreadPrintDialog({
                         )}
                       </div>
                       <span className="shrink-0 tabular-nums text-muted-foreground">
-                        {formatMailTimestamp(msg.sentAt)}
+                        {formatMailPrintTimestamp(msg.sentAt)}
                       </span>
                     </div>
 

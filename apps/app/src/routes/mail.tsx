@@ -42,8 +42,8 @@ import { buildMailContactSuggestions } from '../components/mail/mail-contact-sug
 import { buildEmlFilename, buildThreadEml, downloadEmlFile } from '../components/mail/mail-export.ts';
 import {
   composeMailServerSearchQuery,
+  composeMailServerSenderQuery,
   parseMailSearchQuery,
-  threadMatchesFromTerms,
 } from '../components/mail/mail-search-filters.ts';
 import {
   allocateUndoSendRecordId,
@@ -73,7 +73,6 @@ import {
   extractDraftConflict,
   hasDraftContent,
   isSameMailView,
-  mapAddressToUi,
   mapAiDraftResultToComposer,
   mapFailedMessageToComposer,
   mapFolderToUi,
@@ -448,6 +447,7 @@ export function MailPage() {
   const quickFilter: MailQuickFilter = search.filter ?? 'all';
   const parsedSearch = useMemo(() => parseMailSearchQuery(debouncedSearch), [debouncedSearch]);
   const serverSearchQuery = useMemo(() => composeMailServerSearchQuery(parsedSearch), [parsedSearch]);
+  const serverSenderQuery = useMemo(() => composeMailServerSenderQuery(parsedSearch), [parsedSearch]);
   const effectiveFilterFlags = useMemo(() => {
     const base = quickFilterToThreadListInput(quickFilter);
     return {
@@ -482,11 +482,12 @@ export function MailPage() {
     () => ({
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
       ...(activeFolderId ? { folderId: activeFolderId } : {}),
+      ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
       ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
       ...effectiveFilterFlags,
       limit: 30,
     }),
-    [activeFolderId, activeMailboxId, effectiveFilterFlags, serverSearchQuery],
+    [activeFolderId, activeMailboxId, effectiveFilterFlags, serverSearchQuery, serverSenderQuery],
   );
 
   const threadsQuery = useQuery({
@@ -496,22 +497,17 @@ export function MailPage() {
     refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 10_000,
   });
 
-  const mergedContractThreads = useMemo(() => {
-    const merged = mergeThreadPages({
-      firstPage: threadsQuery.data?.items ?? [],
-      laterPages: extraThreads,
-      quickFilter,
-      keptThreads,
-      extraFlags: effectiveFilterFlags,
-    });
-    if (parsedSearch.fromTerms.length === 0) return merged;
-    return merged.filter((item) =>
-      threadMatchesFromTerms(
-        { participants: item.participants.map(mapAddressToUi) },
-        parsedSearch.fromTerms,
-      ),
-    );
-  }, [effectiveFilterFlags, extraThreads, keptThreads, parsedSearch.fromTerms, quickFilter, threadsQuery.data?.items]);
+  const mergedContractThreads = useMemo(
+    () =>
+      mergeThreadPages({
+        firstPage: threadsQuery.data?.items ?? [],
+        laterPages: extraThreads,
+        quickFilter,
+        keptThreads,
+        extraFlags: effectiveFilterFlags,
+      }),
+    [effectiveFilterFlags, extraThreads, keptThreads, quickFilter, threadsQuery.data?.items],
+  );
 
   // Rows held on the client (later pages and the kept rows) are not refetched, so mutations patch them here.
   const patchHeldThreads = useCallback(

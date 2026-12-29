@@ -72,19 +72,19 @@ function hasControlChars(text: string): boolean {
   return false;
 }
 
-function foldAsciiHeader(clean: string, maxLen = 76): string {
+function foldAsciiHeader(clean: string, maxLen = 76): string | null {
   if (clean.length <= maxLen) return clean;
   const lines: string[] = [];
   let remaining = clean;
   while (remaining.length > maxLen) {
     const splitAt = remaining.lastIndexOf(' ', maxLen);
-    if (splitAt > 0) {
-      lines.push(remaining.slice(0, splitAt));
-      remaining = remaining.slice(splitAt + 1);
-    } else {
-      lines.push(remaining.slice(0, maxLen));
-      remaining = remaining.slice(maxLen);
+    if (splitAt <= 0) {
+      // Single non-whitespace token exceeds maxLen (e.g. a long URL): return null so caller
+      // RFC-2047-encodes it instead of inserting a space that alters the unfolded value.
+      return null;
     }
+    lines.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt + 1);
   }
   if (remaining.length > 0) lines.push(remaining);
   return lines.join(`${CRLF} `);
@@ -92,14 +92,16 @@ function foldAsciiHeader(clean: string, maxLen = 76): string {
 
 /**
  * Encodes a header value safely for RFC 5322: strips control chars first, folds
- * printable ASCII to <= 76 chars per line, and encodes non-ASCII UTF-8 strings into
- * RFC 2047 Base64 encoded-words (each <= 75 chars, split strictly on Unicode codepoint boundaries).
+ * printable ASCII only at existing spaces (never splitting a long token), and encodes
+ * non-ASCII strings or ASCII strings with >76-char tokens into RFC 2047 Base64 words
+ * (each <= 75 chars, split strictly on Unicode codepoint boundaries).
  */
 export function encodeRfc2047Header(raw: string): string {
   const clean = sanitizeRfc5322HeaderValue(raw);
   if (!clean) return '';
   if (isPrintableAscii(clean)) {
-    return foldAsciiHeader(clean);
+    const folded = foldAsciiHeader(clean);
+    if (folded !== null) return folded;
   }
 
   const encoder = new TextEncoder();
@@ -162,7 +164,8 @@ export function formatRfc5322Mailbox(entry: MailAddress): string | null {
 }
 
 /**
- * Formats a list of addresses into a comma-separated RFC 5322 mailbox list.
+ * Formats a list of addresses into an RFC 5322 mailbox list folded one address per line
+ * so large recipient lists never exceed the 998-character line length limit.
  */
 export function formatRfc5322MailboxList(addresses: readonly MailAddress[]): string {
   const out: string[] = [];
@@ -170,7 +173,7 @@ export function formatRfc5322MailboxList(addresses: readonly MailAddress[]): str
     const formatted = formatRfc5322Mailbox(entry);
     if (formatted) out.push(formatted);
   }
-  return out.join(', ');
+  return out.join(`,${CRLF} `);
 }
 
 /**
@@ -290,12 +293,16 @@ export function buildMessageEml(
       .map((ref) => sanitizeMessageIdHeader(ref))
       .filter((ref): ref is string => ref !== null);
     if (refs.length > 0) {
-      headers.push(`References: ${refs.join(' ')}`);
+      headers.push(`References: ${refs.join(`${CRLF} `)}`);
     }
   }
 
   const visibleAttachments = message.attachments.filter((att) => !att.isInline);
+  const safeStatus = sanitizeRfc5322HeaderValue(message.status);
   headers.push('MIME-Version: 1.0');
+  if (safeStatus) {
+    headers.push(`X-Ludy-Message-Status: ${safeStatus}`);
+  }
   headers.push('X-Ludy-Export-Format: summary-archive');
   if (includeExportNote) {
     headers.push(`X-Ludy-Export-Note: ${sanitizeRfc5322HeaderValue(EXPORT_SUMMARY_NOTE)}`);
@@ -303,7 +310,11 @@ export function buildMessageEml(
   headers.push('Content-Type: text/plain; charset="UTF-8"');
   headers.push('Content-Transfer-Encoding: base64');
 
-  const bodyParts = [message.bodyText || ''];
+  const bodyParts: string[] = [];
+  if (message.status !== 'received' && message.status !== 'sent') {
+    bodyParts.push(`[Message status: ${safeStatus.toUpperCase()}]`);
+  }
+  bodyParts.push(message.bodyText || '');
   if (visibleAttachments.length > 0) {
     bodyParts.push(buildAttachmentMetadataSummary(message.attachments));
   }

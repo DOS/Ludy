@@ -45,6 +45,7 @@ import {
 } from '../src/components/mail/mail-export.ts';
 import {
   composeMailServerSearchQuery,
+  composeMailServerSenderQuery,
   insertMailSearchToken,
   parseMailSearchQuery,
   removeMailSearchToken,
@@ -52,7 +53,10 @@ import {
   threadMatchesParsedSearch,
 } from '../src/components/mail/mail-search-filters.ts';
 import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
-import { MailThreadPrintDialog } from '../src/components/mail/mail-thread-print-dialog.tsx';
+import {
+  MailThreadPrintDialog,
+  formatMailPrintTimestamp,
+} from '../src/components/mail/mail-thread-print-dialog.tsx';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { mergeThreadPages } from '../src/components/mail/mail-mappers.ts';
 import type {
@@ -260,6 +264,28 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     expect(threadEml).toContain('Content-Type: message/rfc822');
     expect(threadEml).toContain('In-Reply-To: <inv-12@congty.vn>');
     expect(threadEml).toContain('References: <inv-12@congty.vn>');
+
+    // 55 recipients and long References chain fold across lines so no line exceeds RFC 5322's 998-char limit.
+    const crowdedMessage: MailMessageView = {
+      ...MSG_1,
+      to: Array.from({ length: 55 }, (_, i) => ({
+        address: `recipient-${i}@long-example-domain.test`,
+        name: `Recipient ${i}`,
+      })),
+      referencesIds: Array.from({ length: 20 }, (_, i) => `<ref-${i}-${'a'.repeat(50)}@example.test>`),
+      subject: `https://example.test/${'segment/'.repeat(18)}invoice`,
+      status: 'draft',
+    };
+    const crowdedEml = buildMessageEml(crowdedMessage);
+    const [crowdedHeaders, crowdedBody] = crowdedEml.split('\r\n\r\n');
+    for (const line of crowdedHeaders!.split('\r\n')) {
+      expect(line.length).toBeLessThanOrEqual(998);
+    }
+    expect(crowdedHeaders).toContain('X-Ludy-Message-Status: draft');
+    // Long single-token URL subject is RFC-2047-encoded instead of hard-split with an injected space.
+    expect(crowdedHeaders).toContain('Subject: =?UTF-8?B?');
+    const decodedCrowdedBody = decodeBase64Utf8(crowdedBody!);
+    expect(decodedCrowdedBody).toContain('[Message status: DRAFT]');
   });
 
   it('downloads .eml as message/rfc822 blob and revokes the blob URL cleanly', async () => {
@@ -322,7 +348,8 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
     expect(parsed.fromTerms).toEqual(['Nguyễn Lan']);
     expect(parsed.freeText).toBe('hoa don luc 10:30');
     expect(parsed.tokens.map((t) => t.kind)).toEqual(['has_attachment', 'is_unread', 'from']);
-    expect(composeMailServerSearchQuery(parsed)).toBe('hoa don luc 10:30 Nguyễn Lan');
+    expect(composeMailServerSearchQuery(parsed)).toBe('hoa don luc 10:30');
+    expect(composeMailServerSenderQuery(parsed)).toBe('Nguyễn Lan');
   });
 
   it('inserts from: idempotently and removes a single chip without losing accent-free keywords', () => {
@@ -535,6 +562,8 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
     const sheet = container.querySelector('[data-testid="mail-print-sheet"]')!;
     expect(sheet.textContent).toContain('<script>alert(1)</script>');
     expect(sheet.textContent).toContain('hoa-don-12.pdf');
+    expect(sheet.textContent).toContain('2026');
+    expect(formatMailPrintTimestamp('2026-12-29T08:00:00.000Z')).toMatch(/\/12\/2026 /);
     expect(sheet.querySelector('script')).toBeNull();
     expect(sheet.querySelector('iframe')).toBeNull();
 
