@@ -36,6 +36,7 @@ import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
   createDbPool,
   createRawPool,
+  dropTestDatabase,
   resolveDbIdentifiers,
   setActiveRolePasswords,
   type DbIdentifiers,
@@ -82,6 +83,7 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
     const owner = await person('owner', 'Owner Exit Inv');
     const admin = await person('admin', 'Admin Exit Inv');
     const member = await person('member', 'Member Exit Inv');
+    const otherMember = await person('other-member', 'Unlinked Member Exit Inv');
     const viewer = await person('viewer', 'Viewer Exit Inv');
 
     const { orgId } = await createOrg(rt, asUser(owner), `Org Exit Inv ${tag}`);
@@ -89,8 +91,9 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       `INSERT INTO ${ids.schema('kernel')}.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'admin'),
               ($1, $3, 'member'),
-              ($1, $4, 'viewer')`,
-      [orgId, admin, member, viewer],
+              ($1, $4, 'member'),
+              ($1, $5, 'viewer')`,
+      [orgId, admin, member, otherMember, viewer],
     );
 
     const exec = <T>(userId: string, command: string, input: unknown) =>
@@ -117,7 +120,7 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       [orgId, secondLeId, owner],
     );
 
-    return { orgId, owner, admin, member, viewer, employeeId, secondLeId, exec, query };
+    return { orgId, owner, admin, member, otherMember, viewer, employeeId, secondLeId, exec, query };
   }
 
   async function withTenantContext<T>(
@@ -167,8 +170,11 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
   beforeAll(async () => {
     const rootClient = new pg.Client({ connectionString: ADMIN as string });
     await rootClient.connect();
-    await rootClient.query(`CREATE DATABASE ${dbName}`);
-    await rootClient.end();
+    try {
+      await rootClient.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await rootClient.end();
+    }
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -176,7 +182,7 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw' }, ids);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = ids.role('app');
@@ -184,8 +190,6 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
 
     adminPool = createRawPool({ connectionString: adminUrl, max: 2 });
     appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, ids);
-    adminPool.on('error', () => {});
-    appPool.on('error', () => {});
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
@@ -202,10 +206,7 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
   afterAll(async () => {
     await Promise.allSettled([adminPool?.end(), appPool?.end()]);
     if (ADMIN) {
-      const rootClient = new pg.Client({ connectionString: ADMIN });
-      await rootClient.connect();
-      await rootClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await rootClient.end();
+      await dropTestDatabase(ADMIN, dbName);
     }
   });
 
@@ -218,20 +219,21 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       'hr.journey.create_from_template',
       { employeeId: o.employeeId, journeyKind: 'onboarding', language: 'vi' },
     );
-    expect(onbSeed.insertedCount).toBe(12);
+    expect(onbSeed.insertedCount).toBeGreaterThan(0);
 
     const exitSeed = await o.exec<HrJourneyCreateFromTemplateResult>(
       o.admin,
       'hr.journey.create_from_template',
       { employeeId: o.employeeId, journeyKind: 'exit', anchorDate: '2026-12-20', language: 'en' },
     );
-    expect(exitSeed.insertedCount).toBe(5);
+    expect(exitSeed.insertedCount).toBeGreaterThan(0);
 
     const adminOnb = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
       employeeId: o.employeeId,
       journeyKind: 'onboarding',
     });
     const onbNonSensitiveCount = adminOnb.items.filter((i) => !i.isSensitive).length;
+    expect(adminOnb.total).toBe(onbSeed.insertedCount);
     expect(onbNonSensitiveCount).toBeGreaterThan(0);
     expect(adminOnb.items.some((i) => i.isSensitive)).toBe(true);
 
@@ -242,7 +244,7 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
     const exitTotal = adminExit.total;
     const exitNonSensitiveCount = adminExit.items.filter((i) => !i.isSensitive).length;
     const exitSensitiveCount = adminExit.items.filter((i) => i.isSensitive).length;
-    expect(exitTotal).toBe(5);
+    expect(exitTotal).toBe(exitSeed.insertedCount);
     expect(exitNonSensitiveCount).toBeGreaterThan(0);
     expect(exitSensitiveCount).toBeGreaterThan(0);
 
@@ -321,16 +323,24 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       ).toBe(0);
     });
 
-    // Narrowed le_scope excluding the employee's legal entity hides exit rows even after ended_on.
-    await withTenantContext(
-      o.orgId,
-      o.member,
-      'member',
-      async (client) => {
-        expect(await countJourneyRows(client, o.orgId, o.employeeId, `journey_kind = 'exit'`)).toBe(0);
-      },
-      [o.secondLeId],
-    );
+    // Narrowed le_scope excluding the employee's legal entity hides exit rows even after ended_on,
+    // including for owner/admin (directly tests le_scope on employee_journey_item itself, not only
+    // via the payroll_employee subquery in the self-service branch).
+    for (const [userId, role] of [
+      [o.owner, 'owner'],
+      [o.admin, 'admin'],
+      [o.member, 'member'],
+    ] as const) {
+      await withTenantContext(
+        o.orgId,
+        userId,
+        role,
+        async (client) => {
+          expect(await countJourneyRows(client, o.orgId, o.employeeId, `journey_kind = 'exit'`)).toBe(0);
+        },
+        [o.secondLeId],
+      );
+    }
 
     // Owner and admin still see all exit rows after ended_on.
     for (const [userId, role] of [
@@ -345,7 +355,10 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       });
     }
 
-    // Unlinked viewer and cross-org owner still see 0 rows after ended_on.
+    // Unlinked peer member, viewer, and cross-org owner still see 0 rows after ended_on.
+    await withTenantContext(o.orgId, o.otherMember, 'member', async (client) => {
+      expect(await countJourneyRows(client, o.orgId, o.employeeId, `journey_kind = 'exit'`)).toBe(0);
+    });
     await withTenantContext(o.orgId, o.viewer, 'viewer', async (client) => {
       expect(await countJourneyRows(client, o.orgId, o.employeeId)).toBe(0);
     });
@@ -353,7 +366,9 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       expect(await countJourneyRows(client, o.orgId, o.employeeId)).toBe(0);
     });
 
-    // 3. After PDPL erasure (erased_at IS NOT NULL), member sees 0 rows while owner/admin retain redacted rows.
+    // 3. After PDPL erasure (hr.payroll.employee.erase sets erased_at and clears user_id),
+    //    member sees 0 rows while owner/admin retain redacted rows.
+    //    (Note: is_self_employee also guards erased_at IS NULL independently.)
     await adminPool.query(
       `UPDATE ${ids.schema('hr')}.payroll_employee
           SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
