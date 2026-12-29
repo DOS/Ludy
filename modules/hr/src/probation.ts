@@ -1170,21 +1170,19 @@ export const flowLifecycleCandidates = defineQuery({
         .where('e.status', '=', 'active')
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('e.legal_entity_id'))
-        .where((eb) =>
-          eb.exists(
-            eb
-              .selectFrom('ludy_hr.payroll_employment as pe')
-              .select('pe.id')
-              .whereRef('pe.org_id', '=', 'e.org_id')
-              .whereRef('pe.employee_id', '=', 'e.id')
-              .where('pe.effective_from', '<=', todayIso)
-              .where(
-                parsed.kind === 'probation'
-                  ? eb('pe.probation_end_on', 'is not', null)
-                  : eb('pe.contract_type', '=', 'fixed_term'),
-              ),
-          ),
-        );
+        .where((eb) => {
+          const sub = eb
+            .selectFrom('ludy_hr.payroll_employment as pe')
+            .select('pe.id')
+            .whereRef('pe.org_id', '=', 'e.org_id')
+            .whereRef('pe.employee_id', '=', 'e.id')
+            .where('pe.effective_from', '<=', todayIso);
+          return eb.exists(
+            parsed.kind === 'probation'
+              ? sub.where('pe.probation_end_on', 'is not', null)
+              : sub.where('pe.contract_type', '=', 'fixed_term'),
+          );
+        });
       if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
         empQuery = empQuery.where('e.legal_entity_id', '=', parsed.legalEntityId);
       }
