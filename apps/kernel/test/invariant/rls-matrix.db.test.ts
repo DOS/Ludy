@@ -323,6 +323,8 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send; lands before its migration.
+  'ludy_kernel.conversation_outbound_staging',
   // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 / main Step 0 #13620 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
@@ -563,6 +565,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (Step 1 adds dedicated tests for non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents).
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
   ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
@@ -10386,6 +10389,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, author_user_id: o.owner, body: 'RLS matrix note' },
+      };
+    },
+  },
+  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
+  // Written and deleted only by the system context (upload/delete HTTP routes after access checks, or worker sweep);
+  // MEMBER_VY_READS checks member_vy only (Step 1 adds dedicated tests for non-uploader member, lost access, MCP, and org-chart agents).
+  'ludy_kernel.conversation_outbound_staging': {
+    systemWritesOnly: 'staged outbound attachments are written and deleted only by the system context',
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      const thread = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          channel_connection_id: connection.id,
+          kind: 'direct',
+          uploaded_by: o.owner,
+          media_kind: 'image',
+          storage_key: `conversation/${o.id}/${hex64()}`,
+          generation: `content:${hex64()}`,
+          sha256: hex64(),
+          content_type: 'image/png',
+          size_bytes: 128,
+          expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        },
       };
     },
   },
