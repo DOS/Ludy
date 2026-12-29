@@ -380,7 +380,6 @@ export function EmailSequencesPanel({
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [stepTemplateGen, setStepTemplateGen] = useState(0);
   const [stepPreviewViewport, setStepPreviewViewport] = useState<PreviewViewport>('desktop');
-  const [templateLengthWarning, setTemplateLengthWarning] = useState(false);
   const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
   const stepEditEpochRef = useRef(0);
   const [aiGoal, setAiGoal] = useState('');
@@ -515,7 +514,6 @@ export function EmailSequencesPanel({
     setAiLang(effectivePack === 'global' ? 'en' : 'vi');
     setSteps(defaultSequenceSteps(effectivePack));
     setActiveStepIdx(0);
-    setTemplateLengthWarning(false);
     setSheetOpen(true);
   };
 
@@ -550,7 +548,6 @@ export function EmailSequencesPanel({
       })),
     );
     setActiveStepIdx(0);
-    setTemplateLengthWarning(false);
     setSheetOpen(true);
   };
 
@@ -582,6 +579,7 @@ export function EmailSequencesPanel({
 
   const removeStep = (index: number) => {
     if (steps.length <= 1) return;
+    stepEditEpochRef.current += 1;
     const nextSteps = reindexSteps(steps.filter((_, idx) => idx !== index));
     setSteps(nextSteps);
     setActiveStepIdx(Math.min(activeStepIdx, nextSteps.length - 1));
@@ -590,6 +588,7 @@ export function EmailSequencesPanel({
   const moveStep = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= steps.length) return;
+    stepEditEpochRef.current += 1;
     const copy = [...steps];
     const [moved] = copy.splice(index, 1);
     copy.splice(target, 0, moved!);
@@ -1407,21 +1406,30 @@ export function EmailSequencesPanel({
                       idPrefix="email-sequence-template-picker"
                       testIdPrefix="email-sequence-template-picker"
                       onApplyTemplate={(seed) => {
+                        const targetStepId = activeStep.id;
                         const cleanSubject = qcLabelEnabled ? stripQcPrefix(seed.subject) : seed.subject;
-                        setTemplateLengthWarning(cleanSubject.length > 200 || seed.preheader.length > 200);
                         setStepTemplateGen((g) => g + 1);
-                        updateActiveStep({
-                          locale: seed.locale,
-                          subject: cleanSubject,
-                          preheader: seed.preheader,
-                          blocks: seed.blocks.length > 0 ? structuredClone(seed.blocks) : [{ type: 'text', text: cleanSubject }],
-                        });
+                        setSteps((prev) =>
+                          prev.map((s) =>
+                            s.id === targetStepId
+                              ? {
+                                  ...s,
+                                  locale: seed.locale,
+                                  subject: cleanSubject,
+                                  preheader: seed.preheader,
+                                  blocks: seed.blocks.length > 0 ? structuredClone(seed.blocks) : [{ type: 'text', text: cleanSubject }],
+                                }
+                              : s,
+                          ),
+                        );
                         if (seed.aiDrafted) {
                           setAiDrafted(true);
                         }
                       }}
                     />
-                    {templateLengthWarning && <ErrorText>{t('stepLengthWarning')}</ErrorText>}
+                    {(activeStep.subject.length > 200 || activeStep.preheader.length > 200) && (
+                      <ErrorText>{t('stepLengthWarning')}</ErrorText>
+                    )}
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field label={t('stepSubjectLabel')}>
@@ -1437,9 +1445,6 @@ export function EmailSequencesPanel({
                             onChange={(e) => {
                               stepEditEpochRef.current += 1;
                               mergeTrackerRef.current?.('subject', e.currentTarget);
-                              if (e.target.value.length <= 200 && activeStep.preheader.length <= 200) {
-                                setTemplateLengthWarning(false);
-                              }
                               updateActiveStep({ subject: e.target.value });
                             }}
                             data-testid="email-sequence-step-subject-input"
@@ -1458,9 +1463,6 @@ export function EmailSequencesPanel({
                             onChange={(e) => {
                               stepEditEpochRef.current += 1;
                               mergeTrackerRef.current?.('preheader', e.currentTarget);
-                              if (activeStep.subject.length <= 200 && e.target.value.length <= 200) {
-                                setTemplateLengthWarning(false);
-                              }
                               updateActiveStep({ preheader: e.target.value });
                             }}
                           />

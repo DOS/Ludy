@@ -61494,6 +61494,8 @@ export const en = {
       CAMPAIGN_SUMMARY_NO_DATA: 'This campaign has no sent emails to summarize yet.',
       SEQUENCE_FUNNEL_NO_DATA: 'This sequence has no enrollments or sent emails in this filter to summarize yet.',
       MONTHLY_SEND_CAP_EXCEEDED: 'This organization has reached its monthly marketing email send cap; raise the cap in Marketing settings or wait until next month.',
+      DAILY_CAP_EXCEEDED: 'This organization has reached its daily marketing email send cap; try again tomorrow.',
+      TEST_SEND_RATE_LIMITED: 'This organization has reached the hourly limit of 20 test sends; try again later.',
       CAMPAIGN_AB_MIN_RECIPIENTS: 'A/B subject testing requires at least 20 eligible recipients to split the sample.',
       CAMPAIGN_AB_NOT_ENABLED: 'A/B subject testing is not enabled on this campaign.',
       CAMPAIGN_AB_NOT_RUNNING: 'A winner can only be picked while the campaign is sending or paused.',

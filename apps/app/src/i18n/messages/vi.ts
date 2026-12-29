@@ -61527,6 +61527,8 @@ export const vi = {
       CAMPAIGN_SUMMARY_NO_DATA: 'Chiến dịch chưa có lượt gửi nào để tóm tắt kết quả',
       SEQUENCE_FUNNEL_NO_DATA: 'Chuỗi email chưa có người tham gia hoặc lượt gửi nào trong bộ lọc này để tóm tắt',
       MONTHLY_SEND_CAP_EXCEEDED: 'Tổ chức đã đạt giới hạn gửi email tiếp thị trong tháng này; có thể nâng giới hạn ở Cài đặt tiếp thị hoặc chờ sang tháng mới',
+      DAILY_CAP_EXCEEDED: 'Tổ chức đã đạt giới hạn gửi email tiếp thị trong ngày hôm nay; hãy thử lại vào ngày mai',
+      TEST_SEND_RATE_LIMITED: 'Tổ chức đã đạt giới hạn 20 lượt gửi thử mỗi giờ; hãy thử lại sau',
       CAMPAIGN_AB_MIN_RECIPIENTS: 'Thử nghiệm A/B cần tối thiểu 20 người nhận đủ điều kiện để chia mẫu.',
       CAMPAIGN_AB_NOT_ENABLED: 'Chiến dịch này không bật thử nghiệm A/B tiêu đề.',
       CAMPAIGN_AB_NOT_RUNNING: 'Chỉ có thể chọn bản thắng khi chiến dịch đang gửi hoặc đang tạm dừng.',

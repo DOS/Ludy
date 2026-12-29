@@ -574,7 +574,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         { id: camp.id, memberUserIds: [], emails: ['cap-month@example.test'] },
         { actor: asUser(owner.userId), orgId: owner.orgId },
       ),
-    ).rejects.toThrow(/MONTHLY_CAP_EXCEEDED|Monthly send cap/);
+    ).rejects.toThrow(/MONTHLY_SEND_CAP_EXCEEDED|Monthly send cap/);
     await admin(
       'UPDATE ludy_email.marketing_setting SET monthly_send_cap = $2 WHERE org_id = $1::uuid',
       [owner.orgId, savedCaps[0]!.monthly_send_cap],

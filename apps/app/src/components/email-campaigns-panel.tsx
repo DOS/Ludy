@@ -1461,6 +1461,7 @@ export function EmailCampaignsPanel({
                               onSuccess: (res) => {
                                 if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
                                 composerEpochRef.current += 1;
+                                setComposerContentGen((g) => g + 1);
                                 setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
                                 setPreheader(res.preheader);
                                 applyBlocksToComposer(res.blocks);
@@ -1546,6 +1547,7 @@ export function EmailCampaignsPanel({
                                   res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
                                 );
                                 if (action !== 'subject_variants') {
+                                  setComposerContentGen((g) => g + 1);
                                   setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
                                   setPreheader(res.preheader);
                                   applyBlocksToComposer(res.blocks);

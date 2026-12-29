@@ -2851,7 +2851,7 @@ export const emailCampaignTestSend = defineCommand({
       }
       if (capMetrics.sentThisMonth + externalTargetCount > capMetrics.effectiveMonthlyCap) {
         throw new DomainError(
-          'MONTHLY_CAP_EXCEEDED',
+          'MONTHLY_SEND_CAP_EXCEEDED',
           429,
           `Monthly send cap exceeded (${capMetrics.sentThisMonth}/${capMetrics.effectiveMonthlyCap})`,
         );
