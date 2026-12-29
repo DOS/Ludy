@@ -414,6 +414,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const threadSelectedAtRef = useRef(0);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
+  const onLoadingChangeRef = useRef(onLoadingChange);
+  useEffect(() => {
+    onLoadingChangeRef.current = onLoadingChange;
+  }, [onLoadingChange]);
   const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
   onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
   const onAttachmentsStateChangeRef = useRef(onAttachmentsStateChange);
@@ -1957,8 +1961,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   }, [isReady, onReadyChange]);
 
   useEffect(() => {
-    onLoadingChange?.(isChatLoading);
-  }, [isChatLoading, onLoadingChange]);
+    onLoadingChangeRef.current?.(isChatLoading);
+  }, [isChatLoading]);
 
   useEffect(() => {
     onStreamingChange?.(isStreaming);

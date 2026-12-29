@@ -145,7 +145,7 @@ export function VyDrawerBody({
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const effectiveStatus = chatIsReady && status === 'aiOff' ? 'ready' : status;
-  const chatPanelLoading = chatPanelLoadState?.orgId === orgId ? chatPanelLoadState.loading : null;
+  const chatPanelLoading = chatPanelLoadState && chatPanelLoadState.orgId === orgId ? chatPanelLoadState.loading : null;
   const isChatLoading =
     Boolean(orgId) &&
     open &&
