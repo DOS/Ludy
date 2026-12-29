@@ -178,6 +178,26 @@ export function VyTasksRail({
     buttons?.[nextIndex]?.focus();
   };
 
+  // Up/Down/Home/End move through the item rows across sections; rows of a collapsed section are not in the way.
+  const handleItemKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    const panel = event.currentTarget.closest('[role="tabpanel"]');
+    if (!panel) return;
+    const rows = Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-vy-rail-item-id]')).filter(
+      (row) => row.closest('[hidden]') === null,
+    );
+    const current = rows.indexOf(event.currentTarget);
+    if (current === -1) return;
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? rows.length - 1
+          : (current + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+    event.preventDefault();
+    rows[next]?.focus();
+  };
+
   const handleActivateItem = (item: VyRailItem) => {
     const run = () => {
       if (onSelectItem) {
@@ -552,6 +572,7 @@ export function VyTasksRail({
                             <button
                               type="button"
                               onClick={() => handleActivateItem(item)}
+                              onKeyDown={handleItemKeyDown}
                               data-testid={testId}
                               data-vy-rail-item-id={item.id}
                               className={cn(

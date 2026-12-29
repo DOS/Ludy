@@ -12,6 +12,8 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const mockState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   detail: null as VyActivityDetailResult | null,
+  // Renders the step-up dialog in a portal outside the drawer's DOM, as the real one is.
+  portalStepUp: false,
   approveHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})),
   rejectHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: true })),
   decideMcpHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})),
@@ -41,8 +43,9 @@ vi.mock('@tanstack/react-router', () => ({
   },
 }));
 
-vi.mock('../src/components/two-factor.tsx', () => ({
-  StepUpDialog: ({
+vi.mock('../src/components/two-factor.tsx', async () => {
+  const { createPortal } = await import('react-dom');
+  const StepUpDialog = ({
     open,
     action,
     onVerified,
@@ -50,16 +53,20 @@ vi.mock('../src/components/two-factor.tsx', () => ({
     open: boolean;
     action: string;
     onVerified?: () => void;
-  }) =>
-    open ? (
+  }) => {
+    if (!open) return null;
+    const dialog = (
       <div data-testid="mock-step-up-dialog">
         <span>{action}</span>
         <button type="button" data-testid="mock-step-up-verify" onClick={() => onVerified?.()}>
           Verify
         </button>
       </div>
-    ) : null,
-}));
+    );
+    return mockState.portalStepUp ? createPortal(dialog, globalThis.document.body) : dialog;
+  };
+  return { StepUpDialog };
+});
 
 vi.mock('@ludy/ui/components/checkbox', async () => {
   const { createElement: h } = await import('react');
@@ -157,6 +164,7 @@ await bootstrapDom.teardownScopedDom();
 const { VyProgressTimeline } = await import('../src/components/vy/vy-progress-timeline.tsx');
 const { VyEmbeddedProposalCard } = await import('../src/components/vy/vy-embedded-proposal-card.tsx');
 const { VyActivityDrawer } = await import('../src/components/vy/vy-activity-drawer.tsx');
+const { VyTasksRail } = await import('../src/components/vy/vy-tasks-rail.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -279,6 +287,7 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
   beforeEach(() => {
     mockState.qc.clear();
     mockState.detail = null;
+    mockState.portalStepUp = false;
     mockState.approveHandler.mockReset().mockResolvedValue({});
     mockState.rejectHandler.mockReset().mockResolvedValue({ ok: true });
     mockState.decideMcpHandler.mockReset().mockResolvedValue({});
@@ -961,5 +970,163 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
         body: 'Bo sung them ghi chu thu hai',
       }),
     );
+  });
+
+  function makeProposalActivity(): VyActivityDetailResult {
+    const proposal = makeInboxDetail();
+    return {
+      subjectType: 'proposal',
+      subjectId: proposal.id,
+      title: proposal.title,
+      description: null,
+      lifecycleStatus: 'ready_for_review',
+      coworkerKey: 'finance',
+      coworkerName: 'Ly',
+      dueAt: null,
+      createdAt: proposal.createdAt,
+      updatedAt: proposal.createdAt,
+      taskId: null,
+      taskStatus: null,
+      proposalId: proposal.id,
+      linkedThreadId: null,
+      deepLink: `/inbox/${proposal.id}`,
+      steps: [
+        {
+          id: 's1',
+          stepOrder: 1,
+          kind: 'proposal_created',
+          status: 'needs_attention',
+          coworkerKey: 'finance',
+          coworkerName: 'Ly',
+          actorType: 'agent',
+          summary: 'Da tao de xuat',
+          occurredAt: proposal.createdAt,
+          source: 'step',
+        },
+      ],
+      embeddedProposal: proposal,
+      externalMcpProposal: null,
+      sourceRecords: [],
+    };
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 8; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  async function pressKey(node: FakeDomNode, key: string, extra: Record<string, unknown> = {}): Promise<void> {
+    await act(async () => {
+      node.dispatchEvent({ type: 'keydown', key, bubbles: true, cancelable: true, ...extra });
+    });
+  }
+
+  function mountDrawer(activity: VyActivityDetailResult, onBack: () => void): Promise<FakeDomNode> {
+    mockState.detail = activity;
+    return mountNode(
+      <VyActivityDrawer
+        slug="test-org"
+        gmName="Vy"
+        selected={{ subjectType: 'proposal', subjectId: activity.subjectId }}
+        canUseVy={true}
+        canOpenVyThread={true}
+        onBack={onBack}
+        onOpenChatThread={vi.fn()}
+        onReplyWithVy={vi.fn(async () => true)}
+      />,
+    );
+  }
+
+  it('keeps the drawer open on Escape inside the step-up dialog or during IME composition (#13623)', async () => {
+    mockState.portalStepUp = true;
+    mockState.approveHandler.mockRejectedValueOnce(
+      Object.assign(new Error('Step-up required'), { code: 'STEP_UP_REQUIRED' }),
+    );
+    const onBack = vi.fn();
+    const container = await mountDrawer(makeProposalActivity(), onBack);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-embedded-proposal-approve"]')!);
+    });
+    await settle();
+
+    const body = globalThis.document.body as unknown as FakeDomNode;
+    const verify = body.querySelector('[data-testid="mock-step-up-verify"]')!;
+    expect(verify).not.toBeNull();
+    // The dialog is outside the drawer's DOM, though inside its React tree.
+    expect(container.querySelector('[data-testid="mock-step-up-verify"]')).toBeNull();
+    await pressKey(verify, 'Escape');
+    expect(onBack).not.toHaveBeenCalled();
+
+    const input = container.querySelector('[data-testid="vy-activity-reply-input"]')!;
+    await pressKey(input, 'Escape', { isComposing: true, keyCode: 229 });
+    expect(onBack).not.toHaveBeenCalled();
+
+    await pressKey(input, 'Escape');
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a progress change politely but not the first load, and gives each step its status in words (#13623)', async () => {
+    const activity = makeProposalActivity();
+    const container = await mountDrawer(activity, vi.fn());
+    const announcement = container.querySelector('[data-testid="vy-activity-drawer-announcement"]')!;
+    expect(announcement.getAttribute('role')).toBe('status');
+    expect(announcement.textContent).toBe('');
+    expect(container.querySelector('[data-testid="vy-timeline-step-status"]')?.textContent).toBe('Cần chú ý');
+
+    mockState.detail = {
+      ...activity,
+      lifecycleStatus: 'approved',
+      steps: [
+        { ...activity.steps[0]!, status: 'done' },
+        { ...activity.steps[0]!, id: 's2', stepOrder: 2, kind: 'human_decision', status: 'done', summary: 'Da duyet' },
+        { ...activity.steps[0]!, id: 's3', stepOrder: 3, kind: 'completed', status: 'upcoming', summary: 'Ghi so' },
+      ],
+    };
+    await act(async () => {
+      await mockState.qc.refetchQueries();
+    });
+    await settle();
+    expect(announcement.textContent).toContain('Tiến độ đã cập nhật');
+    expect(announcement.textContent).toContain('Da duyet');
+    expect(announcement.textContent).not.toContain('Ghi so');
+    expect(
+      container.querySelectorAll('[data-testid="vy-timeline-step-status"]').map((node) => node.textContent),
+    ).toEqual(['Đã xong', 'Đã xong', 'Sắp tới']);
+  });
+
+  it('moves the focus through the rail items with the arrow keys and skips a collapsed section (#13623)', async () => {
+    const container = await mountNode(
+      <VyTasksRail
+        filter="all"
+        onFilterChange={vi.fn()}
+        items={[
+          { id: 'a', source: 'task', section: 'inProgress', status: 'inProgress', title: 'A', timestamp: '' },
+          { id: 'b', source: 'task', section: 'inProgress', status: 'inProgress', title: 'B', timestamp: '' },
+          { id: 'c', source: 'task', section: 'suggested', status: 'suggested', title: 'C', timestamp: '' },
+          // Completed is collapsed until it is opened.
+          { id: 'd', source: 'task', section: 'completed', status: 'all', title: 'D', timestamp: '' },
+        ]}
+      />,
+    );
+    const row = (id: string) => container.querySelector(`[data-vy-rail-item-id="${id}"]`)!;
+    const focused = () =>
+      (globalThis.document.activeElement as unknown as FakeDomNode | null)?.getAttribute('data-vy-rail-item-id');
+
+    row('a').focus();
+    await pressKey(row('a'), 'ArrowDown');
+    expect(focused()).toBe('b');
+    await pressKey(row('b'), 'ArrowDown');
+    expect(focused()).toBe('c');
+    await pressKey(row('c'), 'ArrowDown');
+    expect(focused()).toBe('a');
+    await pressKey(row('a'), 'ArrowUp');
+    expect(focused()).toBe('c');
+    await pressKey(row('c'), 'Home');
+    expect(focused()).toBe('a');
+    await pressKey(row('a'), 'End');
+    expect(focused()).toBe('c');
   });
 });

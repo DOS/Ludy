@@ -81149,6 +81149,15 @@ export const en = {
       replyCommentSuccess: 'Added note to task.',
       replyChatSuccess: 'Sent message in thread with {name}.',
       replyChatFailed: 'Could not open the conversation thread right now.',
+      progressAnnouncement: 'Progress updated: {status}. {step}',
+      progressAnnouncementNoStep: 'Progress updated: {status}.',
+      stepStatuses: {
+        done: 'Done',
+        active: 'In progress',
+        needs_attention: 'Needs attention',
+        upcoming: 'Upcoming',
+        failed: 'Failed',
+      },
       stepActors: {
         user: 'You',
         member: 'Team member',

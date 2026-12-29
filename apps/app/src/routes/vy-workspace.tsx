@@ -1790,7 +1790,7 @@ export function VyWorkspacePage() {
               gmName={coworkers.gm}
               selected={selectedActivity}
               canUseVy={canUseVy}
-              canOpenVyThread={canUseVy && aiOn && threadsSnapshot.canCreate}
+              canOpenVyThread={canUseVy && threadsSnapshot.canCreate}
               canMutateTasks={canCreateTask}
               canDecideExternalMcp={canDecideExternalMcp}
               orgBookCurrency={orgBookCurrency}
