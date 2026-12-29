@@ -89,6 +89,13 @@ export const EXCEPTIONS = [
   },
   {
     rule: 'no-deep-import',
+    from: ['apps/app/test/ai-flows.test.tsx'],
+    to: '^packages/kernel/src/automation-flow-(templates|triggers)\\.ts$',
+    reason:
+      '#13613: checks that the Flows step builder knows the server\'s trigger fields and can save every starter template. Both files are plain data with type-only imports. Test code that never ships.',
+  },
+  {
+    rule: 'no-deep-import',
     from: ['apps/extract/test/quote-pdf.test.ts'],
     to: '^modules/crm/src/pdf/(fonts|writer|quote-document)\\.ts$',
     reason:

@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   install: null as unknown as (input: Record<string, unknown>) => Promise<unknown>,
   installCalls: [] as Array<Record<string, unknown>>,
   toasts: [] as Array<{ message: string; tone: string }>,
+  flows: [] as unknown[],
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -31,6 +32,7 @@ vi.mock('../src/lib/api.ts', async () => {
   state.queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const answers: Record<string, () => unknown> = {
     'org.get': () => ({ role: 'owner', members: [], permissions: [] }),
+    'flows.list': () => state.flows,
     'flows.templatesList': () => {
       if (state.templatesError) throw state.templatesError;
       return state.templates;
@@ -168,6 +170,7 @@ describe('one-click template install (#13613)', () => {
     state.templatesError = null;
     state.installCalls = [];
     state.toasts = [];
+    state.flows = [];
     state.install = () => Promise.resolve(flow('enabled'));
   });
 
@@ -249,10 +252,32 @@ describe('one-click template install (#13613)', () => {
     expect(state.toasts).toEqual([{ message: toasts.templateDraft, tone: 'success' }]);
     expect(byId(container, 'builder')).toBeNull();
 
-    await click(await waitFor(container, 'flows-tab-templates'));
+  });
+
+  it('customizes a new template as a draft opened in the builder', async () => {
+    state.install = () => Promise.resolve(flow('draft'));
+    const container = await openTemplates();
     await click(await waitFor(container, `template-customize-btn-${KEY}`));
-    expect(state.installCalls[1]?.enable).toBe(false);
+    expect(state.installCalls[0]?.enable).toBe(false);
     expect(byId(container, 'builder')?.getAttribute('data-flow')).toBe(FLOW_ID);
+  });
+
+  it('opens the flow already added instead of adding a second copy', async () => {
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [flow('enabled')];
+    const container = await openTemplates();
+    await click(await waitFor(container, `template-customize-btn-${KEY}`));
+    expect(state.installCalls).toEqual([]);
+    expect(byId(container, 'builder')?.getAttribute('data-flow')).toBe(FLOW_ID);
+  });
+
+  it('marks a template as added before the server list is read again', async () => {
+    const container = await openTemplates();
+    await click(await waitFor(container, `template-install-btn-${KEY}`));
+    state.templatesError = new Error('server busy');
+    await click(await waitFor(container, 'flows-tab-templates'));
+    expect(byId(container, `template-install-btn-${KEY}`)).toBeNull();
+    expect(byId(container, `template-show-btn-${KEY}`)).not.toBeNull();
   });
 
   it('sends one request for a double click and reuses its key when a failed install is retried', async () => {

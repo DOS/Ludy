@@ -149,6 +149,13 @@ export function AiFlowsPage() {
 
   async function handleInstallTemplate(template: FlowTemplateView, customize: boolean) {
     if (installingRef.current) return;
+    if (customize && template.installedFlowIds.length > 0) {
+      // Already added: edit that flow, never a second copy of it.
+      const existing = (flowsQuery.data ?? []).find((flow) => template.installedFlowIds.includes(flow.id));
+      setTab('flows');
+      if (existing) openEditBuilder(existing);
+      return;
+    }
     installingRef.current = true;
     setInstallingKey(template.templateKey);
     const request = {
@@ -162,6 +169,16 @@ export function AiFlowsPage() {
     try {
       const flow = await client.flows.installTemplate({ ...request, idempotencyKey });
       installKeysRef.current.delete(requestKey);
+      // Mark it as added at once: the refetch below runs only while the gallery is open.
+      queryClient.setQueryData(
+        orpc.flows.templatesList.queryOptions({ input: {} }).queryKey,
+        (cached: FlowTemplateView[] | undefined) =>
+          cached?.map((row) =>
+            row.templateKey === template.templateKey
+              ? { ...row, installedFlowIds: [...row.installedFlowIds, flow.id] }
+              : row,
+          ),
+      );
       setTab('flows');
       if (flow.status === 'enabled') {
         toast(t('toast.templateEnabled'));
@@ -176,6 +193,8 @@ export function AiFlowsPage() {
       await invalidateFlows();
     } catch (err) {
       toast(errorMessage(err), 'error');
+      // The answer may be lost and not the install: read again what is there.
+      await invalidateFlows().catch(() => undefined);
     } finally {
       installingRef.current = false;
       setInstallingKey(null);
