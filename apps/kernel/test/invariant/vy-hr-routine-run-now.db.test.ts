@@ -72,8 +72,11 @@ suite('kernel.vy.routine.run_now hr_operations_pulse authorization invariants (#
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
-    await root.query(`CREATE DATABASE ${dbName}`);
-    await root.end();
+    try {
+      await root.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await root.end();
+    }
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -172,7 +175,8 @@ suite('kernel.vy.routine.run_now hr_operations_pulse authorization invariants (#
     expect(ownRun.ownerUserId).toBe(adminAId);
     expect(ownRun.triggeredByUserId).toBe(adminAId);
 
-    // (b) When owner_user_id is NULL (e.g. former owner account removed), run_now returns 409 ROUTINE_OWNER_INELIGIBLE.
+    // (b) Defense in depth: an active routine with owner_user_id IS NULL returns 409 ROUTINE_OWNER_INELIGIBLE
+    // (normal member removal also halts the routine via trigger and returns 409 ROUTINE_HALTED first).
     await admin((c) =>
       c.query(`UPDATE ludy_kernel.vy_routine SET owner_user_id = NULL WHERE org_id = $1 AND id = $2`, [
         orgId,
