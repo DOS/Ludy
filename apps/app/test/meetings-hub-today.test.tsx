@@ -122,6 +122,7 @@ describe('Meetings home Today helpers', () => {
     expect(capped.meetings).toHaveLength(5);
     expect(capped.more).toBe(2);
     expect(buildHubTodayMeetings([item({ joinUrl: 'javascript:alert(1)' })], NOW).meetings[0]?.joinUrl).toBeNull();
+    expect(buildHubTodayMeetings([item({ title: 'Sự kiện cá nhân', meta: { kind: 'manual', untitled: true } })], NOW).meetings[0]?.title).toBe('');
     expect(buildHubTodayMeetings(undefined, NOW)).toEqual({ meetings: [], more: 0 });
   });
 });
@@ -176,5 +177,8 @@ describe('MeetingsHubQuickActionsBar grid', () => {
     const viewer = render(<MeetingsHubQuickActionsBar slug="acme" orgRole="viewer" aside={aside} />);
     expect(viewer).toContain('read only');
     expect(viewer).not.toContain('data-testid="meetings-hub-quick-actions"');
+
+    // The role is still loading: no read-only panel flashes before the grid.
+    expect(render(<MeetingsHubQuickActionsBar slug="acme" aside={aside} />)).toBe('');
   });
 });

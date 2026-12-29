@@ -73,7 +73,8 @@ export function buildHubTodayMeetings(
     const joinUrl = safeCalendarJoinUrl(item.joinUrl);
     return {
       id: item.id,
-      title: item.title.trim(),
+      // The server fills an untitled event with a Vietnamese default; the panel says it in the member's language.
+      title: item.meta?.untitled === true ? '' : item.title.trim(),
       startsAt: item.startsAt,
       endsAt: item.endsAt,
       joinUrl,

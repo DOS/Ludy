@@ -901,7 +901,8 @@ export function MeetingsHubQuickActionsBar({
   );
 
   if (!meetingsOn) return null;
-  if (!canCreate) return aside ? <>{aside(null)}</> : null;
+  // Nothing until the role is known, so a member never sees the read-only panel first.
+  if (!canCreate) return aside && orgRole !== undefined ? <>{aside(null)}</> : null;
 
   const currentProviderForError =
     activeDialog === 'instant'
