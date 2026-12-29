@@ -2239,12 +2239,24 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     vatReport.input.documents.length > 0 ||
     vatReport.output.documents.length > 0 ||
     vatReport.supplementary.documents.length > 0 ||
+    !money(tie.input.difference).isZero() ||
+    !money(tie.output.difference).isZero() ||
+    bankChecks.length > 0 ||
+    bankMismatchCount > 0 ||
+    balanceBreakCount > 0 ||
+    duplicateLineCount > 0 ||
+    manualBankVoucherCount > 0 ||
+    negCashDays > 0 ||
     unbookedBankLines > 0 ||
     unallocatedArApLines > 0 ||
     openStaffAdvances > 0 ||
+    !money(payrollFacts.account334NetDebit).isZero() ||
+    !money(payrollFacts.account338NetDebit).isZero() ||
     payrollFacts.pendingPayrollProposals > 0 ||
     payrollFacts.reversedUnreplacedPayrollRuns > 0 ||
     stockFacts.hasStockActivity ||
+    stockFacts.stockCloseOpen ||
+    stockFacts.stockPeriodClosed ||
     cashThreshold.count > 0 ||
     (citPair7Facts.decree441PurchaseCandidateCount ?? 0) > 0 ||
     (citPair7Facts.decree441PayrollCandidateCount ?? 0) > 0 ||

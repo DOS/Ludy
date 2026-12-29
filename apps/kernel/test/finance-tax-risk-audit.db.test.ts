@@ -397,4 +397,62 @@ suite('tax risk audit Pair 6 cash threshold and exact unusual-entry counts (#835
     expect(emptyReport.pairs).toHaveLength(7);
     expect(emptyReport.pairs.every((p) => p.status === 'not_applicable')).toBe(true);
   });
+
+  it('never masks prior-month bank mismatch or open stock move hard blockers as no_data', async () => {
+    const entityBank = randomUUID();
+    const entityStock = randomUUID();
+    const importId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh Bank Carry', 'company', $4),
+                ($1, $3, 'Chi nhanh Stock Carry', 'company', $4)`,
+        [orgId, entityBank, entityStock, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, running_balance, description)
+         VALUES ($1, $2, '1121', $3, 1, '2026-06-20', '1500000', '1500000', 'Sao ke thang truoc')`,
+        [orgId, entityBank, importId],
+      );
+      const itemRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+         VALUES ($1, $2, 'SKU-PRIOR', 'Prior Move Item', 'pcs', '156') RETURNING id`,
+        [orgId, entityStock],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+         VALUES ($1, $2, $3, '2026-06-15', 5, 'manual')`,
+        [orgId, entityStock, itemRes.rows[0]!.id],
+      );
+    });
+
+    const bankReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityBank },
+      { actor: asUser(member), orgId },
+    );
+    expect(bankReport.hasData).toBe(true);
+    expect(bankReport.riskBand).not.toBe('no_data');
+    expect(bankReport.counts.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(bankReport.findings.some((f) => f.code === 'bank_112_balance_mismatch')).toBe(true);
+
+    const brief = await rt.query<{ risk: { requiredRiskLevel: string; hardBlockers: number } }>(
+      'finance.tax_brief.period',
+      { period: '2026-07', legalEntityId: entityBank },
+      { actor: asUser(owner), orgId },
+    );
+    expect(brief.risk.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(brief.risk.requiredRiskLevel).toBe('R3');
+
+    const stockReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityStock },
+      { actor: asUser(member), orgId },
+    );
+    expect(stockReport.hasData).toBe(true);
+    expect(stockReport.riskBand).not.toBe('no_data');
+    expect(stockReport.counts.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(stockReport.findings.some((f) => f.code === 'stock_close_open')).toBe(true);
+  });
 });

@@ -148,9 +148,14 @@ export async function hasEntityAccountingActivity(
         SELECT 1 FROM ludy_finance.bank_line l
         WHERE l.org_id = ${ctx.orgId}::uuid
           AND l.legal_entity_id = ${entity}::uuid
-          AND l.value_date >= ${bounds.from}::date
           AND l.value_date < ${bounds.next}::date
           AND ${notFeedRemovedBankLine('l')}
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_finance.stock_move m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.legal_entity_id = ${entity}::uuid
+          AND m.move_date < ${bounds.next}::date
       )
       OR EXISTS (
         SELECT 1 FROM ludy_finance.purchase_document d

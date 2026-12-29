@@ -409,6 +409,32 @@ export function deterministicMonthEndSummaryFallback(facts: MonthEndSummaryFacts
   topActions: MonthEndTopAction[];
 } {
   const isIntl = isInternationalRegime(facts.regime);
+  if (facts.riskBand === 'no_data') {
+    const noDataActions: MonthEndTopAction[] = [
+      {
+        actionKey: 'bank_cash_arap',
+        reason:
+          facts.language === 'vi'
+            ? 'Nhập sao kê ngân hàng đầu tiên'
+            : 'Import your first bank statement',
+      },
+    ];
+    if (!isIntl) {
+      noDataActions.push({
+        actionKey: 'invoices_vat',
+        reason:
+          facts.language === 'vi'
+            ? 'Tải bảng kê hóa đơn cổng thuế'
+            : 'Upload tax portal invoice list',
+      });
+    }
+    const noDataSummary =
+      facts.language === 'vi'
+        ? 'Chưa có dữ liệu kế toán trong kỳ này nên chưa thể tính điểm rà soát cuối kỳ. Nên bắt đầu ghi nhận hóa đơn, chứng từ hoặc sao kê ngân hàng.'
+        : 'No accounting data is recorded for this period yet, so a month-end review score is not available. Start by recording invoices, vouchers, or bank statements.';
+    return { summary: noDataSummary, topActions: noDataActions };
+  }
+
   const pairLabels = isIntl ? GLOBAL_PAIR_LABEL : PAIR_LABEL;
   const closeActionLabels = isIntl ? GLOBAL_CLOSE_ACTION_LABEL : CLOSE_ACTION_LABEL;
   const severityWeight = (s: 'high' | 'medium' | 'low'): number =>
@@ -456,13 +482,8 @@ export function deterministicMonthEndSummaryFallback(facts: MonthEndSummaryFacts
     });
   }
 
-  const summary =
-    facts.riskBand === 'no_data'
-      ? facts.language === 'vi'
-        ? 'Chưa có dữ liệu kế toán trong kỳ này nên chưa thể tính điểm rà soát cuối kỳ. Nên bắt đầu ghi nhận hóa đơn, chứng từ hoặc sao kê ngân hàng.'
-        : 'No accounting data is recorded for this period yet, so a month-end review score is not available. Start by recording invoices, vouchers, or bank statements.'
-      : isIntl
-        ? facts.language === 'vi'
+  const summary = isIntl
+    ? facts.language === 'vi'
       ? facts.severityCounts.hardBlockers > 0
         ? `Điểm rà soát cuối kỳ đạt ${facts.riskScore}/100 với ${facts.severityCounts.hardBlockers} điểm chặn cần xử lý trước khi khóa sổ. Nên ưu tiên rà soát các mục mức cao trước.`
         : facts.openPairs.length > 0

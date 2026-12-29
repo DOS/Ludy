@@ -608,8 +608,54 @@ function summarizePair(key: TaxRiskPairKey, findings: TaxRiskFinding[], notAppli
   };
 }
 
+function hasHardBlockerFact(facts: TaxRiskAuditFacts): boolean {
+  if (
+    facts.pair1InvoicesVat.missingPortalCount + facts.pair1InvoicesVat.amountMismatchCount > 0 ||
+    facts.pair1InvoicesVat.supplementarySalesCount > 0
+  ) {
+    return true;
+  }
+  if (
+    !facts.pair2VatLedger.explainedByMarketplaceOrOpening &&
+    (!money(facts.pair2VatLedger.inputDifference).isZero() ||
+      !money(facts.pair2VatLedger.outputDifference).isZero())
+  ) {
+    return true;
+  }
+  if (
+    facts.pair3BankCashArAp.bankMismatchCount > 0 ||
+    facts.pair3BankCashArAp.negativeCashDays > 0 ||
+    facts.pair3BankCashArAp.balanceBreakCount > 0
+  ) {
+    return true;
+  }
+  if (
+    money(facts.pair4PayrollLedger.account334NetDebit).greaterThan(0) ||
+    money(facts.pair4PayrollLedger.account338NetDebit).greaterThan(0) ||
+    facts.pair4PayrollLedger.reversedUnreplacedPayrollRuns > 0
+  ) {
+    return true;
+  }
+  if (
+    facts.pair5StockLedger.stockCloseOpen ||
+    facts.pair5StockLedger.negativeClosingItems > 0 ||
+    (facts.pair5StockLedger.stockPeriodClosed &&
+      !money(facts.pair5StockLedger.inventory156Difference).isZero())
+  ) {
+    return true;
+  }
+  if (
+    facts.pair6CashThresholdUnusual.unresolvedNonCashInvoices > 0 ||
+    facts.pair6CashThresholdUnusual.cashVouchersAboveThreshold > 0 ||
+    facts.pair6CashThresholdUnusual.unreviewedDuplicateInvoices > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditReport {
-  if (facts.hasData === false) {
+  if (facts.hasData === false && !hasHardBlockerFact(facts)) {
     return {
       month: facts.month,
       legalEntityId: facts.legalEntityId,
