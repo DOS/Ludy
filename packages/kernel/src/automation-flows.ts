@@ -18,6 +18,7 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
@@ -2253,6 +2254,7 @@ async function hydrateTriggerSnapshot(
   ref: NormalizedTriggerRef,
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
+  now: Date = new Date(),
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
 
@@ -2502,6 +2504,83 @@ async function hydrateTriggerSnapshot(
               },
             }
           : {}),
+      };
+    }
+
+    case 'sign.obligation.renewal_due': {
+      const obligationId = ref.ids.obligationId ?? ref.recordId;
+      if (!obligationId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_sign.envelope_obligation as o')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+        )
+        .select([
+          'o.id',
+          'o.envelope_id',
+          'o.expiry_date',
+          'o.renewal_notice_days',
+          'o.auto_renew',
+          'o.status',
+          'o.superseded_by_envelope_id',
+          'e.status as envelope_status',
+          'e.source_kind',
+          'e.retained_org_visible',
+        ])
+        .where('o.org_id', '=', orgId)
+        .where('o.id', '=', obligationId)
+        .executeTakeFirst();
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (
+        row.status !== 'confirmed' ||
+        row.superseded_by_envelope_id !== null ||
+        row.envelope_status !== 'completed' ||
+        !row.expiry_date
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly exclude confidential HR contracts, meeting minutes, private retained envelopes,
+      // and source kinds unsupported by sign.flow.propose_draft (e.g. external_archived).
+      if (
+        row.source_kind === 'hr_contract' ||
+        row.source_kind === 'meeting_minutes' ||
+        row.retained_org_visible === false ||
+        !(SIGN_FLOW_ALLOWED_SOURCE_KINDS as readonly string[]).includes(row.source_kind)
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const expiryDateIso = row.expiry_date.slice(0, 10);
+      const todayVn = vietnamDateIso(now);
+      const rawDaysUntilRenewal = daysBetweenIsoDates(todayVn, expiryDateIso);
+      if (rawDaysUntilRenewal < 0) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const daysUntilRenewal = rawDaysUntilRenewal;
+      const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
+      values['obligation.id'] = row.id;
+      values['obligation.expiryDate'] = expiryDateIso;
+      values['obligation.daysUntilRenewal'] = daysUntilRenewal;
+      values['obligation.bucket'] = bucket;
+      values['obligation.autoRenew'] = row.auto_renew === true;
+      if (typeof row.renewal_notice_days === 'number' && Number.isFinite(row.renewal_notice_days)) {
+        values['obligation.renewalNoticeDays'] = row.renewal_notice_days;
+      }
+      const docRows = await trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select('id')
+        .where('org_id', '=', orgId)
+        .where('envelope_id', '=', row.envelope_id)
+        .limit(2)
+        .execute();
+      values['envelope.id'] = row.envelope_id;
+      values['envelope.sourceKind'] = row.source_kind;
+      values['envelope.confidential'] = false;
+      values['envelope.isMultiDocument'] = docRows.length > 1;
+      return {
+        ok: true,
+        values,
+        recordEntityId: null,
+        confidential: false,
       };
     }
 
@@ -4420,6 +4499,7 @@ export const flowDispatch = defineCommand({
       normalizedRef,
       actorCtx,
       flow.legal_entity_id,
+      ctx.now,
     );
     if (!hydrated.ok) {
       return finalizeRun('blocked', hydrated.reasonCode, startStepIndex, 0);
@@ -5565,6 +5645,7 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+        'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -6072,6 +6153,83 @@ async function loadDryRunSamples(
       }));
     }
 
+    case 'sign.obligation.renewal_due': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching crm.booking.scheduled and sign_ops_pulse) so org-wide renewals never leak.
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const { rows } = await sql<{
+        id: string;
+        envelope_id: string;
+        expiry_date_iso: string;
+        days_left: number;
+        auto_renew: boolean;
+        renewal_notice_days: number | null;
+        source_kind: string;
+        is_multi_document: boolean;
+      }>`
+        SELECT
+          o.id,
+          o.envelope_id,
+          pg_catalog.to_char(o.expiry_date, 'YYYY-MM-DD') AS expiry_date_iso,
+          (o.expiry_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
+          o.auto_renew,
+          o.renewal_notice_days,
+          e.source_kind,
+          (
+            SELECT pg_catalog.count(*) > 1
+            FROM ludy_sign.envelope_document ed
+            WHERE ed.org_id = o.org_id AND ed.envelope_id = o.envelope_id
+          ) AS is_multi_document
+        FROM ludy_sign.envelope_obligation o
+        JOIN ludy_sign.envelope e
+          ON e.org_id = o.org_id AND e.id = o.envelope_id
+        WHERE o.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.org_app_on(o.org_id, 'sign')
+          AND o.status = 'confirmed'
+          AND o.superseded_by_envelope_id IS NULL
+          AND o.expiry_date IS NOT NULL
+          AND o.expiry_date >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+          AND o.expiry_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
+          AND e.status = 'completed'
+          AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND e.retained_org_visible IS DISTINCT FROM false
+        ORDER BY o.expiry_date ASC, o.id ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const daysUntilRenewal = Math.max(0, r.days_left);
+        const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
+        return {
+          recordId: r.id,
+          values: {
+            'obligation.id': r.id,
+            'obligation.expiryDate': r.expiry_date_iso,
+            'obligation.daysUntilRenewal': daysUntilRenewal,
+            'obligation.bucket': bucket,
+            'obligation.autoRenew': r.auto_renew === true,
+            ...(typeof r.renewal_notice_days === 'number'
+              ? { 'obligation.renewalNoticeDays': r.renewal_notice_days }
+              : {}),
+            'envelope.id': r.envelope_id,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+            'envelope.isMultiDocument': r.is_multi_document === true,
+          },
+          summary: {
+            obligationId: r.id,
+            envelopeId: r.envelope_id,
+            expiryDate: r.expiry_date_iso,
+            daysUntilRenewal,
+            bucket,
+            sourceKind: r.source_kind,
+            isMultiDocument: r.is_multi_document === true,
+          },
+        };
+      });
+    }
+
     default:
       return [];
   }
@@ -6307,6 +6465,7 @@ export type FlowAiPreflightRequestPayload =
   | {
       readonly kind: 'ai.summarize';
       readonly language: 'vi' | 'en';
+      readonly purpose?: 'generic' | 'renewal_brief' | undefined;
       readonly sourceText: string;
       readonly facts: Readonly<Record<string, string | number | boolean | null>>;
       readonly instruction?: string | undefined;
@@ -6474,6 +6633,30 @@ async function collectTriggerAiContext(
       triggerEvent === 'sign.envelope.expiring_soon'
         ? `Contract envelope (${sourceKind}) expiring in ${String(daysLeft ?? 0)} days.`
         : `Contract envelope (${sourceKind}) completed signing.`;
+  } else if (
+    triggerEvent === 'sign.obligation.renewal_due' &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Strictly sanitized non-confidential renewal metadata only (zero counterparty name, amount, or PII).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const daysLeft = hydratedValues['obligation.daysUntilRenewal'];
+    const bucket = String(hydratedValues['obligation.bucket'] ?? 'd30');
+    const expiryDate = String(hydratedValues['obligation.expiryDate'] ?? '');
+    facts['envelope.sourceKind'] = sourceKind;
+    facts['obligation.bucket'] = bucket;
+    if (expiryDate) facts['obligation.expiryDate'] = expiryDate;
+    if (typeof daysLeft === 'number' && Number.isFinite(daysLeft)) {
+      facts['obligation.daysUntilRenewal'] = daysLeft;
+    }
+    if (typeof hydratedValues['obligation.autoRenew'] === 'boolean') {
+      facts['obligation.autoRenew'] = hydratedValues['obligation.autoRenew'];
+    }
+    if (typeof hydratedValues['obligation.renewalNoticeDays'] === 'number') {
+      facts['obligation.renewalNoticeDays'] = hydratedValues['obligation.renewalNoticeDays'];
+    }
+    sourceText = `Signed contract renewal due (${sourceKind}, bucket ${bucket}, ${String(daysLeft ?? 0)} days remaining).`;
   }
 
   return { sourceText, facts, sourceMessageSeq };
@@ -6656,6 +6839,7 @@ export const flowAiPreflight = defineCommand({
       normalizedRef,
       actorCtx,
       flow.legal_entity_id,
+      ctx.now,
     );
     if (!hydrated.ok) {
       return terminateWaitingRun('blocked', hydrated.reasonCode);
@@ -6764,6 +6948,7 @@ export const flowAiPreflight = defineCommand({
         request = {
           kind: 'ai.summarize',
           language,
+          ...(step.config.purpose === 'renewal_brief' ? { purpose: 'renewal_brief' as const } : {}),
           sourceText: configSourceText,
           facts: aiCtx.facts,
           ...(instruction ? { instruction } : {}),
@@ -7407,6 +7592,94 @@ export const flowScheduleCandidates = defineCommand({
             triggerEventType: 'sign.envelope.expiring_soon',
             idempotencyKey,
             rawPayload: { envelopeId: env.id, daysUntilExpiry },
+          });
+        }
+        break;
+      }
+
+      case 'sign.obligation.renewal_due': {
+        const withinDays =
+          typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
+            ? Math.min(Math.floor(cfg.withinDays), 30)
+            : 30;
+        const keyPrefix = `sched:${flow.id}:renewal:`;
+        // Scan confirmed, non-superseded renewal obligations on completed non-confidential envelopes
+        // at 30/14/7-day buckets (d30 / d14 / d7). Strictly excludes hr_contract, meeting_minutes,
+        // and private retained envelopes (retained_org_visible = false).
+        const { rows: obligations } = await sql<{
+          id: string;
+          envelope_id: string;
+          expiry_date_iso: string;
+          exp_key: string;
+          days_left: number;
+          bucket: string;
+        }>`
+          WITH eligible AS (
+            SELECT
+              o.id,
+              o.envelope_id,
+              pg_catalog.to_char(o.expiry_date, 'YYYY-MM-DD') AS expiry_date_iso,
+              pg_catalog.to_char(o.expiry_date, 'YYYYMMDD') AS exp_key,
+              (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
+              CASE
+                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 14 THEN 'd14'
+                ELSE 'd30'
+              END AS bucket
+            FROM ludy_sign.envelope_obligation o
+            JOIN ludy_sign.envelope e
+              ON e.org_id = o.org_id AND e.id = o.envelope_id
+            WHERE o.org_id = ${ctx.orgId}::uuid
+              AND ludy_kernel.org_app_on(o.org_id, 'sign')
+              AND o.status = 'confirmed'
+              AND o.superseded_by_envelope_id IS NULL
+              AND o.expiry_date IS NOT NULL
+              AND o.expiry_date >= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND o.expiry_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND e.status = 'completed'
+              AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+          )
+          SELECT el.id, el.envelope_id, el.expiry_date_iso, el.exp_key, el.days_left, el.bucket
+          FROM eligible el
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.exp_key || ':' || el.bucket
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.status = 'pending'
+              AND p.command = ${SIGN_FLOW_DRAFT_COMMAND}
+              AND p.payload ->> 'relationshipKind' = 'renewal'
+              AND p.payload ->> 'sourceEnvelopeId' = el.envelope_id::text
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_sign.envelope child
+            WHERE child.org_id = ${ctx.orgId}::uuid
+              AND child.parent_envelope_id = el.envelope_id
+              AND child.relationship_kind = 'renewal'
+              AND child.status NOT IN ('voided', 'declined', 'expired')
+          )
+          ORDER BY el.days_left ASC, el.id ASC
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
+        for (const ob of obligations) {
+          const daysUntilRenewal = Math.max(0, ob.days_left);
+          const idempotencyKey = `${keyPrefix}${ob.id}:${ob.exp_key}:${ob.bucket}`;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.obligation.renewal_due',
+            idempotencyKey,
+            rawPayload: {
+              obligationId: ob.id,
+              envelopeId: ob.envelope_id,
+              expiryDate: ob.expiry_date_iso,
+              daysUntilRenewal,
+              bucket: ob.bucket,
+            },
           });
         }
         break;
