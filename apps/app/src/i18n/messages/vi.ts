@@ -62699,6 +62699,7 @@ export const vi = {
       },
       message: {
         get: 'Xem chi tiết một tin nhắn trong Tin nhắn',
+        channels: 'Tra cứu kênh của các tin nhắn trong Tin nhắn',
         list: 'Xem danh sách tin nhắn trong kênh',
         search: 'Tìm kiếm tin nhắn trong Tin nhắn',
         send: 'Gửi tin nhắn trong Tin nhắn',

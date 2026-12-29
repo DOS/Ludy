@@ -62666,6 +62666,7 @@ export const en = {
       },
       message: {
         get: 'Read a single message in Messenger',
+        channels: 'Resolve channel references for Messenger messages',
         list: 'List messages in a Messenger channel',
         search: 'Search messages in Messenger',
         send: 'Send a message in Messenger',
