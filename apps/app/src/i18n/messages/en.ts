@@ -84817,6 +84817,18 @@ export const en = {
     crossAppClose: 'Close dialog',
     crossAppCancel: 'Cancel',
     crossAppLoading: 'Loading options...',
+    previewTitle: 'Attachment preview',
+    previewClose: 'Close preview',
+    previewBlockedNotice: 'This file type is not previewed inline for security reasons. Download it to open safely.',
+    previewPdfFallbackHint: 'If the PDF does not display in your browser, use Download below.',
+    previewZoomIn: 'Zoom in',
+    previewZoomOut: 'Zoom out',
+    previewZoomReset: 'Reset zoom',
+    previewForcedDownload: 'Downloaded {filename} (inline preview disabled for this file type).',
+    undoSendCountdown: 'Sending email in {seconds, number}s...',
+    undoSendBtn: 'Undo',
+    undoSendNowBtn: 'Send now',
+    undoSendCancelled: 'Email send cancelled. Draft restored.',
   },
 } as const satisfies CatalogShape<Messages>;
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole

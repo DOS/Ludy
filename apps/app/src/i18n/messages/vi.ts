@@ -84823,6 +84823,18 @@ export const vi = {
     crossAppClose: 'Đóng hộp thoại',
     crossAppCancel: 'Hủy',
     crossAppLoading: 'Đang tải danh sách...',
+    previewTitle: 'Xem trước tệp đính kèm',
+    previewClose: 'Đóng xem trước',
+    previewBlockedNotice: 'Loại tệp này không được xem trực tiếp để đảm bảo an toàn. Hãy tải xuống để mở.',
+    previewPdfFallbackHint: 'Nếu trình duyệt không hiển thị PDF trong khung này, hãy bấm Tải xuống bên dưới.',
+    previewZoomIn: 'Phóng to',
+    previewZoomOut: 'Thu nhỏ',
+    previewZoomReset: 'Đặt lại tỷ lệ thu phóng',
+    previewForcedDownload: 'Đã tải xuống {filename} (không xem trước trực tiếp loại tệp này).',
+    undoSendCountdown: 'Đang gửi email sau {seconds, number} giây...',
+    undoSendBtn: 'Hoàn tác',
+    undoSendNowBtn: 'Gửi ngay',
+    undoSendCancelled: 'Đã hoàn tác gửi email. Bản nháp đã được khôi phục.',
   },
 } as const;
 export type Messages = typeof vi;

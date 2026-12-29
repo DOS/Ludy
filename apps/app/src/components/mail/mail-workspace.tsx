@@ -13,6 +13,7 @@ import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
 import { MailFolderRail } from './mail-folder-rail.tsx';
+import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
 import {
   buildForwardContent,
   latestForwardableMessage,
@@ -66,6 +67,7 @@ export interface MailWorkspaceProps {
   aiDraftLabel?: string | undefined;
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
+  contactSuggestions?: readonly MailContactSuggestion[] | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
   /** Incremented whenever a parked draft is restored on mailbox switch so mobile opens the composer (#13694). */
   restoredDraftNonce?: number | null | undefined;
@@ -272,6 +274,7 @@ export function MailWorkspace({
   aiDraftLabel,
   syncStatus,
   signatures = [],
+  contactSuggestions = [],
   composerDraft,
   restoredDraftNonce = null,
   composerConflict = null,
@@ -740,6 +743,17 @@ export function MailWorkspace({
     });
   }, []);
 
+  const handleToggleSelectAll = useCallback(
+    (checked: boolean) => {
+      if (!checked) {
+        setSelectedBulkIds([]);
+        return;
+      }
+      setSelectedBulkIds(filteredThreads.map((t) => t.id));
+    },
+    [filteredThreads],
+  );
+
   const handleArchive = useCallback(
     (ids: string[]) => {
       if (!canArchive || !onArchiveThreads || ids.length === 0) return;
@@ -1011,6 +1025,7 @@ export function MailWorkspace({
           onSelectThread={handleSelectThread}
           onToggleStar={canSend ? onToggleStar : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}
+          onToggleSelectAll={canSend ? handleToggleSelectAll : undefined}
           hasMore={hasMoreThreads}
           loadingMore={loadingMoreThreads}
           onLoadMore={onLoadMoreThreads}
@@ -1049,6 +1064,7 @@ export function MailWorkspace({
           composerSending={composerSending}
           composerSaving={composerSaving}
           signatures={signatures}
+          contactSuggestions={contactSuggestions}
           attachmentSlot={attachmentSlot}
           threadLinksSlot={threadLinksSlot}
           sendingFinanceAttachmentId={sendingFinanceAttachmentId}

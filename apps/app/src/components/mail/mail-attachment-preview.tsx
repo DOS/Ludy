@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Safe inline attachment preview modal for Ludy Mail (#13801):
+// - Allows inline preview ONLY for verified PDFs (magic bytes %PDF-) and raster images
+//   (JPEG, PNG, WebP, GIF magic bytes).
+// - Explicitly blocks HTML, SVG, XML, JS, CSS, and unknown MIME types (forces download only).
+// - Uses a sandboxed <iframe> (no allow-scripts, no allow-same-origin) with referrerPolicy="no-referrer"
+//   for PDFs and a zoomable <img> for raster images. Caller owns revoking blobUrl on close/unmount.
+import { useEffect, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Button } from '@ludy/ui/components/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { MailAlertIcon, MailPaperclipIcon } from './mail-icons.tsx';
+import { formatAttachmentSize, sanitizeAttachmentFilename } from './mail-utils.ts';
+
+export type MailAttachmentPreviewKind = 'pdf' | 'image' | 'download_only';
+
+/** Strictly sandboxed PDF iframe policy: never combines allow-scripts with allow-same-origin. */
+export const MAIL_PDF_PREVIEW_SANDBOX = 'allow-popups';
+
+const SAFE_RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+const SAFE_RASTER_IMAGE_EXTS: ReadonlySet<string> = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+]);
+
+const BLOCKED_INLINE_MIMES: ReadonlySet<string> = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/xml',
+  'application/xml',
+  'text/javascript',
+  'application/javascript',
+  'application/x-javascript',
+  'text/css',
+  'message/rfc822',
+  'multipart/related',
+]);
+
+const BLOCKED_INLINE_EXTS: ReadonlySet<string> = new Set([
+  'html',
+  'htm',
+  'xhtml',
+  'shtml',
+  'svg',
+  'svgz',
+  'xml',
+  'xsl',
+  'xslt',
+  'js',
+  'mjs',
+  'cjs',
+  'css',
+  'mht',
+  'mhtml',
+]);
+
+const ZOOM_MIN = 50;
+const ZOOM_MAX = 250;
+const ZOOM_STEP = 25;
+
+function normalizeMime(contentType: string | null | undefined): string {
+  if (!contentType) return '';
+  const semi = contentType.indexOf(';');
+  const bare = semi >= 0 ? contentType.slice(0, semi) : contentType;
+  return bare.trim().toLowerCase();
+}
+
+function extractExtension(filename: string): string {
+  const safe = sanitizeAttachmentFilename(filename);
+  const dot = safe.lastIndexOf('.');
+  if (dot <= 0 || dot === safe.length - 1) return '';
+  return safe.slice(dot + 1).toLowerCase();
+}
+
+/**
+ * Determines whether an attachment may be previewed inline based on MIME type and filename extension.
+ * HTML, SVG, XML, script, and stylesheet types are ALWAYS forced to download_only.
+ */
+export function classifyAttachmentPreview(
+  contentType: string | null | undefined,
+  filename: string,
+): MailAttachmentPreviewKind {
+  const mime = normalizeMime(contentType);
+  const ext = extractExtension(filename);
+
+  if (BLOCKED_INLINE_MIMES.has(mime) || BLOCKED_INLINE_EXTS.has(ext)) {
+    return 'download_only';
+  }
+  if (mime === 'application/pdf') {
+    return 'pdf';
+  }
+  if (SAFE_RASTER_IMAGE_MIMES.has(mime)) {
+    return 'image';
+  }
+  if (mime === '' || mime === 'application/octet-stream') {
+    if (ext === 'pdf') return 'pdf';
+    if (SAFE_RASTER_IMAGE_EXTS.has(ext)) return 'image';
+  }
+  return 'download_only';
+}
+
+export function base64ToBytes(contentBase64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(contentBase64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function startsWithAscii(bytes: Uint8Array, text: string): boolean {
+  if (bytes.length < text.length) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (bytes[i] !== text.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+/**
+ * Verifies attachment payload magic bytes so a spoofed MIME header (e.g. HTML or SVG labeled as image/png
+ * or application/pdf) can never be rendered inline. Returns the canonical safe MIME type or null.
+ */
+export function verifyAttachmentMagicBytes(
+  expectedKind: 'pdf' | 'image',
+  bytes: Uint8Array,
+): string | null {
+  if (expectedKind === 'pdf') {
+    return startsWithAscii(bytes, '%PDF-') ? 'application/pdf' : null;
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (startsWithAscii(bytes, 'GIF87a') || startsWithAscii(bytes, 'GIF89a')) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    startsWithAscii(bytes, 'RIFF') &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+export interface MailAttachmentPreviewItem {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface MailAttachmentPreviewDialogProps {
+  open: boolean;
+  attachment: MailAttachmentPreviewItem | null;
+  previewKind: MailAttachmentPreviewKind;
+  blobUrl: string | null;
+  loading?: boolean | undefined;
+  error?: string | null | undefined;
+  onOpenChange: (open: boolean) => void;
+  onDownload: (attachment: MailAttachmentPreviewItem) => void;
+}
+
+export function MailAttachmentPreviewDialog({
+  open,
+  attachment,
+  previewKind,
+  blobUrl,
+  loading = false,
+  error = null,
+  onOpenChange,
+  onDownload,
+}: MailAttachmentPreviewDialogProps) {
+  const t = useTranslations('ludyMail');
+  const [zoomPercent, setZoomPercent] = useState(100);
+
+  useEffect(() => {
+    setZoomPercent(100);
+  }, [attachment?.id, open]);
+
+  const safeName = attachment ? sanitizeAttachmentFilename(attachment.filename) : '';
+  const sizeText = attachment ? formatAttachmentSize(attachment.sizeBytes) : '';
+  const effectiveKind = attachment
+    ? previewKind === 'download_only'
+      ? 'download_only'
+      : classifyAttachmentPreview(attachment.contentType, attachment.filename) === 'download_only'
+        ? 'download_only'
+        : previewKind
+    : 'download_only';
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        closeLabel={t('previewClose')}
+        className="flex max-h-[90dvh] w-full flex-col gap-3 sm:max-w-4xl"
+        data-testid="mail-attachment-preview-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 pr-8">
+            <MailPaperclipIcon className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{safeName || t('previewTitle')}</span>
+          </DialogTitle>
+          <DialogDescription>
+            {sizeText ? `${t('previewTitle')} - ${sizeText}` : t('previewTitle')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-48 flex-1 overflow-auto rounded-lg border border-border bg-muted/20 p-2">
+          {loading ? (
+            <div className="flex h-64 flex-col gap-3 p-2" data-testid="mail-attachment-preview-loading">
+              <Skeleton className="h-full w-full" />
+            </div>
+          ) : error ? (
+            <Alert variant="destructive" data-testid="mail-attachment-preview-error">
+              <MailAlertIcon />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : effectiveKind === 'download_only' ? (
+            <div
+              className="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center"
+              data-testid="mail-attachment-preview-blocked"
+            >
+              <MailAlertIcon className="size-6 text-warning" />
+              <p className="max-w-md text-sm text-muted-foreground">{t('previewBlockedNotice')}</p>
+            </div>
+          ) : effectiveKind === 'pdf' && blobUrl ? (
+            <div className="flex flex-col gap-2">
+              <iframe
+                src={blobUrl}
+                sandbox={MAIL_PDF_PREVIEW_SANDBOX}
+                referrerPolicy="no-referrer"
+                title={safeName}
+                data-testid="mail-attachment-preview-pdf"
+                className="h-[60dvh] w-full rounded-md border border-border bg-image-surface"
+              />
+              <p className="text-center text-xs text-muted-foreground">{t('previewPdfFallbackHint')}</p>
+            </div>
+          ) : effectiveKind === 'image' && blobUrl ? (
+            <div className="flex min-h-64 items-center justify-center overflow-auto p-2">
+              <img
+                src={blobUrl}
+                alt={safeName}
+                data-testid="mail-attachment-preview-image"
+                style={{ width: `${zoomPercent}%`, maxWidth: 'none' }}
+                className="h-auto rounded-md border border-border bg-image-surface object-contain transition-[width] duration-150"
+              />
+            </div>
+          ) : (
+            <div
+              className="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center text-sm text-muted-foreground"
+              data-testid="mail-attachment-preview-empty"
+            >
+              <p>{t('previewBlockedNotice')}</p>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
+          <div className="flex items-center gap-1">
+            {effectiveKind === 'image' && blobUrl && !loading && !error && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={zoomPercent <= ZOOM_MIN}
+                  aria-label={t('previewZoomOut')}
+                  data-testid="mail-attachment-preview-zoom-out"
+                  onClick={() => setZoomPercent((prev) => Math.max(ZOOM_MIN, prev - ZOOM_STEP))}
+                  className="max-md:min-h-11 max-md:min-w-11"
+                >
+                  -
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('previewZoomReset')}
+                  data-testid="mail-attachment-preview-zoom-reset"
+                  onClick={() => setZoomPercent(100)}
+                  className="tabular-nums max-md:min-h-11"
+                >
+                  {zoomPercent}%
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={zoomPercent >= ZOOM_MAX}
+                  aria-label={t('previewZoomIn')}
+                  data-testid="mail-attachment-preview-zoom-in"
+                  onClick={() => setZoomPercent((prev) => Math.min(ZOOM_MAX, prev + ZOOM_STEP))}
+                  className="max-md:min-h-11 max-md:min-w-11"
+                >
+                  +
+                </Button>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => onOpenChange(false)}
+              data-testid="mail-attachment-preview-close-btn"
+              className="max-md:min-h-11"
+            >
+              {t('previewClose')}
+            </Button>
+            {attachment && (
+              <Button
+                type="button"
+                variant="default"
+                onClick={() => onDownload(attachment)}
+                data-testid="mail-attachment-preview-download-btn"
+                className="max-md:min-h-11"
+              >
+                {t('attachmentsDownload')}
+              </Button>
+            )}
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

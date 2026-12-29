@@ -13,6 +13,11 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
+import {
+  MAIL_CONTACT_SOURCE_LABELS,
+  filterMailContactSuggestions,
+  type MailContactSuggestion,
+} from './mail-contact-suggestions.ts';
 import { MailAlertIcon, MailPaperclipIcon, MailSendIcon, MailTrashIcon } from './mail-icons.tsx';
 import {
   MAIL_MAX_RECIPIENTS,
@@ -31,6 +36,7 @@ import type {
 export interface MailComposerProps {
   initialDraft: MailComposerDraft;
   signatures?: MailSignatureOption[] | undefined;
+  contactSuggestions?: readonly MailContactSuggestion[] | undefined;
   conflict?: MailDraftConflict | null | undefined;
   aiEnabled?: boolean | undefined;
   aiDraftLoading?: boolean | undefined;
@@ -66,39 +72,94 @@ function RecipientChipField({
   fieldKey,
   label,
   chips,
+  excludeEmails,
+  contactSuggestions,
   inputValue,
   errorText,
   disabled,
   onInputChange,
   onCommitInput,
+  onPickSuggestion,
   onRemoveChip,
 }: {
   fieldKey: RecipientFieldKey;
   label: string;
   chips: string[];
+  excludeEmails: string[];
+  contactSuggestions: readonly MailContactSuggestion[];
   inputValue: string;
   errorText: string | null;
   disabled: boolean;
   onInputChange: (val: string) => void;
   onCommitInput: (rawOverride?: string) => void;
+  onPickSuggestion: (email: string) => void;
   onRemoveChip: (email: string) => void;
 }) {
   const inputId = useId();
   const errorId = `${inputId}-error`;
+  const listboxId = `${inputId}-suggestions`;
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  const filteredSuggestions = useMemo(
+    () =>
+      disabled || contactSuggestions.length === 0
+        ? []
+        : filterMailContactSuggestions(contactSuggestions, inputValue, excludeEmails, 8),
+    [contactSuggestions, disabled, excludeEmails, inputValue],
+  );
+  const showSuggestions = dropdownOpen && filteredSuggestions.length > 0;
+
+  useEffect(() => {
+    setActiveIndex(filteredSuggestions.length > 0 ? 0 : -1);
+  }, [filteredSuggestions.length, inputValue]);
+
+  const handleSelectSuggestion = (item: MailContactSuggestion) => {
+    onPickSuggestion(item.email);
+    setDropdownOpen(false);
+    setActiveIndex(-1);
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;
+    if (showSuggestions && event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % filteredSuggestions.length);
+      return;
+    }
+    if (showSuggestions && event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev <= 0 ? filteredSuggestions.length - 1 : prev - 1));
+      return;
+    }
+    if (showSuggestions && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropdownOpen(false);
+      setActiveIndex(-1);
+      return;
+    }
     if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
       event.preventDefault();
+      if (showSuggestions && event.key === 'Enter' && activeIndex >= 0 && filteredSuggestions[activeIndex]) {
+        handleSelectSuggestion(filteredSuggestions[activeIndex]!);
+        return;
+      }
       onCommitInput(event.currentTarget.value);
+      setDropdownOpen(false);
     } else if (event.key === 'Backspace' && event.currentTarget.value.length === 0 && chips.length > 0) {
       const last = chips[chips.length - 1];
       if (last) onRemoveChip(last);
     }
   };
 
+  const activeOptionId =
+    showSuggestions && activeIndex >= 0 && filteredSuggestions[activeIndex]
+      ? `${listboxId}-opt-${activeIndex}`
+      : undefined;
+
   return (
-    <div className="flex flex-col gap-1">
+    <div className="relative flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-field-border bg-background px-2 py-1.5 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
         <label htmlFor={inputId} className="w-10 shrink-0 text-xs font-medium text-muted-foreground">
           {label}
@@ -126,18 +187,74 @@ function RecipientChipField({
         <Input
           id={inputId}
           type="text"
+          role="combobox"
+          autoComplete="off"
+          aria-autocomplete="list"
+          aria-expanded={showSuggestions}
+          aria-controls={showSuggestions ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           value={inputValue}
           disabled={disabled}
           aria-invalid={errorText ? true : undefined}
           aria-describedby={errorText ? errorId : undefined}
           placeholder="Nhập email rồi nhấn Enter..."
           data-testid={`mail-composer-${fieldKey}-input`}
-          onChange={(e) => onInputChange(e.target.value)}
+          onFocus={() => setDropdownOpen(true)}
+          onChange={(e) => {
+            onInputChange(e.target.value);
+            setDropdownOpen(true);
+          }}
           onKeyDown={handleKeyDown}
-          onBlur={(e) => onCommitInput(e.currentTarget.value)}
+          onBlur={(e) => {
+            setDropdownOpen(false);
+            setActiveIndex(-1);
+            onCommitInput(e.currentTarget.value);
+          }}
           className="h-7 min-w-40 flex-1 border-0 bg-transparent px-1 py-0 shadow-none focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
         />
       </div>
+      {showSuggestions && (
+        <ul
+          id={listboxId}
+          role="listbox"
+          aria-label={`Gợi ý người nhận ${label}`}
+          data-testid={`mail-composer-${fieldKey}-suggestions`}
+          className="absolute top-full left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-sm"
+        >
+          {filteredSuggestions.map((item, idx) => {
+            const isActive = idx === activeIndex;
+            return (
+              <li
+                key={item.email}
+                id={`${listboxId}-opt-${idx}`}
+                role="option"
+                aria-selected={isActive}
+                data-testid={`mail-composer-${fieldKey}-suggestion-${item.email}`}
+                onMouseDown={(event) => {
+                  // Keep focus inside the input so onBlur does not commit the partial text first.
+                  event.preventDefault();
+                }}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => handleSelectSuggestion(item)}
+                className={cn(
+                  'flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs transition-colors max-md:min-h-11',
+                  isActive ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/70',
+                )}
+              >
+                <span className="flex min-w-0 flex-col">
+                  {item.name && (
+                    <span className="truncate font-medium text-foreground">{item.name}</span>
+                  )}
+                  <span className="truncate text-muted-foreground">{item.email}</span>
+                </span>
+                <Badge variant="outline" className="shrink-0">
+                  {MAIL_CONTACT_SOURCE_LABELS[item.source]}
+                </Badge>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {errorText && (
         <p id={errorId} role="alert" className="text-xs text-destructive" data-testid={`mail-composer-${fieldKey}-error`}>
           {errorText}
@@ -150,6 +267,7 @@ function RecipientChipField({
 export function MailComposer({
   initialDraft,
   signatures = [],
+  contactSuggestions = [],
   conflict = null,
   aiEnabled = false,
   aiDraftLoading = false,
@@ -351,6 +469,37 @@ export function MailComposer({
     onRemoveAttachment?.(attachmentId);
   };
 
+  const allRecipientEmails = useMemo(
+    () => [...toList, ...ccList, ...bccList],
+    [bccList, ccList, toList],
+  );
+
+  const pickSuggestedRecipient = (
+    field: RecipientFieldKey,
+    email: string,
+    existing: string[],
+    setList: (next: string[]) => void,
+    setRaw: (val: string) => void,
+  ) => {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return;
+    if (existing.includes(normalized)) {
+      setRaw('');
+      return;
+    }
+    const nextTotal = totalRecipients + 1;
+    if (nextTotal > MAIL_MAX_RECIPIENTS) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        [field]: `Tối đa ${MAIL_MAX_RECIPIENTS} người nhận cho mỗi thư.`,
+      }));
+      return;
+    }
+    setList([...existing, normalized]);
+    setRaw('');
+    setFieldErrors((prev) => ({ ...prev, [field]: undefined, form: undefined }));
+  };
+
   return (
     <section
       aria-label={MODE_TITLES[initialDraft.mode]}
@@ -473,6 +622,8 @@ export function MailComposer({
           fieldKey="to"
           label="Đến"
           chips={toList}
+          excludeEmails={allRecipientEmails}
+          contactSuggestions={contactSuggestions}
           inputValue={toInput}
           errorText={fieldErrors.to ?? null}
           disabled={readOnly || sending}
@@ -480,6 +631,9 @@ export function MailComposer({
           onCommitInput={(rawOverride) => {
             commitRecipientField('to', rawOverride ?? toInput, toList, setToList, setToInput);
           }}
+          onPickSuggestion={(email) =>
+            pickSuggestedRecipient('to', email, toList, setToList, setToInput)
+          }
           onRemoveChip={(email) => setToList((prev) => prev.filter((item) => item !== email))}
         />
 
@@ -488,6 +642,8 @@ export function MailComposer({
             fieldKey="cc"
             label="Cc"
             chips={ccList}
+            excludeEmails={allRecipientEmails}
+            contactSuggestions={contactSuggestions}
             inputValue={ccInput}
             errorText={fieldErrors.cc ?? null}
             disabled={readOnly || sending}
@@ -495,6 +651,9 @@ export function MailComposer({
             onCommitInput={(rawOverride) => {
               commitRecipientField('cc', rawOverride ?? ccInput, ccList, setCcList, setCcInput);
             }}
+            onPickSuggestion={(email) =>
+              pickSuggestedRecipient('cc', email, ccList, setCcList, setCcInput)
+            }
             onRemoveChip={(email) => setCcList((prev) => prev.filter((item) => item !== email))}
           />
         )}
@@ -504,6 +663,8 @@ export function MailComposer({
             fieldKey="bcc"
             label="Bcc"
             chips={bccList}
+            excludeEmails={allRecipientEmails}
+            contactSuggestions={contactSuggestions}
             inputValue={bccInput}
             errorText={fieldErrors.bcc ?? null}
             disabled={readOnly || sending}
@@ -511,6 +672,9 @@ export function MailComposer({
             onCommitInput={(rawOverride) => {
               commitRecipientField('bcc', rawOverride ?? bccInput, bccList, setBccList, setBccInput);
             }}
+            onPickSuggestion={(email) =>
+              pickSuggestedRecipient('bcc', email, bccList, setBccList, setBccInput)
+            }
             onRemoveChip={(email) => setBccList((prev) => prev.filter((item) => item !== email))}
           />
         )}
