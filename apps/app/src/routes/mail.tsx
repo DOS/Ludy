@@ -1873,6 +1873,9 @@ export function MailPage() {
   // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), hide the other
   // mailbox's draft immediately while keeping conflicted, unsaved, or in-flight drafts parked per origin mailbox (#13661).
   const { mutate: saveDraft } = saveDraftMutation;
+  const flushPendingUndoSend = useCallback(() => {
+    undoSendControllerRef.current?.flush();
+  }, []);
   const composerMailboxIdRef = useRef(activeMailboxId);
   useLayoutEffect(() => {
     const previous = composerMailboxIdRef.current;
@@ -2247,10 +2250,6 @@ export function MailPage() {
     ],
   );
 
-  const flushPendingUndoSend = useCallback(() => {
-    undoSendControllerRef.current?.flush();
-  }, []);
-
   const restoreOrParkFailedSend = useCallback(
     (queued: QueuedUndoSend, errMsg: string, conflict: MailDraftConflict | null) => {
       if (!mountedRef.current) return;
@@ -2395,6 +2394,17 @@ export function MailPage() {
             ? { attachments: attachmentsPayload }
             : {}),
         });
+        const savedEntry = {
+          draftId: saved.message.id,
+          threadId: saved.threadId,
+          draftVersion: saved.draftVersion,
+          draftContentHash: saved.draftContentHash,
+          attachments: effectiveDraft.attachments,
+        };
+        recordSessionDraftState(queued.sessionId, savedEntry);
+        if (queued.chainToken !== null) {
+          draftStateByTokenRef.current.set(queued.chainToken, savedEntry);
+        }
         await client.mail.messageSend({
           messageId: saved.message.id,
           expectedDraftVersion: saved.draftVersion,
@@ -2418,7 +2428,7 @@ export function MailPage() {
         sendInFlightRef.current = inFlightSendSessionsRef.current.size > 0;
       }
     },
-    [invalidateMailQueries, restoreOrParkFailedSend, t],
+    [invalidateMailQueries, recordSessionDraftState, restoreOrParkFailedSend, t],
   );
 
   const scheduleUndoSend = useCallback(
