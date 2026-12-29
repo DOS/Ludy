@@ -878,6 +878,36 @@ export async function orchestrateVyToLyDispatch(
     }
   }
 
+  // Detect explicit-request idempotent replays before calling optional metered explainers so
+  // retrying after a lost response never re-spends AI budget when Runtime.execute() returns the
+  // stored 'prepared' response verbatim.
+  let wasExplicitReplay = false;
+  if (
+    input.explicitRequest &&
+    !killSwitched &&
+    deps.config &&
+    (deps.explainCashForecast || deps.draftTaxRiskExplanation)
+  ) {
+    try {
+      const prior = await deps.runtime.query<VyLyAgentDispatchResult | null>(
+        VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
+        {
+          idempotencyKey: input.idempotencyKey,
+          ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+          expectedRequest: input.explicitRequest,
+        },
+      );
+      if (prior && typeof prior === 'object' && 'idempotencyKey' in prior) {
+        wasExplicitReplay = true;
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== 'QUERY_NOT_FOUND' && code !== 'UNKNOWN_QUERY' && code !== 'FORBIDDEN') {
+        throw err;
+      }
+    }
+  }
+
   const result = await deps.runtime.execute<VyLyAgentDispatchResult>(
     VY_LY_AGENT_DISPATCH_COMMAND,
     dispatchInput,
@@ -897,7 +927,7 @@ export async function orchestrateVyToLyDispatch(
       .trim();
     return cleaned.length > 0 ? cleaned : null;
   };
-  if (!killSwitched && deps.config && result.status === 'prepared') {
+  if (!killSwitched && deps.config && !wasExplicitReplay && result.status === 'prepared') {
     if (
       deps.explainCashForecast &&
       (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')

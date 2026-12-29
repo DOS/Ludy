@@ -1070,7 +1070,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '6422', 1000000::numeric, 0, $3),
+         VALUES ($1, $2, 1, '6200', 1000000::numeric, 0, $3),
                 ($1, $2, 2, '1110', 0, 1000000::numeric, $3)`,
         [globalOrg.orgId, gEntry, globalEntity],
       );

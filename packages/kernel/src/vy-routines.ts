@@ -3,7 +3,7 @@
 // and bounded Mode B MCP engage-write twins (#13418, Refs #13366; docs/plan/vy-routines.md).
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
   ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_KIND,
@@ -2761,7 +2761,7 @@ async function executeRoutineDomainReadSql(
           ap_count: string;
           ap_amount: string;
           foreign_ap_count: string;
-          latest_base_due_date: string | null;
+          earliest_base_due_date: string | null;
         }>`
           SELECT
             sp.legal_entity_id::text AS legal_entity_id,
@@ -2769,9 +2769,9 @@ async function executeRoutineDomainReadSql(
             COALESCE(pg_catalog.sum(sp.amount) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}), 0)::text AS ap_amount,
             pg_catalog.count(*) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) <> ${baseCurrency})::text AS foreign_ap_count,
             pg_catalog.to_char(
-              pg_catalog.max(d.due_date) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}),
+              pg_catalog.min(d.due_date) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}),
               'YYYY-MM-DD'
-            ) AS latest_base_due_date
+            ) AS earliest_base_due_date
           FROM ludy_finance.supplier_payment sp
           LEFT JOIN ludy_finance.purchase_document d
             ON d.org_id = sp.org_id AND d.id = sp.purchase_document_id
@@ -2857,7 +2857,7 @@ async function executeRoutineDomainReadSql(
       ]);
 
       let bookedCash = new Decimal(0);
-      const cashByEntity = new Map<string, Decimal>();
+      const cashByEntity = new Map<string, DecimalValue>();
       for (const row of cashRowsRes.rows) {
         const net = new Decimal(row.net_amount || '0');
         // Include negative cash/bank balances (overdrafts) so risk alerts never mask cash shortfalls.
@@ -2869,7 +2869,7 @@ async function executeRoutineDomainReadSql(
       let approvedApCount = 0;
       let foreignApCount = 0;
       let approvedApAmount = new Decimal(0);
-      const apByEntity = new Map<string, { amount: Decimal; count: number; latestDue: string | null }>();
+      const apByEntity = new Map<string, { amount: DecimalValue; count: number; earliestDue: string | null }>();
       for (const row of apRowsRes.rows) {
         const count = Number(row.ap_count ?? 0);
         const foreignCount = Number(row.foreign_ap_count ?? 0);
@@ -2880,7 +2880,7 @@ async function executeRoutineDomainReadSql(
         apByEntity.set(row.legal_entity_id, {
           amount,
           count,
-          latestDue: row.latest_base_due_date,
+          earliestDue: row.earliest_base_due_date,
         });
       }
 
@@ -2890,14 +2890,15 @@ async function executeRoutineDomainReadSql(
       let lowPointDate = today;
       let anyEntityNegative = lowPointAmount.isNegative();
       if (entityIds.size > 0) {
-        let worstEntityLow: Decimal | null = null;
+        let worstEntityLow: DecimalValue | null = null;
         let worstEntityDate = today;
         for (const leId of entityIds) {
           const leCash = cashByEntity.get(leId) ?? new Decimal(0);
           const leAp = apByEntity.get(leId);
           const leApAmt = leAp?.amount ?? new Decimal(0);
           const leLow = leCash.minus(leApAmt);
-          const rawDue = leAp && leAp.count > 0 ? leAp.latestDue : null;
+          // Use the earliest due date (clamped to today) so imminent shortfalls are never pushed later.
+          const rawDue = leAp && leAp.count > 0 ? leAp.earliestDue : null;
           const leDate = rawDue && rawDue > today ? rawDue : today;
           if (leLow.isNegative()) anyEntityNegative = true;
           if (worstEntityLow === null || leLow.lessThan(worstEntityLow)) {
