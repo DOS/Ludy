@@ -46,7 +46,7 @@ import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
-import { DyHelpReplyCard, DyTriageBadge, HotLeadBadge, useHotLeads } from './conversation-dy-cskh.tsx';
+import { DyHelpReplyCard, DyTriageBadge, HotLeadBadge, hotLeadFits, useHotLeads } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
@@ -2168,6 +2168,7 @@ export function ConversationListItem({
   const { members } = useMe();
   const name = contactName(c.contact);
   const overdue = isConversationOverdue(c, overdueReplyMinutes, nowMs);
+  const shownLead = hotLead && hotLeadFits(c.intent ?? suggested) ? hotLead : null;
   return (
     <li
       data-conversation-id={c.id}
@@ -2255,8 +2256,8 @@ export function ConversationListItem({
                   {t('routing.overdueBadge')}
                 </Badge>
               )}
-              {hotLead && <HotLeadBadge lead={hotLead} />}
-              {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
+              {/* One label per row: the narrow list has no room for the mark and the intent, and a hot lead already says the intent. */}
+              {shownLead ? <HotLeadBadge lead={shownLead} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
             </span>
             {c.composing.length > 0 && (
               <span className="shrink-0 text-primary" data-testid="conversation-composing-short">

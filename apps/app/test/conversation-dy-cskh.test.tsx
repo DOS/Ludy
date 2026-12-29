@@ -84,7 +84,7 @@ vi.mock('@tanstack/react-query', () => ({
   useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
 }));
 
-const { DyHelpReplyCard, DyTriageBadge, HOT_LEAD_ROWS_MAX, HotLeadBadge, formatDyHelpReplyInsert, hotLeadCandidates, useHotLeads } = await import(
+const { DyHelpReplyCard, DyTriageBadge, HOT_LEAD_ROWS_MAX, HotLeadBadge, formatDyHelpReplyInsert, hotLeadCandidates, hotLeadFits, useHotLeads, withTriagedLead } = await import(
   '../src/components/conversation-dy-cskh.tsx'
 );
 
@@ -345,11 +345,22 @@ describe('hot leads in the conversation list (#13721)', () => {
     expect(wrap(<Probe items={[row('a')]} />, 'en')).toContain('Hot lead');
   });
 
-  it('drops the mark once the row is resolved or labelled as something else, and shows none while not enabled', () => {
+  it('drops the mark once the row is resolved or labelled as something else, and keeps it while the list is paused', () => {
     state.hotLeads = [{ conversationId: 'a', intent: 'sales_lead', score: 80 }];
     expect(wrap(<Probe items={[row('a', { status: 'resolved' }), row('b')]} />)).not.toContain('conversation-hot-lead');
     expect(wrap(<Probe items={[row('a', { intent: 'spam' }), row('b')]} />)).not.toContain('conversation-hot-lead');
-    expect(wrap(<Probe items={[row('a')]} enabled={false} />)).not.toContain('conversation-hot-lead');
+    expect(wrap(<Probe items={[row('a')]} enabled={false} />)).toContain('conversation-hot-lead');
+  });
+
+  it('follows the score saved from an open thread, and gives way to a suggestion that says otherwise', () => {
+    const triage: DyConversationTriage = {
+      intent: 'pricing_quote', score: 90, tier: 'hot', rationale: '', tags: [], source: 'ai', lastSeq: 1, triagedAt: '2026-12-28T00:00:00.000Z',
+    };
+    const other: DyHotLead = { conversationId: 'b', intent: 'sales_lead', score: 75 };
+    expect(withTriagedLead([other], 'a', triage)).toEqual([other, { conversationId: 'a', intent: 'pricing_quote', score: 90 }]);
+    expect(withTriagedLead([other], 'b', { ...triage, intent: 'support', score: 30, tier: 'cold' })).toEqual([]);
+    expect(withTriagedLead(undefined, 'a', triage)).toBeUndefined();
+    expect([null, 'order_or_price', 'question', 'complaint', 'invoice_request', 'spam'].filter((s) => hotLeadFits(s as Parameters<typeof hotLeadFits>[0]))).toEqual([null, 'order_or_price', 'question']);
   });
 
   it('reads nothing without the CRM app or without rows, and reads many rows in bounded calls', async () => {

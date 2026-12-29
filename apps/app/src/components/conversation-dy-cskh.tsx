@@ -11,7 +11,9 @@ import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   DY_HOT_LEADS_BATCH_MAX,
+  DY_HOT_LEAD_INTENTS,
   type ConversationDetail,
+  type ConversationIntent,
   type ConversationSummary,
   type DyConversationTriage,
   type DyHelpCitation,
@@ -138,10 +140,30 @@ export function useHotLeads(items: readonly ConversationSummary[], enabled: bool
     refetchOnWindowFocus: false,
   });
   const leads: unknown = result.data;
-  if (!enabled || !Array.isArray(leads) || leads.length === 0) return NO_HOT_LEADS;
+  if (!Array.isArray(leads) || leads.length === 0) return NO_HOT_LEADS;
   const shown = new Set(candidates.map((c) => c.id));
   return new Map((leads as DyHotLead[]).filter((lead) => shown.has(lead.conversationId)).map((lead) => [lead.conversationId, lead]));
 }
+
+/** The leads of a list after one thread got a new score: that thread's mark is set or dropped, the rest stay. */
+export function withTriagedLead(leads: DyHotLead[] | undefined, conversationId: string, triage: DyConversationTriage): DyHotLead[] | undefined {
+  if (!leads) return leads;
+  const others = leads.filter((lead) => lead.conversationId !== conversationId);
+  const intent = DY_HOT_LEAD_INTENTS.find((candidate) => candidate === triage.intent);
+  return triage.tier === 'hot' && intent ? [...others, { conversationId, intent, score: triage.score }] : others;
+}
+
+// A score saved from the open thread is shown in the list at once, without reading the whole list again.
+const showTriageInList = (conversationId: string, triage: DyConversationTriage): void => {
+  queryClient.setQueriesData<DyHotLead[]>({ queryKey: HOT_LEADS_KEY }, (leads) => withTriagedLead(leads, conversationId, triage));
+};
+
+/**
+ * Whether a row shows the mark beside the AI coworker's suggested intent: a suggestion that read the words as a complaint,
+ * an invoice request or spam knows more than the signal rules, so the row then shows the suggestion alone.
+ */
+export const hotLeadFits = (suggested: ConversationIntent | null): boolean =>
+  suggested === null || suggested === 'order_or_price' || suggested === 'question';
 
 /** The mark of a hot lead on a row of the list: the same colour as the score in the thread's header. */
 export function HotLeadBadge({ lead }: { lead: DyHotLead }) {
@@ -183,8 +205,7 @@ export function DyTriageBadge({
           conversationId: conversation.id,
           locale: uiLocale,
         });
-        // The saved score is what the list shows from now on.
-        if (res.persisted) void queryClient.invalidateQueries({ queryKey: HOT_LEADS_KEY });
+        if (res.persisted) showTriageInList(conversation.id, res.triage);
         return res.triage;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
@@ -212,7 +233,7 @@ export function DyTriageBadge({
         ['crm', 'dyCskh', 'triage', orgSlug, conversation.id, conversation.lastSeq, uiLocale],
         res.triage,
       );
-      void queryClient.invalidateQueries({ queryKey: HOT_LEADS_KEY });
+      showTriageInList(conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
     },
   });

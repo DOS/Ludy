@@ -64,7 +64,7 @@ suite('hot leads of the Inbox list (#13721)', () => {
         [orgId, randomUUID(), conversationId, channel, kind, seq, identity, body],
       );
     };
-    const thread = async (bodies: string[], over: { kind?: 'direct' | 'comment_thread'; status?: string; intent?: string } = {}) => {
+    const thread = async (bodies: string[], over: { kind?: 'direct' | 'comment_thread'; resolved?: boolean; intent?: string } = {}) => {
       const id = randomUUID();
       const kind = over.kind ?? 'comment_thread';
       await rows(
@@ -74,7 +74,7 @@ suite('hot leads of the Inbox list (#13721)', () => {
       );
       for (const [i, body] of bodies.entries()) await say(id, kind, i + 1, body);
       if (over.intent) await rt.execute('kernel.conversation.set_intent', { conversationId: id, intent: over.intent }, { actor: asUser(owner), orgId });
-      if (over.status) await rows('UPDATE ludy_kernel.conversation SET status = $3 WHERE org_id = $1 AND id = $2', [orgId, id, over.status]);
+      if (over.resolved) await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1 AND id = $2", [orgId, id]);
       return id;
     };
     const next = async (id: string, seq: number, body: string) => {
@@ -128,7 +128,7 @@ suite('hot leads of the Inbox list (#13721)', () => {
     const others = [
       await o.thread(['Hàng bị lỗi rồi, báo giá sửa giúp mình']),
       await o.thread(['Shop hướng dẫn cách dùng với']),
-      await o.thread(['Shop báo giá giúp mình'], { status: 'resolved' }),
+      await o.thread(['Shop báo giá giúp mình'], { resolved: true }),
       await o.thread(['Shop báo giá giúp mình'], { intent: 'spam' }),
       await o.thread([]),
     ];
