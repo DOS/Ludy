@@ -216,7 +216,7 @@ describe('@ludy/mail webmail connectors', () => {
       ['sent-1', 'Thư đã gửi', 'sent'],
       ['child-1', 'Hộp thư đến/VIP', 'custom'],
     ]);
-    expect(calls).toHaveLength(9);
+    expect(calls).toHaveLength(12);
 
     const evilRequest = async (url: string) => {
       if (url.endsWith('?$select=id')) {
