@@ -189,7 +189,7 @@ export function MessengerChannelSidebar({
       className="flex h-full min-h-0 flex-col border-r border-border/60 bg-background"
       data-testid="messenger-channel-sidebar"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:h-12">
         <DropdownMenu>
           <DropdownMenuTrigger
             type="button"

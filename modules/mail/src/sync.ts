@@ -292,7 +292,7 @@ export const mailSyncApply = defineCommand({
             unread_count: msg.isRead ? 0 : 1,
             is_flagged: msg.isFlagged,
             is_important: false,
-            has_attachments: msg.attachments.length > 0,
+            has_attachments: msg.attachments.some((a) => !a.isInline),
             has_invoice_candidate: msg.attachments.some((a) => a.invoiceCandidate),
             labels: msg.labels.slice(0, 50),
             private_draft_author_user_id: null,

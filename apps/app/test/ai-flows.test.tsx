@@ -118,6 +118,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     queryClient: state.qc,
+    getCurrentOrg: () => 'demo',
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
     takeOrgLeftNotice: () => null,

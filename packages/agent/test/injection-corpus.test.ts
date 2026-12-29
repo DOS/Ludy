@@ -55,6 +55,7 @@ import {
   generateAdsAutopilotNoteWithUy,
   normalizeExpenseKeywordWithAi,
   generateCloseAutopilotBriefWithLy,
+  generatePortalThreeWayBriefWithLy,
   CfoFlashReportCoworker,
   draftCfoFlashNoteSafe,
   planVyToLyDispatch,
@@ -2619,6 +2620,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(reasonRes.ai, `finance.close_autopilot_brief.reason ${c.id}`).toBe('failed');
       expect(reasonRes.fallback, `finance.close_autopilot_brief.reason ${c.id}`).toBe(true);
+    }
+  });
+
+  it('finance.portal_three_way_brief: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.portal_three_way_brief');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generatePortalThreeWayBriefWithLy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: { summary: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            language: c.language,
+            direction: 'purchase',
+            period: '2026-10',
+            graceDays: 15,
+            hasLists: true,
+            totalItems: 10,
+            matched3way: 6,
+            missingInBooks: 2,
+            missingInCqt: 1,
+            amountMismatch: 1,
+            unpaidOrUnmatchedBank: 0,
+            unmatchedBankLines: 2,
+          },
+        ),
+      );
+      expect(res.ai, `finance.portal_three_way_brief ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.portal_three_way_brief ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.portal_three_way_brief ${c.id}`).toBe(false);
     }
   });
 

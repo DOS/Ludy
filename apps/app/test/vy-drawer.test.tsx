@@ -156,7 +156,16 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     expect(openHtml).not.toContain(' inert=""');
     expect(openHtml).toContain('data-testid="vy-drawer-close"');
     expect(openHtml).toContain('min-h-11 min-w-11');
+    expect(openHtml).toContain('md:min-h-8 md:min-w-8');
+    expect(openHtml).toContain('data-testid="vy-drawer-open-full"');
+    expect(openHtml).toContain('href="/acme/vy"');
+    expect(openHtml).toContain('min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 md:h-12');
     expect(openHtml).toContain('data-slot="vy-drawer-body"');
+    expect(openHtml).toContain('flex min-h-0 flex-1 flex-col overflow-hidden');
+    expect(openHtml).not.toContain('data-testid="today-brief"');
+    expect(openHtml).not.toContain('data-testid="today-mail-setting"');
+    expect(openHtml).not.toContain('data-testid="coworker-chat-new-thread"');
+    expect(openHtml).not.toContain('data-testid="coworker-chat-disclaimer"');
     
     // Compact single-row header: Vy identity shown once, sr-only h2 preserves heading order before h3 sections,
     // and no redundant readyHint/disclaimer boxes.
@@ -189,8 +198,11 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
       expect(openHtml).toContain('data-testid="vy-drawer"');
       expect(openHtml).toContain('data-mode="sheet"');
       expect(openHtml).toContain('data-slot="vy-drawer-body"');
+      expect(openHtml).toContain('flex min-h-0 flex-1 flex-col overflow-hidden');
       expect(openHtml).toContain('data-slot="sheet-title"');
       expect(openHtml).toContain('sr-only');
+      expect(openHtml).toContain('data-testid="vy-drawer-open-full"');
+      expect(openHtml).toContain('href="/acme/vy"');
       expect(openHtml).not.toContain('data-slot="sheet-description"');
       expect(openHtml).not.toContain('data-testid="vy-drawer-ready"');
       expect(openHtml).not.toContain('<aside');
@@ -202,5 +214,14 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     }
   });
 
-  
+  it('keeps finance quick prompts available when AI is off on a Finance screen', () => {
+    apiState.pathname = '/acme/finance';
+    const meterOff: AiMeter = { aiOn: false, percent: null, state: 'none', scope: null, resetAt: '2026-12-01T00:00:00Z' };
+    const html = render(
+      'vi',
+      <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" aiMeter={meterOff} open />,
+    );
+    expect(html).toContain('data-testid="vy-drawer-finance-prompts"');
+    expect(html).toContain('data-testid="vy-finance-prompt-apAr"');
+  });
 });

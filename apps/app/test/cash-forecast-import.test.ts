@@ -98,6 +98,17 @@ describe('heuristic column matching & PII masking (#13683)', () => {
     expect(res.table.rows[0]?.[1]).toBe('1,500,000,000');
   });
 
+  it('masks unrecognized headers containing PII (emails, phones, personal names, or title banners) before calling AI', () => {
+    const parsed = parseScheduleCsvText('Nguyễn Văn A,owner@example.com,0912345678,Số tiền\nItem,x@y.z,0987654321,15000000');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const masked = buildMaskedImportColumns(parsed.table);
+    expect(JSON.stringify(masked)).not.toContain('Nguyễn Văn A');
+    expect(JSON.stringify(masked)).not.toContain('owner@example.com');
+    expect(JSON.stringify(masked)).not.toContain('0912345678');
+    expect(masked[3]?.header).toBe('Số tiền');
+  });
+
   it('masks row 1 when a headerless CSV contains date or amount values so zero raw data leaves the browser', () => {
     const parsed = parseScheduleCsvText('Công ty ABC,25000000,2026-10-20\nTrả lương T10,12000000,2026-10-25');
     expect(parsed.ok).toBe(true);

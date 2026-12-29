@@ -494,12 +494,32 @@ export const zMailMessagePreviewSourceInput = z.strictObject({
 });
 export type MailMessagePreviewSourceInput = z.infer<typeof zMailMessagePreviewSourceInput>;
 
+/**
+ * The attachment types the reader may leave out of the file list when a row says is_inline. Rows synced before #13671 say so
+ * for any part sent with Content-Disposition: inline, PDFs included. Same list as mailInlineImageType in extract-contract.
+ */
+export const MAIL_INLINE_PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/pjpeg', 'image/gif', 'image/webp'] as const;
+
+/** How many parts of one message a preview looks at; the MIME parser keeps at most 50 per message. */
+export const MAIL_PREVIEW_PARTS_MAX = 50;
+
+/** A stored part of the message that its HTML may show by Content-ID (#13671). */
+export const zMailPreviewPart = z.strictObject({
+  contentId: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+});
+export type MailPreviewPart = z.infer<typeof zMailPreviewPart>;
+
 export const zMailMessagePreviewSourceView = z.strictObject({
   messageId: zId,
   mailboxId: zId,
   sanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable(),
   bodyText: z.string(),
   hasRemoteImages: z.boolean(),
+  parts: z.array(zMailPreviewPart).max(MAIL_PREVIEW_PARTS_MAX),
 });
 export type MailMessagePreviewSourceView = z.infer<typeof zMailMessagePreviewSourceView>;
 

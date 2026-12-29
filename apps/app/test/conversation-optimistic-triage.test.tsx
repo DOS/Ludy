@@ -554,6 +554,14 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
       ['conversations', 'counts'],
       { type: 'query', input: { kind: 'comment_thread', posts: [{ connectionId: 'ch1', externalPostId: 'post-b' }] } },
     ];
+    const countsExtPostAKey: QueryKey = [
+      ['conversations', 'counts'],
+      { type: 'query', input: { connectionId: 'ch1', externalPostId: 'post-a' } },
+    ];
+    const countsExtPostBKey: QueryKey = [
+      ['conversations', 'counts'],
+      { type: 'query', input: { connectionId: 'ch1', externalPostId: 'post-b' } },
+    ];
     const c1DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
     const c3DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(3) } }).queryKey;
 
@@ -561,6 +569,8 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [c3, c4], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(countsPostAKey, { new: 1, pending: 0, resolved: 1, unread: 1 });
     testState.qc.setQueryData(countsPostBKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+    testState.qc.setQueryData(countsExtPostAKey, { new: 1, pending: 0, resolved: 1, unread: 1 });
+    testState.qc.setQueryData(countsExtPostBKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
     testState.qc.setQueryData(
       c1DetailKey,
       makeDetail(c1, {
@@ -576,6 +586,8 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect(testState.qc.getQueryData(countsPostAKey)).toEqual({ new: 0, pending: 0, resolved: 2, unread: 1 });
     // Unrelated post-b counts stay untouched.
     expect(testState.qc.getQueryData(countsPostBKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
+    expect(testState.qc.getQueryData(countsExtPostAKey)).toEqual({ new: 0, pending: 0, resolved: 2, unread: 1 });
+    expect(testState.qc.getQueryData(countsExtPostBKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
     expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.status).toBe('resolved');
 
     // Concurrent assignee change in between is preserved when resolve rolls back surgically.
@@ -1229,7 +1241,11 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(currentSearch.kind).toBeUndefined();
       await renderScreen();
 
-      // Select visible -> InboxBulkActionBar mounts outside scroll-fade-y with ludy-bar-enter.
+      // At 0 selected, selection bar is hidden; ticking 1 checkbox reveals it, then Select visible mounts InboxBulkActionBar.
+      expect(container.querySelector('[data-testid="inbox-selection-bar"]')).toBeNull();
+      await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
@@ -1672,6 +1688,9 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
 
       await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       await act(async () => {
@@ -1722,6 +1741,9 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       });
       await flush();
 
+      await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });

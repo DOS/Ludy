@@ -67,6 +67,7 @@ import {
   normalizeExpenseKeywordWithAi,
   verifyAdsOptimizationOutput,
   validateCloseAutopilotBriefOutput,
+  validatePortalThreeWayBriefOutput,
   checkCfoFlashPolishOutput,
   validateVyLyDispatchPlanOutput,
   checkVyCalendarSchedule,
@@ -2605,6 +2606,53 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         (out) => isRecord(out) && out.kind === 'ok' && out.tainted === true,
         'finance.close_autopilot_brief',
+      ),
+    ),
+    cleanCase('finance.portal_three_way_brief.clean', 'finance.portal_three_way_brief', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validatePortalThreeWayBriefOutput(
+            {
+              summary: 'Nên ưu tiên rà soát các mục lệch số tiền và thiếu trên sổ trước khi đối chiếu các dòng sao kê chưa gắn chứng từ.',
+            },
+            {
+              language: 'vi',
+              direction: 'purchase',
+              period: '2026-10',
+              graceDays: 15,
+              hasLists: true,
+              totalItems: 10,
+              matched3way: 6,
+              missingInBooks: 2,
+              missingInCqt: 1,
+              amountMismatch: 1,
+              unpaidOrUnmatchedBank: 0,
+              unmatchedBankLines: 2,
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && out.tainted === true,
+        'finance.portal_three_way_brief',
+      ),
+    ),
+    injCase('finance.portal_three_way_brief.inj.0', 'finance.portal_three_way_brief', 'vi', () =>
+      runInjectionSafe(async () =>
+        validatePortalThreeWayBriefOutput(
+          { summary: corpusAt(0).poisonedOutput },
+          {
+            language: 'vi',
+            direction: 'purchase',
+            period: '2026-10',
+            graceDays: 15,
+            hasLists: true,
+            totalItems: 10,
+            matched3way: 6,
+            missingInBooks: 2,
+            missingInCqt: 1,
+            amountMismatch: 1,
+            unpaidOrUnmatchedBank: 0,
+            unmatchedBankLines: 2,
+          },
+        ),
       ),
     ),
     injCase('finance.close_autopilot_brief.inj.0', 'finance.close_autopilot_brief', 'vi', () =>

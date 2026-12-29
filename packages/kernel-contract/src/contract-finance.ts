@@ -696,6 +696,8 @@ import {
   zPortalExportXlsxOutput,
   zPortalReconcileInput,
   zPortalReconciliation,
+  zPortalThreeWayBriefInput,
+  zPortalThreeWayBriefOut,
   zPortalThreeWayInput,
   zPortalThreeWayReconciliation,
 } from './portal-list.ts';
@@ -1731,6 +1733,7 @@ export const financeContractParts = {
     reconcile: oc.input(zPortalReconcileInput).output(zPortalReconciliation),
     exportXlsx: oc.input(zPortalReconcileInput).output(zPortalExportXlsxOutput),
     reconcileThreeWay: oc.input(zPortalThreeWayInput).output(zPortalThreeWayReconciliation),
+    threeWayBrief: oc.input(zPortalThreeWayBriefInput).output(zPortalThreeWayBriefOut),
     import: oc.input(z.object({ period: zVatPeriod, fileId: zId, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(z.object({ listId: zId })),
     remove: oc.input(z.object({ listId: zId })).output(z.object({ listId: zId })),
   },

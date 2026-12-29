@@ -568,8 +568,8 @@ export function DealDetailPage() {
             <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
             <DyDealFollowupCard
-              key={`dy-deal-followup-${deal.id}`}
               dealId={deal.id}
+              partyId={deal.partyId}
               stageKind={deal.stageKind}
               canEdit={canEdit}
             />

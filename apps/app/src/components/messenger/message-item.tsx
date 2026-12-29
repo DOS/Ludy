@@ -4,7 +4,7 @@
 // or system/app), @mention pills (@me, teammates, AI coworkers), unhired coworker notice card,
 // inline R2/R3 Approval Card, object-linked record badge, reactions, edit/delete, and thread trigger.
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
@@ -30,10 +30,208 @@ import {
   coworkerInitial,
   detectUnhiredCoworkerNotice,
   tokenizeMessageMentions,
+  type TokenizeMentionsContext,
 } from '../../lib/messenger-mentions.ts';
+import {
+  parseMessengerInlineNodes,
+  parseMessengerMarkdownBlocks,
+  type MessengerInlineNode,
+} from '../../lib/messenger-markdown.ts';
 import { MessengerAppCard } from './app-card.tsx';
 import { MessengerApprovalCard } from './approval-card.tsx';
 import { MessengerRecordPreviewCard } from './record-preview-card.tsx';
+
+function renderMentionedText(
+  text: string,
+  mentionContext: TokenizeMentionsContext,
+  keyPrefix: string,
+): ReactNode[] {
+  const segments = tokenizeMessageMentions(text, mentionContext);
+  return segments.map((segment, index) => {
+    const key = `${keyPrefix}-m-${index}`;
+    if (segment.kind === 'text') {
+      return <Fragment key={key}>{segment.text}</Fragment>;
+    }
+    if (segment.kind === 'me') {
+      return (
+        <span
+          key={key}
+          data-mention-kind="me"
+          className="inline-block rounded-md bg-primary/15 px-1.5 py-0.5 font-medium text-primary ring-1 ring-primary/30"
+        >
+          {segment.text}
+        </span>
+      );
+    }
+    if (segment.kind === 'coworker') {
+      return (
+        <span
+          key={key}
+          data-mention-kind="coworker"
+          data-coworker-key={segment.coworkerKey}
+          className="inline-block rounded-md bg-proposal/15 px-1.5 py-0.5 font-medium text-proposal ring-1 ring-proposal/30"
+        >
+          {segment.text}
+        </span>
+      );
+    }
+    return (
+      <span
+        key={key}
+        data-mention-kind="human"
+        className="inline-block rounded-md bg-secondary px-1.5 py-0.5 font-medium text-secondary-foreground"
+      >
+        {segment.text}
+      </span>
+    );
+  });
+}
+
+function renderInlineMarkdown(
+  nodes: readonly MessengerInlineNode[],
+  mentionContext: TokenizeMentionsContext,
+  keyPrefix: string,
+): ReactNode[] {
+  return nodes.map((node, index) => {
+    const key = `${keyPrefix}-n-${index}`;
+    switch (node.kind) {
+      case 'text':
+        return <Fragment key={key}>{renderMentionedText(node.text, mentionContext, key)}</Fragment>;
+      case 'code':
+        return (
+          <code
+            key={key}
+            className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-foreground"
+          >
+            {node.code}
+          </code>
+        );
+      case 'bold':
+        return (
+          <strong key={key} className="font-semibold text-foreground">
+            {renderInlineMarkdown(node.children, mentionContext, key)}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={key} className="italic">
+            {renderInlineMarkdown(node.children, mentionContext, key)}
+          </em>
+        );
+      case 'strike':
+        return (
+          <del key={key} className="line-through opacity-80">
+            {renderInlineMarkdown(node.children, mentionContext, key)}
+          </del>
+        );
+      case 'link':
+        return (
+          <a
+            key={key}
+            href={node.href}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            referrerPolicy="no-referrer"
+            className="text-link underline underline-offset-2 hover:opacity-85"
+          >
+            {node.label}
+          </a>
+        );
+    }
+  });
+}
+
+function MessengerMarkdownBody({
+  body,
+  mentionContext,
+  testId,
+}: {
+  body: string;
+  mentionContext: TokenizeMentionsContext;
+  testId?: string;
+}) {
+  const blocks = useMemo(() => parseMessengerMarkdownBlocks(body), [body]);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div
+      className="mt-1 space-y-1.5 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]"
+      data-testid={testId}
+    >
+      {blocks.map((block, blockIdx) => {
+        const key = `blk-${blockIdx}`;
+        if (block.kind === 'codeBlock') {
+          return (
+            <div
+              key={key}
+              className="overflow-x-auto rounded-lg border border-border/70 bg-muted/70 px-3 py-2 font-mono text-xs leading-relaxed text-foreground"
+            >
+              {block.lang ? (
+                <div className="mb-1 text-xs font-medium text-muted-foreground">{block.lang}</div>
+              ) : null}
+              <pre className="m-0 font-mono text-xs leading-relaxed">
+                <code>{block.code}</code>
+              </pre>
+            </div>
+          );
+        }
+        if (block.kind === 'quote') {
+          return (
+            <blockquote
+              key={key}
+              className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground"
+            >
+              {renderInlineMarkdown(
+                parseMessengerInlineNodes(block.lines.join('\n')),
+                mentionContext,
+                `${key}-q`,
+              )}
+            </blockquote>
+          );
+        }
+        if (block.kind === 'ul') {
+          return (
+            <ul key={key} className="list-disc space-y-0.5 pl-5">
+              {block.items.map((item, itemIdx) => (
+                <li key={`${key}-u-${itemIdx}`}>
+                  {renderInlineMarkdown(parseMessengerInlineNodes(item), mentionContext, `${key}-u-${itemIdx}`)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (block.kind === 'ol') {
+          return (
+            <ol
+              key={key}
+              start={block.start !== 1 ? block.start : undefined}
+              className="list-decimal space-y-0.5 pl-5"
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={`${key}-o-${itemIdx}`} value={item.value}>
+                  {renderInlineMarkdown(
+                    parseMessengerInlineNodes(item.text),
+                    mentionContext,
+                    `${key}-o-${itemIdx}`,
+                  )}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return (
+          <p key={key} className="whitespace-pre-wrap break-words">
+            {renderInlineMarkdown(
+              parseMessengerInlineNodes(block.lines.join('\n')),
+              mentionContext,
+              `${key}-p`,
+            )}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
 
 export interface MessengerMessageItemProps {
   slug: string;
@@ -141,18 +339,15 @@ export function MessengerMessageItem({
     [isVy, isDeleted, message.approvalCard, message.body],
   );
 
-  const bodySegments = useMemo(
-    () =>
-      isDeleted || unhiredNoticeKind !== null
-        ? []
-        : tokenizeMessageMentions(message.body, {
-            mentionedUserIds: message.mentions,
-            currentUserId,
-            memberNames,
-            coworkers,
-            gmName,
-          }),
-    [isDeleted, unhiredNoticeKind, message.body, message.mentions, currentUserId, memberNames, coworkers, gmName],
+  const mentionContext = useMemo<TokenizeMentionsContext>(
+    () => ({
+      mentionedUserIds: message.mentions,
+      currentUserId,
+      memberNames,
+      coworkers,
+      gmName,
+    }),
+    [message.mentions, currentUserId, memberNames, coworkers, gmName],
   );
 
   const handleSaveEdit = () => {
@@ -378,45 +573,11 @@ export function MessengerMessageItem({
           </div>
         </div>
       ) : (
-        <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
-          {bodySegments.map((segment, index) => {
-            if (segment.kind === 'text') {
-              return <span key={index}>{segment.text}</span>;
-            }
-            if (segment.kind === 'me') {
-              return (
-                <span
-                  key={index}
-                  data-mention-kind="me"
-                  className="inline-block rounded-md bg-primary/15 px-1.5 py-0.5 font-medium text-primary ring-1 ring-primary/30"
-                >
-                  {segment.text}
-                </span>
-              );
-            }
-            if (segment.kind === 'coworker') {
-              return (
-                <span
-                  key={index}
-                  data-mention-kind="coworker"
-                  data-coworker-key={segment.coworkerKey}
-                  className="inline-block rounded-md bg-proposal/15 px-1.5 py-0.5 font-medium text-proposal ring-1 ring-proposal/30"
-                >
-                  {segment.text}
-                </span>
-              );
-            }
-            return (
-              <span
-                key={index}
-                data-mention-kind="human"
-                className="inline-block rounded-md bg-secondary px-1.5 py-0.5 font-medium text-secondary-foreground"
-              >
-                {segment.text}
-              </span>
-            );
-          })}
-        </p>
+        <MessengerMarkdownBody
+          body={message.body}
+          mentionContext={mentionContext}
+          testId={`messenger-message-body-${message.id}`}
+        />
       )}
 
       {!isDeleted && recordRefs.length > 0 ? (

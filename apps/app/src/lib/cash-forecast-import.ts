@@ -355,6 +355,18 @@ export function maskScheduleSample(raw: string): string {
 }
 
 const DATA_LIKE_AMOUNT_RE = /^[-+]?\d[\d.,\s]*(?:₫|đ|vnd|usd|eur|gbp|sgd|jpy|krw|aud|cad|chf)?$/iu;
+const HEADER_PII_RE = /@|https?:\/\/|www\.|\d{6,}/i;
+const HEADER_ALLOWED_WORDS = new Set([
+  'label', 'name', 'title', 'description', 'desc', 'memo', 'note', 'notes', 'item', 'items', 'content', 'details', 'particulars', 'subject',
+  'amount', 'value', 'total', 'sum', 'price', 'cost', 'money', 'vnd', 'usd', 'eur', 'gbp', 'sgd', 'jpy', 'krw', 'cash', 'inflow', 'outflow',
+  'date', 'due', 'start', 'first', 'end', 'until', 'stop', 'expiry', 'scheduled', 'schedule', 'day', 'month', 'quarter', 'period',
+  'direction', 'flow', 'in', 'out', 'type', 'category', 'group', 'kind', 'class', 'tag',
+  'recurrence', 'repeat', 'repeats', 'frequency', 'freq', 'cycle', 'interval', 'cadence',
+  'ten', 'khoan', 'noi', 'dung', 'dien', 'giai', 'mo', 'ta', 'ghi', 'chu', 'muc', 'hang',
+  'so', 'tien', 'gia', 'tri', 'tong', 'chi', 'thu', 'chieu', 'vao', 'ra', 'loai', 'nhom', 'danh', 'phan',
+  'ngay', 'bat', 'dau', 'ket', 'thuc', 'den', 'han', 'du', 'kien', 'lap', 'lai', 'chu', 'ky', 'tan', 'suat', 'thang', 'quy', 'nam',
+  'stt', 'no', 'id', 'code', 'ma', 'ref', 'status', 'trang', 'thai', 'currency', 'loaitien', 'sotien', 'ngaychi', 'ngaythu', 'khach', 'ncc', 'don', 'vi',
+]);
 
 /** Detects a headerless file whose first row holds dates or amounts so raw values are masked before calling AI. */
 export function looksLikeDataHeaderRow(headers: readonly string[]): boolean {
@@ -365,12 +377,22 @@ export function looksLikeDataHeaderRow(headers: readonly string[]): boolean {
   });
 }
 
+function isSafeHeaderLabel(raw: string): boolean {
+  const trimmed = stripControls(raw);
+  if (trimmed === '') return false;
+  if (HEADER_PII_RE.test(trimmed)) return false;
+  const words = foldHeader(trimmed).split(' ').filter(Boolean);
+  if (words.length === 0 || words.length > 5) return false;
+  return words.every((w) => HEADER_ALLOWED_WORDS.has(w));
+}
+
 export function buildMaskedImportColumns(table: ParsedScheduleTable): CashForecastImportColumn[] {
-  const maskHeaders = looksLikeDataHeaderRow(table.headers);
+  const maskAllHeaders = looksLikeDataHeaderRow(table.headers);
   const columns: CashForecastImportColumn[] = [];
   for (let i = 0; i < Math.min(table.headers.length, CASH_FORECAST_IMPORT_COLUMNS_MAX); i++) {
     const rawHeader = (table.headers[i] ?? '').slice(0, CASH_FORECAST_IMPORT_HEADER_MAX);
-    const header = maskHeaders ? maskScheduleSample(rawHeader) : rawHeader;
+    // Strict fail-closed PII defense: mask entire row if it looks like data, and mask any header outside the known schedule vocabulary (emails, names, phones, title banners).
+    const header = !maskAllHeaders && isSafeHeaderLabel(rawHeader) ? rawHeader : maskScheduleSample(rawHeader);
     const samples: string[] = [];
     for (const row of table.rows) {
       const masked = maskScheduleSample(row[i] ?? '');

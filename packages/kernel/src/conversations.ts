@@ -158,6 +158,10 @@ import {
   CONVERSATION_DRAFT_MESSAGES,
   CONVERSATION_OTHERS_MAX,
   CONVERSATION_OTHER_PREVIEW_CHARS,
+  clipConversationPostExcerpt,
+  resolveConversationPostPermalink,
+  safeConversationPostPermalink,
+  type ConversationPostContext,
   CONVERSATION_COMPOSING_EVERY_SECONDS,
   CONVERSATION_COMPOSING_SECONDS,
   zConversationComposing,
@@ -4210,6 +4214,7 @@ export const conversationList = defineQuery({
     if (input.status) where.push(sql`c.status = ${input.status}`);
     if (input.kind) where.push(sql`c.kind = ${input.kind}`);
     if (input.connectionId) where.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+    if (input.externalPostId) where.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
     if (input.assignee === 'me') where.push(sql`c.assignee_user_id = ${me}::uuid`);
     if (input.assignee === 'none') where.push(sql`c.assignee_user_id IS NULL`);
     if (input.intent === 'none') where.push(sql`c.intent IS NULL`);
@@ -4228,6 +4233,7 @@ export const conversationList = defineQuery({
       const threadWhere = [sql`c.org_id = ${ctx.orgId}::uuid`, sql`c.last_message_at >= now() - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
       if (input.kind) threadWhere.push(sql`c.kind = ${input.kind}`);
       if (input.connectionId) threadWhere.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+      if (input.externalPostId) threadWhere.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
       if (input.posts) {
         const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
         threadWhere.push(sql`(${sql.join(pairs, sql` OR `)})`);
@@ -4342,6 +4348,7 @@ export const conversationCounts = defineQuery({
     const filters = [sql`c.org_id = ${ctx.orgId}::uuid`];
     if (input.kind) filters.push(sql`c.kind = ${input.kind}`);
     if (input.connectionId) filters.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+    if (input.externalPostId) filters.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
     if (input.posts) {
       const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
       filters.push(sql`(${sql.join(pairs, sql` OR `)})`);
@@ -4375,7 +4382,11 @@ export const conversationInboxFacets = defineQuery({
     const summaryFilters = [sql`true`];
     if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
     if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
-    const channelFilters = input.kind ? sql`vc.kind = ${input.kind}` : sql`true`;
+    if (input.externalPostId) summaryFilters.push(sql`kind = 'comment_thread' AND external_post_id = ${input.externalPostId}`);
+    const channelFilterParts = [sql`true`];
+    if (input.kind) channelFilterParts.push(sql`vc.kind = ${input.kind}`);
+    if (input.externalPostId) channelFilterParts.push(sql`vc.kind = 'comment_thread' AND vc.external_post_id = ${input.externalPostId}`);
+    const channelFilters = sql.join(channelFilterParts, sql` AND `);
     const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
     const { rows } = await sql<{
       assignee_me: number;
@@ -4409,6 +4420,7 @@ export const conversationInboxFacets = defineQuery({
           c.channel_connection_id,
           c.status,
           c.kind,
+          c.external_post_id,
           c.assignee_user_id,
           (c.status <> 'resolved') AS is_open,
           (c.last_seq > COALESCE(r.last_read_seq, 0)) AS is_unread
@@ -4503,13 +4515,45 @@ export const conversationPostCounts = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<ConversationPostCounted> => {
     const pairs = [...new Map(input.posts.map((p) => [`${p.connectionId}\n${p.externalPostId}`, p])).values()];
-    const { rows } = await sql<{ connection_id: string; external_post_id: string; n: string }>`
-      SELECT c.channel_connection_id AS connection_id, c.external_post_id, count(*)::text AS n
+    const pairValues = sql.join(pairs.map((p) => sql`(${p.connectionId}::uuid, ${p.externalPostId})`), sql`, `);
+    if (!input.includeTotal) {
+      const { rows } = await sql<{ connection_id: string; external_post_id: string; n: string }>`
+        SELECT c.channel_connection_id AS connection_id, c.external_post_id, count(*)::text AS n
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread' AND c.status = 'new'
+          AND (c.channel_connection_id, c.external_post_id) IN (${pairValues})
+        GROUP BY c.channel_connection_id, c.external_post_id`.execute(ctx.trx);
+      return zConversationPostCounted.parse({ counts: rows.map((r) => ({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered: Number(r.n) })) });
+    }
+    const { rows } = await sql<{ connection_id: string; external_post_id: string; unanswered: string; pending: string; resolved: string; total: string }>`
+      SELECT
+        c.channel_connection_id AS connection_id,
+        c.external_post_id,
+        count(*) FILTER (WHERE c.status = 'new')::text AS unanswered,
+        count(*) FILTER (WHERE c.status = 'pending')::text AS pending,
+        count(*) FILTER (WHERE c.status = 'resolved')::text AS resolved,
+        count(*)::text AS total
       FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread' AND c.status = 'new'
-        AND (c.channel_connection_id, c.external_post_id) IN (${sql.join(pairs.map((p) => sql`(${p.connectionId}::uuid, ${p.externalPostId})`), sql`, `)})
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread'
+        AND (c.channel_connection_id, c.external_post_id) IN (${pairValues})
       GROUP BY c.channel_connection_id, c.external_post_id`.execute(ctx.trx);
-    return zConversationPostCounted.parse({ counts: rows.map((r) => ({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered: Number(r.n) })) });
+    const counts: Array<{ connectionId: string; externalPostId: string; unanswered: number }> = [];
+    const totals: Array<{ connectionId: string; externalPostId: string; total: number; pending: number; resolved: number }> = [];
+    for (const r of rows) {
+      const unanswered = Number(r.unanswered);
+      const total = Number(r.total);
+      if (unanswered > 0) counts.push({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered });
+      if (total > 0) {
+        totals.push({
+          connectionId: r.connection_id,
+          externalPostId: r.external_post_id,
+          total,
+          pending: Number(r.pending),
+          resolved: Number(r.resolved),
+        });
+      }
+    }
+    return zConversationPostCounted.parse({ counts, totals });
   },
 });
 
@@ -4656,6 +4700,79 @@ async function loadSavedReplyContext(
         nextBookingAt,
         openDealTitle,
       };
+}
+
+// Loads optional original post excerpt and safe https: permalink for a comment_thread (#13677).
+// Strictly scoped by org_id + channel_connection_id + external_post_id; falls back safely for facebook_page when no canonical permalink is stored.
+async function loadConversationPostContext(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
+  args: {
+    kind: string;
+    provider: string;
+    channelConnectionId: string;
+    postId: string | null;
+  },
+): Promise<ConversationPostContext | null> {
+  if (args.kind !== 'comment_thread' || !args.postId) return null;
+  const postId = args.postId.trim();
+  if (postId === '') return null;
+
+  let excerpt: string | undefined;
+  let storedPermalink: string | null = null;
+
+  if (ctx.installed('social')) {
+    const variantRes = await sql<{ excerpt: string | null; external_url: string | null }>`
+      SELECT
+        pg_catalog.left(
+          CASE
+            WHEN v.content_frozen THEN COALESCE(NULLIF(pg_catalog.btrim(v.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(v.title, E' \t\r\n'), ''))
+            ELSE COALESCE(NULLIF(pg_catalog.btrim(v.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(p.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(v.title, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(p.title, E' \t\r\n'), ''))
+          END,
+          2000
+        ) AS excerpt,
+        v.external_url
+      FROM ludy_social.post_variant v
+      JOIN ludy_social.post p ON p.org_id = v.org_id AND p.id = v.post_id
+      WHERE v.org_id = ${ctx.orgId}::uuid
+        AND v.channel_connection_id = ${args.channelConnectionId}::uuid
+        AND v.external_post_id = ${postId}
+      ORDER BY (v.status = 'published') DESC, v.published_at DESC NULLS LAST, v.updated_at DESC, v.id DESC
+      LIMIT 1`.execute(ctx.trx);
+    const variant = variantRes.rows[0];
+    if (variant) {
+      excerpt = clipConversationPostExcerpt(variant.excerpt);
+      storedPermalink = safeConversationPostPermalink(variant.external_url);
+    }
+
+    if (!excerpt || !storedPermalink) {
+      const externalRes = await sql<{ excerpt: string | null; permalink: string | null }>`
+        SELECT
+          pg_catalog.left(pg_catalog.btrim(e.excerpt, E' \t\r\n'), 2000) AS excerpt,
+          e.permalink
+        FROM ludy_social.external_post e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.channel_connection_id = ${args.channelConnectionId}::uuid
+          AND e.external_post_id = ${postId}
+        LIMIT 1`.execute(ctx.trx);
+      const ext = externalRes.rows[0];
+      if (ext) {
+        if (!excerpt) excerpt = clipConversationPostExcerpt(ext.excerpt);
+        if (!storedPermalink) storedPermalink = safeConversationPostPermalink(ext.permalink);
+      }
+    }
+  }
+
+  const permalink = resolveConversationPostPermalink({
+    provider: args.provider,
+    postId,
+    storedPermalink,
+  });
+
+  if (!excerpt && !permalink) return null;
+  return {
+    ...(excerpt ? { excerpt } : {}),
+    ...(permalink ? { permalink } : {}),
+  };
 }
 
 export const conversationGet = defineQuery({
@@ -4974,8 +5091,15 @@ export const conversationGet = defineQuery({
         authorAvatars[id] = info.avatarDataUrl;
       }
     }
+    const postContext = await loadConversationPostContext(ctx, {
+      kind: row.kind,
+      provider: row.provider,
+      channelConnectionId: row.channel_connection_id,
+      postId: row.external_post_id,
+    });
     return {
       conversation,
+      ...(postContext !== null ? { postContext } : {}),
       ...(Object.keys(authorAvatars).length > 0 ? { authorAvatars } : {}),
       ...(suppressionProposal !== null ? { suppressionProposal } : {}),
       others: otherRows.map((o) => ({
@@ -10820,6 +10944,8 @@ export interface DraftSource {
   messages: Array<{ from: 'customer' | 'business'; text: string }>;
   // The org's saved replies that answer the customer's last message, best first.
   savedReplies: Array<{ title: string; body: string }>;
+  // Optional read-only original post context for comment threads (#13677), treated as untrusted by ConversationWriter.
+  postContext?: ConversationPostContext | null;
 }
 
 // What the draft job reads for a requested draft: the end of its thread and the saved replies that fit. Null when there is nothing to draft (the draft was
@@ -10850,7 +10976,7 @@ export const conversationDraftSource = defineQuery({
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation as c')
       .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'c.org_id').onRef('i.id', '=', 'c.identity_id'))
-      .select(['c.last_seq', 'c.kind', 'i.display_name as customer_name'])
+      .select(['c.last_seq', 'c.kind', 'c.external_post_id', 'i.display_name as customer_name'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.id', '=', draft.conversation_id)
       .executeTakeFirst();
@@ -10877,6 +11003,12 @@ export const conversationDraftSource = defineQuery({
         : (rules?.replyMax ?? CONVERSATION_DRAFT_MAX);
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirst();
     const matched = lastCustomer ? matchSavedReplies(lastCustomer.text, await savedRepliesOf(ctx), 5) : [];
+    const postContext = await loadConversationPostContext(ctx, {
+      kind: conversation.kind,
+      provider: connection.provider,
+      channelConnectionId: draft.channel_connection_id,
+      postId: conversation.external_post_id,
+    });
     return {
       conversationId: draft.conversation_id,
       provider: connection.provider,
@@ -10885,6 +11017,7 @@ export const conversationDraftSource = defineQuery({
       orgName: tenant?.name ?? null,
       messages,
       savedReplies: matched.map((r) => ({ title: r.title, body: r.body })),
+      ...(postContext !== null ? { postContext } : {}),
     };
   },
 });
