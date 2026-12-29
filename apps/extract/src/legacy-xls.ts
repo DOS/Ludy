@@ -363,13 +363,18 @@ interface BiffBook {
   sheets: Array<{ name: string; at: number }>;
 }
 
+// Excel fills a CONTINUE record before it starts the next, so even the largest table needs far fewer than this.
+const MAX_CONTINUES = 20_000;
+
 // A record and the CONTINUE records after it.
 function withContinues(stream: Uint8Array, first: BiffRecord): { segments: Uint8Array[]; end: number } {
   const segments = [first.data];
   let end = first.end;
   for (let next = recordAt(stream, end); next?.type === REC.continue; next = recordAt(stream, end)) {
-    segments.push(next.data);
     end = next.end;
+    if (next.data.length === 0) continue;
+    if (segments.length > MAX_CONTINUES) throw corrupt();
+    segments.push(next.data);
   }
   return { segments, end };
 }
@@ -599,7 +604,12 @@ function readSpreadsheetMl(xml: string, index: number, limits: XlsxLimits): Shee
   let open = false;
   let p = 0;
   for (let tag = nextTag(xml, p, xml.length); tag; tag = nextTag(xml, p, xml.length)) {
-    if (data && data.text.length <= limits.maxCellChars) data.text += decodeXmlText(xml.slice(p, Math.min(xml.indexOf('<', p), p + limits.maxCellChars * 8)));
+    if (data) {
+      const stop = xml.indexOf('<', p);
+      // The tokenizer steps over a comment or an instruction, and the text behind it with it: "15<!-- -->00" is not 15.
+      if (xml.startsWith('<!--', stop) || xml.startsWith('<?', stop)) throw new XlsxError('Tệp Excel bị hỏng (ô có nội dung không đọc được)');
+      if (data.text.length <= limits.maxCellChars) data.text += decodeXmlText(xml.slice(p, Math.min(stop, p + limits.maxCellChars * 8)));
+    }
     p = tag.end;
     const ends = tag.closing || tag.selfClosing;
     if (!grid) {
@@ -653,12 +663,17 @@ function readSpreadsheetMl(xml: string, index: number, limits: XlsxLimits): Shee
   return grid ? grid.sheet(name, false) : null;
 }
 
+// The formats the XML calls by a name that has a d, m or y in it and is no date.
+const NAMED_NUMBERS = new Set(['general number', 'currency', 'euro currency', 'fixed', 'standard', 'yes/no']);
+
 function spreadsheetMlCell(type: string, raw: string, format: string | undefined, limits: XlsxLimits): SheetCell {
   const value = raw.trim();
   switch (type) {
     case 'Number':
       if (!NUMBER.test(value)) throw new XlsxError('Tệp Excel bị hỏng (ô số không hợp lệ)');
-      return format !== undefined && ZERO_PAD_FORMAT.test(format) ? { kind: 'number', value, pad: format.length } : { kind: 'number', value };
+      if (format === undefined) return { kind: 'number', value };
+      if (!NAMED_NUMBERS.has(format.toLowerCase()) && isDateFormat(format)) return { kind: 'date', value };
+      return ZERO_PAD_FORMAT.test(format) ? { kind: 'number', value, pad: format.length } : { kind: 'number', value };
     case 'DateTime': {
       const serial = serialOf(value);
       return serial === null ? { kind: 'text', value: cleanText(value, limits.maxCellChars) } : { kind: 'date', value: serial };
@@ -685,33 +700,77 @@ const HTML_ENTITIES: ReadonlyMap<string, string> = new Map([
 ]);
 // The predefined XML entities and character references are decoded last, so "&amp;nbsp;" stays the text "&nbsp;".
 const htmlText = (text: string): string =>
-  text.includes('&') ? decodeXmlText(text.replace(/&([A-Za-z]{2,8}[1-4]{0,2});/g, (whole, entity: string) => HTML_ENTITIES.get(entity) ?? whole)) : text;
+  text.includes('&')
+    ? decodeXmlText(
+        text.replace(/&([A-Za-z]{2,8}[1-4]{0,2})(;?)/g, (whole, entity: string, end: string) => {
+          const ch = HTML_ENTITIES.get(entity);
+          // Browsers take the Latin-1 names without their semicolon too.
+          return ch !== undefined && (end !== '' || ch < '\u0100') ? ch : whole;
+        }),
+      )
+    : text;
 
-// An attribute of an HTML tag, quoted or not.
-function htmlAttribute(attrs: string, name: 'colspan' | 'rowspan' | 'x:num'): string | undefined {
-  const at = attrs.toLowerCase().indexOf(`${name}=`);
-  // At most 40 characters are of interest: a span or a number.
-  const value = at < 0 ? undefined : /^["']?\s{0,5}([^\s"'>]{1,40})/.exec(attrs.slice(at + name.length + 1, at + name.length + 50))?.[1];
-  return value;
+// The attributes of an HTML tag by lower-case name: quoted, bare or without a value, spaces around the "=" allowed. One
+// forward pass; the first of two attributes of a name counts, as in a browser.
+function htmlAttributes(raw: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const isSpace = (at: number) => /\s/.test(raw[at] ?? '');
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && (isSpace(i) || raw[i] === '/')) i += 1;
+    const start = i;
+    // A "=" in front belongs to the name, so every round moves on.
+    while (i < raw.length && !isSpace(i) && raw[i] !== '/' && (raw[i] !== '=' || i === start)) i += 1;
+    const name = raw.slice(start, i).toLowerCase();
+    while (i < raw.length && isSpace(i)) i += 1;
+    let value = '';
+    if (raw[i] === '=') {
+      i += 1;
+      while (i < raw.length && isSpace(i)) i += 1;
+      const quote = raw[i];
+      const from = quote === '"' || quote === "'" ? i + 1 : i;
+      if (from > i) {
+        const close = raw.indexOf(quote ?? '', from);
+        i = close < 0 ? raw.length : close;
+      } else while (i < raw.length && !isSpace(i)) i += 1;
+      value = raw.slice(from, i);
+      if (from > start && raw[i] === quote) i += 1;
+    }
+    if (name !== '' && !out.has(name)) out.set(name, value.trim());
+  }
+  return out;
+}
+
+// Whether the text a cell shows is this exact number, rounded and written with separators, a sign, a percent or the
+// currency. A date next to its serial is not, nor is a code whose leading zeros the number has lost.
+const EXACT_NUMBER = /^-?\d{1,30}(\.\d{1,30})?([eE][-+]?\d{1,3})?$/;
+function showsNumber(shown: string, exact: string): boolean {
+  if (/^-?\d(?:[.,]\d{1,20})?E[-+]?\d{1,3}$/i.test(shown)) return true;
+  const plain = shown.replace(/\s|VND|VNĐ|đ|₫|[()+%-]/gi, '');
+  if (plain.length > 60 || !/^\d[\d.,]*$/.test(plain) || /^0\d/.test(plain)) return false;
+  const value = new Decimal(exact).abs().times(shown.includes('%') ? 100 : 1);
+  if (value.toDecimalPlaces(0).eq(plain.replace(/[.,]/g, ''))) return true;
+  const separator = Math.max(plain.lastIndexOf('.'), plain.lastIndexOf(','));
+  const decimals = plain.slice(separator + 1);
+  return separator > 0 && decimals !== '' && value.toDecimalPlaces(decimals.length).eq(`${plain.slice(0, separator).replace(/[.,]/g, '')}.${decimals}`);
 }
 
 const SKIPPED = new Set(['script', 'style', 'title', 'xml', 'template', 'noscript']);
 const BLOCKS = new Set(['p', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'caption', 'body', 'center']);
-// Text that shows a plain amount, whatever its separators. A date or a time shows more.
-const SHOWN_AMOUNT = /^(?!\d{1,2}\.\d{1,2}\.\d{2,4}$)[-+(]?[\d.,\s]+[)%]?(?:VND|VNĐ|đ|₫)?$/i;
 
 // The page as one sheet, the way Excel opens it: the rows of every table one under the other, and a line of text outside
 // a table as a row of one cell. So a title table above the lines is rows above the header, which the readers already
-// step over while they still find the account number and the period in it. A table inside a cell adds its rows in place.
+// step over while they still find the account number and the period in it. A table inside a cell adds its rows below, and
+// the row it is in goes on after it.
 function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
   const grid = new Grid(limits);
-  let row = 0;
-  let column = 0;
-  let inRow = false;
+  let lastRow = 0;
   let more = true;
-  // The first row, by column, that a cell spanning rows from above leaves free.
-  let freeFrom: number[] = [];
-  let cell: { column: number; attrs: string } | null = null;
+  // Where the innermost open table is: its row counted from its top, the next column, and by column the first of its rows
+  // that a cell spanning rows from above leaves free.
+  let table = { row: 0, tableRow: 0, column: 0, inRow: false, freeFrom: [] as number[] };
+  const outer: Array<typeof table> = [];
+  let cell: { column: number; attrs: Map<string, string> } | null = null;
   let text = '';
   const maxRaw = limits.maxCellChars * 8;
 
@@ -720,20 +779,22 @@ function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
     text = '';
     const value = collapse(htmlText(raw), limits.maxCellChars);
     if (cell) {
-      const exact = htmlAttribute(cell.attrs, 'x:num');
+      const exact = cell.attrs.get('x:num');
       // Excel's own pages keep the exact number next to the rounded one shown; a date keeps its serial there and is read as shown.
-      const number = exact !== undefined && NUMBER.test(exact) && SHOWN_AMOUNT.test(value);
-      more = grid.set(row, cell.column, number ? { kind: 'number', value: exact } : { kind: 'text', value });
+      const number = exact !== undefined && EXACT_NUMBER.test(exact) && showsNumber(value, exact);
+      more = grid.set(table.row, cell.column, number ? { kind: 'number', value: exact } : { kind: 'text', value });
       cell = null;
-    } else if (value !== '' && !inRow) {
-      row += 1;
-      more = grid.set(row, 0, { kind: 'text', value });
+    } else if (value !== '' && !table.inRow) {
+      lastRow += 1;
+      more = grid.set(lastRow, 0, { kind: 'text', value });
     }
   };
   const startRow = () => {
-    row += 1;
-    column = 0;
-    inRow = true;
+    lastRow += 1;
+    table.row = lastRow;
+    table.tableRow += 1;
+    table.column = 0;
+    table.inRow = true;
   };
   const append = (from: number, to: number) => {
     if (text.length < maxRaw) text += html.slice(from, Math.min(to, from + maxRaw));
@@ -783,23 +844,31 @@ function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
       p = close.lastIndex;
       continue;
     }
-    if (name === 'table' || name === 'tr') {
+    if (name === 'table') {
       endText();
-      inRow = false;
-      if (name === 'table') freeFrom = [];
-      else if (!closing) startRow();
+      if (closing) table = outer.pop() ?? { ...table, inRow: false };
+      else {
+        outer.push(table);
+        table = { row: 0, tableRow: 0, column: 0, inRow: false, freeFrom: [] };
+      }
+    } else if (name === 'tr') {
+      endText();
+      table.inRow = false;
+      if (!closing) startRow();
     } else if (name === 'td' || name === 'th') {
       endText();
       if (closing) continue;
-      if (!inRow) startRow();
-      while ((freeFrom[column] ?? 0) > row) column += 1;
-      const attrs = html.slice(nameEnd, end);
+      if (!table.inRow) startRow();
+      const { freeFrom, tableRow } = table;
+      while ((freeFrom[table.column] ?? 0) > tableRow) table.column += 1;
+      const { column } = table;
+      const attrs = htmlAttributes(html.slice(nameEnd, end));
       cell = { column, attrs };
       // The columns and rows the cell covers; the ones past the last column read do not matter.
-      const width = Math.max(1, spanOf(htmlAttribute(attrs, 'colspan'), limits.maxColumns));
-      const height = Math.max(1, spanOf(htmlAttribute(attrs, 'rowspan'), limits.maxRows));
-      for (let i = column; i < Math.min(column + width, limits.maxColumns); i += 1) freeFrom[i] = row + height;
-      column += width;
+      const width = Math.max(1, spanOf(attrs.get('colspan'), limits.maxColumns));
+      const height = Math.max(1, spanOf(attrs.get('rowspan'), limits.maxRows));
+      for (let i = column; i < Math.min(column + width, limits.maxColumns); i += 1) freeFrom[i] = tableRow + height;
+      table.column += width;
     } else if (BLOCKS.has(name)) {
       if (cell) text += ' ';
       else endText();

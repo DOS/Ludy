@@ -89,6 +89,13 @@ describe('readZip', () => {
     expect(readZip(buildZip([{ name: 'inner.zip', data: inner, encrypted: true }])).entries[0]?.rejected).toBe('encrypted');
   });
 
+  it('keeps the other files when an inner archive has a name that is not the UTF-8 it says', () => {
+    const inner = buildZip([{ name: 'QQ.xml', data: FIXTURE }]).map((byte) => (byte === 0x51 ? 0xff : byte));
+    const archive = readZip(buildZip([{ name: 'a.xml', data: FIXTURE }, { name: 'inner.zip', data: inner }]));
+    expect(archive.entries.map((e) => e.rejected)).toEqual([null, 'nested_archive']);
+    expect(() => readZip(inner)).toThrow(ArchiveError);
+  });
+
   it('refuses the whole archive for an unsafe entry name in an inner one', () => {
     for (const name of ['../evil.xml', '/etc/passwd', 'C:\\evil.xml']) {
       expect(() => readZip(buildZip([{ name: 'ok.xml', data: FIXTURE }, { name: 'inner.zip', data: buildZip([{ name, data: FIXTURE }]) }]))).toThrow(/đường dẫn không an toàn/);

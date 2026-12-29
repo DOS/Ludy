@@ -71,6 +71,19 @@ describe('a binary .xls workbook', () => {
     expect(readBankStatement(small)).toMatchObject({ recognized: true, accountNumber: STATEMENT_ACCOUNT });
   });
 
+  it('reads a file so large that the list of its sector table runs past the header', () => {
+    // 9 MB of records the reader steps over, then the cells.
+    const filler = Array.from({ length: 1150 }, () => record(0x0001, Buffer.alloc(8000)));
+    const file = buildXls([['cuối', 5]], { sheetRecords: filler });
+    expect(new DataView(file.buffer).getUint32(0x48, true)).toBeGreaterThan(0);
+    expect(values(readFirstSheet(file))).toEqual([[1, [0, 'text', 'cuối'], [1, 'number', '5']]]);
+  });
+
+  it('refuses a string table cut into a flood of tiny records', () => {
+    const flood = [record(0x00fc, Buffer.from([1, 0, 0, 0, 1, 0, 0, 0])), ...Array.from({ length: 20_002 }, () => record(0x003c, Buffer.from([0])))];
+    expect(() => readFirstSheet(buildXls([], { globalRecords: flood }))).toThrow(XlsxError);
+  });
+
   it('goes through the text reader and the sandboxed process', { timeout: 60_000 }, async () => {
     expect(await parse('xlsx_text', buildXls([['Mã', 'Số tiền'], ['A1', 5000]]))).toMatchObject({ ok: true, sheets: 1, text: '[Sheet: Sheet1]\nMã | Số tiền\nA1 | 5000' });
     expect(await runSandboxed('bank_statement', buildXls(xlsRows()))).toMatchObject({ ok: true, statement: { recognized: true } });
@@ -192,6 +205,28 @@ describe('an HTML page named .xls', () => {
     expect(values(sheet)).toEqual([[1, [0, 'number', '1500000.25'], [1, 'text', '01/09/2026'], [2, 'text', '01.09.2026'], [3, 'text', '1.500.000']]]);
   });
 
+  it('keeps the shown text when the number next to it is not what it shows', () => {
+    const read = (exact: string, shown: string) => readFirstSheet(bytesOf(`<table><tr><td x:num="${exact}">${shown}</td></tr></table>`)).rows[0]?.cells.get(0);
+    for (const [exact, shown] of [['123456789', '0123456789'], ['46266', '2026.09.01'], ['46266', '09.2026'], ['46266', '1 9 2026'], ['46266', '9.2026']] as const) {
+      expect(read(exact, shown), shown).toEqual({ kind: 'text', value: shown });
+    }
+    for (const [exact, shown] of [['102010001234', '1.02E+11'], ['1234.567', '1.234,57'], ['-1500000', '(1,500,000)'], ['0.105', '10,5%'], ['1500000', '1.500.000 VND'], ['0.5', '0,5']] as const) {
+      expect(read(exact, shown), shown).toEqual({ kind: 'number', value: exact });
+    }
+  });
+
+  it.each(['colspan="2"', 'colspan = "2"', "COLSPAN='2'", 'colspan=2', 'data-colspan="3" colspan="2"', 'title="colspan=5" colspan=2 colspan=4'])('keeps debit and credit in their columns under a header with %s', (span) => {
+    const statement = readBankStatement(
+      bytesOf(`<table><tr><td>Ngày</td><td ${span}>Nội dung</td><td>Ghi nợ</td><td>Ghi có</td><td>Số dư</td></tr><tr><td>01/09/2026</td><td>Tra tien dien</td><td>&nbsp</td><td>850000</td><td>&nbsp</td><td>9150000</td></tr></table>`),
+    );
+    expect(statement.rows[0]).toMatchObject({ moneyIn: null, moneyOut: { value: '850000' }, balance: { value: '9150000' } });
+  });
+
+  it('goes on with the row a table in a cell is in, and with the cells that span rows', () => {
+    const sheet = readFirstSheet(bytesOf('<table><tr><td rowspan=2>A</td><td><table><tr><td>x</td></tr><tr><td>y</td></tr></table></td><td>B</td></tr><tr><td>C</td></tr></table>'));
+    expect(values(sheet)).toEqual([[1, [0, 'text', 'A'], [2, 'text', 'B']], [2, [0, 'text', 'x']], [3, [0, 'text', 'y']], [4, [1, 'text', 'C']]]);
+  });
+
   it('never runs, keeps or expands anything but text', () => {
     const sheet = readFirstSheet(bytesOf('<table><tr><td>a<script>"<td>x"</script><!-- <td>y --> &lt;b&gt; &amp;nbsp; 1 < 2</td><td><img src="http://evil.test/x.png" onerror="<td>z"></td></tr></table>'));
     expect(values(sheet)).toEqual([[1, [0, 'text', 'a <b> &nbsp; 1 < 2']]]);
@@ -243,6 +278,13 @@ describe('a SpreadsheetML 2003 workbook', () => {
     expect(readBankStatement(bytesOf(workbook(`<Worksheet ss:Name="S"><Table>${rows}</Table></Worksheet>`)))).toEqual(readBankStatement(statementXlsx()));
   });
 
+  it('takes a number with a date format for a date, and a named number format for none', () => {
+    const cellOf = (format: string) =>
+      readFirstSheet(bytesOf(workbook(`<Worksheet ss:Name="S"><Table><Row><Cell ss:StyleID="f">${data('Number', '46266')}</Cell></Row></Table></Worksheet>`).replace('</Styles>', `<Style ss:ID="f"><NumberFormat ss:Format="${format}"/></Style></Styles>`))).rows[0]?.cells.get(0)?.kind;
+    for (const format of ['dd/mm/yyyy', 'Short Date']) expect(cellOf(format), format).toBe('date');
+    for (const format of ['Currency', 'Standard', 'Fixed', 'General Number', '#,##0']) expect(cellOf(format), format).toBe('number');
+  });
+
   it('refuses an entity, an unclosed tag, a number that is none and rows out of order', () => {
     const sheet = (row: string) => bytesOf(workbook(`<Worksheet ss:Name="S"><Table>${row}</Table></Worksheet>`));
     const doctype = new TextDecoder().decode(sheet('<Row/>')).replace('<Workbook', '<!DOCTYPE x><Workbook');
@@ -251,6 +293,7 @@ describe('a SpreadsheetML 2003 workbook', () => {
       bytesOf(doctype.replace('<!DOCTYPE x>', '<!DOCTYPE x [<!ENTITY a "b">]>')),
       bytesOf(workbook('<Worksheet ss:Name="S"><Table><Row')),
       sheet(`<Row><Cell>${data('Number', '1,5')}</Cell></Row>`),
+      sheet(`<Row><Cell>${data('Number', '15<!-- x -->00')}</Cell></Row>`),
       sheet('<Row ss:Index="5"/><Row ss:Index="2"/>'),
       sheet('<Row ss:Index="99999999"/>'),
     ]) {
