@@ -185,11 +185,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_kernel.channel_hub_grant_active_user_ids(uuid[])',
-    "sealed-context ludy_kernel core tenancy definer (requires ctx_org_id, ctx_actor_type() = 'user', and active non-disabled owner/admin caller) returning the subset of requested user IDs that are still active non-disabled owners or admins in ctx_org_id, matching ludy_kernel.credential_get without exposing user_account to tenant code (kernel is always effective per ADR-0053, #13678)",
-    { reason: '#13678 (1-click Facebook Page reconnect via OAuth Hub, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
   // #12482 Step 0 -> #12483 (Wave 43-CA Step 1): all 6 ludy_sign.member_ca_connection_* author-only definers graduated to EXEMPT below.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
@@ -207,6 +202,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
   // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): all 7 ludy_meetings sealed-context summary email preview definers graduated to EXEMPT below.
+  // #13678 (graduated from Step 0 #13688): ludy_kernel.channel_hub_grant_active_user_ids(uuid[]) graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -627,6 +623,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.calendar_oauth_consume(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)', "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)"],
   ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.channel_hub_grant_active_user_ids(uuid[])', "sealed-context ludy_kernel core tenancy definer (requires ctx_org_id, ctx_actor_type() = 'user', and active non-disabled owner/admin caller) returning the subset of requested user IDs that are still active non-disabled owners or admins in ctx_org_id, matching ludy_kernel.credential_get without exposing user_account to tenant code (kernel is always effective per ADR-0053, #13678, graduated from Step 0 #13688)"],
   ['ludy_kernel.command_input_hash(text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.context_token_valid(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_access_mcp_member(text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],

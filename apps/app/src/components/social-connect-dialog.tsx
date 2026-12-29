@@ -4,6 +4,8 @@
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import type { FacebookHubPageCandidate, FacebookHubPagesResult } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -12,6 +14,7 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { cn } from '@ludy/ui/lib/utils';
+import { ChannelAvatar } from './channel-avatar.tsx';
 import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
@@ -227,6 +230,12 @@ export function SocialConnectDialog({
   oauthPending,
   oauthError,
   onStartOAuth,
+  fbHubPages,
+  fbHubPending,
+  fbHubActiveId,
+  fbHubNotice,
+  fbHubError,
+  onFbHubConnect,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -236,6 +245,12 @@ export function SocialConnectDialog({
   oauthPending: boolean;
   oauthError: unknown;
   onStartOAuth: (provider: OAuthProvider, comments?: boolean) => void;
+  fbHubPages?: FacebookHubPagesResult | undefined;
+  fbHubPending?: boolean | undefined;
+  fbHubActiveId?: string | null | undefined;
+  fbHubNotice?: { message: string; comments: boolean } | null | undefined;
+  fbHubError?: unknown;
+  onFbHubConnect?: ((page: FacebookHubPageCandidate, requireComments: boolean) => void) | undefined;
 }) {
   const t = useTranslations('social');
   const tCommon = useTranslations('common');
@@ -455,6 +470,64 @@ export function SocialConnectDialog({
 
             {INBOX_OPT_IN_PROVIDERS.has(selected) && (
               <div className="space-y-4">
+                {selected === 'facebook_page' && fbHubPages?.available && onFbHubConnect && (() => {
+                  const quickPages = fbHubPages.pages.filter((p) => p.status !== 'connected');
+                  if (quickPages.length === 0) return null;
+                  return (
+                    <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3" data-testid="connect-dialog-fb-hub-pages">
+                      <p className="text-xs font-semibold text-foreground">{t('fbHub.dialogTitle')}</p>
+                      <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+                        {quickPages.map((page) => {
+                          const isThisPending = Boolean(fbHubPending) && fbHubActiveId === page.externalAccountId;
+                          const isReconnect = page.status === 'expired' || page.status === 'error';
+                          return (
+                            <div
+                              key={page.externalAccountId}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <ChannelAvatar name={page.displayName} provider="facebook_page" size="sm" />
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-medium text-foreground">{page.displayName}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant={isReconnect ? 'warning' : 'secondary'}>
+                                      {t(
+                                        page.status === 'expired'
+                                          ? 'fbHub.statusExpired'
+                                          : page.status === 'error'
+                                            ? 'fbHub.statusError'
+                                            : 'fbHub.statusDisconnected',
+                                      )}
+                                    </Badge>
+                                    <span className="text-xs text-subtle-foreground">
+                                      {t(page.hasCommentsScope ? 'fbHub.hasInbox' : 'fbHub.publishOnly')}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="shrink-0 max-md:min-h-11"
+                                disabled={Boolean(fbHubPending) || oauthPending}
+                                onClick={() => onFbHubConnect(page, inboxOptIn)}
+                                data-testid={`connect-dialog-fb-hub-btn-${page.externalAccountId}`}
+                              >
+                                {isThisPending ? t('fbHub.connecting') : t(isReconnect ? 'fbHub.reconnect' : 'fbHub.connect')}
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {selected === 'facebook_page' && fbHubNotice && (
+                  <p className="rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-foreground" role="status" data-testid="connect-dialog-fb-hub-notice">
+                    {fbHubNotice.message}
+                  </p>
+                )}
+                {selected === 'facebook_page' && fbHubError ? <ErrorText>{errorMessage(fbHubError)}</ErrorText> : null}
                 <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground">
                   <Checkbox checked={inboxOptIn} onCheckedChange={(v) => setInboxOptIn(v === true)} />
                   <span>{t('connect.inboxOptIn')}</span>
@@ -463,7 +536,7 @@ export function SocialConnectDialog({
                 <Button
                   size="lg"
                   className="w-full max-md:min-h-11"
-                  disabled={oauthPending}
+                  disabled={oauthPending || Boolean(fbHubPending)}
                   onClick={() => onStartOAuth(selected as OAuthProvider, inboxOptIn)}
                 >
                   {t('connect.continueWith', { provider: providerName(selected) })}
