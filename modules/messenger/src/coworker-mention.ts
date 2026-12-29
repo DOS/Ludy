@@ -333,6 +333,25 @@ function isIndependentActionClause(text: string): boolean {
   return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
+function actionIntentRank(intent: CoworkerActionIntent | null): number {
+  if (!intent) return 0;
+  if (intent.risk === 'R3' && intent.category === 'money') return 3;
+  if (intent.risk === 'R3') return 2;
+  return 1;
+}
+
+function joinCoworkerSegments(segments: readonly string[]): string {
+  if (segments.length <= 1) return (segments[0] ?? '').trim();
+  let out = segments[0]!;
+  for (let i = 1; i < segments.length; i += 1) {
+    const next = segments[i]!;
+    // Keep fenced code blocks at the start of a line so Markdown fences stay valid.
+    const startsWithFence = /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(next);
+    out += startsWithFence ? `\n${next}` : `; ${next}`;
+  }
+  return out.trim();
+}
+
 /**
  * Returns the split index inside `groupSpans` when an explicit separator (`,`, `và`, or `and`) separates
  * the coworkers handling a leading action from the coworkers handling a trailing independent action.
@@ -581,22 +600,27 @@ export function extractCoworkerSegment(
         }
         // Clear pending mentions once any group claims text so an earlier bare mention cannot steal continuation lines.
         pendingMentions = new Set();
-        const parts: string[] = [];
+        const consumedPending: string[] = [];
         if (gStart === 0 && pendingText.length > 0) {
-          parts.push(...pendingText);
+          consumedPending.push(...pendingText);
           pendingText = [];
         }
-        if (gHasUnclaimedLeading) parts.push(gLeading);
-        if (gHasTrailing) parts.push(gTrailing);
-        const semiJoined = parts.join('; ');
-        // Guard against verb-object R2/R3 phrases split by inline mentions (e.g. "Gửi @Dy @Vy báo giá cho khách ABC").
-        const spaceJoined = parts.join(' ');
-        const chosen =
-          parts.length > 1 &&
-          detectR2R3ActionIntent(semiJoined) === null &&
-          detectR2R3ActionIntent(spaceJoined) !== null
-            ? spaceJoined
-            : semiJoined;
+        const semiParts: string[] = [...consumedPending];
+        if (gHasUnclaimedLeading) semiParts.push(gLeading);
+        if (gHasTrailing) semiParts.push(gTrailing);
+        const semiJoined = semiParts.join('; ');
+        let chosen = semiJoined;
+        // Space-join only the two halves surrounding inline mentions (keeping pending lines separated by '; ')
+        // and prefer it whenever it surfaces a strictly higher-risk R2/R3 intent (R3 money > R3 spend > R2 > null).
+        if (gHasUnclaimedLeading && gHasTrailing) {
+          const inlineJoined = [...consumedPending, `${gLeading} ${gTrailing}`].join('; ');
+          if (
+            actionIntentRank(detectR2R3ActionIntent(inlineJoined)) >
+            actionIntentRank(detectR2R3ActionIntent(semiJoined))
+          ) {
+            chosen = inlineJoined;
+          }
+        }
         addFor(targetKeys, chosen);
         lastActiveKeys = targetKeys;
       } else if (pendingText.length > 0) {
@@ -617,7 +641,7 @@ export function extractCoworkerSegment(
   if (targetSegments && targetSegments.length > 0) {
     // Preserve clause boundaries between separate mention groups so downstream R2/R3 intent
     // classification cannot let a leading read-only clause mask a later imperative.
-    return targetSegments.join('; ').trim();
+    return joinCoworkerSegments(targetSegments);
   }
 
   // No clause matched any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.

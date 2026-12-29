@@ -454,9 +454,9 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'outbound',
     });
 
-    // Code block indentation inside multi-coworker segments is preserved verbatim.
+    // Code block indentation and opening fence line-start inside multi-coworker segments are preserved verbatim.
     const indentedCodeMsg = '@Vy xem đoạn code:\n```python\ndef f():\n    return 1\n```\n@Dy gửi báo giá';
-    expect(extractCoworkerSegment(indentedCodeMsg, 'gm')).toContain('    return 1');
+    expect(extractCoworkerSegment(indentedCodeMsg, 'gm')).toBe('xem đoạn code\n```python\ndef f():\n    return 1\n```');
     expect(extractCoworkerSegment(indentedCodeMsg, 'sales')).toBe('gửi báo giá');
 
     // Non-action greetings and prefaces before adjacent mentions must NOT strip the shared instruction from earlier coworkers.
@@ -520,6 +520,31 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(detectR2R3ActionIntent(extractCoworkerSegment(splitVerbObjectMsg, 'gm'))).toMatchObject({
       risk: 'R2',
       category: 'outbound',
+    });
+
+    // Pending read-only line must not mask a split verb-object R2/R3 action, and higher-risk R3 intent wins over R2.
+    const readLineThenSplitR2Msg = 'Xem hội thoại khách ABC\nGửi @Dy @Vy báo giá';
+    expect(extractCoworkerSegment(readLineThenSplitR2Msg, 'sales')).toBe('Xem hội thoại khách ABC; Gửi báo giá');
+    expect(extractCoworkerSegment(readLineThenSplitR2Msg, 'gm')).toBe('Xem hội thoại khách ABC; Gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readLineThenSplitR2Msg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readLineThenSplitR2Msg, 'gm'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const r2LineThenSplitR3Msg = 'Gửi báo giá cho khách\nXuất @Ly @Vy hóa đơn';
+    expect(extractCoworkerSegment(r2LineThenSplitR3Msg, 'finance')).toBe('Gửi báo giá cho khách; Xuất hóa đơn');
+    expect(extractCoworkerSegment(r2LineThenSplitR3Msg, 'gm')).toBe('Gửi báo giá cho khách; Xuất hóa đơn');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(r2LineThenSplitR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(r2LineThenSplitR3Msg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
     });
   });
 });
