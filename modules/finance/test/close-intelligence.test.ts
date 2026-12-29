@@ -422,6 +422,77 @@ describe('cashflow-tax-trends domain', () => {
     expect(streak?.titleVi).not.toContain('hồi phục');
     expect(streak?.titleEn).not.toContain('recovered');
   });
+
+  it('handles two equal negative streaks (-, -, +, -, -, null) without falsely reporting recovery', () => {
+    const mk = (period: string, inflow: string | null, outflow: string | null) => ({
+      period,
+      hasJournalEntries: inflow !== null,
+      hasBankFlows: inflow !== null,
+      hasVatActivity: false,
+      bankInflow: inflow,
+      bankOutflow: outflow,
+      endingCash: inflow !== null ? '1000000' : null,
+      revenue: null,
+      cogsOrExpense: null,
+      outputVat: null,
+      inputVat: null,
+      vatPayable: null,
+      receivablesClosing: null,
+      payablesClosing: null,
+    });
+    const res = analyzeCashflowTaxTrends({
+      legalEntityId: ENTITY,
+      endPeriod: '2026-06',
+      lookbackMonths: 6,
+      points: [
+        mk('2026-01', '10000000', '20000000'),
+        mk('2026-02', '10000000', '20000000'),
+        mk('2026-03', '30000000', '10000000'),
+        mk('2026-04', '10000000', '20000000'),
+        mk('2026-05', '10000000', '20000000'),
+        mk('2026-06', null, null),
+      ],
+    });
+    const streak = res.alerts.find((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK');
+    expect(streak?.severity).toBe('medium');
+    expect(streak?.period).toBe('2026-05');
+    expect(streak?.titleVi).not.toContain('hồi phục');
+  });
+
+  it('never places item counts inside allowedNumericTokens', () => {
+    const memo = buildVarianceMemo({
+      period: '2026-11',
+      legalEntityId: ENTITY,
+      sourcesPresent: {
+        hasJournalEntries: true,
+        hasVatReturn: true,
+        hasBankStatement: false,
+        hasPitData: false,
+        hasCitData: false,
+        citApplicable: false,
+        hasPriorMonth: false,
+        hasPriorYear: false,
+      },
+      taxGl: {
+        inputVatReturn: '10000000',
+        inputVatLedger133: '10000000',
+        outputVatReturn: '20000000',
+        outputVatLedger3331: '20000000',
+        revenueVatReturn: '200000000',
+        revenueLedger511: '200000000',
+        pitWithheldReturn: null,
+        pitLedger3335: null,
+        citEstimatedPayable: null,
+        citLedger3334: null,
+        bankStatementEnding: null,
+        bankLedger112Closing: null,
+      },
+    });
+    expect(memo.counts.aligned).toBe(3);
+    expect(memo.allowedNumericTokens).not.toContain('3');
+    expect(memo.missingSources.some((m) => m.key === 'cit_data')).toBe(false);
+    expect(memo.items.some((i) => i.id === 'cit_3334')).toBe(false);
+  });
 });
 
 describe('close-summary-draft domain', () => {

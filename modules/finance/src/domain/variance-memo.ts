@@ -677,9 +677,6 @@ export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoRe
     recordNum(item.deltaAmount);
     recordNum(item.deltaPct);
   }
-  for (const n of [counts.material, counts.moderate, counts.aligned, counts.zeroBaseline, counts.missingSource, counts.total]) {
-    numericSet.add(String(n));
-  }
   const allowedNumericTokens = [...numericSet].sort();
 
   const mdVi = [

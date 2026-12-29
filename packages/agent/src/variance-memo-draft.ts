@@ -115,9 +115,9 @@ function canonicalizeNumberToken(raw: string): string[] {
 }
 
 const NUMBER_TOKEN_RE = /(?<![\p{L}\p{N}])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu;
-// Reject scaled/spelled-out money expressions (aligned with cit-evidence-summary.ts).
+// Reject scaled/spelled-out money expressions (including compound word numbers; never blocks "tỷ lệ").
 const SCALED_MONEY_WORDS =
-  /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand|tr\b|ty\b|k\b|m\b|b\b)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
+  /(?:\d+\s*(?:triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|nghìn|ngàn|trăm|million|billion|thousand|hundred|tr\b|ty\b|k\b|m\b|b\b)|\b(?:một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|linh|lẻ|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+[\p{L}]+){0,4}\s+(?:trăm|nghìn|ngàn|triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|hundred|thousand|million|billion)(?:\s*(?:đồng|vnd|đ|usd|eur))?|\b(?:triệu|tỷ|tỉ|nghìn|ngàn)\s+(?:đồng|vnd|đ)\b)/iu;
 // Reject ASCII letters directly attached to digits (e.g., 500M, 500tr, VND500, VND500,000,000).
 const DIGIT_ATTACHED_LETTER_RE = /(?:[A-Za-z]\d|\d[A-Za-z])/;
 // Detect currency-attached numeric tokens so counts/account codes never pass as money amounts.
@@ -140,6 +140,11 @@ function buildAllowedNumberSets(facts: VarianceMemoDraftFacts): {
     facts.alignedCount,
     facts.zeroBaselineCount,
     facts.missingSourceCount,
+    facts.materialCount +
+      facts.moderateCount +
+      facts.alignedCount +
+      facts.zeroBaselineCount +
+      facts.missingSourceCount,
   ]) {
     add(metaAllowed, String(n));
   }

@@ -883,10 +883,12 @@ export async function computeCloseSummaryDraft(
       })
     : null;
   const netVatWithDeductible = outVat.minus(deductible).minus(carriedIn);
+  const netVatLedger = money(closing.vat_output_closing).minus(money(closing.vat_input_closing));
+  // Derive payable and credit from the SAME net so both are never positive simultaneously.
   const vatCreditCarriedForward = hasReturnBothSides
     ? canonical(netVatWithDeductible.lessThan(0) ? netVatWithDeductible.abs() : money('0'))
-    : hasVatActivity && !hasReturnBothSides && vatReport.input.available
-      ? canonical(inVat.plus(carriedIn))
+    : hasData
+      ? canonical(netVatLedger.lessThan(0) ? netVatLedger.abs() : money('0'))
       : null;
 
   const pitPayable = hasEntries ? positivePayable(closing.pit_closing) : null;

@@ -67,20 +67,32 @@ describe('variance-memo-draft AI helper', () => {
       }).kind,
     ).toBe('prose');
 
-    // Fabricated figure MUST be rejected (including compact/scaled/letter-attached forms).
+    // Fabricated figure MUST be rejected (including compact/scaled/letter-attached/spelled-out forms).
     for (const bad of [
       'Cần rà soát chênh lệch 9.500.000 VND trên TK 133.',
+      'Cần rà soát chênh lệch 3% trên TK 133.',
+      'Cần rà soát chênh lệch 4 VND trên TK 133.',
       'Cần rà soát chênh lệch 500M trên TK 133.',
       'Cần rà soát chênh lệch 500tr trên TK 133.',
       'Cần rà soát chênh lệch VND500,000,000 trên TK 133.',
       'Cần rà soát chênh lệch 1 tỷ trên TK 133.',
       'Cần rà soát chênh lệch 511 triệu trên TK 133.',
+      'Cần rà soát chênh lệch năm trăm triệu đồng trên TK 133.',
+      'Cần rà soát chênh lệch hai mươi lăm triệu đồng trên TK 133.',
+      'Please review five million VND variance.',
     ]) {
-      expect(checkVarianceMemoDraftOutput(FACTS, { prose: bad })).toEqual({
+      expect(checkVarianceMemoDraftOutput(bad.includes('Please') ? { ...FACTS, language: 'en' } : FACTS, { prose: bad })).toEqual({
         kind: 'none',
         code: 'UNGROUNDED_NUMBER',
       });
     }
+
+    // "tỷ lệ" (ratio/rate) must NOT trigger the scaled money guard.
+    expect(
+      checkVarianceMemoDraftOutput(FACTS, {
+        prose: 'Cần rà soát tỷ lệ chênh lệch 60% trên TK 133 trước khi khóa sổ.',
+      }).kind,
+    ).toBe('prose');
 
     expect(
       checkVarianceMemoDraftOutput(FACTS, {
