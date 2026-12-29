@@ -29,7 +29,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
 import { promotedPinPathsForApp } from '../lib/app-rail-pins.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
-import { installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
+import { APPS, installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { APP_ICON } from '../lib/menu-icons.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -263,8 +263,15 @@ export function AppsPage() {
         // Owners/admins also see deployment-installed org apps that are currently turned off so they can enable them inline.
         if (!activeApp && !(canManageOrgApps && switchableRows.length > 0)) continue;
 
+        const hasAlwaysOnKernelItem = Boolean(
+          APPS.find((app) => app.id === appId)?.groups.some((group) =>
+            group.items.some((item) => item.module === 'kernel' && (!item.modules || item.modules.length === 0)),
+          ),
+        );
         const singleModuleRow =
-          declaredModules.length === 1 && switchableRows.length === 1 ? (switchableRows[0] ?? null) : null;
+          !hasAlwaysOnKernelItem && declaredModules.length === 1 && switchableRows.length === 1
+            ? (switchableRows[0] ?? null)
+            : null;
         const multiModuleRows = singleModuleRow === null ? switchableRows : [];
         const label = tNav(`apps.${appId}`);
         const description =

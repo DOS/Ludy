@@ -512,15 +512,6 @@ export function OrgLayout() {
     pinSyncRef.current?.setActiveScope(pinScopeKey);
   }, [pinScopeKey]);
   useEffect(() => {
-    if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
-    if (getCurrentOrg() !== slug) return;
-    // Skip marking pinSync hydrated from a stale IndexedDB snapshot; wait for a live server fetch
-    // so pre-revalidation edits use queuedOps instead of overwriting remote pin changes (#13280).
-    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
-    if (hydratedAt !== null && navPrefsQuery.dataUpdatedAt === hydratedAt) return;
-    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
-  }, [activeQueryClient, pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
-  useEffect(() => {
     if (!verifiedRailOrgKey || !pinScope) return;
     if (getCurrentOrg() !== slug) return;
     const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
@@ -529,8 +520,9 @@ export function OrgLayout() {
       !navPrefsQuery.isPlaceholderData &&
       (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
     if (!hasLiveNavPrefs && !navPrefsQuery.isError) return;
+    // Run BEFORE onServerData so local pins not yet cleared by server reconciliation are preserved.
     const legacyPaths = hasLiveNavPrefs
-      ? [...new Set([...navPrefsQuery.data.pinnedPaths, ...readAppRailPins(pinScope)])]
+      ? [...new Set([...readAppRailPins(pinScope), ...navPrefsQuery.data.pinnedPaths])]
       : readAppRailPins(pinScope);
     migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
   }, [
@@ -544,6 +536,15 @@ export function OrgLayout() {
     navPrefsQuery.data,
     navPrefsQuery.dataUpdatedAt,
   ]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
+    if (getCurrentOrg() !== slug) return;
+    // Skip marking pinSync hydrated from a stale IndexedDB snapshot; wait for a live server fetch
+    // so pre-revalidation edits use queuedOps instead of overwriting remote pin changes (#13280).
+    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
+    if (hydratedAt !== null && navPrefsQuery.dataUpdatedAt === hydratedAt) return;
+    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
+  }, [activeQueryClient, pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey) return;
     const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
