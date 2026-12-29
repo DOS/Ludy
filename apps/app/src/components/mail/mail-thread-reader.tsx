@@ -249,7 +249,7 @@ export function MailThreadReader({
       {thread ? (
         <header className="shrink-0 bg-card text-card-foreground">
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5 lg:h-12 lg:flex-nowrap lg:py-0">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             {onBack && (
               <Button
                 type="button"
@@ -268,7 +268,7 @@ export function MailThreadReader({
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 lg:shrink-0 lg:flex-nowrap">
             {!canSend && (
               <Badge variant="outline" data-testid="mail-reader-readonly-badge">
                 Chỉ xem
@@ -299,7 +299,7 @@ export function MailThreadReader({
                 className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailInboxIcon />
-                <span className="hidden sm:inline">Về hộp thư đến</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Về hộp thư đến</span>
               </Button>
             )}
             {canSend && onMarkThreadUnread && (
@@ -313,7 +313,7 @@ export function MailThreadReader({
                 className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailUnreadIcon />
-                <span className="hidden sm:inline">Chưa đọc</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Chưa đọc</span>
               </Button>
             )}
             {canSend && onArchiveThread && (
@@ -327,7 +327,7 @@ export function MailThreadReader({
                 className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailArchiveIcon />
-                <span className="hidden sm:inline">Lưu trữ</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Lưu trữ</span>
               </Button>
             )}
             {canSend && onSpamThread && (
@@ -341,7 +341,7 @@ export function MailThreadReader({
                 className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailSpamIcon />
-                <span className="hidden sm:inline">Thư rác</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Thư rác</span>
               </Button>
             )}
             {canSend && onTrashThread && (
@@ -355,7 +355,7 @@ export function MailThreadReader({
                 className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailTrashIcon />
-                <span className="hidden sm:inline">Xóa</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Xóa</span>
               </Button>
             )}
           </div>

@@ -267,6 +267,39 @@ export function VyDrawerBody({
           hidden={activeTab !== 'feed' ? true : undefined}
           className={cn('outline-none', activeTab === 'feed' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden')}
         >
+            {!chatIsReady && status !== 'loading' && financeStarterPrompts && financeStarterPrompts.length > 0 && (
+              <section
+                className="shrink-0 space-y-1.5 px-4 pt-3"
+                aria-label={tChat('financePromptsHeading')}
+                data-testid="vy-drawer-finance-prompts"
+              >
+                <h3 className="text-xs font-medium text-subtle-foreground">{tChat('financePromptsHeading')}</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {financeStarterPrompts.map((item) => {
+                    const active = effectivePrompt === item.prompt;
+                    return (
+                      <Button
+                        key={item.id}
+                        type="button"
+                        size="xs"
+                        variant={active ? 'secondary' : 'outline'}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setSelectedQuickPrompt(item.prompt);
+                          setDraftText(item.prompt);
+                          composerRef.current?.focus();
+                        }}
+                        data-testid={`vy-finance-prompt-${item.id}`}
+                        className={cn('max-md:min-w-11', PHONE_TARGET)}
+                      >
+                        {item.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {!chatIsReady && matchedTargets.length > 0 && (
               <div className="shrink-0 max-h-40 overflow-y-auto px-4 pt-3">
                 <ProposalSurface proposed={false} className="space-y-2 p-3">

@@ -2486,8 +2486,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             )
           ) : null}
 
-          {!hideThreadBar && threadsQuery.isError ? (
-            <div className="shrink-0" data-testid="coworker-chat-threads-error">
+          {(embedded || !hideThreadBar) && threadsQuery.isError ? (
+            <div className={cn('shrink-0', embedded && 'px-4 pt-2')} data-testid="coworker-chat-threads-error">
               <ErrorText>{errorMessage(threadsQuery.error)}</ErrorText>
             </div>
           ) : null}
@@ -2532,13 +2532,17 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               isWorkspace
                 ? 'shrink-0 px-4 pt-1.5 pb-2 md:px-6 md:pb-3'
                 : embedded
-                  ? 'shrink-0 px-4 pb-2 empty:hidden'
+                  ? 'shrink-0'
                   : 'space-y-2',
             )}
           >
             <div
               className={cn(
-                isWorkspace ? 'mx-auto w-full max-w-3xl space-y-1.5' : embedded ? 'space-y-2 empty:hidden' : 'space-y-2',
+                isWorkspace
+                  ? 'mx-auto w-full max-w-3xl space-y-1.5'
+                  : embedded
+                    ? 'space-y-2 px-4 pb-2 empty:hidden'
+                    : 'space-y-2',
               )}
             >
               {interruptedNotice && (

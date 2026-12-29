@@ -214,5 +214,14 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     }
   });
 
-  
+  it('keeps finance quick prompts available when AI is off on a Finance screen', () => {
+    apiState.pathname = '/acme/finance';
+    const meterOff: AiMeter = { aiOn: false, percent: null, state: 'none', scope: null, resetAt: '2026-12-01T00:00:00Z' };
+    const html = render(
+      'vi',
+      <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" aiMeter={meterOff} open />,
+    );
+    expect(html).toContain('data-testid="vy-drawer-finance-prompts"');
+    expect(html).toContain('data-testid="vy-finance-prompt-apAr"');
+  });
 });
