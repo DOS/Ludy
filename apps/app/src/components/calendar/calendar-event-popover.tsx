@@ -3,7 +3,7 @@
 // displays event title, time range + IANA timezone, source badge, attendees & RSVP badges,
 // inline RSVP buttons for invited internal attendees, edit/cancel actions with confirmation,
 // validated video/join URL, and deep link back to the source module. Zero AI chat triggers.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -25,6 +25,7 @@ import {
 } from '@ludy/ui/components/dialog';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
+import { toast } from '../../lib/toast.ts';
 import {
   CALENDAR_LAYER_VISUALS,
   addDaysYmd,
@@ -121,10 +122,28 @@ export function CalendarEventPopover({
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [copiedJoinLink, setCopiedJoinLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copyGenRef = useRef(0);
 
   useEffect(() => {
+    copyGenRef.current += 1;
     setConfirmCancel(false);
+    setCopiedJoinLink(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, [item?.id]);
+
+  useEffect(() => {
+    return () => {
+      copyGenRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const internalEventId =
     item?.source === 'calendar_event' && item.id.startsWith('ev:') ? item.id.slice(3) : null;
@@ -148,6 +167,31 @@ export function CalendarEventPopover({
     Boolean(onRsvp);
   const canEditOrCancel = Boolean(internalEventId) && Boolean(item?.editable) && canEditRole;
   const attendees = item?.attendees ?? [];
+
+  const handleCopyJoinLink = async () => {
+    if (!safeJoin) return;
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      toast(t('popover.copyJoinLinkFailed'), 'error');
+      return;
+    }
+    const gen = copyGenRef.current;
+    try {
+      await navigator.clipboard.writeText(safeJoin);
+      if (copyGenRef.current !== gen) return;
+      setCopiedJoinLink(true);
+      toast(t('popover.copiedJoinLink'));
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (copyGenRef.current !== gen) return;
+        setCopiedJoinLink(false);
+        copyTimerRef.current = null;
+      }, 2_000);
+    } catch {
+      if (copyGenRef.current !== gen) return;
+      setCopiedJoinLink(false);
+      toast(t('popover.copyJoinLinkFailed'), 'error');
+    }
+  };
 
   return (
     <Dialog open={item !== null} onOpenChange={(open) => { if (!open && !cancelling) onClose(); }}>
@@ -339,20 +383,33 @@ export function CalendarEventPopover({
 
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {safeJoin && (
-                  <a
-                    href={safeJoin}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="calendar-event-join-link"
-                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
-                  >
-                    <ProjectIcon name="video" className="size-4" />
-                    <span>
-                      {joinService
-                        ? t('popover.joinCall', { service: joinService })
-                        : t('popover.joinCallGeneric')}
-                    </span>
-                  </a>
+                  <>
+                    <a
+                      href={safeJoin}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="calendar-event-join-link"
+                      className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                    >
+                      <ProjectIcon name="video" className="size-4" />
+                      <span>
+                        {joinService
+                          ? t('popover.joinCall', { service: joinService })
+                          : t('popover.joinCallGeneric')}
+                      </span>
+                    </a>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      onClick={() => void handleCopyJoinLink()}
+                      data-testid="calendar-event-copy-join-link"
+                    >
+                      <ProjectIcon name={copiedJoinLink ? 'check' : 'template'} className="size-3.5" />
+                      <span>{copiedJoinLink ? t('popover.copiedJoinLink') : t('popover.copyJoinLink')}</span>
+                    </Button>
+                  </>
                 )}
                 {internalLink && (
                   <Link

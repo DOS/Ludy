@@ -678,4 +678,30 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
       expect.anything(),
     );
   });
+
+  it('routes sign_ops_pulse through domain_read_system even in Mode A when sign is enabled (#13797)', async () => {
+    const orgId = makeUuid('80000000', 4);
+    const routineId = makeUuid('20000300', 4);
+    const harness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: [
+        { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+      ],
+      appOn: () => true,
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: null,
+    });
+
+    expect(result.executedModeA).toBe(1);
+    expect(result.failures).toBe(0);
+    expect((harness.runtime.query as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read_system',
+      expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
+      expect.objectContaining({ orgId }),
+    );
+  });
 });

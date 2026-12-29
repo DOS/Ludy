@@ -2,19 +2,30 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 5 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 7 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
 //   4. tax_risk_audit_brief (delegates to finance.tax_risk_audit; zero ledger post/send)
 //   5. recurring_expense_draft_pack (delegates to finance.recurring_expense variance; zero ledger post/transfer)
+//   6. vat_tie_audit_brief (reads finance.vat.period + finance.vat.ledger_tie; zero ledger post/send)
+//   7. bank_unmatched_triage_pack (unmatched open bank lines + TT133/TT99 suggestions; zero ledger post/transfer)
 import { z } from 'zod';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
 import { zLyOpsToolName } from './ly-ops.ts';
 import { zNoticeLevel, zReminderStage } from './payment-reminder.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import {
+  zAccountCode,
+  zConfidenceScore,
+  zConfidenceTier,
+  zId,
+  zLocalDate,
+  zMoney,
+  zVatPeriod,
+  zVatWarning,
+} from './schemas.ts';
 
 export const VY_LY_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
 export const VY_LY_DRAFT_ACK_COMMAND = 'finance.vy_ly.draft_acknowledge' as const;
@@ -28,6 +39,8 @@ export const VY_LY_DISPATCH_KINDS = [
   'ap_payout_batch_draft',
   'tax_risk_audit_brief',
   'recurring_expense_draft_pack',
+  'vat_tie_audit_brief',
+  'bank_unmatched_triage_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -44,6 +57,8 @@ export const VY_LY_AR_CANDIDATES_MAX = 20;
 export const VY_LY_AP_CANDIDATES_MAX = 50;
 export const VY_LY_TAX_RISK_ITEMS_MAX = 30;
 export const VY_LY_RECURRING_EXPENSE_ITEMS_MAX = 50;
+export const VY_LY_VAT_FLAGGED_ITEMS_MAX = 30;
+export const VY_LY_BANK_UNMATCHED_ITEMS_MAX = 50;
 export const VY_LY_NOTE_MAX_CHARS = 240;
 
 export const zVyLyDispatchKey = z
@@ -131,12 +146,33 @@ export const zVyLyRecurringExpenseDraftPackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyVatTieAuditBriefInput = z.strictObject({
+  kind: z.literal('vat_tie_audit_brief'),
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
+export const zVyLyBankUnmatchedTriagePackInput = z.strictObject({
+  kind: z.literal('bank_unmatched_triage_pack'),
+  legalEntityId: zId.optional(),
+  bankAccount: zAccountCode.optional(),
+  asOfDate: zLocalDate.optional(),
+  maxLines: z.number().int().min(1).max(VY_LY_BANK_UNMATCHED_ITEMS_MAX).default(25),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
   zVyLyApPayoutBatchDraftInput,
   zVyLyTaxRiskAuditBriefInput,
   zVyLyRecurringExpenseDraftPackInput,
+  zVyLyVatTieAuditBriefInput,
+  zVyLyBankUnmatchedTriagePackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -204,6 +240,46 @@ export const zVyLyRecurringExpenseDraftItem = z.strictObject({
   currency: z.string().regex(/^[A-Z]{3}$/),
 });
 export type VyLyRecurringExpenseDraftItem = z.infer<typeof zVyLyRecurringExpenseDraftItem>;
+
+export const zVyLyNonNegativeMoney = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(?:\.\d{1,8})?$/, 'amount must be a non-negative decimal string');
+
+export const zVyLyVatTieSideBrief = z.strictObject({
+  working: zMoney,
+  ledger: zMoney,
+  difference: zMoney,
+});
+export type VyLyVatTieSideBrief = z.infer<typeof zVyLyVatTieSideBrief>;
+
+export const zVyLyVatFlaggedInvoiceItem = z.strictObject({
+  documentId: zId,
+  direction: z.enum(['purchase', 'sale']),
+  series: z.string().max(40),
+  number: z.string().max(60),
+  issueDate: zLocalDate,
+  vatAmount: zMoney,
+  warnings: z.array(zVatWarning).max(10),
+});
+export type VyLyVatFlaggedInvoiceItem = z.infer<typeof zVyLyVatFlaggedInvoiceItem>;
+
+export const zVyLyBankUnmatchedTriageItem = z.strictObject({
+  bankLineId: zId,
+  bankAccount: zAccountCode,
+  date: zLocalDate,
+  direction: z.enum(['in', 'out']),
+  amount: zVyLyPositiveDecimalAmount,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  ambiguous: z.boolean(),
+  regime: z.enum(['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme']).nullable(),
+  suggestionSource: z.enum(['learned', 'keyword', 'party_match', 'none']),
+  suggestedAccountCode: zAccountCode.nullable(),
+  suggestedAccountName: z.string().max(160).nullable(),
+  confidenceTier: zConfidenceTier.nullable(),
+  confidenceScore: zConfidenceScore.nullable(),
+});
+export type VyLyBankUnmatchedTriageItem = z.infer<typeof zVyLyBankUnmatchedTriageItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -277,6 +353,54 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     missingBillCount: z.number().int().nonnegative(),
     priceSpikeCount: z.number().int().nonnegative(),
     items: z.array(zVyLyRecurringExpenseDraftItem).min(1).max(VY_LY_RECURRING_EXPENSE_ITEMS_MAX),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    bankTransferAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('vat_tie_audit_brief'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    period: zVatPeriod,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    hasData: z.boolean(),
+    indicator22: zMoney,
+    indicator24: zMoney,
+    indicator35: zMoney,
+    inputTie: zVyLyVatTieSideBrief,
+    outputTie: zVyLyVatTieSideBrief,
+    hasMismatch: z.boolean(),
+    inputInvoiceCount: z.number().int().nonnegative(),
+    outputInvoiceCount: z.number().int().nonnegative(),
+    flaggedCount: z.number().int().nonnegative(),
+    lateSalesCount: z.number().int().nonnegative(),
+    totalAmount: zVyLyNonNegativeMoney,
+    itemCount: z.number().int().nonnegative(),
+    items: z.array(zVyLyVatFlaggedInvoiceItem).max(VY_LY_VAT_FLAGGED_ITEMS_MAX),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('bank_unmatched_triage_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    bankAccount: zAccountCode.nullable(),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().positive(),
+    totalOpenCount: z.number().int().nonnegative(),
+    suggestedCount: z.number().int().nonnegative(),
+    ambiguousCount: z.number().int().nonnegative(),
+    items: z.array(zVyLyBankUnmatchedTriageItem).min(1).max(VY_LY_BANK_UNMATCHED_ITEMS_MAX),
     taintedAiInput: z.boolean(),
     requiresHumanApproval: z.literal(true),
     bankTransferAllowed: z.literal(false),

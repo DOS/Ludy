@@ -333,3 +333,170 @@ describe('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published flows (
     }
   });
 });
+
+describe('Wave 38-2 bank import & GDT portal list triggers (#13795)', () => {
+  const IMPORT_ID = '00000000-0000-4000-8000-000000000201';
+  const LIST_ID = '00000000-0000-4000-8000-000000000202';
+
+  it('normalizes finance.bank.imported without raw bank account numbers or secrets', () => {
+    const camel = normalizeTriggerEvent('finance.bank.imported', {
+      importId: IMPORT_ID,
+      bankAccount: '112100009999',
+      ambiguous: 4,
+      conflicts: 1,
+      secret: 'should-be-dropped',
+    });
+    expect(camel.recordId).toBe(IMPORT_ID);
+    expect(camel.ids).toEqual({ importId: IMPORT_ID });
+    expect(camel.scalars).toEqual({ ambiguous: 4, conflicts: 1 });
+    expect(JSON.stringify(camel)).not.toContain('112100009999');
+    expect(JSON.stringify(camel)).not.toContain('should-be-dropped');
+
+    const snake = normalizeTriggerEvent('finance.bank.imported', {
+      import_id: IMPORT_ID,
+      bank_account: '112100008888',
+      ambiguous: 2,
+    });
+    expect(snake.recordId).toBe(IMPORT_ID);
+    expect(snake.ids).toEqual({ importId: IMPORT_ID });
+    expect(snake.scalars).toEqual({ ambiguous: 2, conflicts: null });
+    expect(JSON.stringify(snake)).not.toContain('112100008888');
+
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.bank.imported'].fields);
+    expect(specFields.every((k) => k.startsWith('bankImport.'))).toBe(true);
+    expect(specFields).not.toContain('bankImport.bankAccount');
+    expect(specFields).not.toContain('bankImport.counterpartyAccount');
+    expect(specFields).not.toContain('bankImport.description');
+  });
+
+  it('normalizes finance.portal_list.recorded without tax codes, filenames, or credentials', () => {
+    const camel = normalizeTriggerEvent('finance.portal_list.recorded', {
+      listId: LIST_ID,
+      buyerTaxCode: '0312345678',
+      filename: 'secret-gdt.xlsx',
+      error: 'raw error text',
+      password: 'gdt-password',
+    });
+    expect(camel.recordId).toBe(LIST_ID);
+    expect(camel.ids).toEqual({ listId: LIST_ID });
+    expect(camel.scalars).toEqual({});
+    expect(JSON.stringify(camel)).not.toContain('0312345678');
+    expect(JSON.stringify(camel)).not.toContain('secret-gdt.xlsx');
+    expect(JSON.stringify(camel)).not.toContain('gdt-password');
+
+    const snake = normalizeTriggerEvent('finance.portal_list.recorded', {
+      list_id: LIST_ID,
+    });
+    expect(snake.recordId).toBe(LIST_ID);
+    expect(snake.ids).toEqual({ listId: LIST_ID });
+
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.portal_list.recorded'].fields);
+    expect(specFields.every((k) => k.startsWith('portalList.'))).toBe(true);
+    expect(specFields).not.toContain('portalList.buyerTaxCode');
+    expect(specFields).not.toContain('portalList.filename');
+    expect(specFields).not.toContain('portalList.error');
+  });
+
+  it('registers both Wave 38-2 starter templates as zero-setup R1 review tasks with AI-off fallback and zero em dashes', () => {
+    const bankTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('bank_import_triage_review');
+    const portalTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('portal_list_reconcile_review');
+    expect(bankTpl).toBeDefined();
+    expect(portalTpl).toBeDefined();
+
+    for (const tpl of [bankTpl!, portalTpl!]) {
+      const joined = `${tpl.titleVi}\n${tpl.titleEn}\n${tpl.descriptionVi}\n${tpl.descriptionEn}`;
+      expect(joined).not.toContain('\u2014');
+      expect(joined.toLowerCase()).not.toContain('hỏi ly');
+      expect(joined.toLowerCase()).not.toContain('ask ly');
+      expect(tpl.triggerType).toBe('event');
+      expect(tpl.requiredModules).toEqual(['finance']);
+      expect(tpl.hasAiStep).toBe(true);
+
+      const steps = tpl.buildSteps({ builtinKey: 'default' });
+      expect(steps).toHaveLength(2);
+      const firstStep = steps[0];
+      expect(firstStep?.kind).toBe('ai');
+      expect(firstStep?.actionType).toBe('ai.summarize');
+      expect(firstStep?.onAiUnavailable).toBe('use_deterministic_fallback');
+      const fallbackText = firstStep?.config.fallbackText;
+      expect(typeof fallbackText).toBe('string');
+      expect((fallbackText as string).length).toBeLessThanOrEqual(600);
+      expect(steps[1]?.kind).toBe('action');
+      expect(steps[1]?.actionType).toBe('kernel.flow.create_task');
+    }
+
+    expect(bankTpl!.triggerEvent).toBe('finance.bank.imported');
+    expect(portalTpl!.triggerEvent).toBe('finance.portal_list.recorded');
+  });
+});
+
+describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', () => {
+  const INST_ID = '00000000-0000-4000-8000-000000000071';
+  const ENV_ID = '00000000-0000-4000-8000-000000000072';
+
+  it('normalizes sign.installment.due with decimal string amount and zero PII', () => {
+    const res = normalizeTriggerEvent('sign.installment.due', {
+      installment_id: INST_ID,
+      envelope_id: ENV_ID,
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      due_date: '2026-12-25',
+      days_until_due: -4,
+      overdue_days: 4,
+      bucket: 'overdue',
+      signerName: 'SECRET-PII-NAME',
+      memoToken: 'CK-SECRET99',
+    });
+    expect(res.recordId).toBe(INST_ID);
+    expect(res.ids).toEqual({
+      installmentId: INST_ID,
+      envelopeId: ENV_ID,
+    });
+    expect(res.scalars).toEqual({
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      dueDate: '2026-12-25',
+      bucket: 'overdue',
+      daysUntilDue: -4,
+      overdueDays: 4,
+    });
+    expect(typeof res.scalars.amount).toBe('string');
+    expect(JSON.stringify(res)).not.toContain('SECRET-PII-NAME');
+    expect(JSON.stringify(res)).not.toContain('CK-SECRET99');
+  });
+
+  it('declares decimal kind for installment.amount and zero PII fields in FLOW_TRIGGER_SPECS', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.installment.due'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+    expect(spec.fields['installment.amount']).toEqual({ kind: 'decimal' });
+    expect(spec.fields['installment.bucket']).toEqual({ kind: 'string' });
+    expect(spec.fields['installment.overdueDays']).toEqual({ kind: 'number' });
+    expect(spec.fields['envelope.sourceKind']).toEqual({ kind: 'string' });
+    expect(Object.keys(spec.fields).some((k) => /email|name|memo|bank/i.test(k))).toBe(false);
+  });
+
+  it('registers zero-setup R1 AI-off sign_installment_due_followup template without auto-send', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_installment_due_followup');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.installment.due');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+Ly/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.every((s) => s.kind === 'action')).toBe(true);
+  });
+});

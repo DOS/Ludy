@@ -4,7 +4,7 @@
 // HR leave/interviews, Finance tax deadlines, and Social scheduled posts.
 // Unpinned by default (UC-2A) with a prominent 1-click "Ghim lên thanh trái" header toggle;
 // works 100% with AI off and contains zero coworker chatbot triggers.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
@@ -16,6 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
+import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
@@ -35,16 +36,24 @@ import {
 import { CalendarGrid, type CalendarCreateRangeSelection } from '../components/calendar/calendar-grid.tsx';
 import {
   addDaysYmd,
+  areSameTimeZone,
   hasOverlappingTimedItems,
   indexItemsByDay,
+  isValidIanaTimeZone,
+  listAvailableTimeZones,
   localMidnightUtcMs,
   localWallTimeUtcIso,
+  localWallTimeUtcMs,
   parseYmd,
   readCalendarLayerPrefs,
+  readCalendarSecondaryTzPref,
+  resolveCalendarShortcut,
+  secondaryZoneLabel,
   shiftAnchorDate,
   todayLocalYmd,
   visibleRangeForView,
   writeCalendarLayerPrefs,
+  writeCalendarSecondaryTzPref,
   zonedPartsOf,
   type CalendarViewMode,
 } from '../components/calendar/calendar-layout.ts';
@@ -146,6 +155,7 @@ export function CalendarPage() {
   const [selectedTeammateIds, setSelectedTeammateIds] = useState<string[]>([]);
   const [selectedItem, setSelectedItem] = useState<CalendarGridItem | null>(null);
   const [eventModalDraft, setEventModalDraft] = useState<CalendarEventModalDraft | null>(null);
+  const [miniSyncToken, setMiniSyncToken] = useState(0);
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const entity = useChosenEntity();
@@ -176,11 +186,38 @@ export function CalendarPage() {
   const [enabledLayers, setEnabledLayers] = useState<CalendarLayerId[]>(() =>
     readCalendarLayerPrefs(prefsScope),
   );
+  const [secondaryTimeZone, setSecondaryTimeZone] = useState<string | null>(() =>
+    readCalendarSecondaryTzPref(prefsScope),
+  );
 
-  // Reload per-user/org layer selections whenever org or user identity resolves.
+  // Reload per-user/org layer and secondary timezone preferences whenever org or user identity resolves.
   useEffect(() => {
     setEnabledLayers(readCalendarLayerPrefs(prefsScope));
+    setSecondaryTimeZone(readCalendarSecondaryTzPref(prefsScope));
   }, [prefsScope]);
+
+  const effectiveSecondaryTz = useMemo(
+    () =>
+      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && !areSameTimeZone(secondaryTimeZone, timeZone)
+        ? secondaryTimeZone
+        : null,
+    [secondaryTimeZone, timeZone],
+  );
+  const secondaryTzOptions = useMemo(
+    () => listAvailableTimeZones(effectiveSecondaryTz, timeZone),
+    [effectiveSecondaryTz, timeZone],
+  );
+  const tzLabelRefMs = useMemo(
+    () => localWallTimeUtcMs(anchorYmd, 12 * 60, timeZone),
+    [anchorYmd, timeZone],
+  );
+  const secondaryTzSelectItems = useMemo(
+    () => ({
+      curated: secondaryTzOptions.curated.map((tz) => ({ value: tz, label: secondaryZoneLabel(tz, tzLabelRefMs) })),
+      others: secondaryTzOptions.others.map((tz) => ({ value: tz, label: secondaryZoneLabel(tz, tzLabelRefMs) })),
+    }),
+    [secondaryTzOptions, tzLabelRefMs],
+  );
 
   const range = useMemo(
     () => visibleRangeForView(view, anchorYmd, timeZone),
@@ -291,8 +328,9 @@ export function CalendarPage() {
         title: values.title,
         kind: 'manual',
         allDay: values.allDay,
-        joinUrl: values.joinUrl,
+        joinUrl: values.joinUrl ?? null,
         syncExternal: values.syncExternal,
+        ...(values.conference ? { conference: true } : {}),
         attendeeUserIds: [...values.attendeeUserIds],
       }),
     onSuccess: () => {
@@ -317,7 +355,7 @@ export function CalendarPage() {
         ...(values.preserveMetadata
           ? {}
           : {
-              joinUrl: values.joinUrl,
+              ...(values.joinUrl !== undefined ? { joinUrl: values.joinUrl } : {}),
               syncExternal: values.syncExternal,
               attendeeUserIds: [...values.attendeeUserIds],
             }),
@@ -509,6 +547,41 @@ export function CalendarPage() {
     });
   };
 
+  const handleSecondaryTzChange = (nextValue: string) => {
+    const trimmed = nextValue.trim();
+    const nextTz = trimmed.length > 0 && isValidIanaTimeZone(trimmed) && !areSameTimeZone(trimmed, timeZone) ? trimmed : null;
+    setSecondaryTimeZone(nextTz);
+    writeCalendarSecondaryTzPref(prefsScope, nextTz);
+  };
+
+  // Calendar keyboard shortcuts: T (today), D/W/M (views), C (new event).
+  const shortcutHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  shortcutHandlerRef.current = (event: KeyboardEvent) => {
+    const domDialogOpen =
+      typeof document !== 'undefined' &&
+      typeof document.querySelector === 'function' &&
+      Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"]'));
+    const action = resolveCalendarShortcut(event, {
+      canCreateEvent: canEditCalendar,
+      hasOpenDialog: eventModalDraft !== null || selectedItem !== null || mobileFiltersOpen || domDialogOpen,
+    });
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'today') {
+      setMiniSyncToken((n) => n + 1);
+      setRouteSearch({ date: todayYmd });
+    } else if (action === 'day' || action === 'week' || action === 'month') {
+      setRouteSearch({ view: action });
+    } else if (action === 'new_event') {
+      openCreateEventModal();
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => shortcutHandlerRef.current(event);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleTogglePin = () => {
     if (!railOrgKey) return;
     const willPin = !isPinned;
@@ -552,6 +625,7 @@ export function CalendarPage() {
       slug={slug}
       anchorYmd={anchorYmd}
       todayYmd={todayYmd}
+      miniSyncToken={miniSyncToken}
       eventDays={eventDays}
       enabledLayers={enabledLayers}
       layerMeta={layerMeta}
@@ -618,7 +692,11 @@ export function CalendarPage() {
             variant="outline"
             size="sm"
             className="max-md:min-h-11"
-            onClick={() => setRouteSearch({ date: todayYmd })}
+            aria-keyshortcuts="t"
+            onClick={() => {
+              setMiniSyncToken((n) => n + 1);
+              setRouteSearch({ date: todayYmd });
+            }}
             data-testid="calendar-today-btn"
           >
             {t('today')}
@@ -631,7 +709,10 @@ export function CalendarPage() {
               size="icon-sm"
               className="max-md:min-h-11 max-md:min-w-11"
               aria-label={t('prevRange')}
-              onClick={() => setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, -1) })}
+              onClick={() => {
+                setMiniSyncToken((n) => n + 1);
+                setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, -1) });
+              }}
               data-testid="calendar-prev-btn"
             >
               <ProjectIcon name="chevronLeft" className="size-4" />
@@ -642,7 +723,10 @@ export function CalendarPage() {
               size="icon-sm"
               className="max-md:min-h-11 max-md:min-w-11"
               aria-label={t('nextRange')}
-              onClick={() => setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, 1) })}
+              onClick={() => {
+                setMiniSyncToken((n) => n + 1);
+                setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, 1) });
+              }}
               data-testid="calendar-next-btn"
             >
               <ProjectIcon name="chevronRight" className="size-4" />
@@ -676,6 +760,7 @@ export function CalendarPage() {
               type="button"
               size="sm"
               className="max-md:min-h-11"
+              aria-keyshortcuts="c"
               onClick={() => openCreateEventModal()}
               data-testid="calendar-new-event-btn"
             >
@@ -684,6 +769,33 @@ export function CalendarPage() {
             </Button>
           )}
 
+          <NativeSelect
+            size="sm"
+            value={effectiveSecondaryTz ?? ''}
+            onChange={(e) => handleSecondaryTzChange(e.target.value)}
+            aria-label={t('secondaryTz.label')}
+            className="w-36 sm:w-44"
+            data-testid="calendar-secondary-tz-select"
+          >
+            <NativeSelectOption value="">{t('secondaryTz.off')}</NativeSelectOption>
+            <NativeSelectOptGroup label={t('secondaryTz.curatedGroup')}>
+              {secondaryTzSelectItems.curated.map((opt) => (
+                <NativeSelectOption key={opt.value} value={opt.value}>
+                  {opt.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
+            {secondaryTzSelectItems.others.length > 0 && (
+              <NativeSelectOptGroup label={t('secondaryTz.allGroup')}>
+                {secondaryTzSelectItems.others.map((opt) => (
+                  <NativeSelectOption key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelectOptGroup>
+            )}
+          </NativeSelect>
+
           <SegmentedControl<CalendarViewMode>
             value={view}
             onValueChange={(nextView) => setRouteSearch({ view: nextView })}
@@ -691,13 +803,13 @@ export function CalendarPage() {
             aria-label={t('title')}
             data-testid="calendar-view-switcher"
           >
-            <SegmentedControlItem value="day" className="max-md:min-h-11" data-testid="calendar-view-day">
+            <SegmentedControlItem value="day" aria-keyshortcuts="d" className="max-md:min-h-11" data-testid="calendar-view-day">
               {t('views.day')}
             </SegmentedControlItem>
-            <SegmentedControlItem value="week" className="max-md:min-h-11" data-testid="calendar-view-week">
+            <SegmentedControlItem value="week" aria-keyshortcuts="w" className="max-md:min-h-11" data-testid="calendar-view-week">
               {t('views.week')}
             </SegmentedControlItem>
-            <SegmentedControlItem value="month" className="max-md:min-h-11" data-testid="calendar-view-month">
+            <SegmentedControlItem value="month" aria-keyshortcuts="m" className="max-md:min-h-11" data-testid="calendar-view-month">
               {t('views.month')}
             </SegmentedControlItem>
           </SegmentedControl>
@@ -821,6 +933,7 @@ export function CalendarPage() {
               todayYmd={todayYmd}
               days={range.days}
               timeZone={timeZone}
+              secondaryTimeZone={effectiveSecondaryTz}
               workingHours={workingHours}
               holidays={holidays}
               items={items}

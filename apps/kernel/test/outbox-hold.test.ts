@@ -24,6 +24,7 @@ const KERNEL_OWN = new Set([
   'kernel.file.read_failed',
   'kernel.task.created',
   'kernel.task.assigned',
+  'kernel.task.comment_mentioned',
   'kernel.task.rerouted',
   'kernel.personal_data.notified',
   'kernel.proposal.original_flagged',

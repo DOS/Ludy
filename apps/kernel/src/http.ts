@@ -894,6 +894,7 @@ import {
   type ExternalAgentConnectorsPort,
 } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
+import { mountUserAvatarRoutes } from './user-avatar-http.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
@@ -12403,6 +12404,24 @@ export function createHttpApp(deps: HttpDeps) {
     }
   };
 
+  function admitAvatarUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
+    return runtime.execute<{ counted: boolean }>('kernel.member.avatar.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
+  }
+
+  mountUserAvatarRoutes(app, {
+    runtime,
+    store,
+    directUploads,
+    busy,
+    readOrgHeader,
+    resolveOrg,
+    assertUploadOrigin,
+    admitUploadBytes: admitAvatarUploadBytes,
+    putFile,
+    readVerified,
+    problem,
+  });
+
   const isRawSocialVideoUpload = (c: Context): boolean =>
     c.req.query('purpose') === 'social' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(c.req.header('content-type') ?? '');
 
@@ -12716,12 +12735,13 @@ export function createHttpApp(deps: HttpDeps) {
         return new Response(null, { status: 302, headers: { location: presigned, 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } });
       }
       const isSignAttachment = file.source === 'sign_attachment';
+      const isUserAvatar = file.source === 'user_avatar';
       const responseHeaders: Record<string, string> = {
         'content-type': file.content_type,
         'content-disposition': isSignAttachment
           ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
           : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-        'content-security-policy': isSignAttachment
+        'content-security-policy': isSignAttachment || isUserAvatar
           ? "default-src 'none'; sandbox"
           : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
         'x-content-type-options': 'nosniff',

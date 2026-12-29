@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (19 one-click templates)
-// for Ludy Flows (#13534, #13754, #13796, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (22 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -696,6 +696,44 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'sign_installment_due_followup',
+    titleVi: 'Đợt thanh toán eSign đến hạn/quá hạn -> Tạo việc rà soát thu hồi',
+    titleEn: 'eSign installment due/overdue -> Create collection review task',
+    descriptionVi:
+      'Quét các đợt thanh toán hợp đồng eSign đến hạn trong 7 ngày hoặc quá hạn (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư) và tự động tạo đầu việc rà soát nội bộ (R1) kèm số tiền chính xác. Không bao giờ tự gửi email hoặc tin nhắn.',
+    descriptionEn:
+      'Scan pending or overdue eSign contract installments due within 7 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes) and create an R1 internal collection review task with exact decimal amounts. Never auto-sends emails or messages.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.installment.due',
+    triggerConfig: { withinDays: 7 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_collection_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát đợt thanh toán #{{trigger.installment.seq}} ({{trigger.installment.bucket}}, hạn {{trigger.installment.dueDate}})',
+          description:
+            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'hr_probation_ending_review',
     titleVi: 'Thử việc sắp hết hạn (60 ngày) -> Tóm tắt & tạo việc đánh giá',
     titleEn: 'Probation ending soon (60 days) -> Summary & review task',
@@ -955,6 +993,92 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
               },
             ],
           },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_import_triage_review',
+    titleVi: 'Nhập sao kê ngân hàng -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Bank statement imported -> Summary & review task',
+    descriptionVi:
+      'Khi sao kê ngân hàng vừa nhập có dòng cần xem, tạo ngay công việc rà soát nội bộ (R1) kèm bản tóm tắt số lượng tổng hợp và cờ trạng thái (có mẫu dự phòng khi tắt AI). Không chứa số tài khoản thô và không tự động ghi sổ.',
+    descriptionEn:
+      'When an imported bank statement has lines requiring attention, creates an R1 internal review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero raw account numbers and zero auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.bank.imported',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_import',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn số lượng dòng sao kê ngân hàng cần rà soát dựa trên số liệu tổng hợp và cờ trạng thái. Tuyệt đối không nêu số tài khoản, mã ngân hàng, thông tin mật hoặc tự động hạch toán.',
+          fallbackText:
+            'Sao kê ngân hàng vừa nhập có {{trigger.bankImport.totalLines}} dòng ({{trigger.bankImport.ambiguousCount}} dòng cần rà soát, {{trigger.bankImport.conflictCount}} dòng xung đột tham chiếu). Vui lòng mở Ludy Tài chính để kiểm tra và duyệt hạch toán thủ công.',
+        },
+      },
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát sao kê ngân hàng vừa nhập ({{trigger.bankImport.ambiguousCount}} dòng cần xem)',
+          description:
+            '{{steps.summarize_bank_import.summary}}\nMở Ludy Tài chính để đối chiếu và tự tay xác nhận hạch toán. Luồng không tự động ghi sổ hoặc gửi tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'portal_list_reconcile_review',
+    titleVi: 'Ghi nhận bảng kê cổng thuế -> Tóm tắt & tạo việc đối chiếu',
+    titleEn: 'GDT portal list recorded -> Summary & reconciliation task',
+    descriptionVi:
+      'Kích hoạt sau khi người dùng hoàn tất bước nhập bảng kê từ cổng thuế (giữ nguyên ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Tạo công việc đối chiếu nội bộ (R1) kèm bản tóm tắt số liệu tổng hợp có mẫu dự phòng khi tắt AI.',
+    descriptionEn:
+      'Triggers after human-assisted GDT portal list import, keeping ADR-0036 O3 intact with zero stored portal passwords or CAPTCHA handling. Creates an R1 internal reconciliation review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.portal_list.recorded',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_portal_list',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bảng kê hóa đơn cổng thuế vừa nhập thủ công dựa trên số lượng tổng hợp và cờ trạng thái. Tuyệt đối không nêu mã số thuế, thông tin đăng nhập cổng thuế, dữ liệu mật hoặc tự động hạch toán.',
+          fallbackText:
+            'Bảng kê cổng thuế kỳ {{trigger.portalList.period}} (trạng thái: {{trigger.portalList.status}}): {{trigger.portalList.rowCount}} hóa đơn, {{trigger.portalList.skippedCount}} bỏ qua, {{trigger.portalList.ownSalesCount}} dòng khác chiều đã bỏ qua, {{trigger.portalList.otherBuyerCount}} khác người mua. Mở Ludy Tài chính để kiểm tra và đối chiếu.',
+        },
+      },
+      {
+        id: 'create_reconcile_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Đối chiếu bảng kê cổng thuế kỳ {{trigger.portalList.period}}',
+          description:
+            '{{steps.summarize_portal_list.summary}}\nBảng kê được nhập sau bước hỗ trợ của người dùng (ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Luồng không tự động ghi sổ hoặc gửi tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
     ],

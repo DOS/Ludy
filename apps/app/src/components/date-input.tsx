@@ -23,9 +23,20 @@ export function DateInput({
   inputClassName,
   min,
   max,
+  keepInvalidOnBlur = false,
+  onInvalidChange,
   'aria-invalid': invalid,
   ...props
-}: Passed & { kind?: DateKind; value: string; onChange: (value: string) => void; className?: string; inputClassName?: string; 'data-testid'?: string | undefined }) {
+}: Passed & {
+  kind?: DateKind;
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+  inputClassName?: string;
+  keepInvalidOnBlur?: boolean;
+  onInvalidChange?: (invalid: boolean) => void;
+  'data-testid'?: string | undefined;
+}) {
   const t = useTranslations('common');
   const [text, setText] = useState(() => formatDateValue(value, kind));
   const picker = useRef<HTMLInputElement>(null);
@@ -38,16 +49,22 @@ export function DateInput({
   const hi = max === undefined || max === '' ? undefined : String(max);
   const error = dateFieldError(text, kind, lo, hi);
   const partial = error === 'partial';
+  useEffect(() => {
+    onInvalidChange?.(error !== null);
+  }, [error, onInvalidChange]);
   // A half-typed, impossible or out-of-range date blocks the form's submit, which would otherwise send the last valid
-  // value (or one the server refuses), and the browser says why on this field.
+  // value (or one the server refuses), and the browser says why on this field. When keepInvalidOnBlur is true, the
+  // caller renders inline validation and blocks submit itself instead of using native browser tooltips.
   const message =
-    error === 'partial'
-      ? t(kind === 'day' ? 'invalidDate' : 'invalidMonth')
-      : error === 'early'
-        ? t('dateTooEarly', { min: formatDateValue(lo ?? '', kind) })
-        : error === 'late'
-          ? t('dateTooLate', { max: formatDateValue(hi ?? '', kind) })
-          : '';
+    keepInvalidOnBlur
+      ? ''
+      : error === 'partial'
+        ? t(kind === 'day' ? 'invalidDate' : 'invalidMonth')
+        : error === 'early'
+          ? t('dateTooEarly', { min: formatDateValue(lo ?? '', kind) })
+          : error === 'late'
+            ? t('dateTooLate', { max: formatDateValue(hi ?? '', kind) })
+            : '';
   useEffect(() => {
     field.current?.setCustomValidity(message);
   }, [message]);
@@ -73,7 +90,7 @@ export function DateInput({
           if (next !== null) onChange(next);
         }}
         onBlur={() => {
-          if (partial) setText(formatDateValue(value, kind));
+          if (partial && !keepInvalidOnBlur) setText(formatDateValue(value, kind));
         }}
       />
       {/* The browser's picker, laid over the button so its popover opens there: never focused or read on its own. */}

@@ -95,6 +95,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.messenger_mention');
       case 'kernel.task_assigned':
         return t('text.task_assigned', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
+      case 'kernel.task_comment_mention':
+        return t('text.task_comment_mention', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
       case 'kernel.task_rerouted':
         return n.detail.count
           ? t('text.tasks_rerouted', { count: Number(n.detail.count) })
@@ -411,6 +413,8 @@ export function useNotificationTitle() {
         return titles('kernel_file_unreadable');
       case 'kernel.task_assigned':
         return titles('kernel_task_assigned');
+      case 'kernel.task_comment_mention':
+        return titles('kernel_task_comment_mention');
       case 'kernel.task_rerouted':
         return titles('kernel_task_rerouted');
       case 'kernel.original_flagged':

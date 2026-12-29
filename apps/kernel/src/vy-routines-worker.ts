@@ -219,7 +219,11 @@ async function runDeterministicDomainRead(
   if (cached) return cached;
 
   let result: VyRoutineDomainReadResult;
-  if (vy) {
+  // Route sign_ops_pulse through domain_read_system even in Mode A because restrictive RLS on
+  // the eSign envelope_installment and envelope_post_seal_state tables only allows system or non-agent
+  // user contexts; domain_read_system still enforces owner eligibility, wholeOrg fail-closed,
+  // org_app_on('sign'), and strict confidential exclusions (#13797).
+  if (vy && domainRead !== 'sign_ops_pulse') {
     result = await vy.query<VyRoutineDomainReadResult>('kernel.vy.routine.domain_read', {
       domainRead,
       legalEntityId: routine.legalEntityId,

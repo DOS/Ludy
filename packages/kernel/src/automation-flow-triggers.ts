@@ -125,6 +125,23 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.isMultiDocument': { kind: 'boolean' },
     },
   },
+  'sign.installment.due': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'installment.id': { kind: 'string' },
+      'installment.seq': { kind: 'number' },
+      'installment.amount': { kind: 'decimal' },
+      'installment.currency': { kind: 'string' },
+      'installment.dueDate': { kind: 'string' },
+      'installment.daysUntilDue': { kind: 'number' },
+      'installment.overdueDays': { kind: 'number' },
+      'installment.bucket': { kind: 'string' },
+      'envelope.id': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+    },
+  },
   'finance.payment_collection.received': {
     module: 'finance',
     confidential: false,
@@ -145,6 +162,39 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'voucher.type': { kind: 'string' },
       'voucher.amount': { kind: 'decimal' },
       'voucher.legalEntityId': { kind: 'string' },
+    },
+  },
+  'finance.bank.imported': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankImport.importId': { kind: 'string' },
+      'bankImport.legalEntityId': { kind: 'string' },
+      'bankImport.totalLines': { kind: 'number' },
+      'bankImport.ambiguousCount': { kind: 'number' },
+      'bankImport.conflictCount': { kind: 'number' },
+      'bankImport.hasConflicts': { kind: 'boolean' },
+      'bankImport.needsReview': { kind: 'boolean' },
+    },
+  },
+  'finance.portal_list.recorded': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'portalList.listId': { kind: 'string' },
+      'portalList.legalEntityId': { kind: 'string' },
+      'portalList.period': { kind: 'string' },
+      'portalList.direction': { kind: 'string' },
+      'portalList.status': { kind: 'string' },
+      'portalList.rowCount': { kind: 'number' },
+      'portalList.skippedCount': { kind: 'number' },
+      'portalList.ownSalesCount': { kind: 'number' },
+      'portalList.otherBuyerCount': { kind: 'number' },
+      'portalList.hasFailed': { kind: 'boolean' },
+      'portalList.hasSkipped': { kind: 'boolean' },
+      'portalList.hasOwnSales': { kind: 'boolean' },
+      'portalList.hasOtherBuyer': { kind: 'boolean' },
+      'portalList.needsReview': { kind: 'boolean' },
     },
   },
   'finance.invoice.overdue': {
@@ -448,6 +498,23 @@ export function normalizeTriggerEvent(
         scalars: { expiryDate, bucket, daysUntilRenewal },
       };
     }
+    case 'sign.installment.due': {
+      const installmentId = readUuid(rawPayload, 'installmentId', 'installment_id');
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const seq = readNum(rawPayload, 'seq');
+      const amount = readStr(rawPayload, 'amount');
+      const currency = readStr(rawPayload, 'currency');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const bucket = readStr(rawPayload, 'bucket');
+      const daysUntilDue = readNum(rawPayload, 'daysUntilDue', 'days_until_due');
+      const overdueDays = readNum(rawPayload, 'overdueDays', 'overdue_days');
+      return {
+        eventType,
+        recordId: installmentId,
+        ids: { installmentId, envelopeId },
+        scalars: { seq, amount, currency, dueDate, bucket, daysUntilDue, overdueDays },
+      };
+    }
     case 'finance.payment_collection.received': {
       const eventId = readUuid(rawPayload, 'eventId', 'event_id');
       const intentId = readUuid(rawPayload, 'intentId', 'intent_id');
@@ -468,6 +535,28 @@ export function normalizeTriggerEvent(
       const journalEntryId = readUuid(rawPayload, 'journalEntryId', 'journal_entry_id');
       const type = readStr(rawPayload, 'type');
       return { eventType, recordId: voucherId, ids: { voucherId, journalEntryId }, scalars: { type } };
+    }
+    case 'finance.bank.imported': {
+      // Strictly exclude bankAccount and any raw account identifiers from trigger refs.
+      const importId = readUuid(rawPayload, 'importId', 'import_id');
+      const ambiguous = readNum(rawPayload, 'ambiguous');
+      const conflicts = readNum(rawPayload, 'conflicts');
+      return {
+        eventType,
+        recordId: importId,
+        ids: { importId },
+        scalars: { ambiguous, conflicts },
+      };
+    }
+    case 'finance.portal_list.recorded': {
+      // Strictly exclude tax codes, filenames, credentials, and raw error text.
+      const listId = readUuid(rawPayload, 'listId', 'list_id');
+      return {
+        eventType,
+        recordId: listId,
+        ids: { listId },
+        scalars: {},
+      };
     }
     case 'finance.invoice.overdue': {
       const invoiceId = readUuid(rawPayload, 'invoiceId', 'invoice_id');

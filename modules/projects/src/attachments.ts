@@ -52,6 +52,7 @@ interface AttachmentRow {
   size_bytes: number;
   sha256: string;
   portal_curated: boolean;
+  comment_id: string | null;
   created_at: Date | string;
 }
 
@@ -67,6 +68,7 @@ function toAttachmentView(row: AttachmentRow): ProjectTaskAttachment {
     sizeBytes: row.size_bytes,
     sha256: row.sha256,
     portalCurated: row.portal_curated,
+    commentId: row.comment_id,
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -75,6 +77,7 @@ const zProjectTaskAttachmentCreateInput = z.strictObject({
   attachmentId: zId,
   projectId: zId,
   projectTaskId: zId,
+  commentId: zId.nullable().optional(),
   filename: z.string().trim().min(1).max(PROJECT_TASK_ATTACHMENT_FILENAME_MAX),
   contentType: z.string().trim().min(1).max(128),
   sizeBytes: z.number().int().min(1).max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
@@ -101,6 +104,7 @@ export const projectTaskAttachmentCreate = defineCommand({
       'size_bytes',
       'sha256',
       'storage_key',
+      'comment_id',
       'created_at',
     ]),
   ],
@@ -157,6 +161,25 @@ export const projectTaskAttachmentCreate = defineCommand({
       throw new DomainError('PROJECT_TASK_ATTACHMENTS_MAX', 422, 'Mỗi công việc chỉ đính kèm tối đa 20 tệp');
     }
 
+    const commentId = input.commentId ?? null;
+    if (commentId !== null) {
+      const comment = await ctx.trx
+        .selectFrom('ludy_kernel.task_comment')
+        .select(['id', 'task_id', 'author_type', 'author_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', commentId)
+        .where('task_id', '=', pt.task_id)
+        .executeTakeFirst();
+      if (!comment) {
+        throw new DomainError('TASK_COMMENT_NOT_FOUND', 404, 'Không tìm thấy bình luận trên công việc này');
+      }
+      const isAuthor = comment.author_type === 'user' && comment.author_id === userId;
+      const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+      if (!isAuthor && !isOrgAdmin) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ tác giả bình luận hoặc quản trị viên mới đính kèm tệp vào bình luận này');
+      }
+    }
+
     const row = await ctx.trx
       .insertInto('ludy_projects.task_attachment')
       .values({
@@ -166,6 +189,7 @@ export const projectTaskAttachmentCreate = defineCommand({
         project_task_id: pt.id,
         task_id: pt.task_id,
         uploaded_by: userId,
+        comment_id: commentId,
         filename: input.filename,
         content_type: input.contentType,
         size_bytes: input.sizeBytes,
@@ -184,6 +208,7 @@ export const projectTaskAttachmentCreate = defineCommand({
         'size_bytes',
         'sha256',
         'portal_curated',
+        'comment_id',
         'created_at',
       ])
       .executeTakeFirstOrThrow();
@@ -244,6 +269,7 @@ export const projectTaskAttachmentList = defineQuery({
         'size_bytes',
         'sha256',
         'portal_curated',
+        'comment_id',
         'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -444,6 +470,7 @@ export const projectAttachmentSetPortalCurated = defineCommand({
         'size_bytes',
         'sha256',
         'portal_curated',
+        'comment_id',
         'created_at',
       ])
       .executeTakeFirstOrThrow();

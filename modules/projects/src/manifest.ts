@@ -1633,6 +1633,7 @@ export const projectsManifest = defineModule({
           'storage_key',
           'created_at',
           'portal_curated',
+          'comment_id',
           'updated_at',
         ],
         { filename: 'pii' },

@@ -7,6 +7,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { brandName } from '../i18n/brand.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
+import { DesktopNotetakerPill } from './desktop-notetaker-controls.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo, LogoMark } from './ui.tsx';
 
@@ -84,6 +85,7 @@ export function PhoneHeader({
           {slug ? brandName() : <Logo />}
         </span>
       )}
+      {slug && <DesktopNotetakerPill slug={slug} compact />}
       {slug && onOpenVy && !hideVyTrigger && (
         <button
           type="button"

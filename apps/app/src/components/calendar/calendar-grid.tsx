@@ -14,16 +14,22 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   CALENDAR_LAYER_VISUALS,
   addDaysYmd,
+  areSameTimeZone,
   formatMinuteClock,
+  formatSecondaryHourLabel,
   indexItemsByDay,
   isTentativeOrPending,
+  isValidIanaTimeZone,
   isoWeekdayOfYmd,
   localWallTimeUtcIso,
+  localWallTimeUtcMs,
   nonWorkingBandsForDay,
   packDayOverlaps,
   packTeammateBusyForDay,
   parseYmd,
   resolveDragMinuteRange,
+  secondaryZoneLabel,
+  secondaryZoneShortOffset,
   snapOffsetToQuarterMinute,
   startOfWeekMonYmd,
   teammateOverlayVisualAt,
@@ -43,6 +49,7 @@ export interface CalendarGridProps {
   readonly todayYmd: string;
   readonly days: readonly string[];
   readonly timeZone: string;
+  readonly secondaryTimeZone?: string | null | undefined;
   readonly workingHours: WorkingHours;
   readonly holidays: readonly CalendarHolidayItem[];
   readonly items: readonly CalendarGridItem[];
@@ -78,6 +85,7 @@ export function CalendarGrid({
   todayYmd,
   days,
   timeZone,
+  secondaryTimeZone = null,
   workingHours,
   holidays,
   items,
@@ -257,6 +265,44 @@ export function CalendarGrid({
   const mobileTeammateBands = useMemo(
     () => packTeammateBusyForDay(teammates, anchorYmd, timeZone),
     [teammates, anchorYmd, timeZone],
+  );
+
+  const activeSecondaryTz = useMemo(
+    () =>
+      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && !areSameTimeZone(secondaryTimeZone, timeZone)
+        ? secondaryTimeZone
+        : null,
+    [secondaryTimeZone, timeZone],
+  );
+  const referenceMs = useMemo(
+    () => localWallTimeUtcMs(anchorYmd, 12 * 60, timeZone),
+    [anchorYmd, timeZone],
+  );
+  const tzHeaderMeta = useMemo(() => {
+    if (!activeSecondaryTz) return null;
+    const firstDay = days[0] ?? anchorYmd;
+    const lastDay = days[days.length - 1] ?? anchorYmd;
+    const firstMs = localWallTimeUtcMs(firstDay, 12 * 60, timeZone);
+    const lastMs = localWallTimeUtcMs(lastDay, 12 * 60, timeZone);
+    const secStart = secondaryZoneShortOffset(activeSecondaryTz, firstMs);
+    const secEnd = secondaryZoneShortOffset(activeSecondaryTz, lastMs);
+    const priStart = secondaryZoneShortOffset(timeZone, firstMs);
+    const priEnd = secondaryZoneShortOffset(timeZone, lastMs);
+    const dstDiffers = secStart !== secEnd || priStart !== priEnd;
+    return {
+      secondaryShort: secStart === secEnd ? secStart : `${secStart}/${secEnd}`,
+      secondaryFull: secondaryZoneLabel(activeSecondaryTz, referenceMs),
+      primaryShort: priStart === priEnd ? priStart : `${priStart}/${priEnd}`,
+      primaryFull: secondaryZoneLabel(timeZone, referenceMs),
+      dstRange: dstDiffers ? `${secStart} -> ${secEnd}` : null,
+    };
+  }, [activeSecondaryTz, anchorYmd, days, timeZone, referenceMs]);
+  const secondaryHourLabels = useMemo(
+    () =>
+      activeSecondaryTz
+        ? HOURS.map((hour) => formatSecondaryHourLabel(anchorYmd, hour, timeZone, activeSecondaryTz))
+        : [],
+    [activeSecondaryTz, anchorYmd, timeZone],
   );
 
   const mobileAgendaView = (
@@ -620,6 +666,7 @@ export function CalendarGrid({
   const hasAnyAllDayRow = days.some(
     (d) => (allDayByDay.get(d)?.length ?? 0) > 0 || (holidaysByDay.get(d)?.length ?? 0) > 0,
   );
+  const gutterGridClass = activeSecondaryTz ? 'grid-cols-[128px_1fr]' : 'grid-cols-[56px_1fr]';
 
   return (
     <>
@@ -629,8 +676,31 @@ export function CalendarGrid({
         data-testid={view === 'week' ? 'calendar-week-grid' : 'calendar-day-grid'}
       >
         {/* Sticky column headers */}
-        <div className="grid shrink-0 grid-cols-[56px_1fr] border-b border-border bg-background">
-          <div className="border-r border-border/60" />
+        <div className={cn('grid shrink-0 border-b border-border bg-background', gutterGridClass)}>
+          {activeSecondaryTz && tzHeaderMeta ? (
+            <div className="grid grid-cols-[72px_56px] border-r border-border/60">
+              <div
+                className="flex items-end justify-end border-r border-border/40 px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
+                aria-label={
+                  tzHeaderMeta.dstRange
+                    ? `${t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })}. ${t('secondaryTz.dstChangeAria', { range: tzHeaderMeta.dstRange, anchorDate: anchorYmd })}`
+                    : t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })
+                }
+                data-dst-varies={tzHeaderMeta.dstRange ? 'true' : undefined}
+                data-testid="calendar-secondary-tz-header"
+              >
+                <span className="truncate">{tzHeaderMeta.secondaryShort}</span>
+              </div>
+              <div
+                className="flex items-end justify-end px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
+                aria-label={t('secondaryTz.primaryAria', { zone: tzHeaderMeta.primaryFull })}
+              >
+                <span className="truncate">{tzHeaderMeta.primaryShort}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="border-r border-border/60" />
+          )}
           <div
             className="grid"
             style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
@@ -679,7 +749,7 @@ export function CalendarGrid({
         {/* All-day strip (bounded height + independent scroll so timed grid below is never crushed) */}
         {hasAnyAllDayRow && (
           <div
-            className="grid max-h-28 shrink-0 grid-cols-[56px_1fr] overflow-y-auto border-b border-border bg-muted/15"
+            className={cn('grid max-h-28 shrink-0 overflow-y-auto border-b border-border bg-muted/15', gutterGridClass)}
             data-testid="calendar-all-day-strip"
           >
             <div className="flex items-center justify-end border-r border-border/60 pr-2 text-xs font-medium text-muted-foreground">
@@ -736,23 +806,74 @@ export function CalendarGrid({
         {/* Scrollable 24-hour time grid */}
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           <div
-            className="grid grid-cols-[56px_1fr]"
+            className={cn('grid', gutterGridClass)}
             style={{ height: `${24 * HOUR_HEIGHT_PX}px` }}
           >
-            {/* Hour gutter */}
-            <div className="relative border-r border-border/60">
-              {HOURS.map((hour) => (
+            {/* Hour gutter (optional secondary world-clock column beside primary gutter) */}
+            {activeSecondaryTz ? (
+              <div className="grid grid-cols-[72px_56px] border-r border-border/60">
                 <div
-                  key={hour}
-                  className="relative pr-2 text-right text-xs text-muted-foreground tabular-nums"
-                  style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                  className="relative border-r border-border/40 bg-muted/15"
+                  data-testid="calendar-secondary-tz-gutter"
+                  data-timezone={activeSecondaryTz}
                 >
-                  {hour > 0 && (
-                    <span className="relative -top-2">{`${String(hour).padStart(2, '0')}:00`}</span>
-                  )}
+                  {HOURS.map((hour) => {
+                    const sec = secondaryHourLabels[hour]!;
+                    const shiftLabel = sec.dayShift > 0 ? `+${sec.dayShift}` : String(sec.dayShift);
+                    return (
+                      <div
+                        key={hour}
+                        className="relative flex items-start justify-end gap-0.5 whitespace-nowrap pr-1.5 text-right text-xs text-muted-foreground tabular-nums"
+                        style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                      >
+                        {hour > 0 && (
+                          <span className="relative -top-2">
+                            {sec.label}
+                            {sec.dayShift !== 0 && (
+                              <>
+                                <span aria-hidden="true" className="ml-0.5 text-xs font-medium text-muted-foreground">
+                                  {shiftLabel}
+                                </span>
+                                <span className="sr-only">
+                                  {` (${t('secondaryTz.dayShift', { offset: shiftLabel })})`}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
+                <div className="relative">
+                  {HOURS.map((hour) => (
+                    <div
+                      key={hour}
+                      className="relative pr-2 text-right text-xs text-muted-foreground tabular-nums"
+                      style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                    >
+                      {hour > 0 && (
+                        <span className="relative -top-2">{`${String(hour).padStart(2, '0')}:00`}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="relative border-r border-border/60">
+                {HOURS.map((hour) => (
+                  <div
+                    key={hour}
+                    className="relative pr-2 text-right text-xs text-muted-foreground tabular-nums"
+                    style={{ height: `${HOUR_HEIGHT_PX}px` }}
+                  >
+                    {hour > 0 && (
+                      <span className="relative -top-2">{`${String(hour).padStart(2, '0')}:00`}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Day columns */}
             <div

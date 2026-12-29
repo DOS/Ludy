@@ -9483,6 +9483,7 @@ export interface KernelTaskCommentTable {
   run_id: ColumnType<string | null, string | null, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  mentioned_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_kernel.task */
@@ -9562,6 +9563,7 @@ export interface KernelTenantMemberTable {
   user_id: ColumnType<string, NotGranted, NotGranted>;
   role: ColumnType<string, NotGranted, string>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  avatar_file_id: ColumnType<string | null, NotGranted, string | null>;
 }
 
 /** ludy_kernel.tenant */
@@ -12603,6 +12605,7 @@ export interface ProjectsTaskAttachmentTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   portal_curated: Generated<boolean>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  comment_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.task_dependency */

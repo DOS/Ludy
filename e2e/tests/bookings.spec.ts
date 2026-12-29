@@ -49,6 +49,23 @@ test('a visitor books on the public page, the host sees it in the app, cancels i
     // Not today's first slot, which may start within the minute.
     await visitor.locator('main li').nth(1).getByRole('button').first().click();
     await visitor.getByLabel('Họ và tên').fill('Nguyễn Văn Khách');
+    // #13817: another time zone shows the picked moment on its own clock and keeps the form; the device's own zone is one tap back.
+    const chosen = visitor.getByText(/^Bạn chọn: /);
+    const atHome = (await chosen.textContent())!;
+    const [, hour, minute] = /, (\d{2}):(\d{2}) - /.exec(atHome)!;
+    const zoneButton = visitor.getByRole('button', { name: /^Múi giờ/ });
+    await expect(zoneButton).toContainText('Việt Nam (GMT+7)');
+    expect((await zoneButton.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await zoneButton.click();
+    await visitor.getByRole('combobox', { name: 'Tìm theo thành phố' }).fill('tokyo');
+    await visitor.keyboard.press('Enter');
+    await expect(zoneButton).toContainText('Tokyo (GMT+9)');
+    await expect(chosen).toContainText(`${String((Number(hour) + 2) % 24).padStart(2, '0')}:${minute} - `);
+    await expect(chosen).toContainText('(GMT+9)');
+    await zoneButton.click();
+    await visitor.getByRole('option', { name: 'Thiết bị này' }).click();
+    await expect(chosen).toHaveText(atHome);
+    await expect(visitor.getByLabel('Họ và tên')).toHaveValue('Nguyễn Văn Khách');
     await visitor.getByLabel('Email').fill('khach-e2e@example.test');
     await visitor.getByRole('button', { name: 'Đặt lịch' }).click();
     await expect(visitor.getByText('Đã đặt lịch')).toBeVisible({ timeout: 30_000 });

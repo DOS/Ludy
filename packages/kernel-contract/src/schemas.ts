@@ -470,7 +470,7 @@ export const zOrgDetail = z.object({
   conversationAddress: z.string().nullable().optional(),
   // Messages to the org's addresses retired in the last 30 days that were dropped (#139); null when inboundAddress is.
   inboundDroppedCount: z.number().int().nonnegative().nullable(),
-  members: z.array(z.object({ userId: zId, email: z.string(), displayName: z.string().nullable(), role: zRole })),
+  members: z.array(z.object({ userId: zId, email: z.string(), displayName: z.string().nullable(), role: zRole, avatarFileId: zId.nullable().optional() })),
   // The permissions the signed-in member holds through org-wide role assignments (issue #1279), such as
   // finance.proposal.approve for a chief accountant, sorted. The screens use it to show what the server would allow;
   // the server checks again on every command.
@@ -1518,6 +1518,38 @@ export const zInboxVyLyDraftRecurringItem = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
 });
 
+export const zInboxVyLyDraftVatTieSide = z.object({
+  working: zMoney,
+  ledger: zMoney,
+  difference: zMoney,
+});
+
+export const zInboxVyLyDraftVatFlaggedItem = z.object({
+  documentId: zId,
+  direction: z.enum(['purchase', 'sale']),
+  series: z.string().max(40),
+  number: z.string().max(60),
+  issueDate: zLocalDate,
+  vatAmount: zMoney,
+  warnings: z.array(z.enum(['rate_unknown', 'rate_split', 'reduced_rate_outside_period', 'lines_mismatch', 'vat_mismatch', 'declared_late', 'check_payment', 'late_sale'])).max(10),
+});
+
+export const zInboxVyLyDraftBankTriageItem = z.object({
+  bankLineId: zId,
+  bankAccount: zAccountCode,
+  date: zLocalDate,
+  direction: z.enum(['in', 'out']),
+  amount: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  ambiguous: z.boolean(),
+  regime: z.enum(['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme']).nullable(),
+  suggestionSource: z.enum(['learned', 'keyword', 'party_match', 'none']),
+  suggestedAccountCode: zAccountCode.nullable(),
+  suggestedAccountName: z.string().max(160).nullable(),
+  confidenceTier: zConfidenceTier.nullable(),
+  confidenceScore: zConfidenceScore.nullable(),
+});
+
 export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
   z.object({
     draftType: z.literal('ar_reminder_drafts'),
@@ -1574,6 +1606,44 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     priceSpikeCount: z.number().int().nonnegative(),
     taintedAiInput: z.boolean(),
     items: z.array(zInboxVyLyDraftRecurringItem).min(1).max(50),
+  }),
+  z.object({
+    draftType: z.literal('vat_tie_audit_brief'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    period: z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    hasData: z.boolean(),
+    indicator22: zMoney,
+    indicator24: zMoney,
+    indicator35: zMoney,
+    inputTie: zInboxVyLyDraftVatTieSide,
+    outputTie: zInboxVyLyDraftVatTieSide,
+    hasMismatch: z.boolean(),
+    inputInvoiceCount: z.number().int().nonnegative(),
+    outputInvoiceCount: z.number().int().nonnegative(),
+    flaggedCount: z.number().int().nonnegative(),
+    lateSalesCount: z.number().int().nonnegative(),
+    totalAmount: zMoney,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftVatFlaggedItem).max(30),
+  }),
+  z.object({
+    draftType: z.literal('bank_unmatched_triage_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    bankAccount: zAccountCode.nullable(),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zMoney,
+    itemCount: z.number().int().positive(),
+    totalOpenCount: z.number().int().nonnegative().optional(),
+    suggestedCount: z.number().int().nonnegative(),
+    ambiguousCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftBankTriageItem).min(1).max(50),
   }),
 ]);
 export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;
@@ -2741,9 +2811,21 @@ export const zTask = z.object({
   createdAt: z.string(),
 });
 
+export const TASK_COMMENT_MENTIONS_MAX = 20;
+
 export const zTaskDetail = z.object({
   task: zTask.extend({ description: z.string().nullable(), fence: z.string(), checkedOut: z.boolean() }),
-  comments: z.array(z.object({ id: zId, body: z.string(), authorType: z.string(), authorId: zId.nullable(), tainted: z.boolean(), createdAt: z.string() })),
+  comments: z.array(
+    z.object({
+      id: zId,
+      body: z.string(),
+      authorType: z.string(),
+      authorId: zId.nullable(),
+      tainted: z.boolean(),
+      mentionedUserIds: z.array(zId).max(TASK_COMMENT_MENTIONS_MAX).optional(),
+      createdAt: z.string(),
+    }),
+  ),
   // The proposal a review task is about, with what its deterministic checks found (null when none are readable).
   proposal: z.object({ id: zId, title: z.string(), status: z.string(), checks: z.array(zCheck).nullable() }).nullable(),
 });

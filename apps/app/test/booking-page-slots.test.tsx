@@ -27,16 +27,17 @@ const slots = [
 beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ['Date'] }));
 afterEach(() => vi.useRealTimers());
 
-function render(zone: string, seed: 'slots' | 'error', locale: 'vi' | 'en' = 'vi'): string {
+function render(zone: string, seed: 'slots' | 'error', locale: 'vi' | 'en' = 'vi', zoneShown = false): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  const key = ['booking-page', PATH, weekRange(NOW, 0, zone).from];
+  const range = weekRange(NOW, 0, zone);
+  const key = ['booking-page', PATH, range.from, range.to];
   if (seed === 'slots') qc.setQueryData(key, { orgName: 'Tiệm Bánh', eventType: { slug: 'goi-y', title: 'Tư vấn', description: null, durationMin: 30, locationKind: 'video' }, slots });
   else qc.getQueryCache().build(qc, { queryKey: key }).setState({ status: 'error', error: new Error('Không tải được'), fetchStatus: 'idle', data: undefined });
   return renderToStaticMarkup(
     <I18nProvider>
       <QueryClientProvider client={qc}>
         <IntlProvider locale={locale} messages={catalog(locale)}>
-          <SlotPicker path={PATH} zone={zone} onPick={() => undefined} />
+          <SlotPicker path={PATH} zone={zone} zoneShown={zoneShown} onPick={() => undefined} />
         </IntlProvider>
       </QueryClientProvider>
     </I18nProvider>,
@@ -67,6 +68,12 @@ describe('the booking page slot picker', () => {
     expect(en).not.toContain('America/New_York');
   });
 
+  it('under the zone picker says the offset only in a week that differs from the one the picker shows (#13817)', () => {
+    expect(render('Asia/Tokyo', 'slots', 'en', true)).not.toContain('GMT');
+    // 2026-11-01 is the day the clocks change in New York; the week starts on it there.
+    expect(render('America/New_York', 'slots', 'en', true)).toContain('The clocks change: this week New York is at GMT-4 / GMT-5.');
+  });
+
   it('shows an error with the reload button, not a bare box', () => {
     const html = render('Asia/Ho_Chi_Minh', 'error');
     expect(html).toContain('Không tải được');
@@ -83,5 +90,10 @@ describe('whenOf', () => {
 
   it('keeps the offset in a text that leaves the screen, a reply to a customer whose zone is not known', () => {
     expect(whenOf(s, 'Asia/Ho_Chi_Minh', 'vi', { named: true })).toBe('Thứ Hai, 02/11/2026, 09:00 - 09:30 (GMT+7)');
+  });
+
+  it('moves to the day before in a zone behind, with the offset of that moment (#13817)', () => {
+    expect(whenOf(s, 'America/New_York', 'en', { named: true })).toBe('Sunday, 01/11/2026, 21:00 - 21:30 (GMT-5)');
+    expect(whenOf({ start: '2026-10-31T13:00:00.000Z', end: '2026-10-31T13:30:00.000Z' }, 'America/New_York', 'en', { named: true })).toContain('09:00 - 09:30 (GMT-4)');
   });
 });

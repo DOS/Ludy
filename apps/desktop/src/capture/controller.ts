@@ -928,6 +928,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (phase === 'idle') {
       phase = 'consent';
       consentSessionEpoch += 1;
+      notifyTrayState({ phase: 'consent' });
     }
     const seq = ++consentOpenSeq;
     const sess = deps.getSession();

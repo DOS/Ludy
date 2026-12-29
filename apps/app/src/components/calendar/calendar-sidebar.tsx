@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left collapsible sidebar (desktop 240px) & mobile Sheet body for Unified Calendar Slice 1 (#13243):
 // mini-month picker, persisted per-user/org layer checkboxes, and sole 1-click Google Calendar connect CTA (UC-3A).
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -26,6 +26,7 @@ import {
   TEAM_CALENDAR_LAYERS,
   monthGridDays,
   parseYmd,
+  syncMiniMonthFromAnchor,
   teammateOverlayVisualAt,
 } from './calendar-layout.ts';
 
@@ -33,6 +34,7 @@ export interface CalendarSidebarProps {
   readonly slug: string;
   readonly anchorYmd: string;
   readonly todayYmd: string;
+  readonly miniSyncToken?: number | undefined;
   readonly eventDays: ReadonlySet<string>;
   readonly enabledLayers: readonly CalendarLayerId[];
   readonly layerMeta: Readonly<Partial<Record<CalendarLayerId, CalendarLayerMeta>>>;
@@ -57,6 +59,7 @@ export function CalendarSidebar({
   slug,
   anchorYmd,
   todayYmd,
+  miniSyncToken,
   eventDays,
   enabledLayers,
   layerMeta,
@@ -81,6 +84,14 @@ export function CalendarSidebar({
   const anchorParts = parseYmd(anchorYmd) ?? parseYmd(todayYmd) ?? { year: 2026, month: 1, day: 1 };
   const [miniYear, setMiniYear] = useState(anchorParts.year);
   const [miniMonth, setMiniMonth] = useState(anchorParts.month);
+
+  // Keep mini-month synchronized whenever the main calendar navigates (Today / < / > / shortcuts).
+  useEffect(() => {
+    const synced = syncMiniMonthFromAnchor(anchorYmd);
+    if (!synced) return;
+    setMiniYear((prev) => (prev === synced.year ? prev : synced.year));
+    setMiniMonth((prev) => (prev === synced.month ? prev : synced.month));
+  }, [anchorYmd, miniSyncToken]);
 
   const miniDays = useMemo(() => monthGridDays(miniYear, miniMonth), [miniYear, miniMonth]);
   const miniTitle = useMemo(() => {
@@ -168,7 +179,7 @@ export function CalendarSidebar({
       {/* Mini-month picker */}
       <section aria-label={miniTitle}>
         <div className="mb-2 flex items-center justify-between gap-1">
-          <span className="text-xs font-semibold capitalize text-foreground">{miniTitle}</span>
+          <span className="text-xs font-semibold capitalize text-foreground" data-testid="calendar-mini-month-title">{miniTitle}</span>
           <div className="flex items-center gap-0.5">
             <Button
               type="button"

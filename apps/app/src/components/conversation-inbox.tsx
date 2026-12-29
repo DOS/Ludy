@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead, type SavedReplyView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -43,9 +43,10 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar, customerInitials } from './conversation-avatar.tsx';
 import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, insertMentionToken, type MentionRange } from '../lib/conversation-note-mentions.ts';
+import { filterSlashReplies, findActiveSlashReplyQuery, insertSlashReplyToken, isSlashImeEvent, resolveSlashPopoverEscape, type SlashReplyRange } from '../lib/conversation-slash-replies.ts';
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, useSavedRepliesQuery, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
 import { DyHelpReplyCard, DyTriageBadge, HotLeadBadge, hotLeadFits, useHotLeads } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
@@ -3576,23 +3577,63 @@ export function ReplyBox({
   const [mentionedUserIds, setMentionedUserIds] = useState<string[]>([]);
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
   const [mentionHighlight, setMentionHighlight] = useState(0);
+  const [slashRange, setSlashRange] = useState<SlashReplyRange | null>(null);
+  const [slashHighlight, setSlashHighlight] = useState(0);
+  const [slashTooLong, setSlashTooLong] = useState(false);
   const [movedNote, setMovedNote] = useState(false);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const slashComposingRef = useRef(false);
+  const slashCompositionEndedAtRef = useRef(-Infinity);
+  const slashOptionRefs = useRef(new Map<string, HTMLButtonElement>());
   const mentionListboxId = useId();
+  const slashListboxId = useId();
   const lastSignalSeqRef = useRef<number>(0);
   // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
   const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
+  const savedRepliesQuery = useSavedRepliesQuery(!paused && !masked && detail.reply.allowed && activeMode === 'reply');
   const mentionCandidates = useMemo(
     () => (activeMode === 'note' && mentionRange ? filterMentionMembers(members, mentionRange.query, userId) : []),
     [activeMode, mentionRange, members, userId],
   );
+  const slashCandidates = useMemo(
+    () => (activeMode === 'reply' && slashRange ? filterSlashReplies(savedRepliesQuery.replies, slashRange.query) : []),
+    [activeMode, slashRange, savedRepliesQuery.replies],
+  );
+  const activeSlashIndex = slashCandidates.length > 0 ? Math.min(slashHighlight, slashCandidates.length - 1) : 0;
+  const slashOpen =
+    activeMode === 'reply' &&
+    detail.reply.allowed &&
+    !paused &&
+    !masked &&
+    slashRange !== null &&
+    (slashCandidates.length > 0 || savedRepliesQuery.isLoading || savedRepliesQuery.isError || savedRepliesQuery.available);
+  const slashHasOptions = slashOpen && slashCandidates.length > 0;
   const memberNames = useMemo(() => new Map(members.map((m) => [m.userId, m.displayName ?? m.email])), [members]);
   useEffect(() => {
     setMentionedUserIds([]);
     setMentionRange(null);
     setMentionHighlight(0);
+    setSlashRange(null);
+    setSlashHighlight(0);
+    setSlashTooLong(false);
+    slashComposingRef.current = false;
+    slashCompositionEndedAtRef.current = -Infinity;
   }, [id]);
+  useEffect(() => {
+    if (activeMode !== 'reply' || paused) {
+      setSlashRange(null);
+      setSlashHighlight(0);
+      slashComposingRef.current = false;
+      slashCompositionEndedAtRef.current = -Infinity;
+    }
+  }, [activeMode, paused]);
+  useEffect(() => {
+    if (!slashHasOptions) return;
+    const active = slashCandidates[activeSlashIndex];
+    if (!active) return;
+    slashOptionRefs.current.get(active.id)?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeSlashIndex, slashCandidates, slashHasOptions]);
   useEffect(() => {
     if (!composerSignal || composerSignal.seq === lastSignalSeqRef.current) return;
     if (composerSignal.conversationId && composerSignal.conversationId !== id) return;
@@ -3716,6 +3757,9 @@ export function ReplyBox({
       setComposerMode('reply');
       setText(next.text);
       setFrom({});
+      setSlashRange(null);
+      setSlashHighlight(0);
+      setSlashTooLong(false);
     };
     window.addEventListener(REPLY_INSERT_EVENT, onInsert);
     return () => window.removeEventListener(REPLY_INSERT_EVENT, onInsert);
@@ -3731,7 +3775,53 @@ export function ReplyBox({
     setComposerMode('reply');
     setText(next.text);
     setFrom({});
+    setSlashRange(null);
+    setSlashHighlight(0);
+    setSlashTooLong(false);
   }, [id, kind, replyMax]);
+  const syncSlashAtCaret = (value: string, cursor: number | null | undefined) => {
+    const found = findActiveSlashReplyQuery(value, cursor ?? value.length);
+    setSlashRange((prev) =>
+      prev && found && prev.start === found.start && prev.end === found.end && prev.query === found.query ? prev : found,
+    );
+    if (!found || !slashRange || found.query !== slashRange.query) {
+      setSlashHighlight(0);
+    }
+  };
+  const pickSlashReply = (reply: SavedReplyView) => {
+    const cursor = replyInputRef.current?.selectionStart;
+    const activeRange =
+      typeof cursor === 'number' ? (findActiveSlashReplyQuery(textNow.current, cursor) ?? slashRange) : slashRange;
+    if (!activeRange) {
+      setSlashRange(null);
+      setSlashHighlight(0);
+      return;
+    }
+    const resolved = replyTextFor(reply.body, detail, { locale });
+    const inserted = insertSlashReplyToken(textNow.current, activeRange, resolved, replyMax);
+    if (!inserted.fits) {
+      setSlashTooLong(true);
+      setSlashRange(null);
+      setSlashHighlight(0);
+      return;
+    }
+    timerRef.current?.markActivity(Date.now());
+    setInsertTooLong(false);
+    setSlashTooLong(false);
+    setText(inserted.nextText);
+    setFrom((prev) => ({
+      ...(prev.draftId ? { draftId: prev.draftId } : {}),
+      ...(reply.id.startsWith('optimistic-') ? {} : { savedReplyId: reply.id }),
+    }));
+    setSlashRange(null);
+    setSlashHighlight(0);
+    requestAnimationFrame(() => {
+      const el = replyInputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange?.(inserted.nextCursor, inserted.nextCursor);
+    });
+  };
   const send = useMutation({
     mutationFn: () => {
       const timing = takeTiming();
@@ -3749,6 +3839,9 @@ export function ReplyBox({
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setText('');
       setFrom({});
+      setSlashRange(null);
+      setSlashHighlight(0);
+      setSlashTooLong(false);
       setMovedNote(false);
       resetTimer();
       onMoved(done.seq);
@@ -3892,13 +3985,19 @@ export function ReplyBox({
                   timerRef.current?.markActivity(Date.now());
                   setText(replyTextFor(draft.body ?? '', detail, { locale }));
                   setFrom({ draftId: draft.id });
+                  setSlashRange(null);
+                  setSlashHighlight(0);
+                  setSlashTooLong(false);
                 }}
                 onUseSaved={(reply) => {
                   // Merge placeholders are substituted cleanly here before Send; missing/unlinked fields drop without raw braces.
                   timerRef.current?.markActivity(Date.now());
                   setText(replyTextFor(reply.body, detail, { locale }));
                   // The text is now the saved reply's, so it no longer began from a draft.
-                  setFrom({ savedReplyId: reply.id });
+                  setFrom(reply.id.startsWith('optimistic-') ? {} : { savedReplyId: reply.id });
+                  setSlashRange(null);
+                  setSlashHighlight(0);
+                  setSlashTooLong(false);
                 }}
               />
             </div>
@@ -3913,6 +4012,9 @@ export function ReplyBox({
                 timerRef.current?.markActivity(Date.now());
                 setText(next.text);
                 setFrom({});
+                setSlashRange(null);
+                setSlashHighlight(0);
+                setSlashTooLong(false);
               }}
             />
           )}
@@ -3927,6 +4029,9 @@ export function ReplyBox({
                 timerRef.current?.markActivity(Date.now());
                 setText(next.text);
                 setFrom({});
+                setSlashRange(null);
+                setSlashHighlight(0);
+                setSlashTooLong(false);
                 replyInputRef.current?.focus();
                 return true;
               }}
@@ -4071,39 +4176,203 @@ export function ReplyBox({
                 )}
               </>
             ) : (
-              <Textarea
-                ref={replyInputRef}
-                aria-label={t('replyLabel')}
-                rows={2}
-                maxLength={replyMax}
-                value={text}
-                placeholder={t('replyPlaceholder')}
-                className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
-                onFocus={() => timerRef.current?.markActivity(Date.now())}
-                onKeyDown={(e) => {
-                  timerRef.current?.markActivity(Date.now());
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    e.preventDefault();
-                    if (text.trim() && !send.isPending) send.mutate();
+              <>
+                {slashOpen && (
+                  <div
+                    data-testid="slash-reply-popover"
+                    className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-56 overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-sm"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                    }}
+                  >
+                    {slashHasOptions ? (
+                      <>
+                        <div
+                          id={slashListboxId}
+                          role="listbox"
+                          aria-label={t('slashReply.listLabel')}
+                          className="space-y-0.5"
+                        >
+                          {slashCandidates.map((reply, idx) => {
+                            const active = idx === activeSlashIndex;
+                            const preview = replyTextFor(reply.body, detail, { locale });
+                            return (
+                              <button
+                                key={reply.id}
+                                ref={(el) => {
+                                  if (el) slashOptionRefs.current.set(reply.id, el);
+                                  else slashOptionRefs.current.delete(reply.id);
+                                }}
+                                id={`${slashListboxId}-opt-${reply.id}`}
+                                type="button"
+                                role="option"
+                                tabIndex={-1}
+                                aria-selected={active}
+                                data-testid={`slash-reply-option-${reply.id}`}
+                                className={cn(
+                                  'flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                                  TOUCH_BUTTON,
+                                  active ? 'bg-primary/10 text-foreground' : 'text-foreground hover:bg-muted/70',
+                                )}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                }}
+                                onClick={() => pickSlashReply(reply)}
+                              >
+                                <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                                  <span className="min-w-0 flex-1 truncate font-medium">{reply.title}</span>
+                                  {reply.keywords.length > 0 && (
+                                    <span className="max-w-28 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                                      {reply.keywords[0]}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="w-full min-w-0 truncate text-xs text-muted-foreground">{preview}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="hidden border-t border-border/60 px-2.5 pt-1.5 pb-1 text-xs text-subtle-foreground sm:block">
+                          {t('slashReply.hint')}
+                        </p>
+                      </>
+                    ) : savedRepliesQuery.isLoading ? (
+                      <p role="status" className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted-foreground" data-testid="slash-reply-loading">
+                        <Spinner /> {t('slashReply.loading')}
+                      </p>
+                    ) : savedRepliesQuery.isError ? (
+                      <p role="alert" className="px-2.5 py-2 text-xs text-destructive" data-testid="slash-reply-error">
+                        {t('slashReply.loadError')}
+                      </p>
+                    ) : (
+                      <p className="px-2.5 py-2 text-xs text-muted-foreground" data-testid="slash-reply-empty">
+                        {slashRange && slashRange.query !== ''
+                          ? t('slashReply.noMatch', { query: slashRange.query })
+                          : t('slashReply.empty')}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <Textarea
+                  ref={replyInputRef}
+                  aria-label={t('replyLabel')}
+                  role="combobox"
+                  aria-haspopup="listbox"
+                  aria-autocomplete="list"
+                  aria-expanded={slashHasOptions}
+                  aria-controls={slashHasOptions ? slashListboxId : undefined}
+                  aria-activedescendant={
+                    slashHasOptions && slashCandidates[activeSlashIndex]
+                      ? `${slashListboxId}-opt-${slashCandidates[activeSlashIndex]!.id}`
+                      : undefined
                   }
-                }}
-                onChange={(e) => {
-                  timerRef.current?.markActivity(Date.now());
-                  setText(e.target.value);
-                  setInsertTooLong(false);
-                  if (e.target.value === '') setFrom({});
-                  else if (Date.now() - lastMarked.current > COMPOSING_EVERY_MS) {
-                    lastMarked.current = Date.now();
-                    void client.conversations.composing({ conversationId: id }).catch(() => undefined);
-                  }
-                }}
-                data-testid="conversation-reply-text"
-              />
+                  rows={2}
+                  maxLength={replyMax}
+                  value={text}
+                  placeholder={t('replyPlaceholder')}
+                  className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+                  onFocus={() => timerRef.current?.markActivity(Date.now())}
+                  onBlur={() => {
+                    setSlashRange(null);
+                    setSlashHighlight(0);
+                  }}
+                  onCompositionStart={() => {
+                    slashComposingRef.current = true;
+                    slashCompositionEndedAtRef.current = -Infinity;
+                  }}
+                  onCompositionEnd={(e) => {
+                    slashComposingRef.current = false;
+                    slashCompositionEndedAtRef.current = Date.now();
+                    syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
+                  }}
+                  onKeyDown={(e) => {
+                    timerRef.current?.markActivity(Date.now());
+                    if (slashOpen) {
+                      if (e.key === 'Escape') {
+                        const action = resolveSlashPopoverEscape({
+                          isComposing: e.nativeEvent.isComposing,
+                          keyCode: e.keyCode,
+                          composing: slashComposingRef.current,
+                          nowMs: Date.now(),
+                          lastCompositionEndMs: slashCompositionEndedAtRef.current,
+                        });
+                        if (action === 'ignore_ime') {
+                          slashCompositionEndedAtRef.current = -Infinity;
+                          return;
+                        }
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSlashRange(null);
+                        setSlashHighlight(0);
+                        return;
+                      }
+                      if (slashHasOptions) {
+                        if (e.key === 'ArrowDown' && !isSlashImeEvent(e, slashComposingRef.current)) {
+                          e.preventDefault();
+                          setSlashHighlight((prev) => (prev + 1) % slashCandidates.length);
+                          return;
+                        }
+                        if (e.key === 'ArrowUp' && !isSlashImeEvent(e, slashComposingRef.current)) {
+                          e.preventDefault();
+                          setSlashHighlight((prev) => (prev - 1 + slashCandidates.length) % slashCandidates.length);
+                          return;
+                        }
+                        if (
+                          (e.key === 'Enter' || e.key === 'Tab') &&
+                          !e.shiftKey &&
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.altKey &&
+                          !isSlashImeEvent(e, slashComposingRef.current)
+                        ) {
+                          e.preventDefault();
+                          const chosen = slashCandidates[activeSlashIndex] ?? slashCandidates[0];
+                          if (chosen) pickSlashReply(chosen);
+                          return;
+                        }
+                      }
+                    }
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSlashImeEvent(e, slashComposingRef.current)) {
+                      e.preventDefault();
+                      if (slashOpen && (slashHasOptions || savedRepliesQuery.isLoading)) return;
+                      if (text.trim() && !send.isPending) send.mutate();
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    timerRef.current?.markActivity(Date.now());
+                    setText(nextVal);
+                    setInsertTooLong(false);
+                    setSlashTooLong(false);
+                    if (nextVal === '') {
+                      setFrom({});
+                      setSlashRange(null);
+                      setSlashHighlight(0);
+                    } else {
+                      syncSlashAtCaret(nextVal, e.target.selectionStart);
+                      if (Date.now() - lastMarked.current > COMPOSING_EVERY_MS) {
+                        lastMarked.current = Date.now();
+                        void client.conversations.composing({ conversationId: id }).catch(() => undefined);
+                      }
+                    }
+                  }}
+                  onClick={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onSelect={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onKeyUp={(e) => {
+                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
+                      return;
+                    }
+                    syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
+                  }}
+                  data-testid="conversation-reply-text"
+                />
+              </>
             )}
           </div>
-          {(insertTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
+          {(insertTooLong || slashTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
             <div className="space-y-1 px-3 pb-1">
               {insertTooLong && <ErrorText>{t('quoteTooLong', { max: String(replyMax) })}</ErrorText>}
+              {slashTooLong && <ErrorText>{t('slashReply.tooLong', { max: String(replyMax) })}</ErrorText>}
               {movedNote && <p role="status" className="text-xs text-muted-foreground">{t('movedAfterSend')}</p>}
               {send.error && !movedNote && <ErrorText>{errorMessage(send.error)}</ErrorText>}
               {requestInfo.error && <ErrorText>{errorMessage(requestInfo.error)}</ErrorText>}
@@ -4119,6 +4388,9 @@ export function ReplyBox({
                     setInsertTooLong(!next.fits);
                     if (!next.fits) return false;
                     setText(next.text);
+                    setSlashRange(null);
+                    setSlashHighlight(0);
+                    setSlashTooLong(false);
                     replyInputRef.current?.focus();
                     return true;
                   }}

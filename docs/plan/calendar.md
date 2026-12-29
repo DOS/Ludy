@@ -12,7 +12,7 @@ Let a member of an org publish a booking page, so a client books a meeting in a 
 - Kernel `calendar` service: calendar events per member (UTC instant range plus the IANA time zone they were set in), weekly working hours, dates off, Vietnamese public holidays, and free/busy over a range. No double booking for a member, enforced by the database.
 - `crm` module, enabled like any module (`CROVE_MODULES`, ADR-0031), with the booking slice only.
 - Event types: title, duration, buffers before and after, minimum notice, booking horizon, daily limit, location (in person, phone, a fixed video link), the member who hosts it, a public slug.
-- Public booking page `/-/b/<org>/<event-type>`: the free slots in the visitor's time zone, a short form (name, email, phone, note), confirmation on the page.
+- Public booking page `/-/b/<org>/<event-type>`: the free slots in the visitor's time zone (the device's own, or another the visitor picks from a searchable list, #13817), a short form (name, email, phone, note), confirmation on the page.
 - A booking creates or matches a `party` by email, writes an `activity` on its timeline, and holds a calendar event on the host's calendar.
 - Mails through the kernel mail pipeline: confirmation to the visitor and the host with an `.ics` file, reminders as jobs, and reschedule and cancel links that work once and need no account.
 - In the app: a "Lịch hẹn" screen (upcoming and past bookings, cancel or move one), event types and working hours in settings, the booking on the party's timeline.

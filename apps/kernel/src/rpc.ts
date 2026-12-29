@@ -4768,6 +4768,9 @@ export function createRpcHandler(
           return runtime.execute('kernel.member.remove', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      clearMyAvatar: os.org.clearMyAvatar.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.member.avatar.clear', {}, { actor, orgId })),
+      ),
       memberRoles: os.org.memberRoles.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.member.roles.list', {}, { actor, orgId }))),
       assignRole: os.org.assignRole.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => {

@@ -64,6 +64,7 @@ import { MeetingsHubTodayPanel } from '../components/meetings-hub-today.tsx';
 import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
+import { DesktopNotetakerBar } from '../components/desktop-notetaker-controls.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
@@ -1521,6 +1522,9 @@ export function MeetingsPage() {
           }
         />
       </div>
+
+      {/* Desktop Notetaker status & 1-click controls (visible only inside Ludy Desktop, #13825). */}
+      <DesktopNotetakerBar />
 
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
