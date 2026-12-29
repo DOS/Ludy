@@ -9,6 +9,15 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'conversations.unanswered', params: { count: 3 } },
   { key: 'conversations.oneUnanswered', params: { provider: 'facebook_page' } },
   { key: 'conversations.oneUnanswered', params: { provider: 'sandbox' } },
+  { key: 'conversations.channelUnanswered.facebook_page', params: { count: 5 } },
+  { key: 'conversations.channelUnanswered.instagram', params: { count: 2 } },
+  { key: 'conversations.channelUnanswered.zalo_oa', params: { count: 12 } },
+  { key: 'conversations.channelUnanswered.telegram', params: { count: 3 } },
+  { key: 'conversations.channelUnanswered.whatsapp', params: { count: 4 } },
+  { key: 'conversations.channelUnanswered.tiktok_shop', params: { count: 2 } },
+  { key: 'conversations.channelUnanswered.web_chat', params: { count: 6 } },
+  { key: 'conversations.channelUnanswered.email', params: { count: 1 } },
+  { key: 'conversations.channelUnanswered.other', params: { count: 2 } },
   { key: 'crm.uncontactedLeads', params: { count: 2 } },
 ];
 
@@ -41,6 +50,13 @@ describe('the Inbox items of Home, in words', () => {
     // A channel with no name of its own in the copy reads as a customer.
     expect(en('today.items.conversations.oneUnanswered', { provider: 'sandbox' })).toBe('A customer is waiting for a reply');
     expect(vi('today.items.conversations.oneUnanswered', { provider: 'sandbox' })).toBe('Một khách đang chờ bạn trả lời');
+    // Grouped-by-channel copy (#13663).
+    expect(vi('today.items.conversations.channelUnanswered.facebook_page', { count: 5 })).toBe('5 khách trên Facebook đang chờ bạn trả lời');
+    expect(vi('today.items.conversations.channelUnanswered.zalo_oa', { count: 12 })).toBe('12 khách trên Zalo đang chờ bạn trả lời');
+    expect(vi('today.items.conversations.channelUnanswered.other', { count: 2 })).toBe('2 khách đang chờ bạn trả lời');
+    expect(en('today.items.conversations.channelUnanswered.facebook_page', { count: 5 })).toBe('5 customers on Facebook are waiting for a reply');
+    expect(en('today.items.conversations.channelUnanswered.facebook_page', { count: 1 })).toBe('1 customer on Facebook is waiting for a reply');
+    expect(en('today.items.conversations.channelUnanswered.other', { count: 2 })).toBe('2 customers are waiting for a reply');
   });
 
   it('says "100+" for a wake line whose list came back full, and the plain number otherwise (#4146)', () => {

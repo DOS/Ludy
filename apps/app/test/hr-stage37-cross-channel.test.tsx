@@ -498,7 +498,7 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
 
     const watchButtons = container.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
     expect(watchButtons).toHaveLength(2);
-    expect(container.textContent).toContain('Ly chuẩn bị');
+    expect(container.textContent).not.toContain('Ly chuẩn bị');
     expect(container.textContent).not.toContain('evil.example');
 
     // 1-click opens the validated internal /hoa-mai/hr/... screen directly (never /tasks/$id).

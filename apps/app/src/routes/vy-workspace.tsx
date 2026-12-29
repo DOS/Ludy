@@ -924,7 +924,7 @@ export function VyWorkspacePage() {
         },
         formatMoney: (amount, currency) => f.money(amount, currency),
         formatDate: (iso) => f.date(iso),
-        formatDateTime: (iso) => f.dateTime(iso),
+        formatDateTime: (iso) => f.compactDateTime(iso),
         todayLabel: t('today'),
         dueLabel: (when) => tToday('due', { when }),
       });
@@ -942,7 +942,7 @@ export function VyWorkspacePage() {
       resolveTodayTitle,
       formatMoney: (amount, currency) => f.money(amount, currency),
       formatDate: (iso) => f.date(iso),
-      formatDateTime: (iso) => f.dateTime(iso),
+      formatDateTime: (iso) => f.compactDateTime(iso),
       todayLabel: t('today'),
       dueLabel: (when) => tToday('due', { when }),
     });

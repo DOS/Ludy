@@ -7,10 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TodayCoworkers, TodayItem } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
-import type { TaskItem } from '../src/components/vy/vy-tasks-rail.tsx';
+import { VyTasksRail, type TaskItem } from '../src/components/vy/vy-tasks-rail.tsx';
+import { formatCompactDateTime } from '../src/lib/format.ts';
 import {
   buildVyRailItems,
   groupVyRailItems,
+  isZeroAmountLabel,
+  isZeroDecimalAmount,
   safeTodayHref,
   safeTodayItemPath,
   timeOfDayGreetingKey,
@@ -432,5 +435,353 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
       '/acme/hr/employees?focus=probation',
       '/acme/hr/employees?focus=expiring',
     ]);
+  });
+
+  it('defensively drops redundant unanswered summary and groups duplicate generic Facebook rows (#13663)', () => {
+    const railItems = vyActivityItemsToVyRailItems({
+      slug: 'acme',
+      items: [
+        {
+          id: 'today:conversations:unanswered',
+          subjectType: 'today_signal',
+          subjectId: 'unanswered',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'conversations.unanswered',
+          titleKey: 'conversations.unanswered',
+          titleParams: { count: 4 },
+          coworkerKey: 'sales',
+          coworkerName: 'Dy',
+          severity: null,
+          amount: null,
+          currency: null,
+          dueAt: null,
+          updatedAt: '2026-12-29T08:34:00Z',
+          count: 4,
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/social/inbox?status=new',
+          inspectable: false,
+        },
+        ...[1, 2, 3].map((n) => ({
+          id: `today:conversations:conversation:fb-${n}`,
+          subjectType: 'today_signal' as const,
+          subjectId: `conversation:fb-${n}`,
+          group: 'active' as const,
+          lifecycleStatus: 'needs_attention' as const,
+          title: 'conversations.oneUnanswered',
+          titleKey: 'conversations.oneUnanswered',
+          titleParams: { provider: 'facebook_page' },
+          coworkerKey: 'sales' as const,
+          coworkerName: 'Dy',
+          severity: null,
+          amount: null,
+          currency: null,
+          dueAt: null,
+          updatedAt: '2026-12-29T08:34:00Z',
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: `/social/inbox?c=fb-${n}`,
+          inspectable: false,
+        })),
+        {
+          id: 'today:conversations:conversation:zalo-1',
+          subjectType: 'today_signal',
+          subjectId: 'conversation:zalo-1',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'conversations.oneUnanswered',
+          titleKey: 'conversations.oneUnanswered',
+          titleParams: { provider: 'zalo_oa' },
+          coworkerKey: 'sales',
+          coworkerName: 'Dy',
+          severity: null,
+          amount: null,
+          currency: null,
+          dueAt: null,
+          updatedAt: '2026-12-29T08:34:00Z',
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/social/inbox?c=zalo-1',
+          inspectable: false,
+        },
+      ],
+      resolveTodayTitleKey: (key, params) => `${key}:${String(params?.provider ?? '')}:${String(params?.count ?? 1)}`,
+      resolveHrWatchTitleKey: (key) => key,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (d) => d,
+    });
+
+    expect(railItems).toHaveLength(2);
+    expect(railItems[0]).toMatchObject({
+      id: 'today:conversations:channel:facebook_page',
+      count: 3,
+      title: 'conversations.channelUnanswered.facebook_page::3',
+      href: '/acme/social/inbox?status=new',
+    });
+    expect(railItems[1]).toMatchObject({
+      id: 'today:conversations:conversation:zalo-1',
+      href: '/acme/social/inbox?c=zalo-1',
+    });
+
+    // Distinct unknown providers sharing channelUnanswered.other never collapse into one bucket.
+    const unknownProviders = vyActivityItemsToVyRailItems({
+      slug: 'acme',
+      items: ['sandbox', 'custom_x'].map((provider) => ({
+        id: `today:conversations:channel:${provider}`,
+        subjectType: 'today_signal' as const,
+        subjectId: `channel:${provider}`,
+        group: 'active' as const,
+        lifecycleStatus: 'needs_attention' as const,
+        title: 'conversations.channelUnanswered.other',
+        titleKey: 'conversations.channelUnanswered.other',
+        titleParams: { count: 2 },
+        coworkerKey: 'sales' as const,
+        coworkerName: 'Dy',
+        severity: null,
+        amount: null,
+        currency: null,
+        dueAt: null,
+        updatedAt: '2026-12-29T08:34:00Z',
+        count: 2,
+        hasProposal: false,
+        proposalId: null,
+        taskId: null,
+        linkedThreadId: null,
+        deepLink: `/social/inbox?status=new`,
+        inspectable: false,
+      })),
+      resolveTodayTitleKey: (key, params) => `${key}:${String(params?.count ?? 1)}`,
+      resolveHrWatchTitleKey: (key) => key,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (d) => d,
+    });
+    expect(unknownProviders.map((r) => r.id)).toEqual([
+      'today:conversations:channel:sandbox',
+      'today:conversations:channel:custom_x',
+    ]);
+  });
+
+  it('uses date-only format for non-message deadlines with T00:00:00+07:00 and date-time format for conversation messages (#13663)', () => {
+    const unified = buildVyRailItems({
+      slug: 'acme',
+      todayItems: [
+        makeTodayItem({
+          id: 'deadline-1',
+          app: 'finance',
+          kind: 'deadline',
+          href: '/vat',
+          dueAt: '2026-12-29T00:00:00+07:00',
+        }),
+        makeTodayItem({
+          id: 'channel:facebook_page',
+          app: 'conversations',
+          kind: 'message',
+          href: '/social/inbox?status=new',
+          dueAt: '2026-12-29T08:34:00Z',
+        }),
+        makeTodayItem({
+          id: 'wake-reply-window',
+          app: 'conversations',
+          kind: 'deadline',
+          title: { key: 'wake.replyWindow', params: { count: 2, plus: '', hours: 3 } },
+          href: '/social/inbox?status=new',
+          dueAt: '2026-12-29T10:15:00Z',
+        }),
+        // Two distinct non-conversation signals sharing key, params, amount, and list-level href stay separate.
+        makeTodayItem({
+          id: 'signal-bank-a',
+          app: 'finance',
+          kind: 'flag',
+          severity: 'warn',
+          title: { key: 'signals.supplierBankChanged', params: { days: 1 } },
+          amount: '5000000',
+          href: '/inbox',
+        }),
+        makeTodayItem({
+          id: 'signal-bank-b',
+          app: 'finance',
+          kind: 'flag',
+          severity: 'warn',
+          title: { key: 'signals.supplierBankChanged', params: { days: 1 } },
+          amount: '5000000',
+          href: '/inbox',
+        }),
+      ],
+      coworkers: COWORKERS,
+      tasks: [],
+      hrWatches: [],
+      resolveTodayTitle: (item) => item.id,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => `DATE:${iso.slice(0, 10)}`,
+      formatDateTime: (iso) => `DT:${iso}`,
+      todayLabel: 'Today',
+      dueLabel: (w) => `Due ${w}`,
+    });
+    expect(unified.find((i) => i.id === 'today:finance:deadline-1')?.timestamp).toBe('Due DATE:2026-12-29');
+    expect(unified.find((i) => i.id === 'today:conversations:channel:facebook_page')?.timestamp).toBe('Due DT:2026-12-29T08:34:00Z');
+    expect(unified.find((i) => i.id === 'today:conversations:wake-reply-window')?.timestamp).toBe('Due DT:2026-12-29T10:15:00Z');
+    expect(unified.filter((i) => i.id.startsWith('today:finance:signal-bank-'))).toHaveLength(2);
+
+    const fromActivity = vyActivityItemsToVyRailItems({
+      slug: 'acme',
+      items: [
+        {
+          id: 'today:finance:deadline-1',
+          subjectType: 'today_signal',
+          subjectId: 'deadline-1',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'finance.vatDue',
+          titleKey: 'finance.vatDue',
+          coworkerKey: 'finance',
+          coworkerName: 'Ly',
+          severity: 'warn',
+          amount: null,
+          currency: null,
+          dueAt: '2026-12-29T00:00:00+07:00',
+          updatedAt: '2026-12-29T00:00:00+07:00',
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/vat',
+          inspectable: false,
+        },
+        {
+          id: 'today:conversations:channel:facebook_page',
+          subjectType: 'today_signal',
+          subjectId: 'channel:facebook_page',
+          group: 'active',
+          lifecycleStatus: 'needs_attention',
+          title: 'conversations.channelUnanswered.facebook_page',
+          titleKey: 'conversations.channelUnanswered.facebook_page',
+          titleParams: { count: 3 },
+          coworkerKey: 'sales',
+          coworkerName: 'Dy',
+          severity: null,
+          amount: null,
+          currency: null,
+          dueAt: '2026-12-29T08:34:00Z',
+          updatedAt: '2026-12-29T08:34:00Z',
+          count: 3,
+          hasProposal: false,
+          proposalId: null,
+          taskId: null,
+          linkedThreadId: null,
+          deepLink: '/social/inbox?status=new',
+          inspectable: false,
+        },
+      ],
+      resolveTodayTitleKey: (key) => key,
+      resolveHrWatchTitleKey: (key) => key,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => `DATE:${iso.slice(0, 10)}`,
+      formatDateTime: (iso) => `DT:${iso}`,
+      todayLabel: 'Today',
+      dueLabel: (w) => `Due ${w}`,
+    });
+    expect(fromActivity.find((i) => i.id === 'today:finance:deadline-1')?.timestamp).toBe('Due DATE:2026-12-29');
+    expect(fromActivity.find((i) => i.id === 'today:conversations:channel:facebook_page')?.timestamp).toBe('Due DT:2026-12-29T08:34:00Z');
+  });
+
+  it('hides zero amounts and formats compact rail timestamps (#13663)', () => {
+    expect(isZeroDecimalAmount('0')).toBe(true);
+    expect(isZeroDecimalAmount('0.00')).toBe(true);
+    expect(isZeroDecimalAmount('0.0000')).toBe(true);
+    expect(isZeroDecimalAmount('-0.00')).toBe(true);
+    expect(isZeroDecimalAmount('0.01')).toBe(false);
+    expect(isZeroDecimalAmount('1250000')).toBe(false);
+    expect(isZeroAmountLabel('0 đ')).toBe(true);
+    expect(isZeroAmountLabel('0 ₫')).toBe(true);
+    expect(isZeroAmountLabel('$0.00')).toBe(true);
+    expect(isZeroAmountLabel('0.00')).toBe(true);
+    expect(isZeroAmountLabel('₫')).toBe(true);
+    expect(isZeroAmountLabel('N/A')).toBe(true);
+    expect(isZeroAmountLabel('1.250.000 ₫')).toBe(false);
+    expect(isZeroAmountLabel('$0.01')).toBe(false);
+
+    const unified = buildVyRailItems({
+      slug: 'acme',
+      todayItems: [
+        makeTodayItem({ id: 'zero', app: 'finance', kind: 'proposal', href: '/inbox/0', amount: '0.00' }),
+        makeTodayItem({ id: 'nonzero', app: 'finance', kind: 'proposal', href: '/inbox/1', amount: '500000' }),
+      ],
+      coworkers: COWORKERS,
+      tasks: [],
+      hrWatches: [],
+      resolveTodayTitle: (item) => `Title:${item.id}`,
+      formatMoney: (amount) => `${amount} đ`,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (w) => w,
+    });
+    expect(unified.find((i) => i.id === 'today:finance:zero')?.amountLabel).toBeUndefined();
+    expect(unified.find((i) => i.id === 'today:finance:nonzero')?.amountLabel).toBe('500000 đ');
+
+    expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'en')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    expect(formatCompactDateTime('2025-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2}\/25 \d{2}:\d{2}$/);
+    expect(formatCompactDateTime(null, 'vi')).toBe('');
+  });
+
+  it('renders clean 2-line VyTasksRail rows without Dy chuẩn bị, status badges, or 0 đ clutter (#13663)', () => {
+    setActiveLocale('vi');
+    const html = renderToStaticMarkup(
+      <I18nProvider>
+        <VyTasksRail
+          filter="all"
+          onFilterChange={() => undefined}
+          items={[
+            {
+              id: 'today:conversations:channel:facebook_page',
+              source: 'today',
+              section: 'important',
+              title: '5 khách trên Facebook đang chờ bạn trả lời',
+              subtitle: 'Facebook (5)',
+              status: 'needsInput',
+              lifecycleStatus: 'needs_attention',
+              timestamp: '29/12 15:34',
+              owner: 'Dy',
+              count: 5,
+              amountLabel: '0 đ',
+            },
+            {
+              id: 'prop-1',
+              source: 'proposal',
+              section: 'important',
+              title: 'Duyệt đề xuất thanh toán',
+              status: 'readyForReview',
+              lifecycleStatus: 'ready_for_review',
+              timestamp: '29/12 16:00',
+              owner: 'Ly',
+              amountLabel: '1.250.000 ₫',
+            },
+          ]}
+        />
+      </I18nProvider>,
+    );
+    expect(html).not.toContain('Dy chuẩn bị');
+    expect(html).not.toContain('Ly chuẩn bị');
+    expect(html).not.toContain('data-testid="vy-rail-task-owner"');
+    expect(html).not.toContain('data-testid="vy-rail-status-badge"');
+    expect(html).not.toContain('0 đ');
+    expect(html).toContain('data-testid="vy-rail-item-count"');
+    expect(html).toContain('5 khách trên Facebook đang chờ bạn trả lời');
+    expect(html).toContain('29/12 15:34 · Facebook (5)');
+    expect(html).toContain('Chờ duyệt · 29/12 16:00 · 1.250.000 ₫');
   });
 });

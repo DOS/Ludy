@@ -130,6 +130,37 @@ export function formatDateTime(value: string | null | undefined, locale: Locale)
   return new Date(value).toLocaleString(FORMAT_LOCALE[locale], { dateStyle: 'short', timeStyle: 'short' });
 }
 
+const compactDateTimeFormats = new Map<Locale, Intl.DateTimeFormat>();
+
+// Compact day-first timestamp for dense rails ("29/12 15:34", or "29/12/25 15:34" across years), in the browser's time zone.
+export function formatCompactDateTime(value: string | null | undefined, locale: Locale): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  let format = compactDateTimeFormats.get(locale);
+  if (!format) {
+    format = new Intl.DateTimeFormat(FORMAT_LOCALE[locale], {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    compactDateTimeFormats.set(locale, format);
+  }
+  const parts = format.formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  const day = pick('day');
+  const month = pick('month');
+  const year = pick('year');
+  const hour = pick('hour');
+  const minute = pick('minute');
+  if (!day || !month || !hour || !minute) return formatDateTime(value, locale);
+  const showYear = year && date.getFullYear() !== new Date().getFullYear();
+  return showYear ? `${day}/${month}/${year} ${hour}:${minute}` : `${day}/${month} ${hour}:${minute}`;
+}
+
 // Multi-word Vietnamese legal and business prefixes (normalized lowercase without diacritics, longest first).
 const MULTI_WORD_COMPANY_PREFIXES: ReadonlyArray<readonly string[]> = [
   ['xuat', 'nhap', 'khau'],
