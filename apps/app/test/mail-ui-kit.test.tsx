@@ -651,13 +651,14 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     };
 
     // Typing in search and holding a key move nothing.
-    for (const key of ['e', '#', 's']) {
+    for (const key of ['e', '#', 's', 'a', 'f']) {
       await press(searchInput, key);
       await press(workspace, key, { repeat: true });
     }
     expect(onArchiveThreads).not.toHaveBeenCalled();
     expect(onTrashThreads).not.toHaveBeenCalled();
     expect(onToggleStar).not.toHaveBeenCalled();
+    expect(onComposerDraftChange).not.toHaveBeenCalled();
 
     await press(workspace, 'e');
     expect(onArchiveThreads).toHaveBeenCalledWith(['th-1']);
@@ -665,6 +666,16 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(onTrashThreads).toHaveBeenCalledWith(['th-1']);
     await press(workspace, 's');
     expect(onToggleStar).toHaveBeenCalledWith('th-1', true);
+
+    // Ticked threads win over the open one.
+    await act(async () => {
+      const box = container.querySelector('[data-testid="mail-thread-check-th-2"]')!;
+      const input = box.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
+      input.checked = true;
+      clickNode(input);
+    });
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-2']);
 
     await press(workspace, 'a');
     expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'reply_all' }));
@@ -690,7 +701,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     );
     for (const key of ['e', '#', 's']) await press(workspace, key);
     expect(onArchiveThreads).toHaveBeenCalledTimes(1);
-    expect(onTrashThreads).toHaveBeenCalledTimes(1);
+    expect(onTrashThreads).toHaveBeenCalledTimes(2);
     expect(onToggleStar).toHaveBeenCalledTimes(1);
   });
 

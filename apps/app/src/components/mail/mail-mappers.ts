@@ -549,16 +549,16 @@ export function threadMatchesQuickFilter(
 
 /**
  * Merges the polled first page with later pages. Later pages are not refetched, so rows that stopped matching the
- * filter are dropped. `keptThread` is the row the user opened from a filtered list: it stays in place after opening
- * it made it stop matching (an unread thread becomes read).
+ * filter are dropped. `keptThreads` are the rows opened in this filtered view: they stay in place after opening them
+ * made them stop matching (an unread thread becomes read).
  */
 export function mergeThreadPages(input: {
   firstPage: ContractMailThreadSummaryView[];
   laterPages: ContractMailThreadSummaryView[];
   quickFilter: MailQuickFilter;
-  keptThread: ContractMailThreadSummaryView | null;
+  keptThreads: ContractMailThreadSummaryView[];
 }): ContractMailThreadSummaryView[] {
-  const { firstPage, laterPages, quickFilter, keptThread } = input;
+  const { firstPage, laterPages, quickFilter, keptThreads } = input;
   const seen = new Set(firstPage.map((item) => item.id));
   const merged = [...firstPage];
   for (const item of laterPages) {
@@ -566,10 +566,13 @@ export function mergeThreadPages(input: {
     seen.add(item.id);
     merged.push(item);
   }
-  if (keptThread && quickFilter !== 'all' && !seen.has(keptThread.id)) {
-    const keptAt = Date.parse(keptThread.lastMessageAt);
+  if (quickFilter === 'all') return merged;
+  for (const kept of keptThreads) {
+    if (seen.has(kept.id)) continue;
+    seen.add(kept.id);
+    const keptAt = Date.parse(kept.lastMessageAt);
     const index = merged.findIndex((item) => Date.parse(item.lastMessageAt) < keptAt);
-    merged.splice(index === -1 ? merged.length : index, 0, keptThread);
+    merged.splice(index === -1 ? merged.length : index, 0, kept);
   }
   return merged;
 }

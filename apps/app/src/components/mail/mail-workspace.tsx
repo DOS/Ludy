@@ -675,6 +675,7 @@ export function MailWorkspace({
         event.key === 'r' ? 'reply' : event.key === 'a' ? 'reply_all' : event.key === 'f' ? 'forward' : null;
       if (replyMode && selectedThreadSummary && canSend && !activeDraft) {
         event.preventDefault();
+        if (event.repeat) return;
         handleStartReply(replyMode);
         return;
       }

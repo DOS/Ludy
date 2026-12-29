@@ -146,7 +146,7 @@ export function MailPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
   const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
-  const [keptThread, setKeptThread] = useState<ContractMailThreadSummaryView | null>(null);
+  const [keptThreads, setKeptThreads] = useState<ContractMailThreadSummaryView[]>([]);
   const [cursorOverride, setCursorOverride] = useState<MailThreadCursor | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
@@ -290,7 +290,7 @@ export function MailPage() {
   // Reset pagination when mailbox, folder, quick filter, or server search changes.
   useEffect(() => {
     setExtraThreads([]);
-    setKeptThread(null);
+    setKeptThreads([]);
     setCursorOverride(undefined);
     setLoadingMore(false);
   }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter]);
@@ -319,17 +319,17 @@ export function MailPage() {
         firstPage: threadsQuery.data?.items ?? [],
         laterPages: extraThreads,
         quickFilter,
-        keptThread,
+        keptThreads,
       }),
-    [extraThreads, keptThread, quickFilter, threadsQuery.data?.items],
+    [extraThreads, keptThreads, quickFilter, threadsQuery.data?.items],
   );
 
-  // Rows held on the client (later pages and the kept row) are not refetched, so mutations patch them here.
+  // Rows held on the client (later pages and the kept rows) are not refetched, so mutations patch them here.
   const patchHeldThreads = useCallback(
     (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged'>>) => {
       const ids = new Set(threadIds);
       setExtraThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
-      setKeptThread((prev) => (prev && ids.has(prev.id) ? { ...prev, ...patch } : prev));
+      setKeptThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
     },
     [],
   );
@@ -361,6 +361,21 @@ export function MailPage() {
     threadsQuery.isSuccess,
   ]);
   activeThreadIdRef.current = activeThreadId;
+
+  const keepOpenedThread = useCallback(
+    (row: ContractMailThreadSummaryView | undefined) => {
+      if (!row || quickFilter === 'all') return;
+      setKeptThreads((prev) => (prev.some((item) => item.id === row.id) ? prev : [...prev, row]));
+    },
+    [quickFilter],
+  );
+
+  // Covers a thread opened by a link or from the attachments view. Reads the current first page only: the merged
+  // list still holds the previous view's rows in the render where the filter changes. Must stay after the reset effect.
+  useEffect(() => {
+    if (!activeThreadId) return;
+    keepOpenedThread(threadsQuery.data?.items.find((item) => item.id === activeThreadId));
+  }, [activeThreadId, keepOpenedThread, threadsQuery.data?.items]);
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
@@ -682,8 +697,9 @@ export function MailPage() {
     onSuccess: (_, { threadIds }) => {
       const idSet = new Set(threadIds);
       setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
-      setKeptThread((prev) => (prev && idSet.has(prev.id) ? null : prev));
-      if (search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
+      setKeptThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
+      // A filtered list keeps an unlisted thread open, so close the moved one here.
+      if (quickFilter !== 'all' && search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -1855,9 +1871,7 @@ export function MailPage() {
           onSelectThread={(threadId) => {
             flushComposerDraftEdits();
             setDirectOpenThreadId(null);
-            setKeptThread(
-              quickFilter === 'all' ? null : (mergedContractThreads.find((item) => item.id === threadId) ?? null),
-            );
+            keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
             updateSearch({ thread: threadId, view: undefined });
           }}
           onToggleStar={(threadId, nextFlagged) => {

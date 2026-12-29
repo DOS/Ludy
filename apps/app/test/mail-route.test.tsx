@@ -444,12 +444,12 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
 
     // Later pages: duplicates go, and rows read since they were loaded leave the Unread view.
     const laterPages = [row('t-08', '08'), row('t-07', '07'), row('t-06', '06', 0)];
-    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'unread', keptThread: null }))).toEqual([
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'unread', keptThreads: [] }))).toEqual([
       't-10',
       't-08',
       't-07',
     ]);
-    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'all', keptThread: null }))).toEqual([
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'all', keptThreads: [] }))).toEqual([
       't-10',
       't-08',
       't-07',
@@ -458,17 +458,28 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
 
     // The opened row is read now, so the server left it out: it keeps its place, and is never listed twice.
     const kept = row('t-09', '09', 0);
-    expect(ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThread: kept }))).toEqual([
+    expect(ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [kept] }))).toEqual([
       't-10',
       't-09',
       't-08',
     ]);
     expect(
-      ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThread: row('t-08', '08', 0) })),
+      ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [row('t-08', '08', 0)] })),
     ).toEqual(['t-10', 't-08']);
     expect(
-      ids(mergeThreadPages({ firstPage: [], laterPages: [], quickFilter: 'unread', keptThread: kept })),
+      ids(mergeThreadPages({ firstPage: [], laterPages: [], quickFilter: 'unread', keptThreads: [kept] })),
     ).toEqual(['t-09']);
+    // Every row opened in this view stays, whatever the order they were opened in.
+    expect(
+      ids(
+        mergeThreadPages({
+          firstPage,
+          laterPages: [],
+          quickFilter: 'unread',
+          keptThreads: [row('t-05', '05', 0), kept],
+        }),
+      ),
+    ).toEqual(['t-10', 't-09', 't-08', 't-05']);
   });
 
   it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {
