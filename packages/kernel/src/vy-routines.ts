@@ -10,8 +10,12 @@ import {
   ANOMALY_CHECK_PREFIX,
   EXPENSE_CLAIM_KIND,
   JOURNAL_VOUCHER_KIND,
+  MARKETPLACE_PAYOUT_COMMAND,
   MAX_BULK_APPROVE,
+  PAYROLL_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
+  SUPPLIER_PAYMENT_SETTLE_COMMAND,
+  VOUCHER_COMMAND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_ROUTINE_MAX_PER_ORG,
@@ -2420,6 +2424,14 @@ async function executeRoutineDomainReadSql(
 
   const hasEmptyEntityScope = !entityFilter.wholeOrg && targetLe === null && (restrictedIds?.length ?? 0) === 0;
 
+  const latestRevisionSql = (alias: string) => sql`NOT EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry later
+     WHERE later.org_id = ${sql.ref(`${alias}.org_id`)}
+       AND later.source_type = ${sql.ref(`${alias}.source_type`)}
+       AND later.source_id = ${sql.ref(`${alias}.source_id`)}
+       AND later.source_revision > ${sql.ref(`${alias}.source_revision`)}
+  )`;
+
   const unbookedBankLinePredicate = sql`
     NOT EXISTS (
       SELECT 1 FROM ludy_finance.bank_feed_account bfa
@@ -2434,7 +2446,7 @@ async function executeRoutineDomainReadSql(
        AND je.source_id = cv.id
        AND je.source_type = 'finance.cash_voucher'
        AND je.reverses_entry_id IS NULL
-       AND je.superseded_by_id IS NULL
+       AND ${latestRevisionSql('je')}
        WHERE cv.org_id = bl.org_id
          AND (cv.bank_line_id = bl.id OR cv.counter_bank_line_id = bl.id)
          AND NOT EXISTS (
@@ -2449,7 +2461,7 @@ async function executeRoutineDomainReadSql(
        AND je.source_id = bvl.voucher_id
        AND je.source_type = 'finance.cash_voucher'
        AND je.reverses_entry_id IS NULL
-       AND je.superseded_by_id IS NULL
+       AND ${latestRevisionSql('je')}
        WHERE bvl.org_id = bl.org_id
          AND bvl.bank_line_id = bl.id
          AND bvl.unlinked_at IS NULL
@@ -2462,21 +2474,37 @@ async function executeRoutineDomainReadSql(
       SELECT 1 FROM ludy_finance.journal_voucher jv
        WHERE jv.org_id = bl.org_id
          AND jv.payout_bank_line_id = bl.id
-         AND NOT EXISTS (
-           SELECT 1 FROM ludy_finance.journal_entry je
-           JOIN ludy_finance.journal_entry r
-             ON r.org_id = je.org_id AND r.reverses_entry_id = je.id
-            WHERE je.org_id = jv.org_id
-              AND je.source_id = jv.id
-              AND je.source_type = 'finance.journal_voucher'
-              AND je.reverses_entry_id IS NULL
+         AND NOT (
+           EXISTS (
+             SELECT 1 FROM ludy_finance.journal_entry je
+              WHERE je.org_id = jv.org_id
+                AND je.source_id = jv.id
+                AND je.source_type = 'finance.journal_voucher'
+                AND je.reverses_entry_id IS NULL
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM ludy_finance.journal_entry je
+              WHERE je.org_id = jv.org_id
+                AND je.source_id = jv.id
+                AND je.source_type = 'finance.journal_voucher'
+                AND je.reverses_entry_id IS NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.journal_entry r
+                   WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+                )
+           )
          )
     )
     AND NOT EXISTS (
       SELECT 1 FROM ludy_kernel.proposal bp
        WHERE bp.org_id = bl.org_id
          AND bp.status = 'pending'
-         AND bp.command IN ('finance.voucher.record', 'finance.marketplace.payout_record')
+         AND bp.command IN (
+           ${VOUCHER_COMMAND},
+           ${PAYROLL_PAYMENT_COMMAND},
+           ${MARKETPLACE_PAYOUT_COMMAND},
+           ${SUPPLIER_PAYMENT_SETTLE_COMMAND}
+         )
          AND (
            pg_catalog.lower(bp.payload ->> 'bankLineId') = pg_catalog.lower(bl.id::text)
            OR pg_catalog.lower(bp.payload ->> 'counterBankLineId') = pg_catalog.lower(bl.id::text)
@@ -2668,7 +2696,9 @@ async function executeRoutineDomainReadSql(
       const monthFrom = clockRows[0]?.month_from ?? `${today.slice(0, 7)}-01`;
       const baseCurrency = (clockRows[0]?.base_currency ?? 'VND').trim().toUpperCase();
 
-      const hasData = await checkFinanceHasData(today);
+      const currentMonth = today.slice(0, 7);
+      const currentQuarter = `${today.slice(0, 4)}-Q${Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1}`;
+      const hasData = await checkFinanceHasData(today, [currentMonth, currentQuarter]);
       if (!hasData) {
         return {
           recordsReadCount: 0,
@@ -2698,7 +2728,7 @@ async function executeRoutineDomainReadSql(
             COALESCE(pg_catalog.sum(jl.debit - jl.credit), 0)::text AS net_amount
           FROM ludy_finance.journal_line jl
           JOIN ludy_finance.journal_entry je
-            ON je.org_id = jl.org_id AND je.id = jl.entry_id
+            ON je.org_id = jl.org_id AND je.legal_entity_id = jl.legal_entity_id AND je.id = jl.entry_id
           WHERE jl.org_id = ${orgId}::uuid
             AND je.entry_date <= ${today}::date
             AND (
@@ -2728,7 +2758,7 @@ async function executeRoutineDomainReadSql(
               pg_catalog.sum(jl.debit - jl.credit) AS daily_net
             FROM ludy_finance.journal_line jl
             JOIN ludy_finance.journal_entry je
-              ON je.org_id = jl.org_id AND je.id = jl.entry_id
+              ON je.org_id = jl.org_id AND je.legal_entity_id = jl.legal_entity_id AND je.id = jl.entry_id
             WHERE jl.org_id = ${orgId}::uuid
               AND je.entry_date <= ${today}::date
               AND (jl.account_code LIKE '111%' OR jl.account_code = '1000')
@@ -2760,10 +2790,8 @@ async function executeRoutineDomainReadSql(
       let bookedCash = new Decimal(0);
       for (const row of cashRowsRes.rows) {
         const net = new Decimal(row.net_amount || '0');
-        const isIntl = row.account_code === '1000' || row.account_code === '1010' || row.account_code === '1020';
-        if (isIntl || net.greaterThan(0)) {
-          bookedCash = bookedCash.plus(net);
-        }
+        // Include negative cash/bank balances (overdrafts) so risk alerts never mask cash shortfalls.
+        bookedCash = bookedCash.plus(net);
       }
       const approvedApCount = Number(apRowsRes.rows[0]?.ap_count ?? 0);
       const approvedApAmount = new Decimal(apRowsRes.rows[0]?.ap_amount ?? '0');
@@ -2920,18 +2948,20 @@ async function executeRoutineDomainReadSql(
                  AND sp.period_month >= ${monthFrom}::date
                  ${finEntitySql('sp')}
             ) AS has_closed`.execute(trx),
-        sql<{ filed: boolean }>`
-          SELECT EXISTS (
-            SELECT 1 FROM (
-              SELECT DISTINCT ON (legal_entity_id, period) status, source
-              FROM ludy_finance.vat_return_filed v
-              WHERE v.org_id = ${orgId}::uuid
-                AND v.period IN (${targetMonth}, ${quarterPeriod})
-                ${finEntitySql('v')}
-              ORDER BY legal_entity_id, period, created_at DESC, id DESC
-            ) latest
-            WHERE latest.status = 'filed' AND latest.source IS NOT NULL
-          ) AS filed`.execute(trx),
+        sql<{ filed_count: string }>`
+          SELECT pg_catalog.count(DISTINCT latest.legal_entity_id)::text AS filed_count
+          FROM (
+            SELECT DISTINCT ON (v.legal_entity_id, v.period)
+              v.legal_entity_id,
+              v.status,
+              v.source
+            FROM ludy_finance.vat_return_filed v
+            WHERE v.org_id = ${orgId}::uuid
+              AND v.period IN (${targetMonth}, ${quarterPeriod})
+              ${finEntitySql('v')}
+            ORDER BY v.legal_entity_id, v.period, v.created_at DESC, v.id DESC
+          ) latest
+          WHERE latest.status = 'filed' AND latest.source IS NOT NULL`.execute(trx),
         sql<{ entity_count: string; locked_count: string }>`
           SELECT
             pg_catalog.count(*)::text AS entity_count,
@@ -2959,8 +2989,9 @@ async function executeRoutineDomainReadSql(
       const portalListsCount = Number(portalRes.rows[0]?.n ?? 0);
       const stockNeedsClose = stockRes.rows[0]?.has_open_stock === true;
       const stockClosed = stockRes.rows[0]?.has_closed === true;
-      const vatFiled = vatRes.rows[0]?.filed === true;
       const entityCount = Number(lockRes.rows[0]?.entity_count ?? 0);
+      const filedCount = Number(vatRes.rows[0]?.filed_count ?? 0);
+      const vatFiled = entityCount > 0 && filedCount === entityCount;
       const lockedCount = Number(lockRes.rows[0]?.locked_count ?? 0);
       const periodLocked = entityCount > 0 && lockedCount === entityCount;
 

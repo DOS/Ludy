@@ -275,7 +275,7 @@ function extractMonthFromText(text: string, defaultMonth: string): string {
 
 /**
  * 100% deterministic fallback planner working with AI OFF.
- * Classifies Vy -> Ly operational dispatch requests strictly into the 3 draft-only kinds.
+ * Classifies Vy -> Ly operational dispatch requests strictly into the 5 draft-only kinds.
  */
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
@@ -882,21 +882,35 @@ export async function orchestrateVyToLyDispatch(
   // strictly when Ly is active, the 4-level finance kill switch is off, and AI is enabled.
   let cashRiskNote: string | null | undefined;
   let taxRiskExplanationNote: string | null | undefined;
+  const sanitizeOptionalNote = (raw: string | null): string | null => {
+    if (!raw) return null;
+    const cleaned = plainLine(stripStealthControls(stripInvisibleFormat(raw)), 600)
+      .replace(/<[^>]*>/g, '')
+      .replace(/\u2014/g, '-')
+      .trim();
+    return cleaned.length > 0 ? cleaned : null;
+  };
   if (!killSwitched && deps.config) {
-    if (deps.explainCashForecast) {
-      cashRiskNote = await deps.explainCashForecast({
+    if (
+      deps.explainCashForecast &&
+      (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')
+    ) {
+      const rawCashNote = await deps.explainCashForecast({
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
         language,
       }).catch(() => null);
+      cashRiskNote = sanitizeOptionalNote(rawCashNote);
     }
     if (deps.draftTaxRiskExplanation && dispatchInput.kind === 'tax_risk_audit_brief') {
-      taxRiskExplanationNote = await deps.draftTaxRiskExplanation({
+      const rawTaxNote = await deps.draftTaxRiskExplanation({
         month: dispatchInput.month,
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
         language,
       }).catch(() => null);
+      taxRiskExplanationNote = sanitizeOptionalNote(rawTaxNote);
     }
   }
+  const hasAiNote = Boolean(cashRiskNote) || Boolean(taxRiskExplanationNote);
 
   const result = await deps.runtime.execute<VyLyAgentDispatchResult>(
     VY_LY_AGENT_DISPATCH_COMMAND,
@@ -910,7 +924,7 @@ export async function orchestrateVyToLyDispatch(
     ai: aiStatus,
     killSwitched,
     rationale,
-    tainted: result.tainted,
+    tainted: result.tainted || hasAiNote,
     readResults,
     ...(cashRiskNote !== undefined ? { cashRiskNote } : {}),
     ...(taxRiskExplanationNote !== undefined ? { taxRiskExplanationNote } : {}),

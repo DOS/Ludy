@@ -1203,5 +1203,50 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     );
     expect(recReplay.status).toBe('reused');
     expect(recReplay.reusedProposalIds).toEqual(recRes.createdProposalIds);
+
+    // Seed one journal entry so tax_risk_audit_brief moves out of no_data and prepares a review-only draft.
+    const txEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-15'::date, 'Seed activity for tax risk brief', 'finance.manual', $3, $4)`,
+        [orgId, txEntryId, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 1000000::numeric, 0, $3),
+                ($1, $2, 2, '1121', 0, 1000000::numeric, $3)`,
+        [orgId, txEntryId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const populatedTax = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_risk_audit_brief',
+        month: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'tax-brief-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(populatedTax.status).toBe('prepared');
+    expect(populatedTax.createdProposalIds).toHaveLength(1);
+    expect(populatedTax.postedEntriesCreated).toBe(0);
+    expect(populatedTax.outboundSendsCreated).toBe(0);
+    expect(populatedTax.bankTransfersCreated).toBe(0);
+
+    const taxDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: populatedTax.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(taxDetail.vyLyDraft?.draftType).toBe('tax_risk_audit_brief');
+    if (taxDetail.vyLyDraft?.draftType === 'tax_risk_audit_brief') {
+      expect(taxDetail.vyLyDraft.hasData).toBe(true);
+      expect(taxDetail.vyLyDraft.riskBand).not.toBe('no_data');
+    }
   });
 });

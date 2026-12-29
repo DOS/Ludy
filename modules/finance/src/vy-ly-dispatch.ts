@@ -1494,8 +1494,6 @@ async function handleRecurringExpenseDraftPackDispatch(
       'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được gói nháp chi phí định kỳ',
     );
   }
-  await assertPeriodOpenForDraft(ctx, legalEntityId, `${input.month}-01`);
-
   const existing = await findExistingDraftProposal(
     ctx,
     legalEntityId,
@@ -1511,6 +1509,7 @@ async function handleRecurringExpenseDraftPackDispatch(
       existing,
     );
   }
+  await assertPeriodOpenForDraft(ctx, legalEntityId, `${input.month}-01`);
 
   const locale = await orgLocale(ctx);
   const currency = locale.baseCurrency.trim().toUpperCase();

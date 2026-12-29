@@ -30,6 +30,12 @@ function varianceStatusKey(status: 'missing_bill' | 'price_spike' | 'on_track' |
   return 'vyLyDraftRecurringInactive';
 }
 
+function severityLabelKey(severity: 'high' | 'medium' | 'low') {
+  if (severity === 'high') return 'vyLyDraftSeverityHigh';
+  if (severity === 'medium') return 'vyLyDraftSeverityMedium';
+  return 'vyLyDraftSeverityLow';
+}
+
 export function VyLyDraftProposalCard({
   draft,
   slug,
@@ -215,47 +221,51 @@ export function VyLyDraftProposalCard({
       {isTaxRisk && (
         <div>
           <p className="text-xs font-medium text-muted-foreground">{t('vyLyDraftTaxRiskItemsHeading')}</p>
-          <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
-            <TableHeader>
-              <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
-                <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
-                  {t('vyLyDraftFindingCodeCol')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
-                  {t('vyLyDraftSeverityCol')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto px-2 py-1.5 text-right font-medium text-subtle-foreground">
-                  {t('vyLyDraftCountCol')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
-                  {t('vyLyDraftAmountCol')}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {draft.items.map((item) => (
-                <TableRow key={`${item.pair}-${item.code}`}>
-                  <TableCell className="px-0 py-2 text-foreground">
-                    <div className="font-mono text-xs font-medium">{item.code}</div>
-                    {item.explanationDraft && (
-                      <div className="mt-1 text-xs text-subtle-foreground">{item.explanationDraft}</div>
-                    )}
-                  </TableCell>
-                  <TableCell className="px-2 py-2 text-muted-foreground">
-                    <Badge variant={item.severity === 'high' ? 'destructive' : item.severity === 'medium' ? 'warning' : 'outline'}>
-                      {item.severity}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="px-2 py-2 text-right text-foreground tabular-nums">
-                    {item.count}
-                  </TableCell>
-                  <TableCell className="px-0 py-2 text-right font-medium text-foreground tabular-nums">
-                    {item.amount ? f.money(item.amount, draft.currency) : '-'}
-                  </TableCell>
+          {draft.items.length === 0 ? (
+            <p className="mt-2 text-sm text-muted-foreground">{t('vyLyDraftTaxRiskNoFindings')}</p>
+          ) : (
+            <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+              <TableHeader>
+                <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftFindingCodeCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftSeverityCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 text-right font-medium text-subtle-foreground">
+                    {t('vyLyDraftCountCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                    {t('vyLyDraftAmountCol')}
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {draft.items.map((item) => (
+                  <TableRow key={`${item.pair}-${item.code}`}>
+                    <TableCell className="px-0 py-2 text-foreground">
+                      <div className="font-mono text-xs font-medium">{item.code}</div>
+                      {item.explanationDraft && (
+                        <div className="mt-1 text-xs text-subtle-foreground">{item.explanationDraft}</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-2 py-2 text-muted-foreground">
+                      <Badge variant={item.severity === 'high' ? 'destructive' : item.severity === 'medium' ? 'warning' : 'outline'}>
+                        {t(severityLabelKey(item.severity))}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-2 py-2 text-right text-foreground tabular-nums">
+                      {item.count}
+                    </TableCell>
+                    <TableCell className="px-0 py-2 text-right font-medium text-foreground tabular-nums">
+                      {item.amount ? f.money(item.amount, draft.currency) : '-'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </div>
       )}
 

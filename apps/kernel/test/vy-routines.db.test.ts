@@ -919,5 +919,45 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(closeStatus.counts.month_close_has_data).toBe(false);
     expect(closeStatus.counts.month_close_band).toBe('no_data');
     expect(closeStatus.summary).toContain('no_data');
+
+    // Populate a journal entry with a negative VN 1121 balance (overdraft) so both reads execute the
+    // non-empty SQL paths (including latestRevisionSql and unbookedBankLinePredicate) and never mask shortfalls.
+    const entryId = randomUUID();
+    const secretMemo = 'Confidential Counterparty Nguyen Van Secret 0999888777';
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 40, $3, 'finance.manual', $4, $5)`,
+        [emptyOrg.orgId, entryId, secretMemo, randomUUID(), emptyEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 2000000::numeric, 0, $3),
+                ($1, $2, 2, '1121', 0, 2000000::numeric, $3)`,
+        [emptyOrg.orgId, entryId, emptyEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const activeCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(activeCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(activeCashRisk.counts.cash_risk_booked_cash_amount).toBe('-2000000');
+    expect(activeCashRisk.counts.cash_risk_low_point_amount).toBe('-2000000');
+    expect(activeCashRisk.counts.cash_risk_band).toBe('high_risk');
+    expect(JSON.stringify(activeCashRisk)).not.toContain(secretMemo);
+
+    const activeCloseStatus = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_month_close_status', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(activeCloseStatus.counts.month_close_has_data).toBe(true);
+    expect(activeCloseStatus.counts.month_close_band).not.toBe('no_data');
+    expect(JSON.stringify(activeCloseStatus)).not.toContain(secretMemo);
   });
 });
