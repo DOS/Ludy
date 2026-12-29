@@ -884,6 +884,7 @@ export function AnalyticsPage() {
     from: initialUrlState.from,
     to: initialUrlState.to,
   });
+  const [todayIso, setTodayIso] = useState<string>(() => vietnamToday(new Date()));
   const [metricKeyFilter, setMetricKeyFilter] = useState<string>(initialUrlState.metric);
   const [viewMode, setViewMode] = useState<AnalyticsViewMode>(initialUrlState.view);
   const [chartKind, setChartKind] = useState<AnalyticsChartKind>('line');
@@ -893,9 +894,24 @@ export function AnalyticsPage() {
   const windowDays: AnalyticsWindowDays = rangePreset === 'custom' ? 30 : rangePreset;
 
   const range = useMemo(
-    () => (rangePreset === 'custom' ? customRange : rangeForWindow(rangePreset)),
-    [rangePreset, customRange],
+    () => (rangePreset === 'custom' ? customRange : rangeForWindow(rangePreset, todayIso)),
+    [rangePreset, customRange, todayIso],
   );
+
+  // Refresh the default preset anchor when the tab regains focus after midnight.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncToday = () => {
+      const next = vietnamToday(new Date());
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('focus', syncToday);
+    document.addEventListener('visibilitychange', syncToday);
+    return () => {
+      window.removeEventListener('focus', syncToday);
+      document.removeEventListener('visibilitychange', syncToday);
+    };
+  }, []);
 
   const prevRange = useMemo(
     () => previousPeriodRange(range.from, range.to),

@@ -286,9 +286,21 @@ export function AnalyticsSeriesChart({
 
   const firstCoord = geometry.coords[0];
   const lastCoord = geometry.coords[geometry.coords.length - 1];
+  const plotMidX = (geometry.plotLeft + geometry.plotRight) / 2;
+  const MIN_LABEL_GAP = 64;
   const midCoord =
-    geometry.coords.length >= 3
-      ? geometry.coords[Math.floor((geometry.coords.length - 1) / 2)]
+    geometry.coords.length >= 3 && firstCoord && lastCoord
+      ? geometry.coords
+          .slice(1, -1)
+          .filter(
+            (c) =>
+              Math.abs(c.x - firstCoord.x) >= MIN_LABEL_GAP &&
+              Math.abs(lastCoord.x - c.x) >= MIN_LABEL_GAP,
+          )
+          .reduce<typeof firstCoord | undefined>((best, curr) => {
+            if (!best) return curr;
+            return Math.abs(curr.x - plotMidX) < Math.abs(best.x - plotMidX) ? curr : best;
+          }, undefined)
       : undefined;
 
   const hitBandForIndex = (index: number): { left: number; width: number } => {
@@ -520,9 +532,13 @@ export function AnalyticsSeriesChart({
                     onMouseEnter={() => setActiveIndex(coord.index)}
                     onFocus={() => {
                       setRovingIndex(coord.index);
+                      setFocusedIndex(coord.index);
                       setActiveIndex(coord.index);
                     }}
-                    onBlur={() => setActiveIndex((prev) => (prev === coord.index ? null : prev))}
+                    onBlur={() => {
+                      setFocusedIndex((prev) => (prev === coord.index ? null : prev));
+                      setActiveIndex((prev) => (prev === coord.index ? null : prev));
+                    }}
                     onClick={() => {
                       setRovingIndex(coord.index);
                       setActiveIndex(coord.index);
@@ -562,7 +578,7 @@ export function AnalyticsSeriesChart({
       {firstCoord && (
         <div
           aria-hidden="true"
-          className="relative h-4 w-full text-[11px] leading-none text-muted-foreground tabular-nums"
+          className="relative h-4 w-full text-xs leading-none text-muted-foreground tabular-nums"
         >
           <span
             className="absolute top-0 whitespace-nowrap"

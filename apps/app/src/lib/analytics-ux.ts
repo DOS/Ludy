@@ -11,7 +11,6 @@ export type AnalyticsRangePreset = AnalyticsWindowDays | 'custom';
 export type AnalyticsViewMode = 'chart' | 'table';
 export type AnalyticsChartKind = 'line' | 'bar';
 
-export const ANALYTICS_TABS: readonly AnalyticsTab[] = ['overview', 'funnels', 'sources', 'saved_views'];
 export const ANALYTICS_WINDOW_OPTIONS: readonly AnalyticsWindowDays[] = [7, 30, 90];
 
 export const KNOWN_METRIC_KEYS = [
@@ -77,7 +76,7 @@ export type KnownMetricKey = (typeof KNOWN_METRIC_KEYS)[number];
 
 const KNOWN_METRIC_KEY_SET: ReadonlySet<string> = new Set<string>(KNOWN_METRIC_KEYS);
 
-const NON_MONETARY_TOKENS = new Set<string>(['rate', 'pct', 'ratio', 'count', 'percent', 'percentage']);
+const NON_MONETARY_TOKENS = new Set<string>(['rate', 'pct', 'ratio', 'count', 'percent', 'percentage', 'margin']);
 
 const CURRENCY_METRIC_HINTS = [
   'revenue',

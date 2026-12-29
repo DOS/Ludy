@@ -306,6 +306,7 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(isMonetaryMetricKey('refund_rate')).toBe(false);
       expect(isMonetaryMetricKey('refund_count')).toBe(false);
       expect(isMonetaryMetricKey('revenue_ratio')).toBe(false);
+      expect(isMonetaryMetricKey('profit_margin')).toBe(false);
       expect(isMonetaryMetricKey('refund_amount')).toBe(true);
       expect(isMonetaryMetricKey('revenue')).toBe(true);
 
