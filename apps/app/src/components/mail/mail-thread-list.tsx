@@ -243,7 +243,7 @@ export function MailThreadList({
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Tìm theo tiêu đề, người gửi..."
+            placeholder="Tìm tiêu đề, người gửi/nhận..."
             aria-label="Tìm kiếm email"
             data-testid="mail-search-input"
             className="pl-8 pr-8"
