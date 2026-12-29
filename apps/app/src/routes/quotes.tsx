@@ -6,7 +6,7 @@
 //   /$slug/deals/$dealId?tab=quotes&quote=<id> and /$slug/contacts/$contactId, quick PDF download, QuotePresetsDialog,
 //   and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -23,6 +23,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
+import { QuoteCreateDialog } from '../components/quote-create-dialog.tsx';
 import {
   QuotePdfPreviewDialog,
   quotePdfFilename,
@@ -193,6 +194,7 @@ export async function downloadQuotePdf(
 
 export function QuotesPage() {
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
+  const navigate = useNavigate();
   const routeSearch = useSearch({ strict: false }) as { status?: QuoteStatus; q?: string } | undefined;
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
@@ -201,6 +203,7 @@ export function QuotesPage() {
   const urlQuery = routeSearch?.q ?? '';
   const [statusFilter, setStatusFilter] = useState<QuoteStatus | ''>(() => urlStatus);
   const [search, setSearch] = useState(() => urlQuery);
+  const [createOpen, setCreateOpen] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [previewQuote, setPreviewQuote] = useState<QuotePdfPreviewTarget | null>(null);
@@ -302,6 +305,15 @@ export function QuotesPage() {
               data-testid="quotes-workspace-presets-btn"
             >
               {t('presets.button')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className={`shrink-0 ${PHONE_TARGET}`}
+              onClick={() => setCreateOpen(true)}
+              data-testid="quotes-workspace-create-btn"
+            >
+              {t('workspace.createButton')}
             </Button>
           </div>
         )}
@@ -433,7 +445,22 @@ export function QuotesPage() {
                 ? quotesQuery.hasNextPage
                   ? t('workspace.noMatchLoadMoreHint')
                   : undefined
-                : t('workspace.emptyHint')
+                : canEdit
+                  ? t('workspace.emptyHint')
+                  : t('workspace.emptyHintReadOnly')
+            }
+            action={
+              !hasActiveFilters && canEdit ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  onClick={() => setCreateOpen(true)}
+                  data-testid="quotes-empty-create-btn"
+                >
+                  {t('workspace.createButton')}
+                </Button>
+              ) : undefined
             }
           />
           {quotesQuery.hasNextPage && (
@@ -576,13 +603,28 @@ export function QuotesPage() {
       />
 
       {canEdit && (
-        <QuotePresetsDialog
-          open={presetsOpen}
-          onOpenChange={setPresetsOpen}
-          canEdit={canEdit}
-          currency={orgBaseCurrency}
-          defaultVat={isGlobalOrg ? '0%' : '10%'}
-        />
+        <>
+          <QuoteCreateDialog
+            open={createOpen}
+            onOpenChange={setCreateOpen}
+            slug={slug}
+            orgBaseCurrency={orgBaseCurrency}
+            onCreated={(quote) => {
+              void navigate({
+                to: '/$slug/deals/$dealId',
+                params: { slug, dealId: quote.dealId },
+                search: { tab: 'quotes', quote: quote.id },
+              });
+            }}
+          />
+          <QuotePresetsDialog
+            open={presetsOpen}
+            onOpenChange={setPresetsOpen}
+            canEdit={canEdit}
+            currency={orgBaseCurrency}
+            defaultVat={isGlobalOrg ? '0%' : '10%'}
+          />
+        </>
       )}
     </div>
   );
