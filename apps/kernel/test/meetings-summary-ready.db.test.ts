@@ -345,7 +345,10 @@ suite('the "minutes draft ready" notice (#3730)', () => {
       expect(out.state).toBe('ready');
       expect(await dispatchAll(meetingId)).toEqual([{ notified: true, mailed: true }]);
 
-      // Recorder and active internal attendee received queued mails; viewer got nothing; zero canary in mail_message/outbox/notification.
+      // Recorder and active internal attendee received queued mails; viewer and external-domain member got nothing.
+      // Only the recorder gets the "minutes draft ready" in-app notice (attendees receive email only while draft is unpublished).
+      const meetingNotices = await notices(meetingId);
+      expect(meetingNotices.map((n) => n.user_id)).toEqual([users.recorder]);
       const queuedMails = (
         await sqlAdmin<{ id: string; to_address: string; subject: string | null; payload: Record<string, unknown> }>(
           `SELECT id, to_address, subject, payload FROM ludy_kernel.mail_message
@@ -355,6 +358,15 @@ suite('the "minutes draft ready" notice (#3730)', () => {
         )
       ).rows;
       expect(queuedMails.map((m) => m.to_address)).toEqual(['attendee@summary-run.test', 'recorder@summary-run.test']);
+      // Replay of the same summary-ready event sends zero duplicate attendee or recorder emails.
+      expect(await dispatchAll(meetingId)).toEqual([{ notified: false, mailed: false }]);
+      const afterReplayCount = (
+        await sqlAdmin<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2`,
+          [orgId, meetingId],
+        )
+      ).rows[0]?.n;
+      expect(afterReplayCount).toBe(2);
       noCanary(JSON.stringify(queuedMails));
       expect(JSON.stringify(queuedMails)).not.toContain('Họp tuần');
 
@@ -432,5 +444,55 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     } finally {
       await exec('recorder', 'meetings.summary_mail.set', { sendToInternalAttendees: false });
     }
+  });
+
+  it('refuses to resurrect summary_mail_preview after concurrent redaction or PDPL erasure (#13619)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const out = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
+    expect(out.state).toBe('ready');
+
+    // Clear existing preview, then simulate an ok meetings.transcript.redact audit row at/after ai_run.started_at
+    // and verify summary_mail_preview_upsert returns false and stores zero preview rows.
+    await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, target_type, target_id, outcome, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.transcript.redact', 'meetings.meeting', $3, 'ok', '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.recorder, meetingId],
+    );
+    await exec('recorder', 'meetings.summary.ready', {
+      meetingId,
+      runId: out.runId,
+      preview: { summary: SECRET_ANSWER, decisions: ['Giữ giá cũ'], actionItems: [] },
+    });
+    const afterRedact = (
+      await sqlAdmin<{ n: number }>(
+        'SELECT count(*)::int AS n FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2',
+        [orgId, meetingId],
+      )
+    ).rows[0]?.n;
+    expect(afterRedact).toBe(0);
+
+    // Same guard for an ok org-wide kernel.personal_data.erase audit row at/after ai_run.started_at.
+    const meetingId2 = await seedMeeting('recorder');
+    const out2 = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId2);
+    expect(out2.state).toBe('ready');
+    await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId2]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, outcome, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'kernel.personal_data.erase', 'ok', '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.owner],
+    );
+    await exec('recorder', 'meetings.summary.ready', {
+      meetingId: meetingId2,
+      runId: out2.runId,
+      preview: { summary: SECRET_ANSWER, decisions: ['Giữ giá cũ'], actionItems: [] },
+    });
+    const afterErase = (
+      await sqlAdmin<{ n: number }>(
+        'SELECT count(*)::int AS n FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2',
+        [orgId, meetingId2],
+      )
+    ).rows[0]?.n;
+    expect(afterErase).toBe(0);
   });
 });

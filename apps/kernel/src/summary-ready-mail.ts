@@ -26,7 +26,7 @@ const MEETING_PATH_ID_RE = /\/meetings\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const COPY = {
   vi: {
     lead: 'Bản nháp biên bản do đồng nghiệp AI soạn đã sẵn sàng để bạn xem và chỉnh.',
-    leadAttendee: 'Tóm tắt cuộc họp bạn tham dự do đồng nghiệp AI tổng hợp đã sẵn sàng.',
+    leadAttendee: 'Tóm tắt nhanh cuộc họp bạn tham dự do đồng nghiệp AI tổng hợp. Biên bản chính thức sẽ hiển thị trên trang cuộc họp khi người ghi xuất bản.',
     untitled: 'Cuộc họp không tiêu đề',
     summaryHeading: 'Tóm tắt cuộc họp',
     decisionsHeading: 'Quyết định chính',
@@ -34,9 +34,12 @@ const COPY = {
     whoLabel: 'Phụ trách',
     whenLabel: 'Hạn',
     trimmedNote: (shown: number, total: number) => `Đang hiển thị ${shown}/${total} mục; mở cuộc họp để xem đầy đủ.`,
+    trimmedNoteAttendee: (shown: number, total: number) =>
+      `Đang hiển thị ${shown}/${total} mục trong tóm tắt nhanh. Biên bản đầy đủ sẽ có trên trang cuộc họp khi người ghi xuất bản.`,
     open: 'Mở cuộc họp',
+    openAttendee: 'Mở trang cuộc họp',
     aiNoteRecorder: 'Bản nháp này do đồng nghiệp AI tổng hợp. Hãy rà soát lại trước khi chia sẻ hoặc gửi email cho khách ngoài.',
-    aiNoteAttendee: 'Tóm tắt này do đồng nghiệp AI tổng hợp và được chia sẻ tự động theo cài đặt của người ghi cuộc họp.',
+    aiNoteAttendee: 'Tóm tắt nhanh này do đồng nghiệp AI tổng hợp và được chia sẻ tự động theo cài đặt của người ghi cuộc họp.',
     footerRecorder: (brand: string, org: string) =>
       `Thư này do ${brand} gửi cho người ghi cuộc họp của ${org}. Tắt thông báo này trong phần thông báo của Cài đặt.`,
     footerAttendee: (brand: string, org: string) =>
@@ -44,7 +47,7 @@ const COPY = {
   },
   en: {
     lead: 'The minutes draft written by the AI coworker is ready for you to review and edit.',
-    leadAttendee: 'The meeting summary drafted by the AI coworker is ready for you.',
+    leadAttendee: 'Quick summary of a meeting you attended, drafted by the AI coworker. Official minutes will appear on the meeting page once the recorder publishes them.',
     untitled: 'Untitled meeting',
     summaryHeading: 'Meeting summary',
     decisionsHeading: 'Key decisions',
@@ -52,9 +55,12 @@ const COPY = {
     whoLabel: 'Owner',
     whenLabel: 'Due',
     trimmedNote: (shown: number, total: number) => `Showing ${shown} of ${total} items; open the meeting to view all.`,
+    trimmedNoteAttendee: (shown: number, total: number) =>
+      `Showing ${shown} of ${total} items in this quick summary. Full minutes will appear on the meeting page once the recorder publishes them.`,
     open: 'Open the meeting',
+    openAttendee: 'Open meeting page',
     aiNoteRecorder: 'Drafted by your AI coworker. Please review before publishing or emailing external guests.',
-    aiNoteAttendee: 'Drafted by the AI coworker and shared automatically per the meeting recorder settings.',
+    aiNoteAttendee: 'Quick summary drafted by the AI coworker and shared automatically per the meeting recorder settings.',
     footerRecorder: (brand: string, org: string) =>
       `${brand} sent this to the person who recorded a meeting of ${org}. Turn this notice off in the notification settings.`,
     footerAttendee: (brand: string, org: string) =>
@@ -124,6 +130,8 @@ function buildRichEmail(opts: {
   const safeBrand = cleanInline(opts.brand, 200);
   const safeTitle = cleanInline(opts.meetingTitle, 200) || t.untitled;
   const lead = opts.isRecorder ? t.lead : t.leadAttendee;
+  const openLabel = opts.isRecorder ? t.open : t.openAttendee;
+  const formatTrimmedNote = opts.isRecorder ? t.trimmedNote : t.trimmedNoteAttendee;
   const aiNote = opts.isRecorder ? t.aiNoteRecorder : t.aiNoteAttendee;
   const footer = opts.isRecorder ? t.footerRecorder(safeBrand, safeOrg) : t.footerAttendee(safeBrand, safeOrg);
 
@@ -143,7 +151,7 @@ function buildRichEmail(opts: {
       textParts.push(`- ${d}`);
     }
     if (opts.decisions.length < opts.decisionsTotal) {
-      textParts.push(t.trimmedNote(opts.decisions.length, opts.decisionsTotal));
+      textParts.push(formatTrimmedNote(opts.decisions.length, opts.decisionsTotal));
     }
   }
   if (opts.actionItems.length > 0) {
@@ -155,10 +163,10 @@ function buildRichEmail(opts: {
       textParts.push(meta.length > 0 ? `- ${item.title} (${meta.join(' | ')})` : `- ${item.title}`);
     }
     if (opts.actionItems.length < opts.actionsTotal) {
-      textParts.push(t.trimmedNote(opts.actionItems.length, opts.actionsTotal));
+      textParts.push(formatTrimmedNote(opts.actionItems.length, opts.actionsTotal));
     }
   }
-  textParts.push('', `${t.open}: ${opts.url}`, '', aiNote, '', footer);
+  textParts.push('', `${openLabel}: ${opts.url}`, '', aiNote, '', footer);
 
   // HTML body
   const htmlSections: string[] = [];
@@ -176,7 +184,7 @@ function buildRichEmail(opts: {
       .join('');
     const note =
       opts.decisions.length < opts.decisionsTotal
-        ? `<p style="margin:6px 0 0 0;font-size:13px;color:#57606a">${escapeHtml(t.trimmedNote(opts.decisions.length, opts.decisionsTotal))}</p>`
+        ? `<p style="margin:6px 0 0 0;font-size:13px;color:#57606a">${escapeHtml(formatTrimmedNote(opts.decisions.length, opts.decisionsTotal))}</p>`
         : '';
     htmlSections.push(
       `<section style="margin:16px 0"><h2 style="margin:0 0 8px 0;font-size:15px;font-weight:600;color:#111827">${escapeHtml(t.decisionsHeading)}</h2><ul style="margin:0;padding-left:20px">${listItems}</ul>${note}</section>`,
@@ -197,7 +205,7 @@ function buildRichEmail(opts: {
       .join('');
     const note =
       opts.actionItems.length < opts.actionsTotal
-        ? `<p style="margin:6px 0 0 0;font-size:13px;color:#57606a">${escapeHtml(t.trimmedNote(opts.actionItems.length, opts.actionsTotal))}</p>`
+        ? `<p style="margin:6px 0 0 0;font-size:13px;color:#57606a">${escapeHtml(formatTrimmedNote(opts.actionItems.length, opts.actionsTotal))}</p>`
         : '';
     htmlSections.push(
       `<section style="margin:16px 0"><h2 style="margin:0 0 8px 0;font-size:15px;font-weight:600;color:#111827">${escapeHtml(t.actionsHeading)}</h2><ul style="margin:0;padding-left:20px">${listItems}</ul>${note}</section>`,
@@ -211,7 +219,7 @@ function buildRichEmail(opts: {
 <h1 style="margin:0 0 12px 0;font-size:18px;font-weight:700;color:#111827">${escapeHtml(safeTitle)}</h1>
 <p style="margin:0 0 16px 0;color:#374151">${escapeHtml(lead)}</p>
 ${htmlSections.join('\n')}
-<p style="margin:20px 0"><a href="${escapeHtml(opts.url)}" style="display:inline-block;min-height:44px;line-height:44px;padding:0 20px;background-color:#111827;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;font-size:14px">${escapeHtml(t.open)}</a></p>
+<p style="margin:20px 0"><a href="${escapeHtml(opts.url)}" style="display:inline-block;min-height:44px;line-height:44px;padding:0 20px;background-color:#111827;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;font-size:14px">${escapeHtml(openLabel)}</a></p>
 <p style="margin:16px 0 8px 0;padding-top:12px;border-top:1px solid #e5e7eb;font-size:13px;color:#57606a">${escapeHtml(aiNote)}</p>
 <p style="margin:0;font-size:12px;color:#6b7280">${escapeHtml(footer)}</p>
 </div>

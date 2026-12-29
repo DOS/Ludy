@@ -89,6 +89,7 @@ describe('MeetingExternalGuestApproval (#13619)', () => {
     const html = render(withGuests, 'vi');
     expect(html).toContain('data-testid="meeting-external-guest-approval"');
     expect(html).toContain('data-testid="external-guest-email-preview"');
+    expect(html).toContain('data-testid="external-guest-preview-toggle"');
     expect(html).toContain('Tóm tắt cuộc họp 29/12/2026');
     expect(html).toContain('data-testid="external-guest-approve-send"');
     expect(html).toContain('min-h-11');

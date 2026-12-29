@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-recorder opt-in to automatically email post-meeting AI summaries to active internal org attendees (#13619, Refs #13392 Slice 3).
-// Defaults OFF for privacy. External guests are NEVER emailed automatically and always require 1-tap human approval.
+// Defaults OFF for privacy. Only internal company-domain org attendees receive auto-emails; free-mail and external guests always require human approval.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
@@ -12,11 +12,17 @@ import { client, errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { toast } from '../lib/toast.ts';
 
-export function SummaryMailSetting({ muted = false }: { muted?: boolean }) {
+export function SummaryMailSetting({ muted: mutedProp }: { muted?: boolean }) {
   const t = useTranslations('notifications.summaryMail');
   const queryClient = useQueryClient();
   const hintId = useId();
   const setting = useQuery(orpc.meetings.summaryMail.get.queryOptions({ input: {} }));
+  const notifications = useQuery({
+    ...orpc.notifications.list.queryOptions({ input: {} }),
+    enabled: mutedProp === undefined,
+  });
+  const muted = mutedProp ?? (notifications.data?.muted?.includes(SUMMARY_READY_KIND) ?? false);
+
   const set = useMutation({
     mutationFn: async (sendToInternalAttendees: boolean) => {
       if (sendToInternalAttendees && muted) {

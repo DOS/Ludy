@@ -4914,9 +4914,9 @@ export const en = {
   notifications: {
     summaryMail: {
       title: 'Post-meeting summary email',
-      hint: 'Only the meeting recorder receives the summary email by default. Turn this on to include internal org attendees.',
+      hint: 'Only the recorder gets the email by default. Turn on for attendees on your company domain (free-mail excluded).',
       label: 'Automatically email meeting summaries to internal org attendees',
-      externalNote: 'External guests are never emailed automatically; you always approve sending to them manually.',
+      externalNote: 'External guests and free-mail addresses are never emailed automatically; you always approve sending manually.',
       mutedNote: 'You currently muted minutes-ready notifications above. Enabling this will re-enable them so you do not miss summaries.',
       mailOff: 'Outbound email is currently off in this deployment; this setting takes effect once email is enabled.',
       saved: 'Saved post-meeting summary email setting.',
@@ -22463,6 +22463,8 @@ export const en = {
       listLabel: 'External guests awaiting approval',
       guestTag: 'External guest',
       previewMeta: '{decisions, plural, one {# decision} other {# decisions}} · {actions, plural, one {# action item} other {# action items}}',
+      showFullPreview: 'View full email content to be sent',
+      hideFullPreview: 'Hide full email content',
       confirmUnpublished: 'I confirm sending this unpublished draft to external guests.',
       limitReached: 'This meeting has reached its daily email limit.',
       approveButton: 'Approve and send to {count, plural, one {# external guest} other {# external guests}}',

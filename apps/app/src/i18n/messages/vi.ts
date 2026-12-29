@@ -4944,9 +4944,9 @@ export const vi = {
   notifications: {
     summaryMail: {
       title: 'Email tóm tắt sau cuộc họp',
-      hint: 'Mặc định chỉ người ghi cuộc họp nhận email tóm tắt. Bật mục dưới để gửi thêm cho đồng nghiệp nội bộ cùng họp.',
+      hint: 'Mặc định chỉ người ghi nhận email. Bật để gửi đồng nghiệp dùng email tên miền công ty (bỏ qua email cá nhân).',
       label: 'Tự động gửi email tóm tắt cho đồng nghiệp tham dự trong tổ chức',
-      externalNote: 'Khách ngoài tổ chức không bao giờ nhận email tự động; bạn luôn duyệt thủ công trước khi gửi.',
+      externalNote: 'Khách ngoài tổ chức và email cá nhân không nhận tự động; bạn luôn duyệt thủ công trước khi gửi.',
       mutedNote: 'Bạn đang tắt thông báo bản nháp biên bản ở trên. Bật tùy chọn này sẽ bật lại thông báo để bạn không bỏ lỡ tóm tắt.',
       mailOff: 'Hệ thống đang tắt gửi email ra ngoài, nên cài đặt này chỉ có hiệu lực khi bật email.',
       saved: 'Đã lưu cài đặt email tóm tắt sau cuộc họp.',
@@ -22492,6 +22492,8 @@ export const vi = {
       listLabel: 'Danh sách khách ngoài chờ duyệt gửi tóm tắt',
       guestTag: 'Khách ngoài',
       previewMeta: '{decisions, plural, other {# quyết định}} · {actions, plural, other {# việc cần làm}}',
+      showFullPreview: 'Xem toàn bộ nội dung email sẽ gửi',
+      hideFullPreview: 'Thu gọn nội dung email',
       confirmUnpublished: 'Tôi xác nhận gửi từ bản nháp chưa xuất bản cho khách ngoài.',
       limitReached: 'Cuộc họp đã hết lượt gửi email hôm nay.',
       approveButton: 'Duyệt và gửi cho {count, plural, other {# khách ngoài}}',

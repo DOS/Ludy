@@ -394,7 +394,7 @@ CREATE OR REPLACE FUNCTION ludy_meetings.summary_mail_preview_upsert(
   p_decisions jsonb,
   p_action_items jsonb,
   p_expires_at timestamptz
-) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_ctx jsonb := ludy_kernel.ctx_verified();
   v_actor text := ludy_kernel.ctx_actor_type();
@@ -508,6 +508,8 @@ BEGIN
 
   -- Under the shared summary_preview advisory lock and meeting FOR SHARE lock, refuse to resurrect preview
   -- text if a redaction on this meeting or an org-wide PDPL erasure committed at or after the summary run started.
+  -- audit_event_stamp stamps successful meetings.transcript.redact and kernel.personal_data.erase rows with
+  -- GREATEST(now(), clock_timestamp()) so their audit timestamp is at or after any concurrent run start.
   IF EXISTS (
     SELECT 1
       FROM ludy_kernel.audit_event ev
@@ -518,7 +520,7 @@ BEGIN
        AND ev.outcome = 'ok'
        AND ev.occurred_at >= v_run_started_at
   ) THEN
-    RETURN;
+    RETURN false;
   END IF;
   IF EXISTS (
     SELECT 1
@@ -528,7 +530,7 @@ BEGIN
        AND ev.outcome = 'ok'
        AND ev.occurred_at >= v_run_started_at
   ) THEN
-    RETURN;
+    RETURN false;
   END IF;
 
   INSERT INTO ludy_meetings.summary_mail_preview (
@@ -548,6 +550,7 @@ BEGIN
         action_items = EXCLUDED.action_items,
         expires_at = EXCLUDED.expires_at,
         created_at = pg_catalog.now();
+  RETURN true;
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.summary_mail_preview_upsert(uuid, uuid, uuid, uuid, text, boolean, text, jsonb, jsonb, timestamptz) FROM PUBLIC;
 DO $$

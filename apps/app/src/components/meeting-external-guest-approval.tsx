@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 1-tap human approval card for sending the post-meeting summary email to linked external guests (#13619, Refs #13392 Slice 3).
 // AI NEVER auto-emails external guests: this card surfaces unsent linked external contacts (kind === 'party') from
-// meetings.followup.draft with an inline preview of the subject and summary facts, and requires an explicit human tap
-// (plus an explicit unpublished-draft tick when stage === 'draft') to execute meetings.followup.send via Runtime.execute().
+// meetings.followup.draft with an inline + expandable full preview of the exact email content (subject, greeting, lead,
+// summary, decisions, action items, closing), and requires an explicit human tap (plus an explicit unpublished-draft tick
+// when stage === 'draft') to execute meetings.followup.send via Runtime.execute().
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -37,6 +38,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   const queryClient = useQueryClient();
   const [sentCount, setSentCount] = useState<number | null>(null);
   const [confirmUnpublished, setConfirmUnpublished] = useState(false);
+  const [showFullPreview, setShowFullPreview] = useState(false);
 
   const draftQuery = useQuery({
     ...orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }),
@@ -107,6 +109,9 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   if (externalGuests.length === 0 && sentCount === null) return null;
 
   const subjectPreview = sanitizeFollowupDisplayInline(draft.words.subject);
+  const greetingPreview = sanitizeFollowupDisplayInline(draft.words.greeting);
+  const leadPreview = sanitizeFollowupDisplayInline(draft.words.lead);
+  const closingPreview = sanitizeFollowupDisplayInline(draft.words.closing);
   const summaryPreview = sanitizeFollowupDisplayInline(draft.facts.summary);
   const clippedSummary = summaryPreview.length > 180 ? `${summaryPreview.slice(0, 177).trimEnd()}...` : summaryPreview;
 
@@ -126,7 +131,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
         </p>
       ) : (
         <>
-          <div className="space-y-1 rounded-md border border-border/70 bg-background/80 p-3 text-xs" data-testid="external-guest-email-preview">
+          <div className="space-y-1.5 rounded-md border border-border/70 bg-background/80 p-3 text-xs" data-testid="external-guest-email-preview">
             <p className="font-medium text-foreground">{subjectPreview}</p>
             {clippedSummary !== '' && <p className="text-muted-foreground">{clippedSummary}</p>}
             <p className="text-muted-foreground">
@@ -135,6 +140,50 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
                 actions: draft.facts.items.length,
               })}
             </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-auto min-h-11 px-0 text-xs font-medium underline underline-offset-4"
+              aria-expanded={showFullPreview}
+              onClick={() => setShowFullPreview((prev) => !prev)}
+              data-testid="external-guest-preview-toggle"
+            >
+              {showFullPreview ? t('hideFullPreview') : t('showFullPreview')}
+            </Button>
+            {showFullPreview && (
+              <div className="mt-2 space-y-2 border-t border-border/70 pt-2 text-xs text-foreground" data-testid="external-guest-full-preview">
+                {greetingPreview !== '' && <p>{greetingPreview}</p>}
+                {leadPreview !== '' && <p>{leadPreview}</p>}
+                {draft.facts.summary.trim() !== '' && (
+                  <p className="whitespace-pre-line">{draft.facts.summary.trim()}</p>
+                )}
+                {draft.facts.decisions.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-4">
+                    {draft.facts.decisions.map((decision, idx) => (
+                      <li key={idx}>{sanitizeFollowupDisplayInline(decision)}</li>
+                    ))}
+                  </ul>
+                )}
+                {draft.facts.items.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-4">
+                    {draft.facts.items.map((item, idx) => {
+                      const title = sanitizeFollowupDisplayInline(item.title);
+                      const who = sanitizeFollowupDisplayInline(item.who);
+                      const when = sanitizeFollowupDisplayInline(item.when);
+                      const meta = [who, when].filter((v) => v !== '').join(' · ');
+                      return (
+                        <li key={idx}>
+                          {title}
+                          {meta !== '' ? ` (${meta})` : ''}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {closingPreview !== '' && <p className="text-muted-foreground">{closingPreview}</p>}
+              </div>
+            )}
           </div>
 
           <ul className="space-y-1.5" aria-label={t('listLabel')}>

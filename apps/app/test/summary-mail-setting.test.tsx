@@ -59,4 +59,18 @@ describe('SummaryMailSetting (#13619)', () => {
     expect(html).toContain(catalog('en').notifications.summaryMail.mutedNote);
     expect(html).toContain(catalog('en').notifications.summaryMail.mailOff);
   });
+
+  it('derives muted state from notifications.list cache when rendered without a muted prop', () => {
+    state.qc.clear();
+    state.qc.setQueryData(['meetings', 'summaryMail', 'get'], { sendToInternalAttendees: false });
+    state.qc.setQueryData(['notifications', 'list'], { items: [], muted: ['meetings.summary_ready'] });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SummaryMailSetting />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain(catalog('vi').notifications.summaryMail.mutedNote);
+  });
 });

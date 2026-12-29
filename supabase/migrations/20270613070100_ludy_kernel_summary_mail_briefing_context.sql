@@ -150,6 +150,71 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.enter_member_briefing_context(uuid, uuid, uuid) TO ludy_worker;
 
 -- ============================================================================
+-- 2b. Restate ludy_kernel.audit_event_stamp (live clock on redact / erase)
+-- ============================================================================
+-- Restated from 20270525090000_ludy_kernel_member_remove_audit_clock.sql (#8686):
+-- also stamp successful meetings.transcript.redact and kernel.personal_data.erase rows with
+-- GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) so an erasure/redaction transaction
+-- that started before a concurrent summary ai_run still records occurred_at >= ai_run.started_at.
+CREATE OR REPLACE FUNCTION ludy_kernel.audit_event_stamp()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_staff boolean;
+  v_ctx jsonb;
+  v_instance text;
+BEGIN
+  SELECT r.rolsuper
+         OR pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+    INTO v_staff
+  FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
+  IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+  v_ctx := ludy_kernel.ctx_verified();
+  -- No context, or another org's: the tenant policy refuses the row (it applies to every role but staff), with its
+  -- own error.
+  IF v_ctx IS NULL OR (v_ctx ->> 'org')::uuid IS DISTINCT FROM NEW.org_id THEN
+    RETURN NEW;
+  END IF;
+  -- Only a system row names a worker, and only the stamp writes the name.
+  IF NEW.detail IS NOT NULL AND pg_catalog.jsonb_typeof(NEW.detail) = 'object' THEN
+    NEW.detail := NEW.detail - 'workerInstance';
+  END IF;
+  IF v_ctx ->> 'actor' = 'user' THEN
+    NEW.actor_type := 'user';
+    NEW.actor_id := (v_ctx ->> 'user')::uuid;
+  ELSIF v_ctx ->> 'actor' = 'system' THEN
+    NEW.actor_type := 'system';
+    NEW.actor_id := NULL;
+    v_instance := NULLIF(pg_catalog.current_setting('application_name', true), '');
+    IF v_instance IS NOT NULL AND (NEW.detail IS NULL OR pg_catalog.jsonb_typeof(NEW.detail) = 'object') THEN
+      NEW.detail := COALESCE(NEW.detail, '{}'::jsonb) || pg_catalog.jsonb_build_object('workerInstance', v_instance);
+    END IF;
+  ELSIF v_ctx ->> 'actor' IS DISTINCT FROM 'agent' THEN
+    RAISE EXCEPTION 'AUDIT_CONTEXT_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.command IN ('kernel.member.remove', 'meetings.transcript.redact', 'kernel.personal_data.erase')
+     AND NEW.outcome = 'ok' THEN
+    NEW.occurred_at := GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp());
+  ELSE
+    NEW.occurred_at := pg_catalog.now();
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.audit_event_stamp() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.audit_event_stamp() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+-- ============================================================================
 -- 3. Restate ludy_kernel.org_purge (adding summary_mail_preview and summary_mail_setting)
 -- ============================================================================
 -- migration-lint: cross-module #13619 org_purge restates the full cross-module table list from 20270613060000_ludy_kernel_member_vy_channel.sql verbatim, adding ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting
