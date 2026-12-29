@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ON_CALENDAR_LAYERS,
   DEFAULT_WORKING_HOURS,
+  safeCalendarJoinUrl,
   type CalendarConnectionView,
   type CalendarFindOpenSlotsResult,
   type CalendarGridItem,
@@ -22,15 +23,23 @@ import {
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import {
   CALENDAR_LAYER_PREFS_PREFIX,
+  CALENDAR_SECONDARY_TZ_PREFS_PREFIX,
+  formatSecondaryHourLabel,
   hasOverlappingTimedItems,
+  isValidIanaTimeZone,
+  listAvailableTimeZones,
   nonWorkingBandsForDay,
   packDayOverlaps,
   packTeammateBusyForDay,
   readCalendarLayerPrefs,
+  readCalendarSecondaryTzPref,
+  resolveCalendarShortcut,
   resolveDragMinuteRange,
   snapOffsetToQuarterMinute,
+  syncMiniMonthFromAnchor,
   visibleRangeForView,
   writeCalendarLayerPrefs,
+  writeCalendarSecondaryTzPref,
 } from '../src/components/calendar/calendar-layout.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -472,6 +481,111 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(resolveDragMinuteRange(600, 540)).toEqual({ startMinute: 540, endMinute: 600 });
     expect(resolveDragMinuteRange(540, 540)).toEqual({ startMinute: 540, endMinute: 570 });
   });
+
+  it('persists validated secondary timezone prefs per user/org and handles invalid values safely (#13837)', () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+    expect(isValidIanaTimeZone('Asia/Kolkata')).toBe(true);
+    expect(isValidIanaTimeZone('Invalid/Zone')).toBe(false);
+    expect(isValidIanaTimeZone('UTC\n')).toBe(false);
+
+    writeCalendarSecondaryTzPref(scope, 'Asia/Kolkata', storage);
+    expect([...backing.keys()][0]?.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)).toBe(true);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBe('Asia/Kolkata');
+    // Different user remains default off
+    expect(readCalendarSecondaryTzPref({ orgId: 'org-1', userId: 'user-2' }, storage)).toBeNull();
+
+    // Corrupt stored value is safely ignored
+    backing.set([...backing.keys()][0]!, 'Not/A_Zone');
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+
+    // Clearing removes preference
+    writeCalendarSecondaryTzPref(scope, 'America/New_York', storage);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBe('America/New_York');
+    writeCalendarSecondaryTzPref(scope, null, storage);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+
+    const list = listAvailableTimeZones('Asia/Kolkata', 'Asia/Ho_Chi_Minh');
+    expect(list.curated).toContain('Asia/Kolkata');
+    expect(list.curated).not.toContain('Asia/Ho_Chi_Minh');
+  });
+
+  it('computes secondary timezone hour labels across DST, negative/positive offsets, and half-hour zones (#13837)', () => {
+    // Half-hour zone: Asia/Ho_Chi_Minh (UTC+7) -> Asia/Kolkata (UTC+5:30) is -1h30m
+    expect(formatSecondaryHourLabel('2026-06-10', 10, 'Asia/Ho_Chi_Minh', 'Asia/Kolkata')).toEqual({
+      label: '08:30',
+      dayShift: 0,
+    });
+    // Rollback across midnight: 01:00 VN = 23:30 previous day in Kolkata
+    expect(formatSecondaryHourLabel('2026-06-10', 1, 'Asia/Ho_Chi_Minh', 'Asia/Kolkata')).toEqual({
+      label: '23:30',
+      dayShift: -1,
+    });
+    // Forward across midnight: 23:00 VN = 01:00 next day in Tokyo (UTC+9)
+    expect(formatSecondaryHourLabel('2026-06-10', 23, 'Asia/Ho_Chi_Minh', 'Asia/Tokyo')).toEqual({
+      label: '01:00',
+      dayShift: 1,
+    });
+    // DST aware: America/New_York vs Europe/London
+    // Winter (EST UTC-5 vs GMT UTC+0): 09:00 NY = 14:00 London
+    expect(formatSecondaryHourLabel('2026-01-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '14:00',
+      dayShift: 0,
+    });
+    // Gap week between US spring-forward (Mar 8) and UK spring-forward (Mar 29): 09:00 EDT (UTC-4) = 13:00 GMT (UTC+0)
+    expect(formatSecondaryHourLabel('2026-03-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '13:00',
+      dayShift: 0,
+    });
+    // Summer (EDT UTC-4 vs BST UTC+1): 09:00 NY = 14:00 London
+    expect(formatSecondaryHourLabel('2026-06-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '14:00',
+      dayShift: 0,
+    });
+  });
+
+  it('resolves mini-month sync dates and guards calendar keyboard shortcuts (#13837)', () => {
+    expect(syncMiniMonthFromAnchor('2026-11-05')).toEqual({ year: 2026, month: 11 });
+    expect(syncMiniMonthFromAnchor('not-a-date')).toBeNull();
+
+    expect(resolveCalendarShortcut({ key: 't' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('today');
+    expect(resolveCalendarShortcut({ key: 'D' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('day');
+    expect(resolveCalendarShortcut({ key: 'w' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('week');
+    expect(resolveCalendarShortcut({ key: 'm' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('month');
+    expect(resolveCalendarShortcut({ key: 'c' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('new_event');
+    expect(resolveCalendarShortcut({ key: 'c' }, { canCreateEvent: false, hasOpenDialog: false })).toBeNull();
+
+    // Guards: modifiers, IME composition, repeat, defaultPrevented, open dialogs, editable elements
+    expect(resolveCalendarShortcut({ key: 't', metaKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'd', ctrlKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'w', altKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', isComposing: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', keyCode: 229 }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', repeat: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'm', defaultPrevented: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 't' }, { canCreateEvent: true, hasOpenDialog: true })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'd', target: { tagName: 'INPUT' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'w', target: { tagName: 'TEXTAREA' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'm', target: { tagName: 'SELECT' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', target: { tagName: 'DIV', isContentEditable: true } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+
+    // Safe meeting link check before copying
+    expect(safeCalendarJoinUrl('https://meet.google.com/abc-defg-hij')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(safeCalendarJoinUrl('http://example.com/room')).toBe('http://example.com/room');
+    expect(safeCalendarJoinUrl('javascript:alert(1)')).toBeNull();
+    expect(safeCalendarJoinUrl('data:text/html,<script>1</script>')).toBeNull();
+    expect(safeCalendarJoinUrl('https://user:pass@meet.google.com/abc')).toBeNull();
+  });
 });
 
 describe('CalendarPage mounted DOM (#13243)', () => {
@@ -551,6 +665,20 @@ describe('CalendarPage mounted DOM (#13243)', () => {
         href: '/my-work',
       }),
     ];
+    // Clear any persisted secondary timezone prefs between tests for isolation.
+    try {
+      const store = globalThis.localStorage;
+      if (store) {
+        const toRemove: string[] = [];
+        for (let i = 0; i < store.length; i += 1) {
+          const k = store.key(i);
+          if (k && k.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)) toRemove.push(k);
+        }
+        for (const k of toRemove) store.removeItem(k);
+      }
+    } catch {
+      // Ignore storage restrictions.
+    }
     setActiveLocale('vi');
     container = globalThis.document.createElement('div') as unknown as FakeDomNode;
     globalThis.document.body.appendChild(container as unknown as Node);
@@ -1142,5 +1270,235 @@ describe('CalendarPage mounted DOM (#13243)', () => {
 
     // Enforce DESIGN.md 1.1: zero "Hỏi <name>" coworker chatbot triggers
     expect((globalThis.document.body.textContent ?? '')).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+  });
+
+  it('renders secondary timezone gutter, honest Google Meet toggle, copy meeting link, mini-month sync, and shortcuts (#13837)', async () => {
+    state.connections = [];
+    const writeText = vi.fn(async () => undefined);
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard');
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const renderTree = () => (
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      await act(async () => {
+        root!.render(renderTree());
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      // 1. Secondary timezone selector renders Asia/Kolkata gutter beside primary gutter
+      const tzSelect = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
+      expect(tzSelect).not.toBeNull();
+      expect(container.querySelector('[data-testid="calendar-secondary-tz-gutter"]')).toBeNull();
+
+      await act(async () => {
+        tzSelect!.setAttribute('value', 'Asia/Kolkata');
+        (tzSelect as unknown as { value: string }).value = 'Asia/Kolkata';
+        tzSelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const secGutter = container.querySelector('[data-testid="calendar-secondary-tz-gutter"]');
+      expect(secGutter).not.toBeNull();
+      expect(secGutter?.getAttribute('data-timezone')).toBe('Asia/Kolkata');
+      expect(secGutter?.textContent ?? '').toContain(':30');
+
+      // 2. Copy meeting link button in event popover copies safe https URL
+      const confirmedCard = container.querySelector('[data-testid="calendar-event-card-ag:confirmed"]');
+      expect(confirmedCard).not.toBeNull();
+      await act(async () => {
+        clickNode(confirmedCard!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const copyBtn = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-copy-join-link"]',
+      ) as FakeDomNode | null;
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(copyBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(writeText).toHaveBeenCalledWith('https://meet.google.com/abc-defg-hij');
+
+      // Shortcuts are ignored while the event dialog is open
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'm', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls).toHaveLength(0);
+
+      // Close popover
+      const dialogEl = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-dialog"]',
+      ) as FakeDomNode | null;
+      const dialogBtns = dialogEl?.querySelectorAll('button') ?? [];
+      const closeBtn = dialogBtns[dialogBtns.length - 1] ?? null;
+      await act(async () => {
+        if (closeBtn) clickNode(closeBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+
+      // 3. Google Meet toggle is disabled with honest copy when disconnected
+      const newBtn = container.querySelector('[data-testid="calendar-new-event-btn"]') as FakeDomNode | null;
+      expect(newBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(newBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const meetSwitch = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-conference-switch"]',
+      ) as FakeDomNode | null;
+      expect(meetSwitch).not.toBeNull();
+      expect(meetSwitch?.getAttribute('disabled')).not.toBeNull();
+      expect(meetSwitch?.getAttribute('aria-checked')).toBe('false');
+
+      // Close create modal
+      const cancelModalBtn = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-modal-cancel"]',
+      ) as FakeDomNode | null;
+      await act(async () => {
+        clickNode(cancelModalBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+
+      // 4. Mini-month syncs when navigating next month/week or pressing Today
+      const miniTitleBefore = container.querySelector('[data-testid="calendar-mini-month-title"]')?.textContent ?? '';
+      state.search = { view: 'month', date: '2026-08-10' };
+      await act(async () => {
+        root!.render(renderTree());
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const miniTitleAfter = container.querySelector('[data-testid="calendar-mini-month-title"]')?.textContent ?? '';
+      expect(miniTitleAfter).not.toBe(miniTitleBefore);
+
+      // Clear secondary timezone selection so no localStorage state leaks to later tests
+      const tzSelectReset = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
+      await act(async () => {
+        if (tzSelectReset) {
+          tzSelectReset.setAttribute('value', '');
+          (tzSelectReset as unknown as { value: string }).value = '';
+          tzSelectReset.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      });
+
+      // 5. Keyboard shortcut 'd' switches view, 't' jumps to today, and 'c' opens create modal
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'd', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls.some((c) => c.search?.view === 'day')).toBe(true);
+
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 't', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls.some((c) => typeof c.search?.date === 'string')).toBe(true);
+
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'c', bubbles: true, cancelable: true } as unknown as Event);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]')).not.toBeNull();
+    } finally {
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, 'clipboard', clipboardDescriptor);
+      } else {
+        delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
+      }
+      try {
+        const store = globalThis.localStorage;
+        if (store) {
+          const toRemove: string[] = [];
+          for (let i = 0; i < store.length; i += 1) {
+            const k = store.key(i);
+            if (k && k.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)) toRemove.push(k);
+          }
+          for (const k of toRemove) store.removeItem(k);
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+  });
+
+  it('auto-enables syncExternal and submits conference: true when Google Calendar write-back is active (#13837)', async () => {
+    state.connections = [
+      {
+        id: '00000000-0000-4000-8000-0000000000c1',
+        provider: 'google',
+        displayName: 'lan@gmail.test',
+        status: 'active',
+        statusReason: null,
+        lastSyncedAt: '2026-06-10T01:00:00.000Z',
+        writeBack: true,
+        canWriteBack: true,
+        writeBackTodos: false,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-06-01T00:00:00.000Z',
+      },
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const newBtn = container.querySelector('[data-testid="calendar-new-event-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(newBtn!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    const meetSwitch = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-conference-switch"]',
+    ) as FakeDomNode | null;
+    const syncSwitch = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-sync-external-switch"]',
+    ) as FakeDomNode | null;
+    expect(meetSwitch).not.toBeNull();
+    expect(meetSwitch?.getAttribute('disabled')).toBeNull();
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
+
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('true');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('true');
+
+    const modal = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    const form = modal?.querySelector('form') ?? null;
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.addEventCalls).toHaveLength(1);
+    expect(state.addEventCalls[0]).toMatchObject({
+      kind: 'manual',
+      syncExternal: true,
+      conference: true,
+    });
   });
 });

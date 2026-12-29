@@ -65,6 +65,7 @@ export interface CalendarEventModalSubmit {
   readonly allDay: boolean;
   readonly joinUrl: string | null;
   readonly syncExternal: boolean;
+  readonly conference?: boolean | undefined;
   readonly attendeeUserIds: readonly string[];
   readonly preserveMetadata?: boolean | undefined;
 }
@@ -143,6 +144,7 @@ export function CalendarEventModal({
   const [endTime, setEndTime] = useState('10:00');
   const [joinUrl, setJoinUrl] = useState('');
   const [syncExternal, setSyncExternal] = useState(false);
+  const [conference, setConference] = useState(false);
   const [attendeeIds, setAttendeeIds] = useState<string[]>([]);
   const [memberFilter, setMemberFilter] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -160,6 +162,7 @@ export function CalendarEventModal({
     setEndTime(fields.endTime);
     setJoinUrl(fields.joinUrl);
     setSyncExternal(fields.syncExternal);
+    setConference(false);
     setAttendeeIds(fields.attendeeUserIds);
     setMemberFilter('');
     setErrorText(null);
@@ -197,6 +200,9 @@ export function CalendarEventModal({
     [activeExternalConnections],
   );
   const showExternalSyncSection = !isTimeOff && !preserveMetadata && (activeExternalConnections.length > 0 || syncExternal);
+  const showConferenceSection = draft?.mode === 'create' && !isTimeOff && !preserveMetadata;
+  const hasCustomJoinUrl = joinUrl.trim().length > 0;
+  const canRequestConference = hasWritableExternalConnection && !hasCustomJoinUrl;
 
   const selectedSet = useMemo(() => new Set(attendeeIds), [attendeeIds]);
 
@@ -275,6 +281,15 @@ export function CalendarEventModal({
         : draft.mode === 'edit'
           ? syncExternal
           : hasWritableExternalConnection && syncExternal,
+      ...(draft.mode === 'create' &&
+      !isTimeOff &&
+      !preserveMetadata &&
+      hasWritableExternalConnection &&
+      normalizedJoin === null &&
+      syncExternal &&
+      conference
+        ? { conference: true }
+        : {}),
       attendeeUserIds: attendeeIds,
       ...(preserveMetadata ? { preserveMetadata: true } : {}),
     });
@@ -421,11 +436,55 @@ export function CalendarEventModal({
                   id={`${idPrefix}-join-url`}
                   type="url"
                   value={joinUrl}
-                  onChange={(e) => setJoinUrl(e.target.value)}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    setJoinUrl(nextUrl);
+                    if (nextUrl.trim().length > 0) setConference(false);
+                  }}
                   placeholder={t('modal.joinUrlPlaceholder')}
                   maxLength={2048}
                   data-testid="calendar-event-join-url-input"
                 />
+              </div>
+            )}
+
+            {/* Google Meet conference creation toggle (create mode only; backed by kernel.calendar.event.add conference flag) */}
+            {showConferenceSection && (
+              <div
+                className="rounded-lg border border-border bg-muted/25 p-3"
+                data-testid="calendar-event-conference-section"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor={`${idPrefix}-conference`}
+                      className={`flex items-center gap-1.5 text-sm font-medium text-foreground ${canRequestConference ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
+                    >
+                      <ProjectIcon name="video" className="size-3.5 text-primary" />
+                      <span>{t('modal.conferenceLabel')}</span>
+                    </Label>
+                    <p id={`${idPrefix}-conference-hint`} className="text-xs leading-relaxed text-muted-foreground">
+                      {!hasWritableExternalConnection
+                        ? activeExternalConnections.length > 0
+                          ? t('modal.conferenceNeedsWriteBackScope')
+                          : t('modal.conferenceNeedsGoogleConnect')
+                        : hasCustomJoinUrl
+                          ? t('modal.conferenceCustomLinkHint')
+                          : t('modal.conferenceEnabledHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    id={`${idPrefix}-conference`}
+                    aria-describedby={`${idPrefix}-conference-hint`}
+                    checked={canRequestConference && conference}
+                    disabled={!canRequestConference}
+                    onCheckedChange={(checked) => {
+                      setConference(checked);
+                      if (checked) setSyncExternal(true);
+                    }}
+                    data-testid="calendar-event-conference-switch"
+                  />
+                </div>
               </div>
             )}
 
@@ -518,7 +577,10 @@ export function CalendarEventModal({
                     id={`${idPrefix}-sync-external`}
                     checked={syncExternal}
                     disabled={!hasWritableExternalConnection && !syncExternal}
-                    onCheckedChange={(checked) => setSyncExternal(checked)}
+                    onCheckedChange={(checked) => {
+                      setSyncExternal(checked);
+                      if (!checked) setConference(false);
+                    }}
                     data-testid="calendar-event-sync-external-switch"
                   />
                 </div>
