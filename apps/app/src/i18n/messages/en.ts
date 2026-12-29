@@ -1260,6 +1260,8 @@ export const en = {
       sign_obligation_renewal_due: 'Signed contract renewal due (30/14/7d)',
       finance_payment_collection_received: 'Payment received',
       finance_voucher_recorded: 'Cash/bank voucher recorded',
+      finance_bank_imported: 'Bank statement imported for review',
+      finance_portal_list_recorded: 'GDT portal invoice list recorded',
       finance_invoice_overdue: 'Sales invoice overdue (scheduled)',
       finance_expense_budget_threshold_crossed: 'Expense budget threshold 80%/100% crossed (scheduled)',
       finance_recurring_expense_due: 'Recurring expense bill due for draft voucher (scheduled)',

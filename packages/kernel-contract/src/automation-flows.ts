@@ -57,6 +57,8 @@ export const FLOW_EVENT_TRIGGER_EVENTS = [
   'sign.envelope.completed',
   'finance.payment_collection.received',
   'finance.voucher.recorded',
+  'finance.bank.imported',
+  'finance.portal_list.recorded',
   'projects.task.created',
   'projects.cycle.completed',
   'projects.budget.threshold_crossed',

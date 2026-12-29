@@ -2874,6 +2874,102 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: voucher.legal_entity_id, confidential: false };
     }
 
+    case 'finance.bank.imported': {
+      const importId = ref.ids.importId ?? ref.recordId;
+      if (!importId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_finance.bank_line')
+        .select([
+          sql<number>`count(*)::int`.as('total_lines'),
+          sql<number>`count(*) FILTER (WHERE ambiguous)::int`.as('ambiguous_lines'),
+          sql<string | null>`min(legal_entity_id::text)`.as('legal_entity_id'),
+          sql<number>`count(DISTINCT legal_entity_id)::int`.as('entity_count'),
+        ])
+        .where('org_id', '=', orgId)
+        .where('import_id', '=', importId)
+        .executeTakeFirst();
+      if (!row || Number(row.total_lines) === 0 || !row.legal_entity_id || Number(row.entity_count) !== 1) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const totalLines = Number(row.total_lines);
+      const dbAmbiguous = Number(row.ambiguous_lines);
+      const rawConflicts =
+        typeof ref.scalars.conflicts === 'number' &&
+        Number.isFinite(ref.scalars.conflicts) &&
+        ref.scalars.conflicts >= 0
+          ? Math.trunc(ref.scalars.conflicts)
+          : 0;
+      // Keep counts strictly DB-authoritative: bank_line persists both ambiguous and conflict rows with ambiguous = true.
+      const ambiguousCount = dbAmbiguous;
+      const conflictCount = Math.min(rawConflicts, dbAmbiguous);
+      // Strictly aggregate counts and flags only (zero bank_account, counterparty_account, description, or bank_ref).
+      values['bankImport.importId'] = importId;
+      values['bankImport.legalEntityId'] = row.legal_entity_id;
+      values['bankImport.totalLines'] = totalLines;
+      values['bankImport.ambiguousCount'] = ambiguousCount;
+      values['bankImport.conflictCount'] = conflictCount;
+      values['bankImport.hasConflicts'] = conflictCount > 0;
+      values['bankImport.needsReview'] = ambiguousCount > 0 || conflictCount > 0;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: false };
+    }
+
+    case 'finance.portal_list.recorded': {
+      const listId = ref.ids.listId ?? ref.recordId;
+      if (!listId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const list = await trx
+        .selectFrom('ludy_finance.portal_invoice_list')
+        .select([
+          'id',
+          'legal_entity_id',
+          'period',
+          'direction',
+          'status',
+          'row_count',
+          'skipped_count',
+          'own_sales_count',
+          'other_buyer_count',
+          'removed_at',
+        ])
+        .where('org_id', '=', orgId)
+        .where('id', '=', listId)
+        .executeTakeFirst();
+      if (!list || list.removed_at !== null || list.status === 'pending') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (!entityAllowed(list.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const direction = list.direction === 'sale' ? 'sale' : 'purchase';
+      const status = list.status === 'failed' ? 'failed' : 'done';
+      const rowCount = Math.max(0, Number(list.row_count ?? 0));
+      const skippedCount = Math.max(0, Number(list.skipped_count ?? 0));
+      const ownSalesCount = Math.max(0, Number(list.own_sales_count ?? 0));
+      const otherBuyerCount = Math.max(0, Number(list.other_buyer_count ?? 0));
+      const hasFailed = status === 'failed';
+      const hasSkipped = skippedCount > 0;
+      const hasOwnSales = ownSalesCount > 0;
+      const hasOtherBuyer = otherBuyerCount > 0;
+      // Strictly aggregate counts and flags only (zero buyer_tax_code, filename, file_id, error, or credentials).
+      values['portalList.listId'] = list.id;
+      values['portalList.legalEntityId'] = list.legal_entity_id;
+      values['portalList.period'] = list.period;
+      values['portalList.direction'] = direction;
+      values['portalList.status'] = status;
+      values['portalList.rowCount'] = rowCount;
+      values['portalList.skippedCount'] = skippedCount;
+      values['portalList.ownSalesCount'] = ownSalesCount;
+      values['portalList.otherBuyerCount'] = otherBuyerCount;
+      values['portalList.hasFailed'] = hasFailed;
+      values['portalList.hasSkipped'] = hasSkipped;
+      values['portalList.hasOwnSales'] = hasOwnSales;
+      values['portalList.hasOtherBuyer'] = hasOtherBuyer;
+      values['portalList.needsReview'] = hasFailed || hasSkipped || hasOwnSales || hasOtherBuyer;
+      return { ok: true, values, recordEntityId: list.legal_entity_id, confidential: false };
+    }
+
     case 'finance.invoice.overdue': {
       const invoiceId = ref.ids.invoiceId ?? ref.recordId;
       if (!invoiceId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -6520,6 +6616,120 @@ async function loadDryRunSamples(
       }));
     }
 
+    case 'finance.bank.imported': {
+      // Bound dry-run scan to the last 90 days on value_date so existing (org_id, legal_entity_id, value_date)
+      // indexes stay effective instead of scanning full historical bank_line rows.
+      const lookbackIso = vietnamDateIso(new Date(Date.now() - 90 * 86_400_000));
+      let q = ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select([
+          'import_id',
+          'legal_entity_id',
+          sql<number>`count(*)::int`.as('total_lines'),
+          sql<number>`count(*) FILTER (WHERE ambiguous)::int`.as('ambiguous_lines'),
+          sql<Date>`max(created_at)`.as('last_created_at'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('value_date', '>=', lookbackIso)
+        .groupBy(['import_id', 'legal_entity_id']);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const imports = await q
+        .orderBy(sql`max(created_at)`, 'desc')
+        .orderBy('import_id', 'desc')
+        .limit(limit)
+        .execute();
+      return imports.map((r) => {
+        const totalLines = Number(r.total_lines);
+        const ambiguousCount = Number(r.ambiguous_lines);
+        const needsReview = ambiguousCount > 0;
+        return {
+          recordId: r.import_id,
+          values: {
+            'bankImport.importId': r.import_id,
+            'bankImport.legalEntityId': r.legal_entity_id,
+            'bankImport.totalLines': totalLines,
+            'bankImport.ambiguousCount': ambiguousCount,
+            // bank_line does not persist a separate conflict boolean (both ambiguous and conflict rows store ambiguous = true).
+            'bankImport.conflictCount': 0,
+            'bankImport.hasConflicts': false,
+            'bankImport.needsReview': needsReview,
+          },
+          summary: {
+            importId: r.import_id,
+            totalLines,
+            ambiguousCount,
+            needsReview,
+          },
+        };
+      });
+    }
+
+    case 'finance.portal_list.recorded': {
+      let q = ctx.trx
+        .selectFrom('ludy_finance.portal_invoice_list')
+        .select([
+          'id',
+          'legal_entity_id',
+          'period',
+          'direction',
+          'status',
+          'row_count',
+          'skipped_count',
+          'own_sales_count',
+          'other_buyer_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('removed_at', 'is', null)
+        .where('status', 'in', ['done', 'failed']);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const lists = await q
+        .orderBy('recorded_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit)
+        .execute();
+      return lists.map((l) => {
+        const direction = l.direction === 'sale' ? 'sale' : 'purchase';
+        const status = l.status === 'failed' ? 'failed' : 'done';
+        const rowCount = Math.max(0, Number(l.row_count ?? 0));
+        const skippedCount = Math.max(0, Number(l.skipped_count ?? 0));
+        const ownSalesCount = Math.max(0, Number(l.own_sales_count ?? 0));
+        const otherBuyerCount = Math.max(0, Number(l.other_buyer_count ?? 0));
+        const hasFailed = status === 'failed';
+        const hasSkipped = skippedCount > 0;
+        const hasOwnSales = ownSalesCount > 0;
+        const hasOtherBuyer = otherBuyerCount > 0;
+        const needsReview = hasFailed || hasSkipped || hasOwnSales || hasOtherBuyer;
+        return {
+          recordId: l.id,
+          values: {
+            'portalList.listId': l.id,
+            'portalList.legalEntityId': l.legal_entity_id,
+            'portalList.period': l.period,
+            'portalList.direction': direction,
+            'portalList.status': status,
+            'portalList.rowCount': rowCount,
+            'portalList.skippedCount': skippedCount,
+            'portalList.ownSalesCount': ownSalesCount,
+            'portalList.otherBuyerCount': otherBuyerCount,
+            'portalList.hasFailed': hasFailed,
+            'portalList.hasSkipped': hasSkipped,
+            'portalList.hasOwnSales': hasOwnSales,
+            'portalList.hasOtherBuyer': hasOtherBuyer,
+            'portalList.needsReview': needsReview,
+          },
+          summary: {
+            listId: l.id,
+            period: l.period,
+            direction,
+            status,
+            rowCount,
+            skippedCount,
+            needsReview,
+          },
+        };
+      });
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       // Conversations are org-level (no legal_entity_id); fail closed when scoped to specific legal entities.
       if (effectiveEntityIds !== null) return [];
@@ -7190,6 +7400,18 @@ async function collectTriggerAiContext(
     delete facts['recurring.description'];
     delete facts['recurring.partyId'];
     sourceText = '';
+  } else if (triggerEvent === 'finance.bank.imported') {
+    // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('bankImport.')) delete facts[k];
+    }
+    sourceText = `Bank statement import recorded: ${String(hydratedValues['bankImport.totalLines'] ?? 0)} total lines, ${String(hydratedValues['bankImport.ambiguousCount'] ?? 0)} lines needing review, ${String(hydratedValues['bankImport.conflictCount'] ?? 0)} reference conflicts (hasConflicts=${String(hydratedValues['bankImport.hasConflicts'] === true)}). Zero raw account numbers provided. Human reviews and posts in Ludy Finance.`;
+  } else if (triggerEvent === 'finance.portal_list.recorded') {
+    // Strictly aggregate counts and flags only (zero tax codes, filenames, error text, or GDT credentials; ADR-0036 O3).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('portalList.')) delete facts[k];
+    }
+    sourceText = `Human-assisted GDT portal invoice list recorded (period ${String(hydratedValues['portalList.period'] ?? '')}, direction ${String(hydratedValues['portalList.direction'] ?? 'purchase')}, status ${String(hydratedValues['portalList.status'] ?? 'done')}): ${String(hydratedValues['portalList.rowCount'] ?? 0)} rows, ${String(hydratedValues['portalList.skippedCount'] ?? 0)} skipped, ${String(hydratedValues['portalList.ownSalesCount'] ?? 0)} own sales, ${String(hydratedValues['portalList.otherBuyerCount'] ?? 0)} other buyer (hasFailed=${String(hydratedValues['portalList.hasFailed'] === true)}, needsReview=${String(hydratedValues['portalList.needsReview'] === true)}). Zero tax codes or credentials provided. Human reconciles in Ludy Finance.`;
   } else if (triggerEvent === 'hr.probation.ending_soon') {
     // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
     sourceText = `Probation review due in ${String(hydratedValues['probation.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['probation.daysLeftBucket'] ?? 'd60')}, due date ${String(hydratedValues['probation.dueDate'] ?? '')}). Human decides in Ludy HR.`;
