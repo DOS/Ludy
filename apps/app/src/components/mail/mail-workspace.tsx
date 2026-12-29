@@ -15,7 +15,7 @@ import { hasOpenModalDialog } from '../../lib/quick-add.ts';
 import { MailFolderRail } from './mail-folder-rail.tsx';
 import {
   buildForwardContent,
-  latestThreadMessage,
+  latestForwardableMessage,
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
@@ -146,7 +146,10 @@ function buildReplyDraft(
   defaultSignatureId: string | null,
   forwardLanguage: MailForwardLanguage,
 ): MailComposerDraft {
-  const latestMessage = latestThreadMessage(thread);
+  const latestMessage =
+    (mode === 'forward'
+      ? latestForwardableMessage(thread)
+      : thread?.messages.findLast((m) => m.status !== 'draft')) ?? null;
   const baseSubject = thread?.subject ?? threadSummary?.subject ?? '';
   const prefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
   const normalizedSubject = baseSubject.toLowerCase().startsWith(prefix.toLowerCase())
@@ -505,7 +508,7 @@ export function MailWorkspace({
   const handleStartReply = useCallback(
     (mode: Exclude<MailComposerMode, 'new'>) => {
       if (!canSend || !selectedThreadSummary) return;
-      if (mode === 'forward' && !latestThreadMessage(resolvedThreadDetail)) {
+      if (mode === 'forward' && !latestForwardableMessage(resolvedThreadDetail)) {
         setAnnouncement('Chưa có nội dung thư để chuyển tiếp. Hãy đợi thư tải xong rồi thử lại.');
         return;
       }

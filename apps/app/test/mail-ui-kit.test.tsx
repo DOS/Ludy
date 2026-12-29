@@ -726,10 +726,14 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     const onComposerDraftChange = vi.fn();
     const withFiles: MailThreadDetailView = {
       ...SAMPLE_THREAD_DETAIL,
-      messages: SAMPLE_THREAD_DETAIL.messages.map((message) => ({
-        ...message,
-        attachments: message.attachments.map((att) => ({ ...att, sha256: 'a'.repeat(64), storageKey: `mail/org/${att.id}` })),
-      })),
+      messages: [
+        ...SAMPLE_THREAD_DETAIL.messages.map((message) => ({
+          ...message,
+          attachments: message.attachments.map((att) => ({ ...att, sha256: 'a'.repeat(64), storageKey: `mail/org/${att.id}` })),
+        })),
+        // A reply that never went out is not the message to pass on.
+        { ...SAMPLE_MESSAGE_HTML, id: 'msg-failed', direction: 'outbound', status: 'failed', bodyText: 'Chưa gửi được', attachments: [] },
+      ],
     };
     const props: MailWorkspaceProps = {
       mailboxes: SAMPLE_MAILBOXES,
@@ -755,6 +759,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     const draft = onComposerDraftChange.mock.lastCall![0] as MailComposerDraft;
     expect(draft).toMatchObject({ mode: 'forward', to: [], cc: [], subject: 'Fwd: Báo giá Q1 và hóa đơn điện tử' });
     expect(draft.bodyText).toContain(SAMPLE_MESSAGE_HTML.bodyText);
+    expect(draft.bodyText).not.toContain('Chưa gửi được');
     expect(draft.attachments.map((att) => att.id)).toEqual(['att-1', 'att-2']);
     expect(container.querySelector('[data-testid="mail-composer-attachment-att-2"]')).not.toBeNull();
   });

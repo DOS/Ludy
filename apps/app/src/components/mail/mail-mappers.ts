@@ -438,7 +438,7 @@ const FORWARD_LABELS = {
     to: 'Đến',
     cc: 'Cc',
     truncated: '[Nội dung thư gốc quá dài nên đã được cắt bớt]',
-    filesDropped: (count: number) => `[Không đính kèm được ${count} tệp vì vượt giới hạn số tệp mỗi thư]`,
+    filesDropped: (count: number) => `[Không đính kèm được ${count} tệp vì vượt giới hạn 20 tệp hoặc 25 MB mỗi thư]`,
   },
   en: {
     marker: '---------- Forwarded message ----------',
@@ -448,14 +448,15 @@ const FORWARD_LABELS = {
     to: 'To',
     cc: 'Cc',
     truncated: '[The original message was too long and has been cut]',
-    filesDropped: (count: number) => `[${count} file(s) not attached: over the limit of files per message]`,
+    filesDropped: (count: number) => `[${count} file(s) not attached: over the limit of 20 files or 25 MB per message]`,
   },
 } as const;
 
-// `mail.draft.save` accepts 200,000 characters and 20 files. The rest of the text budget is for the sender's own note
+// `mail.draft.save` accepts 200,000 characters, 20 files and 25 MB of files. The rest of the text budget is for the sender's own note
 // and signature.
 const FORWARD_MAX_QUOTED_CHARS = 180_000;
 const FORWARD_MAX_ATTACHMENTS = 20;
+const FORWARD_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 /** Index where the forwarded message starts in a draft body, or -1 when the draft forwards nothing. */
 function findForwardMarker(bodyText: string): number {
@@ -483,14 +484,14 @@ function formatForwardDate(iso: string, language: MailForwardLanguage): string {
   }).format(date);
 }
 
-/** Latest sent or received message of a loaded thread: the one a reply answers and a forward passes on. */
-export function latestThreadMessage(thread: MailThreadDetailView | null | undefined): MailMessageView | null {
-  return thread?.messages.findLast((message) => message.status !== 'draft') ?? null;
+/** Latest sent or received message of a loaded thread. A failed or still queued message is not one to pass on. */
+export function latestForwardableMessage(thread: MailThreadDetailView | null | undefined): MailMessageView | null {
+  return thread?.messages.findLast((message) => message.status === 'sent' || message.status === 'received') ?? null;
 }
 
 /**
  * Body and files of a forwarded message. Bcc is left out on purpose: forwarding must not reveal hidden recipients.
- * Inline images are left out because the forward is plain text; any other inline part (a PDF, say) goes as a file.
+ * The forward is plain text, so inline parts (a pasted photo, a PDF shown in the mail) go as files, after the real ones.
  */
 export function buildForwardContent(
   message: MailMessageView,
@@ -498,10 +499,15 @@ export function buildForwardContent(
 ): Pick<MailComposerDraft, 'bodyText' | 'attachments'> {
   const labels = FORWARD_LABELS[language];
   const addressLine = (list: MailAddress[]) => oneLine(list.map(formatMailAddress).join(', '));
-  const files = message.attachments.filter(
-    (att) => att.sha256 && att.storageKey && !(att.isInline && att.contentType.toLowerCase().startsWith('image/')),
-  );
-  const droppedFiles = Math.max(0, files.length - FORWARD_MAX_ATTACHMENTS);
+  const stored = message.attachments.filter((att) => att.sha256 && att.storageKey);
+  const files: MailAttachmentView[] = [];
+  let totalBytes = 0;
+  for (const att of [...stored.filter((a) => !a.isInline), ...stored.filter((a) => a.isInline)]) {
+    if (files.length >= FORWARD_MAX_ATTACHMENTS || totalBytes + att.sizeBytes > FORWARD_MAX_ATTACHMENT_BYTES) continue;
+    files.push(att);
+    totalBytes += att.sizeBytes;
+  }
+  const droppedFiles = stored.length - files.length;
 
   const header = [
     labels.marker,
@@ -521,7 +527,7 @@ export function buildForwardContent(
 
   return {
     bodyText: `\n\n${quoted}`,
-    attachments: files.slice(0, FORWARD_MAX_ATTACHMENTS).map((att) => ({
+    attachments: files.map((att) => ({
       id: att.id,
       filename: att.filename,
       sizeBytes: att.sizeBytes,

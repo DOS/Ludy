@@ -494,8 +494,8 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         ccAddresses: [{ email: 'ketoan@company.test', name: null }],
         bccAddresses: [{ email: 'hidden@company.test', name: 'Hidden' }],
         attachments: [
+          { ...file, id: 'photo', filename: 'photo.png', contentType: 'image/png', isInline: true, contentId: 'photo' },
           file,
-          { ...file, id: 'logo', filename: 'logo.png', contentType: 'image/png', isInline: true, contentId: 'logo' },
           { ...file, id: 'scan', filename: 'scan.pdf', contentType: 'application/pdf', isInline: true, contentId: 'scan' },
         ],
       },
@@ -507,13 +507,13 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(forward.bodyText).toContain('\nTiêu đề: Báo giá Q1\n');
     expect(forward.bodyText).toContain('\nĐến: Phòng Kinh doanh <sales@company.test>\nCc: ketoan@company.test\n\nNội dung mẫu.');
     expect(forward.bodyText).not.toContain('hidden@company.test');
-    expect(forward.attachments.map((a) => a.filename)).toEqual(['hoa-don-mau.xml', 'scan.pdf']);
+    expect(forward.attachments.map((a) => a.filename)).toEqual(['hoa-don-mau.xml', 'photo.png', 'scan.pdf']);
     expect(forward.attachments[0]).toMatchObject({ sha256: file.sha256, storageKey: file.storageKey });
 
     const english = buildForwardContent(message, 'en');
     expect(english.bodyText).toContain('---------- Forwarded message ----------\nFrom: ');
 
-    // The draft limits of mail.draft.save: 200,000 characters and 20 files. Every cut is written in the text.
+    // The draft limits of mail.draft.save: 200,000 characters, 20 files and 25 MB. Every cut is written in the text.
     const big = buildForwardContent(
       {
         ...message,
@@ -525,7 +525,16 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(big.bodyText.length).toBeLessThan(190_000);
     expect(big.bodyText.endsWith('[Nội dung thư gốc quá dài nên đã được cắt bớt]')).toBe(true);
     expect(big.attachments).toHaveLength(20);
-    expect(big.bodyText).toContain('[Không đính kèm được 3 tệp vì vượt giới hạn số tệp mỗi thư]');
+    expect(big.bodyText).toContain('[Không đính kèm được 3 tệp vì vượt giới hạn 20 tệp hoặc 25 MB mỗi thư]');
+    const heavy = buildForwardContent(
+      {
+        ...message,
+        attachments: [20, 10, 5].map((mb) => ({ ...message.attachments[0]!, id: `${mb}`, sizeBytes: mb * 1024 * 1024 })),
+      },
+      'en',
+    );
+    expect(heavy.attachments.map((a) => a.id)).toEqual(['20', '5']);
+    expect(heavy.bodyText).toContain('[1 file(s) not attached');
 
     // The forwarded text already holds the signature: the sender's note is still signed, once, above it.
     const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
