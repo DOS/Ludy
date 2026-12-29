@@ -640,5 +640,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Possessive/source preposition before the last mention keeps the R3 clause with the acting coworker.
+    const possessiveTargetMsg = 'Kiểm tra số dư @Ly, thanh toán hóa đơn của @Dy';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(possessiveTargetMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(possessiveTargetMsg, 'sales'))).toBeNull();
+
+    // Non-modifier tails starting with "vào", "nếu", "qua", "cho" still split cleanly after an explicit comma.
+    for (const tail of [
+      'vào CRM cập nhật khách ABC',
+      'nếu khách hỏi thì cập nhật CRM',
+      'qua gặp khách',
+      'cho khách xem hợp đồng',
+    ]) {
+      const separateTaskMsg = `Chuyển khoản 5 triệu cho ABC @Ly, @Dy ${tail}`;
+      expect(extractCoworkerSegment(separateTaskMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(separateTaskMsg, 'sales')).toBe(tail);
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(separateTaskMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(separateTaskMsg, 'sales'))).toBeNull();
+    }
+
+    // Vocatives and heading lines ending in ':' keep the shared instruction for every coworker.
+    for (const heading of ['Mọi người ơi', 'Team ơi', 'Việc hôm nay:']) {
+      const headingMsg = `${heading}\n@Vy\n@Ly\ntóm tắt doanh thu`;
+      expect(extractCoworkerSegment(headingMsg, 'gm')).toContain('tóm tắt doanh thu');
+      expect(extractCoworkerSegment(headingMsg, 'finance')).toContain('tóm tắt doanh thu');
+    }
+
+    // Multi-word time modifier ("trong hôm nay") at the end of a suffix chain still routes accurately.
+    const timeModSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly trong hôm nay';
+    expect(extractCoworkerSegment(timeModSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(timeModSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu; trong hôm nay');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(timeModSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(timeModSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

@@ -308,13 +308,13 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|to|for|with|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
   /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
 const GREETING_OPENING_NFC_RE =
-  /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear)(?!\p{L})/iu;
+  /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear|(?:mọi người|moi nguoi|team|các bạn|cac ban|cả nhà|ca nha)(?:\s+(?:ơi|oi))?)(?!\p{L})/iu;
 const NON_DEFERRABLE_TAIL_NFC_RE =
   /^(?:(?:báo|báo cáo|thông báo|nhắn|gửi)(?:\s+(?:lại|cho|với)){0,2}|cảm ơn|thanks|thank you|xin ý kiến|tham khảo|gửi tham khảo|fyi|cc|bcc)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*[.!,\s]*$/iu;
 const POLITE_TAIL_NFC_TOKEN_SET = new Set([
@@ -369,12 +369,15 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
   return 1;
 }
 
-const CONTINUATION_TAIL_NFC_RE =
-  /^(?:ngay|gấp|sớm|luôn|hôm nay|trước(?!\s+tiên(?!\p{L}))|sau(?!\s+đó(?!\p{L}))|cho|bằng|qua|tại|vào(?!\s+sổ(?!\p{L}))|từ(?!\s+chối(?!\p{L}))|của|nhưng|chỉ|nếu|khi|sau khi|trước khi|to|for|but|only|if|after|before|unless)(?!\p{L})|^\d/iu;
+const MODIFIER_ONLY_TAIL_NFC_RE =
+  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls))?[.!?\s]*$/iu;
+const RESTRICTED_TAIL_NFC_RE =
+  /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|đợi|chờ|lưu ý|ghi chú|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
-  return CONTINUATION_TAIL_NFC_RE.test(text.trim());
+  const trimmed = text.trim();
+  return MODIFIER_ONLY_TAIL_NFC_RE.test(trimmed) || RESTRICTED_TAIL_NFC_RE.test(trimmed);
 }
 
 function stripGreetingPrefix(text: string): string {
@@ -400,8 +403,10 @@ function isLeadingInstruction(text: string): boolean {
 function isGreetingOrBareVerb(text: string): boolean {
   const stripped = stripGreetingPrefix(text);
   if (stripped.length === 0 || BARE_READ_VERB_RE.test(stripped)) return true;
-  // Treat single-clause greetings like "Chào buổi sáng", "Chào cả nhà", "Chào chị Lan", or "Good morning" as pure greetings.
+  // Treat single-clause greetings/vocatives ("Chào buổi sáng", "Mọi người ơi", "Team ơi") and heading lines
+  // ending in ":" (e.g. "Việc hôm nay:") as shared prefaces when they are not instructions.
   const trimmed = text.trim();
+  if (trimmed.endsWith(':') && !isLeadingInstruction(trimmed)) return true;
   const singleClause = !/[,;:.!?\n]\s*\S/.test(trimmed);
   return singleClause && GREETING_OPENING_NFC_RE.test(trimmed) && !isLeadingInstruction(trimmed);
 }
@@ -557,13 +562,14 @@ export function extractCoworkerSegment(
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
     const firstSpan = allSpans[groupStartIdx]!;
-    const leadingText =
-      deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(nfc.slice(0, firstSpan.start)) : '');
+    const rawLeading = groupStartIdx === 0 ? nfc.slice(0, firstSpan.start).trim() : '';
+    const leadingText = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
     const hadDeferredLeading = deferredLeading !== null;
     deferredLeading = null;
     const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
     const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
-    const leadingIsNonGreeting = hasLeading && !isGreetingOrBareVerb(leadingText);
+    const leadingIsNonGreeting =
+      hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
