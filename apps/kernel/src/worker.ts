@@ -7063,6 +7063,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             (row) => relayStep(row, async (boss: JobSender) => {
               const matchedFlowIds = matchingFlowsByEvent.get(row.event_id);
               if (matchedFlowIds && matchedFlowIds.length > 0) {
+                const rawRunId =
+                  row.type === 'hr.payslip.published'
+                    ? (row.payload.runId ?? row.payload.run_id)
+                    : null;
+                const flowRunKey =
+                  typeof rawRunId === 'string' &&
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawRunId)
+                    ? `hr.payslip.published:${rawRunId.toLowerCase()}`
+                    : row.event_id;
                 for (const flowId of matchedFlowIds) {
                   await boss.send(
                     QUEUES.automationFlowRun,
@@ -7072,10 +7081,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       triggerEventId: row.event_id,
                       triggerEventType: row.type as FlowEventTriggerEvent,
                       rawPayload: row.payload,
+                      ...(flowRunKey !== row.event_id ? { idempotencyKey: flowRunKey } : {}),
                       ...(row.actor_id ? { triggerActorUserId: row.actor_id } : {}),
                     } satisfies AutomationFlowRunJob,
                     {
-                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),
+                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${flowRunKey}`),
                       retryLimit: AGENT_RETRY_LIMIT,
                       retryDelay: 10,
                       retryBackoff: true,

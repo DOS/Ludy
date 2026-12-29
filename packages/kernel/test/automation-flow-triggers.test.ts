@@ -250,3 +250,86 @@ describe('normalizeTriggerEvent HR lifecycle triggers (#13754)', () => {
     });
   });
 });
+
+describe('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published flows (#13796)', () => {
+  const REQUEST_ID = '00000000-0000-4000-8000-000000000201';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000202';
+  const MANAGER_ID = '00000000-0000-4000-8000-000000000203';
+
+  it('marks hr.approval.waiting and hr.payslip.published confidential and exposes only content-free approval filters', () => {
+    expect(FLOW_TRIGGER_SPECS['hr.approval.waiting'].confidential).toBe(true);
+    expect(FLOW_TRIGGER_SPECS['hr.approval.waiting'].module).toBe('hr');
+    expect(Object.keys(FLOW_TRIGGER_SPECS['hr.approval.waiting'].fields).sort()).toEqual([
+      'approval.legalEntityId',
+      'approval.requestKind',
+    ]);
+
+    expect(FLOW_TRIGGER_SPECS['hr.payslip.published'].confidential).toBe(true);
+    expect(FLOW_TRIGGER_SPECS['hr.payslip.published'].module).toBe('hr');
+  });
+
+  it('normalizes hr.approval.waiting (camelCase & snake_case) while dropping manager IDs and any PII fields', () => {
+    const camel = normalizeTriggerEvent('hr.approval.waiting', {
+      requestKind: 'salary_advance',
+      requestId: REQUEST_ID,
+      legalEntityId: ENTITY_ID,
+      branchManagerUserId: MANAGER_ID,
+      departmentManagerUserId: MANAGER_ID,
+      employeeName: 'Nguyen Van A',
+      salary: '35000000',
+      email: 'a@example.test',
+      cccd: 'ID-SYNTHETIC-001',
+      reason: 'Medical emergency',
+    });
+    expect(camel.recordId).toBe(REQUEST_ID);
+    expect(camel.ids).toEqual({ requestId: REQUEST_ID, legalEntityId: ENTITY_ID });
+    expect(camel.scalars).toEqual({ requestKind: 'salary_advance' });
+    const serialized = JSON.stringify(camel);
+    expect(serialized).not.toContain(MANAGER_ID);
+    expect(serialized).not.toContain('Nguyen Van A');
+    expect(serialized).not.toContain('35000000');
+    expect(serialized).not.toContain('a@example.test');
+    expect(serialized).not.toContain('ID-SYNTHETIC-001');
+    expect(serialized).not.toContain('Medical emergency');
+
+    const snake = normalizeTriggerEvent('hr.approval.waiting', {
+      request_kind: 'leave',
+      request_id: REQUEST_ID,
+      legal_entity_id: ENTITY_ID,
+      branch_manager_user_id: MANAGER_ID,
+    });
+    expect(snake.ids).toEqual({ requestId: REQUEST_ID, legalEntityId: ENTITY_ID });
+    expect(snake.scalars).toEqual({ requestKind: 'leave' });
+    expect(JSON.stringify(snake)).not.toContain(MANAGER_ID);
+  });
+
+  it('registers hr_approval_waiting_notify and hr_payslip_published_close_tasks as deterministic zero-AI zero-PII starter templates', () => {
+    const apprTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_approval_waiting_notify');
+    const slipTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_payslip_published_close_tasks');
+    expect(apprTpl).toBeDefined();
+    expect(slipTpl).toBeDefined();
+    expect(apprTpl!.triggerEvent).toBe('hr.approval.waiting');
+    expect(slipTpl!.triggerEvent).toBe('hr.payslip.published');
+
+    for (const tpl of [apprTpl!, slipTpl!]) {
+      expect(tpl.category).toBe('operations_hr');
+      expect(tpl.triggerType).toBe('event');
+      expect(tpl.requiredModules).toEqual(['hr']);
+      expect(tpl.hasAiStep).toBe(false);
+
+      const copy = `${tpl.titleVi}\n${tpl.titleEn}\n${tpl.descriptionVi}\n${tpl.descriptionEn}`;
+      expect(copy).not.toContain('\u2014');
+      expect(copy.toLowerCase()).not.toContain('hỏi ly');
+      expect(copy.toLowerCase()).not.toContain('ask ly');
+
+      const steps = tpl.buildSteps({ builtinKey: 'default' });
+      expect(steps.every((s) => s.kind === 'action')).toBe(true);
+      const serializedSteps = JSON.stringify(steps);
+      expect(serializedSteps).not.toContain('{{trigger.');
+      expect(serializedSteps).not.toContain('\u2014');
+      expect(serializedSteps.toLowerCase()).not.toContain('hỏi ly');
+      expect(serializedSteps.toLowerCase()).not.toContain('ask ly');
+      expect(serializedSteps).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    }
+  });
+});

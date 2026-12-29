@@ -1268,6 +1268,7 @@ export const en = {
       projects_budget_threshold_crossed: 'Project budget threshold crossed',
       meetings_minutes_published: 'Meeting minutes published',
       hr_leave_approved: 'HR leave approved',
+      hr_approval_waiting: 'HR request awaiting approval',
       hr_payslip_published: 'Payslips published',
       hr_probation_ending_soon: 'Probation ending soon (scheduled)',
       hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
