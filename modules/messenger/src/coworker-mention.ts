@@ -439,12 +439,13 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhac|nhắn|nhan|báo|bao|thông báo|thong bao|tag|bàn giao|ban giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|lien he|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|đăng ký|dang ky|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|soan|viết|viet|gợi ý|goi y|dự thảo|du thao|ước tính|uoc tinh|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|rà soát|ra soat|đánh giá|danh gia|so sánh|so sanh|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|sua|tạo|tao|lập|lap|thêm|them|xóa|xoa|lưu|luu|tìm|tim|tra cứu|tra cuu|mở|mo|đóng|dong|gọi|goi|liên hệ|lien he|nhắc|nhac|nhắn|nhan|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|gap|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|chot|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|gui|đăng ký|dang ky|nhập|nhap|ký|ky|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+const QUOTE_TASK_LEAD_NFC_RE = /^(?:báo giá|bao gia)(?!\p{L})/iu;
 const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L})/iu;
 const QUALIFIER_LEAD_NFC_RE =
   /^(?:cho|của|cua|từ|tu|qua|theo|bằng|bang|tại|tai|trên|tren|với|voi|nội dung|noi dung|mã|ma|số|hóa đơn|hoa don|hd|để|de|nhưng|nhung|chỉ|trừ khi|tru khi|nếu|neu|khi|sau khi|trước khi|truoc khi|tính đến|tinh den|tính tới|tinh toi|tính từ|tinh tu|đợi|doi|chờ|vào|vao|đến|den|tới|toi|kèm|kem|vì|vi|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
 const REFERS_BACK_TO_ACTION_NFC_RE =
-  /(?<!\p{L})(?:tương tự|tuong tu|như trên|nhu tren|như vậy|nhu vay|y hệt|giống vậy|tiếp|nốt|phần còn lại|phan con lai|same|likewise|ditto|as above|remaining)(?!\p{L})/iu;
+  /(?<!\p{L})(?:tương tự|tuong tu|như trên|nhu tren|như vậy|nhu vay|y hệt|giống vậy|tiếp|nốt|phần còn lại|phan con lai|(?:làm|lam|chuyển|chuyen|thanh toán|thanh toan|gửi|gui|trả|tra)\s+(?:lại|lai)|lần nữa|lan nua|same|likewise|ditto|as above|remaining|again|retry|redo)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
   /^(?:nếu|khi|if|when)(?!\p{L})[^.!?\n]{1,200}(?<!\p{L})(?:thì|thi|then)(?!\p{L})/iu;
 const CHO_PERSON_VERB_NFC_RE =
@@ -750,7 +751,7 @@ export function extractCoworkerSegmentInfo(
     const tailIsTrivial = isTrivialOrClosingRemark(tailText.replace(/^[.!?\s]+/, ''));
     if (tailIsTrivial || isContinuationTail(tailText)) return endIdx;
     const tailHasRisk = detectR2R3ActionIntent(tailText) !== null;
-    const tailIsSeparate = isSeparateTaskTail(tailText);
+    const tailIsSeparate = isSeparateTaskTail(tailText) || QUOTE_TASK_LEAD_NFC_RE.test(normalizeTailForMatch(tailText));
 
     let lastHard = -1;
     let lastExplicit = -1;

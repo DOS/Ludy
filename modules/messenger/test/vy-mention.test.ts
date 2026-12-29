@@ -1737,5 +1737,40 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
     }
+
+    // "báo giá" after a complete R3 lead and unaccented "tao bao gia" split cleanly across ',', 'và', and space.
+    for (const sep of [', ', ' và ', ' ']) {
+      const quoteAfterR3Msg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy báo giá cho khách XYZ`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(quoteAfterR3Msg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(quoteAfterR3Msg, 'sales').classificationText),
+      ).toBeNull();
+
+      const unaccentedCreateQuoteMsg = `Chuyen khoan 5 trieu cho ABC @Ly${sep}@Dy tao bao gia`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedCreateQuoteMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedCreateQuoteMsg, 'sales').classificationText),
+      ).toBeNull();
+    }
+
+    // Retry wording ("chuyển lại") after a completed transfer MUST retain the lead for R3 gating.
+    const retryPaymentMsg = 'Anh vừa chuyển khoản 5 triệu cho ABC bị lỗi. @Ly chuyển lại, @Dy báo khách';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(retryPaymentMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(retryPaymentMsg, 'sales').classificationText)).toBeNull();
   });
 });
