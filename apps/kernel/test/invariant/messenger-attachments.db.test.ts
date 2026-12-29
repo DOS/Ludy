@@ -32,6 +32,7 @@ import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { createAuthenticator } from '../../src/auth.ts';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
+import { sweepMessengerAttachmentBlobs } from '../../src/messenger-attachments-worker.ts';
 import { createSessionStatusSource } from '../../src/sessions.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import {
@@ -108,8 +109,13 @@ function jpegWithExifMarker(): Buffer {
 const PNG_1X1 = makeSolidPng(18, 92, 164);
 const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
 
-function makeMemoryBlobStore(): { store: BlobStore; blobs: Map<string, Uint8Array> } {
+function makeMemoryBlobStore(): {
+  store: BlobStore;
+  blobs: Map<string, Uint8Array>;
+  failDeleteOnce: Set<string>;
+} {
   const blobs = new Map<string, Uint8Array>();
+  const failDeleteOnce = new Set<string>();
   const store: BlobStore = {
     async put(key, bytes) {
       const copy = new Uint8Array(bytes.byteLength);
@@ -124,10 +130,13 @@ function makeMemoryBlobStore(): { store: BlobStore; blobs: Map<string, Uint8Arra
       return found;
     },
     async delete(key) {
+      if (failDeleteOnce.delete(key)) {
+        throw new Error('simulated transient delete failure');
+      }
       blobs.delete(key);
     },
   };
-  return { store, blobs };
+  return { store, blobs, failDeleteOnce };
 }
 
 interface Account {
@@ -144,10 +153,14 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
+  let workerDb: Db;
   let runtime: Runtime;
   let app: ReturnType<typeof createHttpApp>;
+  let store: BlobStore;
   let blobs: Map<string, Uint8Array>;
+  let failDeleteOnce: Set<string>;
 
   const account = (name: string): Account => ({
     subject: randomUUID(),
@@ -305,8 +318,15 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     db = createDb(pool);
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
+    workerDb = createDb(workerPool);
     const mem = makeMemoryBlobStore();
+    store = mem.store;
     blobs = mem.blobs;
+    failDeleteOnce = mem.failDeleteOnce;
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
       AUTH_JWT_SECRET: SECRET,
@@ -334,6 +354,7 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
   });
 
   afterAll(async () => {
+    await workerPool?.end().catch(() => undefined);
     await pool?.end().catch(() => undefined);
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
@@ -579,18 +600,66 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
     expect(sweptKeys).not.toContain(`messenger/${orgA.orgId}/${pdfMemberId}`);
     expect(sweptKeys).not.toContain(`messenger/${orgA.orgId}/${pdfOwnerId}`);
 
-    // 7. Deleting an unattached draft removes both DB row and blob.
+    // 7. Deleting an unattached draft atomically enqueues its blob key for durable cleanup.
     const memberDraftKey = `messenger/${orgA.orgId}/${pdfMemberId}`;
     expect(blobs.has(memberDraftKey)).toBe(true);
     expect((await deleteDraftFromChannel(member, orgA.slug, publicChannelId, pdfMemberId)).status).toBe(200);
-    expect(blobs.has(memberDraftKey)).toBe(false);
 
-    // 8. Deleting the private message removes attachment row, blob, download access, and Files tab entry.
+    // 8. Deleting the private message removes attachment row, download access, and Files tab entry,
+    //    and atomically enqueues jpegKey in ludy_messenger.message_attachment_blob_cleanup.
     expect((await rpc('messenger/messageDelete', ownerTok, { messageId: privateMessageId }, orgA.slug)).status).toBe(200);
-    expect(blobs.has(jpegKey)).toBe(false);
     expect((await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);
     const listPrivAfter = await rpc('messenger/attachmentList', ownerTok, { channelId: privateChannelId, limit: 20 }, orgA.slug);
     expect(listPrivAfter.status).toBe(200);
     expect(listPrivAfter.body?.items).toEqual([]);
+
+    const queuedKeys = await admin(async (client) => {
+      const { rows } = await client.query<{ storage_key: string }>(
+        'SELECT storage_key FROM ludy_messenger.message_attachment_blob_cleanup WHERE org_id = $1::uuid',
+        [orgA.orgId],
+      );
+      return rows.map((r) => r.storage_key);
+    });
+    expect(queuedKeys).toContain(expiredDraftKey);
+    expect(queuedKeys).toContain(memberDraftKey);
+    expect(queuedKeys).toContain(jpegKey);
+
+    // 9. Durable retry test: transient store.delete failure leaves blob + row leased until retry succeeds.
+    failDeleteOnce.add(jpegKey);
+    await sweepMessengerAttachmentBlobs({ workerDb, store, force: true });
+    expect(blobs.has(jpegKey)).toBe(true);
+    expect(blobs.has(memberDraftKey)).toBe(false);
+    expect(blobs.has(expiredDraftKey)).toBe(false);
+
+    const remainingAfterFail = await admin(async (client) => {
+      const { rows } = await client.query<{ storage_key: string; attempts: number }>(
+        'SELECT storage_key, attempts FROM ludy_messenger.message_attachment_blob_cleanup WHERE org_id = $1::uuid',
+        [orgA.orgId],
+      );
+      return rows;
+    });
+    expect(remainingAfterFail).toHaveLength(1);
+    expect(remainingAfterFail[0]?.storage_key).toBe(jpegKey);
+    expect(remainingAfterFail[0]?.attempts).toBe(1);
+
+    // Simulate lease expiry and retry sweep -> succeeds and empties queue.
+    await admin(async (client) => {
+      await client.query(
+        `UPDATE ludy_messenger.message_attachment_blob_cleanup
+            SET claimed_until = pg_catalog.now() - interval '1 second'
+          WHERE org_id = $1::uuid AND storage_key = $2`,
+        [orgA.orgId, jpegKey],
+      );
+    });
+    await sweepMessengerAttachmentBlobs({ workerDb, store, force: true });
+    expect(blobs.has(jpegKey)).toBe(false);
+    const remainingFinal = await admin(async (client) => {
+      const { rows } = await client.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_messenger.message_attachment_blob_cleanup WHERE org_id = $1::uuid',
+        [orgA.orgId],
+      );
+      return Number(rows[0]?.n ?? 0);
+    });
+    expect(remainingFinal).toBe(0);
   });
 });

@@ -1494,6 +1494,12 @@ export const messengerMessageDelete = defineCommand({
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment', [
       'id',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment_blob_cleanup', [
+      'org_id',
+      'storage_key',
+      'queued_at',
+      'not_before',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerMessageView> => {
     if (ctx.actor.type !== 'user') {

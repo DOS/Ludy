@@ -301,6 +301,88 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_messenger.message_immutable_guard()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
+-- 5b. Durable async BlobStore delete queue (mirroring ludy_projects.task_attachment_blob_cleanup).
+--     Any DELETE on ludy_messenger.message_attachment (draft delete, message delete, draft sweep,
+--     channel cascade, or org_purge) atomically enqueues storage_key in the same transaction.
+CREATE TABLE IF NOT EXISTS ludy_messenger.message_attachment_blob_cleanup (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
+  storage_key text NOT NULL CHECK (storage_key ~ '^messenger/[0-9a-f-]{36}/[0-9a-f-]{36}$'),
+  queued_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  not_before timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  claimed_until timestamptz,
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT message_attachment_blob_cleanup_key_uq UNIQUE (storage_key)
+);
+
+CREATE INDEX IF NOT EXISTS message_attachment_blob_cleanup_poll_idx
+  ON ludy_messenger.message_attachment_blob_cleanup (not_before, claimed_until);
+
+ALTER TABLE ludy_messenger.message_attachment_blob_cleanup ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ludy_messenger.message_attachment_blob_cleanup FORCE ROW LEVEL SECURITY;
+SELECT ludy_kernel.agent_write_guard_install('ludy_messenger.message_attachment_blob_cleanup');
+REVOKE ALL ON TABLE ludy_messenger.message_attachment_blob_cleanup
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_messenger.message_attachment_enqueue_cleanup() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  INSERT INTO ludy_messenger.message_attachment_blob_cleanup (org_id, storage_key, not_before)
+  VALUES (OLD.org_id, OLD.storage_key, pg_catalog.now())
+  ON CONFLICT (storage_key) DO NOTHING;
+  RETURN OLD;
+END $$;
+REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_enqueue_cleanup()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS message_attachment_enqueue_cleanup ON ludy_messenger.message_attachment;
+CREATE TRIGGER message_attachment_enqueue_cleanup
+  AFTER DELETE ON ludy_messenger.message_attachment
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_attachment_enqueue_cleanup();
+
+CREATE OR REPLACE FUNCTION ludy_messenger.message_attachment_blob_claim(p_limit integer)
+RETURNS TABLE (blob_key text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_org_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'MESSENGER_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  WITH due AS (
+    SELECT d.org_id, d.id
+      FROM ludy_messenger.message_attachment_blob_cleanup d
+     WHERE d.not_before <= pg_catalog.now()
+       AND (d.claimed_until IS NULL OR d.claimed_until <= pg_catalog.now())
+     ORDER BY d.not_before, d.claimed_until NULLS FIRST, d.id
+     LIMIT LEAST(GREATEST(p_limit, 1), 1000)
+     FOR UPDATE SKIP LOCKED
+  )
+  UPDATE ludy_messenger.message_attachment_blob_cleanup d
+     SET claimed_until = pg_catalog.now() + pg_catalog.make_interval(mins => 5),
+         attempts = d.attempts + 1
+    FROM due
+   WHERE d.org_id = due.org_id
+     AND d.id = due.id
+  RETURNING d.storage_key;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_messenger.message_attachment_blob_done(p_keys text[])
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_org_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'MESSENGER_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM ludy_messenger.message_attachment_blob_cleanup d
+   WHERE d.storage_key = ANY (p_keys);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_blob_claim(integer), ludy_messenger.message_attachment_blob_done(text[])
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_blob_claim(integer), ludy_messenger.message_attachment_blob_done(text[])
+  TO ludy_worker;
+
 -- 6. Restate ludy_kernel.org_purge verbatim from 20270614020000_ludy_kernel_conversation_outbound_attachment.sql
 --    adding ludy_messenger.message_attachment deletion and messenger/<org_id>/% blob key cleanup.
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -351,7 +433,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
-    'ludy_messenger.outgoing_webhook_delivery', 'ludy_messenger.outgoing_webhook', 'ludy_messenger.incoming_webhook', 'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message_attachment', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
+    'ludy_messenger.outgoing_webhook_delivery', 'ludy_messenger.outgoing_webhook', 'ludy_messenger.incoming_webhook', 'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message_attachment', 'ludy_messenger.message_attachment_blob_cleanup', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_kernel.api_key',
@@ -832,8 +914,13 @@ BEGIN
     SELECT a.storage_key FROM ludy_notes.attachment a
     WHERE a.org_id = v_org AND a.storage_key LIKE 'notes/' || v_org::text || '/%' ORDER BY 1);
   v_messenger_attachment_keys := ARRAY(
-    SELECT a.storage_key FROM ludy_messenger.message_attachment a
-    WHERE a.org_id = v_org AND a.storage_key LIKE 'messenger/' || v_org::text || '/%' ORDER BY 1);
+    SELECT DISTINCT k FROM (
+      SELECT a.storage_key AS k FROM ludy_messenger.message_attachment a
+      WHERE a.org_id = v_org AND a.storage_key LIKE 'messenger/' || v_org::text || '/%'
+      UNION
+      SELECT d.storage_key AS k FROM ludy_messenger.message_attachment_blob_cleanup d
+      WHERE d.org_id = v_org AND d.storage_key LIKE 'messenger/' || v_org::text || '/%'
+    ) mk ORDER BY 1);
   v_project_attachment_keys := ARRAY(
     SELECT DISTINCT k FROM (
       SELECT a.storage_key AS k FROM ludy_projects.task_attachment a

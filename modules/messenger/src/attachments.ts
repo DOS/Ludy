@@ -205,7 +205,15 @@ export const messengerAttachmentDeleteDraft = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: PARTICIPANTS,
-  writes: [tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment', ['id'])],
+  writes: [
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment', ['id']),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment_blob_cleanup', [
+      'org_id',
+      'storage_key',
+      'queued_at',
+      'not_before',
+    ]),
+  ],
   handler: async (ctx, input): Promise<{ deleted: boolean; storageKey: string | null }> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên đã đăng nhập mới gỡ tệp nháp');
@@ -229,39 +237,6 @@ export const messengerAttachmentDeleteDraft = defineCommand({
     }
     ctx.audit({ channelId: input.channelId.toLowerCase(), attachmentId: input.fileId.toLowerCase() });
     return { deleted: true, storageKey: deleted.storage_key };
-  },
-});
-
-export const messengerAttachmentMessageKeys = defineQuery({
-  name: 'messenger.attachment.message_keys',
-  input: z.strictObject({ messageId: zId }),
-  access: PARTICIPANTS,
-  handler: async (ctx, input): Promise<string[]> => {
-    if (ctx.actor.type !== 'user') return [];
-    const existing = await ctx.trx
-      .selectFrom('ludy_messenger.message')
-      .select(['id', 'channel_id', 'author_user_id', 'deleted_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.messageId.toLowerCase())
-      .executeTakeFirst();
-    if (!existing || existing.deleted_at !== null) return [];
-    if (existing.author_user_id !== ctx.actor.userId) {
-      const membership = await ctx.trx
-        .selectFrom('ludy_messenger.channel_member')
-        .select(['role'])
-        .where('org_id', '=', ctx.orgId)
-        .where('channel_id', '=', existing.channel_id)
-        .where('user_id', '=', ctx.actor.userId)
-        .executeTakeFirst();
-      if (membership?.role !== 'owner') return [];
-    }
-    const rows = await ctx.trx
-      .selectFrom('ludy_messenger.message_attachment')
-      .select(['storage_key'])
-      .where('org_id', '=', ctx.orgId)
-      .where('message_id', '=', existing.id)
-      .execute();
-    return rows.map((r) => r.storage_key);
   },
 });
 
@@ -382,6 +357,5 @@ export const attachmentCommands = [messengerAttachmentCreate, messengerAttachmen
 export const attachmentQueries = [
   messengerAttachmentUploadCheck,
   messengerAttachmentDownloadMeta,
-  messengerAttachmentMessageKeys,
   messengerAttachmentList,
 ];

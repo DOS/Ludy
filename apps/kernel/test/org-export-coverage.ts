@@ -48,6 +48,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.message': 'private channel and DM message bodies carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.message_attachment': 'private channel and DM file attachments carry member-scoped visibility; excluded from system-context org snapshot export (#13802)',
+  'ludy_messenger.message_attachment_blob_cleanup': 'async BlobStore delete queue for deleted Messenger attachments: runtime machinery (#13802)',
   'ludy_messenger.message_reaction': 'reactions on private channels and DMs carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.read_cursor': "private to its member: a member's own Messenger read cursors are readable by that member alone (#9580)",
   'ludy_messenger.incoming_webhook': 'channel-scoped Messenger incoming webhook token hashes (hook_key_sha256, token_sha256): definer-only credentials (#11757)',

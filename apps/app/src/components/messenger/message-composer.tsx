@@ -85,6 +85,7 @@ export interface MessengerComposerProps {
     body: string,
     mentions?: string[],
     attachmentFileIds?: string[],
+    clientIdempotencyKey?: string,
   ) => void | Promise<unknown>;
   prefillDraft?: { text: string; seq: number } | null;
   testIdPrefix?: string;
@@ -258,6 +259,7 @@ export function MessengerComposer({
   const reservedCountRef = useRef(0);
   const removedDraftIdsRef = useRef<Set<string>>(new Set());
   const sentFileIdsRef = useRef<Set<string>>(new Set());
+  const pendingIdempotencyRef = useRef<{ signature: string; key: string } | null>(null);
   const draftAttachmentsRef = useRef<MessengerDraftAttachment[]>([]);
   draftAttachmentsRef.current = draftAttachments;
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -647,6 +649,18 @@ export function MessengerComposer({
       mentionCandidates,
       new Set(savedCoworkerAliases),
     );
+    const submitSignature = JSON.stringify({
+      body: trimmed,
+      mentions: resolvedMentions,
+      attachmentFileIds,
+    });
+    const clientIdempotencyKey =
+      pendingIdempotencyRef.current && pendingIdempotencyRef.current.signature === submitSignature
+        ? pendingIdempotencyRef.current.key
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    pendingIdempotencyRef.current = { signature: submitSignature, key: clientIdempotencyKey };
     setDraft('');
     setDraftAttachments([]);
     reservedCountRef.current = 0;
@@ -662,21 +676,28 @@ export function MessengerComposer({
         trimmed,
         resolvedMentions.length > 0 ? resolvedMentions : undefined,
         attachmentFileIds.length > 0 ? attachmentFileIds : undefined,
+        clientIdempotencyKey,
       ),
     )
       .then(() => {
+        if (pendingIdempotencyRef.current?.key === clientIdempotencyKey) {
+          pendingIdempotencyRef.current = null;
+        }
         for (const item of savedAttachments) {
           if (item.previewUrl) revokePreviewUrl(item.previewUrl);
         }
       })
       .catch(() => {
         for (const id of attachmentFileIds) sentFileIdsRef.current.delete(id);
-        // Restore draft, tracked mentions, and attachments when send fails.
+        // Restore draft, tracked mentions, and attachments when send fails (keeping pendingIdempotencyRef for retry).
         setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
         setDraftAttachments((prev) => {
           if (prev.length === 0) {
             reservedCountRef.current = savedAttachments.length;
             return savedAttachments;
+          }
+          if (pendingIdempotencyRef.current?.key === clientIdempotencyKey) {
+            pendingIdempotencyRef.current = null;
           }
           for (const item of savedAttachments) {
             if (item.previewUrl) revokePreviewUrl(item.previewUrl);

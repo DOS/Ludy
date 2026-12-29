@@ -313,14 +313,8 @@ export function mountMessengerAttachmentRoutes(
         },
         { actor: actorOf(user), orgId },
       );
-      if (result.deleted && result.storageKey) {
-        await store.delete(result.storageKey).catch((cleanupErr: unknown) => {
-          console.error(
-            '[messenger-attachments] failed to delete draft blob',
-            cleanupErr instanceof Error ? cleanupErr.name : 'error',
-          );
-        });
-      }
+      // Durable blob removal is handled by the AFTER DELETE trigger into
+      // ludy_messenger.message_attachment_blob_cleanup, drained by sweepMessengerAttachmentBlobs.
       c.header('cache-control', 'private, no-store');
       return c.json({ deleted: result.deleted });
     } catch (error) {

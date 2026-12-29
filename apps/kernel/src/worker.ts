@@ -213,6 +213,7 @@ import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, ru
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
+import { sweepMessengerAttachmentBlobs, sweepMessengerDraftAttachments } from './messenger-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
 import { runMisaCatalogSyncJob, type MisaCatalogSyncJob } from './finance-misa-catalog.ts';
@@ -4191,17 +4192,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           boss.send(QUEUES.messengerHookDeliver, job, { singletonKey: jobKey(job.orgId, QUEUES.messengerHookDeliver, job.id), retryLimit: WAKE_RETRY_LIMIT, retryDelay: WAKE_RETRY_DELAY_SECONDS, retryBackoff: true, expireInSeconds: WAKE_JOB_EXPIRE_SECONDS }),
       });
       if (done.handedOver + done.expired + done.failures > 0) console.log(`[messenger-hook-sweep] handed over ${done.handedOver}, expired ${done.expired}, failures ${done.failures}`);
-      const expiredDrafts = await sql<{ storage_key: string }>`
-        SELECT storage_key FROM ludy_messenger.message_attachment_sweep_drafts(24, 100)
-      `.execute(deps.workerDb);
-      for (const row of expiredDrafts.rows) {
-        await deps.store.delete(row.storage_key).catch((err: unknown) => {
-          console.error('[messenger-attachment-sweep] failed to delete expired draft blob', err instanceof Error ? err.name : 'error');
-        });
-      }
-      if (expiredDrafts.rows.length > 0) {
-        console.log(`[messenger-attachment-sweep] removed ${expiredDrafts.rows.length} expired draft attachment(s)`);
-      }
     });
     await boss.schedule(QUEUES.messengerHookSweep, MESSENGER_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
@@ -9336,6 +9326,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepNoteAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed project task attachment blobs across all deletion paths (delete, task remove, detach, PDPL erase, org_purge): swept in every deployment.
       await sweepProjectTaskAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      // Doomed Messenger attachment blobs across all deletion paths (draft delete, message delete, draft sweep, channel cascade, org_purge): swept in every deployment regardless of wakeBroker.
+      await sweepMessengerAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      if (deps.runtime.installed('messenger')) {
+        await sweepMessengerDraftAttachments({ workerDb: deps.workerDb }).catch((err: unknown) => {
+          console.error('[messenger-attachment-sweep] draft sweep failed', err instanceof Error ? err.name : 'error');
+        });
+      }
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
       if (crm) {

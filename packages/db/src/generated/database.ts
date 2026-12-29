@@ -549,6 +549,7 @@ export interface LudyMessengerSchema {
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
   'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
+  'ludy_messenger.message_attachment_blob_cleanup': MessengerMessageAttachmentBlobCleanupTable;
   'ludy_messenger.message_reaction': MessengerMessageReactionTable;
   'ludy_messenger.read_cursor': MessengerReadCursorTable;
 }
@@ -10589,6 +10590,17 @@ export interface MessengerMessageAttachmentTable {
   image_width: number | null;
   image_height: number | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_messenger.message_attachment_blob_cleanup */
+export interface MessengerMessageAttachmentBlobCleanupTable {
+  org_id: string;
+  id: Generated<string>;
+  storage_key: string;
+  queued_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  not_before: ColumnType<Date, Date | string | undefined, Date | string>;
+  claimed_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  attempts: Generated<number>;
 }
 
 /** ludy_messenger.read_cursor */

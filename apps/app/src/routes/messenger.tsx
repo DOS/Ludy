@@ -1727,7 +1727,7 @@ export function MessengerPage() {
                     ? composerPrefill
                     : null
                 }
-                onSend={(body, mentions, attachmentFileIds) => {
+                onSend={(body, mentions, attachmentFileIds, clientIdempotencyKey) => {
                   setComposerPrefill(null);
                   return sendMessage.mutateAsync({
                     channelId: activeChannel.id,
@@ -1735,9 +1735,10 @@ export function MessengerPage() {
                     ...(mentions && mentions.length > 0 ? { mentions } : {}),
                     ...(attachmentFileIds && attachmentFileIds.length > 0 ? { attachmentFileIds } : {}),
                     clientIdempotencyKey:
-                      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                      clientIdempotencyKey ??
+                      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()
-                        : `msg-${Date.now()}`,
+                        : `msg-${Date.now()}`),
                   });
                 }}
               />

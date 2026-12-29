@@ -93,6 +93,15 @@ export const messengerManifest = defineModule({
         'image_height',
         'created_at',
       ]),
+      message_attachment_blob_cleanup: columns([
+        'org_id',
+        'id',
+        'storage_key',
+        'queued_at',
+        'not_before',
+        'claimed_until',
+        'attempts',
+      ]),
       message_reaction: columns([
         'org_id',
         'id',
