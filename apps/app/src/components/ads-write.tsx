@@ -238,11 +238,15 @@ function PendingRow({ p, slug }: { p: AdsWriteState['pending'][number]; slug: st
   const plan = useAdsPlanView(p.change);
   return (
     <li className="py-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <span className="min-w-0 break-words text-foreground">{adsChangeLine(p.change, root, (amount, currency) => f.money(amount, currency), (day) => f.date(day))}</span>
-        <span className="flex flex-wrap items-baseline gap-x-3 text-xs text-subtle-foreground">
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-subtle-foreground">
           <span>{t('pendingAsked', { when: f.dateTime(p.requestedAt) })}</span>
-          <Link to="/$slug/inbox/$id" params={{ slug, id: p.proposalId }} className="text-link hover:underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: p.proposalId }}
+            className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             {t('pendingOpen')}
           </Link>
         </span>

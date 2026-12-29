@@ -98,11 +98,16 @@ export function AdsBankLines({
                     >
                       <ul className="space-y-1 border-l pl-4">
                         {month.lines.map((line) => (
-                          <li key={line.id} className="flex flex-wrap items-baseline gap-x-3">
+                          <li key={line.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="tabular-nums text-muted-foreground">{f.date(line.date)}</span>
                             <span className="text-muted-foreground">{line.bankAccount}</span>
                             {canOpen ? (
-                              <Link to="/$slug/bank" params={{ slug }} search={bankLineSearch(line)} className="text-link underline">
+                              <Link
+                                to="/$slug/bank"
+                                params={{ slug }}
+                                search={bankLineSearch(line)}
+                                className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 max-w-full items-center rounded-sm break-words text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
                                 {line.description}
                               </Link>
                             ) : (

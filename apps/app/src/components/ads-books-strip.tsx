@@ -101,9 +101,13 @@ function BooksTable({
                   ) : (counts.get(row.month) ?? 0) > 0 ? (
                     t('books.documentCount', { count: counts.get(row.month) ?? 0 })
                   ) : (
-                    <span className="space-x-2">
+                    <span className="inline-flex flex-wrap items-center gap-x-2">
                       <span className="font-medium">{t('books.documentMissing')}</span>
-                      <Link to="/$slug/inbox" params={{ slug }} className="text-link underline">
+                      <Link
+                        to="/$slug/inbox"
+                        params={{ slug }}
+                        className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
                         {t('books.documentUpload')}
                       </Link>
                     </span>
