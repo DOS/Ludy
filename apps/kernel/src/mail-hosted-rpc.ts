@@ -474,7 +474,7 @@ export async function setHostedMailboxAliasesRpc(
   actor: UserActor,
   input: MailHostedMailboxAliasSetInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
     const provisioning = requireProvisioning(deps);
     const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
       'mail.hosted_mailbox.get',
@@ -571,7 +571,7 @@ export async function suspendHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
     const provisioning = requireProvisioning(deps);
     const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
       'mail.hosted_mailbox.get',
@@ -616,7 +616,7 @@ export async function resumeHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
     const provisioning = requireProvisioning(deps);
     const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
       'mail.hosted_mailbox.get',
@@ -789,7 +789,7 @@ export async function resetHostedMailboxPasswordRpc(
   actor: UserActor,
   input: MailHostedMailboxResetPasswordRpcInput,
 ): Promise<MailHostedMailboxResetPasswordResult> {
-  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
     const provisioning = requireProvisioning(deps);
     let mailbox: MailHostedMailboxView;
     if (input.idempotencyKey) {

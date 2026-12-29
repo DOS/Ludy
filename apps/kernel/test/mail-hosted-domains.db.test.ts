@@ -1375,6 +1375,24 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(afterSoloRevoke[0]?.hosted_revoke_requested_at).not.toBeNull();
     expect(afterSoloRevoke[0]?.hosted_revoke_requested_user_ids).toEqual([]);
 
+    // P1 #1b: Even AFTER revoke_for_member drained hosted_revoke_requested_user_ids and set status='suspended',
+    // an admin password reset before runMailHostedRevokeJob runs MUST keep hosted_revoke_requested_at non-null
+    // because record_password_reset never suspends Stalwart.
+    await resetHostedMailboxPasswordRpc(localRpcDeps(), orgId, asUser(owner), {
+      mailboxId: soloResetBox.id,
+      newPassword: 'admin-reset-after-revoke-5678',
+      reason: 'Admin reset while worker suspension still pending',
+    });
+    const afterPostRevokeReset = await adminQuery<{
+      status: string;
+      hosted_revoke_requested_at: Date | null;
+    }>(
+      'SELECT status, hosted_revoke_requested_at FROM ludy_mail.mailbox_account WHERE id = $1',
+      [soloResetBox.id],
+    );
+    expect(afterPostRevokeReset[0]?.status).toBe('suspended');
+    expect(afterPostRevokeReset[0]?.hosted_revoke_requested_at).not.toBeNull();
+
     const soloWorkerOutcome = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
       {
@@ -1387,6 +1405,11 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     );
     expect(soloWorkerOutcome).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
     expect(localProv.getMailbox(soloResetBox.emailAddress)?.status).toBe('suspended');
+    const soloClearedAfterWorker = await adminQuery<{ hosted_revoke_requested_at: Date | null }>(
+      'SELECT hosted_revoke_requested_at FROM ludy_mail.mailbox_account WHERE id = $1',
+      [soloResetBox.id],
+    );
+    expect(soloClearedAfterWorker[0]?.hosted_revoke_requested_at).toBeNull();
 
     // P1 #2: Idempotency replay on resetHostedMailboxPasswordRpc MUST NOT call upstream rotatePassword
     // or roll back a newer password B to an older password A, and MUST reject cross-mailbox key reuse
@@ -1449,9 +1472,10 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(currentPasswordByAddr.get(idemBox1.emailAddress)).toBe(passwordB);
     expect(resB.mailboxId).toBe(idemBox1.id);
 
-    // Replay Request A after Request B succeeded: must return cached resA with ZERO upstream rotatePassword call.
+    // Replay Request A (even with an uppercase UUID) after Request B succeeded: must return cached resA
+    // with ZERO upstream rotatePassword call.
     const replayA = await resetHostedMailboxPasswordRpc(localRpcDeps(trackingAdapter), orgId, asUser(owner), {
-      mailboxId: idemBox1.id,
+      mailboxId: idemBox1.id.toUpperCase(),
       newPassword: passwordA,
       reason: 'Delayed replay of A',
       idempotencyKey: 'reset-key-a-13632',
@@ -1459,6 +1483,21 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(replayA).toEqual(resA);
     expect(recordedRotations).toHaveLength(2);
     expect(currentPasswordByAddr.get(idemBox1.emailAddress)).toBe(passwordB);
+
+    // Uppercase UUID on a brand-new keyed reset succeeds and replays cleanly (no false IDEMPOTENCY_MISMATCH).
+    const upperRes = await resetHostedMailboxPasswordRpc(localRpcDeps(trackingAdapter), orgId, asUser(owner), {
+      mailboxId: idemBox2.id.toUpperCase(),
+      newPassword: 'uppercase-uuid-password-9999',
+      idempotencyKey: 'reset-key-upper-13632',
+    });
+    expect(upperRes.mailboxId).toBe(idemBox2.id);
+    const upperReplay = await resetHostedMailboxPasswordRpc(localRpcDeps(trackingAdapter), orgId, asUser(owner), {
+      mailboxId: idemBox2.id,
+      newPassword: 'uppercase-uuid-password-9999',
+      idempotencyKey: 'reset-key-upper-13632',
+    });
+    expect(upperReplay).toEqual(upperRes);
+    expect(recordedRotations).toHaveLength(3);
 
     // Reusing reset-key-a-13632 on a different mailbox must fail 422 IDEMPOTENCY_MISMATCH before rotatePassword.
     await expect(
@@ -1468,7 +1507,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
         idempotencyKey: 'reset-key-a-13632',
       }),
     ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH', status: 422 });
-    expect(recordedRotations).toHaveLength(2);
+    expect(recordedRotations).toHaveLength(3);
 
     // An ambiguous upstream failure leaves the claimed key burned (409 RETRY) so a delayed retry after a
     // newer rotation C can never roll back C.
@@ -1496,7 +1535,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       }),
     ).rejects.toMatchObject({ code: 'RETRY', status: 409 });
     expect(currentPasswordByAddr.get(idemBox1.emailAddress)).toBe(passwordC);
-    expect(recordedRotations).toHaveLength(3);
+    expect(recordedRotations).toHaveLength(4);
 
     // Zero plaintext password leakage in idempotency_key, audit_event, or outbox_event.
     for (const secret of [passwordA, passwordB, passwordC, 'ambiguous-timeout-pass-5555']) {
@@ -1692,5 +1731,69 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       [midFlightBox.id],
     );
     expect(midFlightCleared[0]?.hosted_revoke_requested_at).toBeNull();
+
+    // P1 #3c: Concurrent admin resumeHostedMailboxRpc racing between adapter.suspendMailbox and ack_revoke
+    // inside member_offboard MUST keep DB status === 'active' (ack_revoke uses upstreamSuspendedMailboxIds,
+    // never suspendMailboxIds, so member_offboard cannot clobber a newer admin resume).
+    const resumeRaceMember = await upsertIdentity(appDb, {
+      issuer: 'hosted-13632',
+      subject: 'resume-race-member',
+      email: 'resume-race@hosted-13632.test',
+      name: 'Resume Race Member',
+    });
+    await addMember(orgId, owner, 'resume-race@hosted-13632.test', resumeRaceMember, 'member');
+    const resumeRaceBox = await createHostedMailboxRpc(localRpcDeps(), orgId, asUser(owner), {
+      hostedDomainId: dom.id,
+      localPart: 'resume-race',
+      displayName: 'Resume Race',
+      assignUserId: resumeRaceMember,
+      memberRole: 'manager',
+    });
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: resumeRaceBox.id, userId: owner },
+      { actor: asUser(owner), orgId },
+    );
+    await api.execute('kernel.member.remove', { userId: resumeRaceMember }, { actor: asMfa(owner), orgId });
+    await worker.execute(
+      'mail.mailbox.revoke_for_member',
+      { userId: resumeRaceMember },
+      { actor: { type: 'system', component: 'mail.revoke' }, orgId },
+    );
+
+    let resumedMidFlight = false;
+    const resumeRaceAdapter: MailboxProvisioningAdapter = {
+      ...trackingAdapter,
+      rotatePassword: (i) => localProv.rotatePassword(i),
+      suspendMailbox: async (i) => {
+        const res = await localProv.suspendMailbox(i);
+        if (!resumedMidFlight && i.address === resumeRaceBox.emailAddress) {
+          resumedMidFlight = true;
+          await resumeHostedMailboxRpc(localRpcDeps(), orgId, asUser(owner), {
+            mailboxId: resumeRaceBox.id,
+            reason: 'Admin resumed right after upstream suspend',
+            operatorManaged: false,
+          });
+        }
+        return res;
+      },
+    };
+    const resumeRaceOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: resumeRaceAdapter },
+      {
+        kind: 'member_offboard',
+        orgId,
+        userId: resumeRaceMember,
+        mailboxIds: [resumeRaceBox.id],
+        suspendMailboxIds: [resumeRaceBox.id],
+      },
+    );
+    expect(resumeRaceOutcome).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
+    expect(localProv.getMailbox(resumeRaceBox.emailAddress)?.status).toBe('active');
+    const resumeRaceDb = await adminQuery<{ status: string }>(
+      'SELECT status FROM ludy_mail.mailbox_account WHERE id = $1',
+      [resumeRaceBox.id],
+    );
+    expect(resumeRaceDb[0]?.status).toBe('active');
   }, 60_000);
 });

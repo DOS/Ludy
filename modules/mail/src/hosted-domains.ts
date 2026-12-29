@@ -2027,6 +2027,7 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
+  noIdempotency: true,
   writes: [
     tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', [
       'org_id',
@@ -2039,11 +2040,12 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
   ],
   handler: async (ctx, input): Promise<MailHostedMailboxBeginPasswordResetResult> => {
     const { userId } = requireHumanAdmin(ctx);
+    const mailboxId = input.mailboxId.toLowerCase();
     const actorKey = `user:${userId}`;
-    const requestHash = buildPasswordResetRequestHash(ctx.orgId, actorKey, input.mailboxId);
+    const requestHash = buildPasswordResetRequestHash(ctx.orgId, actorKey, mailboxId);
     const inProgressState: StoredPasswordResetInProgressState = {
       state: 'in_progress',
-      mailboxId: input.mailboxId,
+      mailboxId,
       claimedAt: ctx.now.toISOString(),
     };
 
@@ -2080,10 +2082,10 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
 
       const completed = parseStoredPasswordResetCompleted(existing.response);
       if (completed) {
-        if (completed.mailboxId !== input.mailboxId) {
+        if (completed.mailboxId.toLowerCase() !== mailboxId) {
           throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
         }
-        ctx.audit({ mailboxId: input.mailboxId, replayed: true });
+        ctx.audit({ mailboxId, replayed: true });
         return zMailHostedMailboxBeginPasswordResetResult.parse({
           replayed: true,
           result: completed,
@@ -2094,7 +2096,7 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
         throw new DomainError('RETRY', 409, 'Yêu cầu đặt lại mật khẩu đang được xử lý');
       }
       if (isStoredPasswordResetInProgress(existing.response)) {
-        if (existing.response.mailboxId !== input.mailboxId) {
+        if (existing.response.mailboxId.toLowerCase() !== mailboxId) {
           throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
         }
         throw new DomainError(
@@ -2125,7 +2127,7 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
         'updated_at',
       ])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.mailboxId)
+      .where('id', '=', mailboxId)
       .executeTakeFirst()) as unknown as (HostedMailboxRow & { scope: string }) | undefined;
 
     if (!row || row.status === 'disconnected') {
@@ -2172,12 +2174,14 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', [
       'hosted_revoke_requested_at',
+      'hosted_revoke_requested_user_ids',
       'updated_at',
     ]),
     tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', ['response']),
   ],
   handler: async (ctx, input): Promise<MailHostedMailboxResetPasswordResult> => {
     const { userId } = requireHumanAdmin(ctx);
+    const mailboxId = input.mailboxId.toLowerCase();
     const actorKey = `user:${userId}`;
 
     if (input.claimedIdempotencyKey !== undefined) {
@@ -2195,12 +2199,15 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       }
       const completed = parseStoredPasswordResetCompleted(existing.response);
       if (completed) {
-        if (completed.mailboxId !== input.mailboxId) {
+        if (completed.mailboxId.toLowerCase() !== mailboxId) {
           throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
         }
         return completed;
       }
-      if (!isStoredPasswordResetInProgress(existing.response) || existing.response.mailboxId !== input.mailboxId) {
+      if (
+        !isStoredPasswordResetInProgress(existing.response) ||
+        existing.response.mailboxId.toLowerCase() !== mailboxId
+      ) {
         throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
       }
     }
@@ -2209,7 +2216,7 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       .selectFrom('ludy_mail.mailbox_account')
       .select(['id', 'scope', 'hosted_domain_id', 'email_address', 'status', 'hosted_revoke_requested_user_ids'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.mailboxId)
+      .where('id', '=', mailboxId)
       .forUpdate()
       .executeTakeFirst()) as
       | {
@@ -2245,17 +2252,33 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
     }
 
-    // Never wipe hosted_revoke_requested_user_ids here: mail.mailbox.revoke_for_member removes each
-    // departed user individually via array_remove, so preserving non-empty pending user ids (and keeping
-    // hosted_revoke_requested_at set until they drain) ensures a zero-member mailbox is still auto-suspended
-    // even if an admin resets its password before revoke_for_member runs (matching ack_revoke, #13632).
+    // Preserve hosted_revoke_requested_user_ids and hosted_revoke_requested_at whenever 0 members remain so
+    // mail.mailbox.revoke_for_member still auto-suspends the mailbox. Also never clear hosted_revoke_requested_at
+    // on a remotely managed suspended mailbox, because record_password_reset only rotates credentials and never
+    // suspends Stalwart (keeping the marker guarantees the worker still executes adapter.suspendMailbox).
+    // When remaining members exist on an active mailbox (or on operator-managed external_imap), clearing both
+    // markers prevents a delayed revoke_for_member job from overwriting the admin's new password (#13632).
     const pendingUsers = Array.isArray(row.hosted_revoke_requested_user_ids)
       ? row.hosted_revoke_requested_user_ids
       : [];
+    const remainingMember =
+      pendingUsers.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_mail.mailbox_member')
+            .select(['user_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', row.id)
+            .limit(1)
+            .executeTakeFirst()
+        : undefined;
+    const canClearPendingUsers = pendingUsers.length === 0 || Boolean(remainingMember);
+    const canClearRevokeMarker =
+      canClearPendingUsers && (row.status !== 'suspended' || input.operatorManaged);
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
-        ...(pendingUsers.length === 0 ? { hosted_revoke_requested_at: null } : {}),
+        ...(canClearRevokeMarker ? { hosted_revoke_requested_at: null } : {}),
+        ...(canClearRevokeMarker && pendingUsers.length > 0 ? { hosted_revoke_requested_user_ids: [] } : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2311,10 +2334,12 @@ export const mailHostedMailboxAckRevoke = defineCommand({
     const ackIds = [...new Set(input.mailboxIds)].sort();
     const manualIds = [...new Set(input.manualActionMailboxIds)].sort();
     const suspendIds = [...new Set(input.suspendMailboxIds)].sort();
-    const allIds = [...new Set([...ackIds, ...manualIds, ...suspendIds])].sort();
+    const upstreamSuspendedIds = [...new Set(input.upstreamSuspendedMailboxIds)].sort();
+    const allIds = [...new Set([...ackIds, ...manualIds, ...suspendIds, ...upstreamSuspendedIds])].sort();
     const ackSet = new Set(ackIds);
     const manualSet = new Set(manualIds);
     const suspendSet = new Set(suspendIds);
+    const upstreamSuspendedSet = new Set(upstreamSuspendedIds);
 
     const locked = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
@@ -2337,10 +2362,11 @@ export const mailHostedMailboxAckRevoke = defineCommand({
       const pendingUsers = Array.isArray(box.hosted_revoke_requested_user_ids)
         ? box.hosted_revoke_requested_user_ids
         : [];
-      // Require upstream suspension confirmation (box.id in suspendSet) before acknowledging a suspended
-      // mailbox so an older worker that rotated while status was still 'active' cannot clear the marker
-      // and cause the next job to skip Stalwart suspension (#13632).
-      const suspensionSatisfied = box.status !== 'suspended' || suspendSet.has(box.id);
+      // Require upstream suspension confirmation (suspendSet for org offboarding or upstreamSuspendedSet for
+      // member offboarding) before acknowledging a suspended mailbox, without letting member_offboard flip a
+      // concurrently admin-resumed active mailbox back to suspended (#13632).
+      const suspensionSatisfied =
+        box.status !== 'suspended' || suspendSet.has(box.id) || upstreamSuspendedSet.has(box.id);
       const shouldAck =
         ackSet.has(box.id) &&
         box.hosted_revoke_requested_at !== null &&

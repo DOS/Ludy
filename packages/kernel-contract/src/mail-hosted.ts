@@ -436,6 +436,7 @@ export const zMailHostedMailboxAckRevokeInput = z
     mailboxIds: z.array(zId).max(10_000).default([]),
     manualActionMailboxIds: z.array(zId).max(10_000).default([]),
     suspendMailboxIds: z.array(zId).max(10_000).default([]),
+    upstreamSuspendedMailboxIds: z.array(zId).max(10_000).default([]),
     rotatedAt: z.iso.datetime(),
     notifyManagers: z.boolean().default(false),
   })

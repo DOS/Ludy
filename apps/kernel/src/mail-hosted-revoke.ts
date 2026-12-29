@@ -523,12 +523,14 @@ export async function runMailHostedRevokeJob(
         }
 
         // Acknowledge each mailbox immediately after completion so a later mailbox failure never re-rotates it.
+        // Pass upstreamSuspendedMailboxIds (NOT suspendMailboxIds) so ack_revoke verifies upstream suspension
+        // for suspended mailboxes without re-suspending a mailbox an admin concurrently resumed to active (#13632).
         if (acknowledged) {
           await deps.runtime.execute(
             'mail.hosted_mailbox.ack_revoke',
             {
               mailboxIds: [fresh.mailbox_id],
-              ...(upstreamSuspended ? { suspendMailboxIds: [fresh.mailbox_id] } : {}),
+              ...(upstreamSuspended ? { upstreamSuspendedMailboxIds: [fresh.mailbox_id] } : {}),
               rotatedAt,
               notifyManagers: true,
             },
@@ -600,7 +602,10 @@ export async function runMailHostedRevokeJob(
       if (!fresh) continue;
       if (fresh.tenant_status !== 'offboarding') break;
 
-      const rotatedAt = new Date(nowFn()).toISOString();
+      const rotatedAt =
+        fresh.hosted_revoke_requested_at !== null
+          ? new Date(fresh.hosted_revoke_requested_at).toISOString()
+          : new Date(nowFn()).toISOString();
       let acknowledged = false;
       let operatorManaged = false;
       let ephemeral: string | null = generateEphemeralPassword();
@@ -683,7 +688,8 @@ export async function runMailHostedRevokeJob(
           'mail.hosted_mailbox.ack_revoke',
           {
             mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
-            suspendMailboxIds: upstreamSuspended ? [fresh.mailbox_id] : [],
+            suspendMailboxIds: needsSuspendDb ? [fresh.mailbox_id] : [],
+            ...(upstreamSuspended ? { upstreamSuspendedMailboxIds: [fresh.mailbox_id] } : {}),
             rotatedAt,
             notifyManagers: false,
           },
