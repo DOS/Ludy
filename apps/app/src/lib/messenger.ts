@@ -483,7 +483,7 @@ export function isSameMessageSenderGroup(
   if (prev.appCard != null || curr.appCard != null) return false;
 
   if (prev.senderKind === 'user') {
-    if (!prev.authorUserId || prev.authorUserId !== curr.authorUserId) return false;
+    if (!prev.authorUserId || !curr.authorUserId || prev.authorUserId.toLowerCase() !== curr.authorUserId.toLowerCase()) return false;
   } else if (prev.senderKind === 'vy') {
     if ((prev.coworkerKey ?? 'gm') !== (curr.coworkerKey ?? 'gm')) return false;
   } else if (prev.senderKind === 'app') {

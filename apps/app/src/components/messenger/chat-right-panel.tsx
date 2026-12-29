@@ -343,6 +343,7 @@ function ChannelSettingsPanelBody({
           return;
         }
         if (currentUserId && vars.userId.toLowerCase() === currentUserId.toLowerCase()) {
+          queryClient.removeQueries({ queryKey: memberListQueryKey });
           setConfirmLeave(false);
           toast(t('leftChannel'), 'success');
           onLeftChannel(vars.channelId);
@@ -939,7 +940,7 @@ export function MessengerChatRightPanel({
         requestAnimationFrame(() => opener.focus({ preventScroll: true }));
       }
     };
-  }, [isOverlayOpen, panel?.kind]);
+  }, [isOverlayOpen]);
 
   if (!panel) return null;
 
