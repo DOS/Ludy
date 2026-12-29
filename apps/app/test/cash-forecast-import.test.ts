@@ -47,13 +47,38 @@ describe('parseScheduleCsvText (#13683)', () => {
       ok: false,
       error: 'row_column_overflow',
     });
-    // Non-empty column past the 32-column cap is also rejected instead of silently truncated.
+    // Trailing blank header cells must not widen headerWidth and let unquoted amounts pass as `1`.
+    expect(parseScheduleCsvText('label,date,amount,,\nRent,2026-12-31,1,500,000')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    expect(parseScheduleCsvText('label,date,amount,\nRent,2026-12-31,1,500')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    // Trailing blank header cells with matching blank data cells still parse cleanly.
+    const paddedBoth = parseScheduleCsvText('label,date,amount,,\nRent,2026-12-31,1500000,,');
+    expect(paddedBoth.ok).toBe(true);
+    if (!paddedBoth.ok) return;
+    expect(paddedBoth.table.headers).toEqual(['label', 'date', 'amount']);
+    expect(paddedBoth.table.rows).toEqual([['Rent', '2026-12-31', '1500000']]);
+    // Padded title-banner rows with fewer than 3 named cells keep their full width.
+    const titleBanner = parseScheduleCsvText('Plan,,\nRent,2026-12-31,1500000');
+    expect(titleBanner.ok).toBe(true);
+    // Non-empty column past a 32-column header is rejected.
     const headers32 = Array.from({ length: 32 }, (_, i) => `C${i + 1}`).join(',');
     const row33 = `${Array.from({ length: 32 }, (_, i) => `v${i + 1}`).join(',')},overflow`;
     expect(parseScheduleCsvText(`${headers32}\n${row33}`)).toEqual({
       ok: false,
       error: 'row_column_overflow',
     });
+    // Well-formed 33-column CSV (matching header width) slices to 32 columns instead of failing with row_column_overflow.
+    const headers33 = Array.from({ length: 33 }, (_, i) => `C${i + 1}`).join(',');
+    const wideOk = parseScheduleCsvText(`${headers33}\n${row33}`);
+    expect(wideOk.ok).toBe(true);
+    if (!wideOk.ok) return;
+    expect(wideOk.table.headers).toHaveLength(32);
+    expect(wideOk.table.rows[0]).toHaveLength(32);
     // Quoted formatted amounts continue to parse cleanly with exact header width.
     const quoted = parseScheduleCsvText('label,date,amount\nRent,2026-12-31,"1,500,000"');
     expect(quoted.ok).toBe(true);

@@ -179,7 +179,8 @@ export function parseScheduleCsvText(
   const parsedRows: string[][] = [];
   const rowNumbers: number[] = [];
   const cellKinds: Array<Array<'text' | 'number'>> = [];
-  let headerLength: number | null = null;
+  let headerWidth: number | null = null;
+  let sliceWidth = 0;
   let rowColumnOverflow = false;
   let row: string[] = [];
   let value = '';
@@ -196,17 +197,28 @@ export function parseScheduleCsvText(
   const pushRow = () => {
     pushCell();
     if (row.some((cell) => cell !== '')) {
-      if (headerLength === null) {
-        headerLength = Math.min(row.length, CASH_FORECAST_IMPORT_COLUMNS_MAX);
-        const headerSlice = row.slice(0, headerLength);
+      if (headerWidth === null) {
+        const nonEmptyCount = row.reduce((acc, cell) => acc + (cell !== '' ? 1 : 0), 0);
+        let lastNonEmpty = -1;
+        for (let k = row.length - 1; k >= 0; k--) {
+          if (row[k] !== '') {
+            lastNonEmpty = k;
+            break;
+          }
+        }
+        // Ignore trailing blank header delimiters when at least 3 columns are named so `label,date,amount,,` cannot hide unquoted amount splits.
+        headerWidth = nonEmptyCount >= 3 ? lastNonEmpty + 1 : row.length;
+        sliceWidth = Math.min(headerWidth, CASH_FORECAST_IMPORT_COLUMNS_MAX);
+        const headerSlice = row.slice(0, sliceWidth);
         parsedRows.push(headerSlice);
         rowNumbers.push(sourceRowNo);
         cellKinds.push(headerSlice.map(() => 'text'));
       } else if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
-        if (row.slice(headerLength).some((cell) => cell !== '')) {
+        // Check overflow against the unclamped header width so valid >32-column CSVs keep slicing instead of reporting a bogus quote error.
+        if (row.slice(headerWidth).some((cell) => cell !== '')) {
           rowColumnOverflow = true;
         }
-        const sliced = row.slice(0, headerLength);
+        const sliced = row.slice(0, sliceWidth);
         parsedRows.push(sliced);
         rowNumbers.push(sourceRowNo);
         cellKinds.push(sliced.map(() => 'text'));
