@@ -870,7 +870,6 @@ export function TodoDetailEditor({
                     role="radio"
                     aria-checked={selected}
                     disabled={disabled}
-                    title={disabled ? t('remindAutoNoDueHint') : undefined}
                     tabIndex={!disabled && selected ? 0 : -1}
                     data-testid={`todo-remind-mode-${mode}`}
                     onClick={() => selectRemindMode(mode)}
@@ -972,7 +971,6 @@ export function TodoDetailEditor({
                             type="button"
                             disabled={isPast}
                             aria-pressed={isActive}
-                            title={isPast ? t('remindPresetPastTitle') : undefined}
                             data-testid={`todo-remind-preset-${minutes}`}
                             onClick={() => {
                               setRemindCustomEdited({ date: preset.date, time: preset.time, presetIso: preset.iso });

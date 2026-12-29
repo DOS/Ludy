@@ -54223,7 +54223,6 @@ export const en = {
     remindPreset15m: '15m before',
     remindPreset30m: '30m before',
     remindPreset1h: '1h before',
-    remindPresetPastTitle: 'This preset time is already in the past.',
     remindErrorMissing: 'Choose both a reminder date and time.',
     remindErrorInvalid: 'Enter a valid reminder date and time.',
     remindErrorPast: 'That reminder time has passed; pick one ahead.',

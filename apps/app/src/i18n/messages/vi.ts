@@ -54256,7 +54256,6 @@ export const vi = {
     remindPreset15m: 'Trước 15 phút',
     remindPreset30m: 'Trước 30 phút',
     remindPreset1h: 'Trước 1 giờ',
-    remindPresetPastTitle: 'Mốc nhắc này đã qua.',
     remindErrorMissing: 'Vui lòng chọn cả ngày và giờ nhắc.',
     remindErrorInvalid: 'Ngày hoặc giờ nhắc không hợp lệ.',
     remindErrorPast: 'Giờ nhắc đã qua; hãy chọn một giờ sắp tới.',
