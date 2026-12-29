@@ -1283,9 +1283,10 @@ export function InlineStatusEditor({
   const resolvedCol = resolvedColId ? customColumns.find((c) => c.id === resolvedColId) : undefined;
   const dotClass = resolvedCol ? COLUMN_COLOR_DOT_CLASS[resolvedCol.color] : STATUS_DOT_CLASS[task.status];
   const labelText = resolvedCol ? resolvedCol.name : tt(`status.${task.status}`);
+  const titleText = taskTitleText(task);
   const ariaLabel = hasCustomCols
-    ? t('task.changeColumnOf', { title: taskTitleText(task) })
-    : t('task.changeStatusOf', { title: taskTitleText(task) });
+    ? `${t('task.changeColumnOf', { title: titleText })}: ${labelText}`
+    : `${t('inlineMeta.editStatusAria', { value: labelText })} (${titleText})`;
   const editable =
     canEdit &&
     !statusLocked &&
@@ -1296,10 +1297,10 @@ export function InlineStatusEditor({
     popoverTestId ?? (variant === 'dot' ? 'list-row-status-popover' : 'inline-status-popover');
   const colOptionPrefix = variant === 'dot' ? 'list-column-option-' : 'inline-column-option-';
   const statusOptionPrefix = variant === 'dot' ? 'list-status-option-' : 'inline-status-option-';
-  const visibleStatuses: readonly TaskStatus[] =
-    includeCancelled || task.status === 'cancelled'
-      ? TASK_STATUSES
-      : TASK_STATUSES.filter((st) => st !== 'cancelled');
+  const showCancelledOption = includeCancelled || task.status === 'cancelled' || onMoveStatus !== undefined;
+  const visibleStatuses: readonly TaskStatus[] = showCancelledOption
+    ? TASK_STATUSES
+    : TASK_STATUSES.filter((st) => st !== 'cancelled');
 
   if (
     !canEdit ||
@@ -1404,7 +1405,7 @@ export function InlineStatusEditor({
                   </button>
                 );
               })}
-              {(includeCancelled || task.status === 'cancelled') && onMoveStatus && (
+              {showCancelledOption && onMoveStatus && (
                 <button
                   type="button"
                   aria-pressed={task.status === 'cancelled'}
@@ -1496,6 +1497,9 @@ export function InlineTitleEditor({
   const t = useTranslations('projects');
   const activeQueryClient = useQueryClient();
   const [draft, setDraft] = useState(task.title);
+  const startTitleRef = useRef(task.title);
+  const startRevisionRef = useRef<number | undefined>(task.revision);
+  const prevEditingRef = useRef(false);
   const effectivePending = pendingCreate || isOptimisticTaskPending(activeQueryClient, task.id);
   const editable = canEdit && !task.checkedOut && !effectivePending;
   const displayTitle = taskTitleText(task);
@@ -1581,10 +1585,15 @@ export function InlineTitleEditor({
   });
 
   useEffect(() => {
-    if (!editing) {
+    if (editing && !prevEditingRef.current) {
+      startTitleRef.current = task.title;
+      startRevisionRef.current = task.revision;
+      setDraft(task.title);
+    } else if (!editing) {
       setDraft(task.title);
     }
-  }, [editing, task.title]);
+    prevEditingRef.current = editing;
+  }, [editing, task.title, task.revision]);
 
   const cancel = () => {
     setDraft(task.title);
@@ -1596,7 +1605,13 @@ export function InlineTitleEditor({
     e.preventDefault();
     e.stopPropagation();
     const trimmed = draft.trim();
-    if (!trimmed || trimmed === task.title || isOptimisticTaskPending(activeQueryClient, task.id)) {
+    if (!trimmed || trimmed === startTitleRef.current || isOptimisticTaskPending(activeQueryClient, task.id)) {
+      cancel();
+      return;
+    }
+    if (task.title !== startTitleRef.current) {
+      toast(t('inlineMeta.renameConflict'), 'error');
+      invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, captureCurrentOrg());
       cancel();
       return;
     }
@@ -1610,7 +1625,7 @@ export function InlineTitleEditor({
       payload: {
         id: task.id,
         title: trimmed,
-        ...taskRevisionPrecondition(task.revision),
+        ...taskRevisionPrecondition(startRevisionRef.current ?? task.revision),
         idempotencyKey: crypto.randomUUID(),
       },
       originOrg: captureCurrentOrg(),
@@ -1701,13 +1716,6 @@ export function InlineTitleEditor({
       params={{ slug, id: task.id }}
       draggable={false}
       data-testid={variant === 'card' ? 'task-card-title' : undefined}
-      onDoubleClick={(e) => {
-        if (!editable) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setDraft(task.title);
-        onEditingChange(true);
-      }}
       className={linkClassName}
     >
       {variant === 'list' ? <span className="truncate">{displayTitle}</span> : displayTitle}

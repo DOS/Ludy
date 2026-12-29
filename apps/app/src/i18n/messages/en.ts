@@ -44507,6 +44507,7 @@ export const en = {
       renameTitleAria: 'Rename task: {title}',
       saveTitle: 'Save',
       cancelTitle: 'Cancel',
+      renameConflict: 'This task title changed elsewhere. Refreshing with the latest title.',
     },
     shortcuts: {
       title: 'Work items keyboard shortcuts',

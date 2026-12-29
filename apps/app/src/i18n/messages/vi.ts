@@ -44539,6 +44539,7 @@ export const vi = {
       renameTitleAria: 'Đổi tên công việc: {title}',
       saveTitle: 'Lưu',
       cancelTitle: 'Hủy',
+      renameConflict: 'Tên công việc vừa được đổi ở nơi khác. Đang tải lại tên mới nhất.',
     },
     shortcuts: {
       title: 'Phím tắt bảng công việc',
