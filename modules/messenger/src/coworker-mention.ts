@@ -451,6 +451,34 @@ const COND_WITH_CONSEQUENT_NFC_RE =
 const CHO_PERSON_VERB_NFC_RE =
   /^cho\s+(?:\S+\s+){1,3}(?:xem|gửi|kiểm tra|cập nhật|ký|duyệt|biết|xử lý|đọc|nhận|mở|chỉnh sửa|sửa)(?!\p{L})/iu;
 
+const COMPLETED_GOVERNED_RISK_ASCII_RE =
+  /\b(?:da|vua)(?:\s+(?:duoc|bi))?\s+(?:(?:chuyen khoan|chuyen tien)\s+thanh toan|chuyen tien|chuyen khoan|thanh toan|chi tien|lap phieu chi|ghi so|hach toan|xuat hoa don|phat hanh hoa don|tra luong|chi luong|giai ngan|tang ngan sach|chay quang cao|bat chien dich|tang budget|chi quang cao|gui email|gui mail|gui tin nhan|gui bao gia|gui zns|gui zalo|gui sms|gui nhac no|dang bai|xuat ban bai|phat song)\b/gi;
+const NON_COMPLETED_GUARD_ASCII_RE =
+  /\b(?:can|phai|hay|nho|vui long|neu|khi|chua|se|muon|dam bao|bao dam|chac chan|yeu cau|de nghi|ensure|make sure|please|must|should|need|will|if|when)\b/i;
+const BARE_MONEY_VERB_NFC_RE =
+  /(?<!\p{L})(?:chuyển|chuyen|chi|trả|tra|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
+const QUOTE_TAKING_VERB_NFC_RE = /^(?:gửi|gui|soạn|soan|lập|lap|tạo|tao|làm|lam|viết|viet)(?!\p{L})/iu;
+const QUOTE_CONFLICT_OBJECT_NFC_RE =
+  /(?<!\p{L})(?:hợp đồng|hop dong|email|mail|chuyển khoản|chuyen khoan|thanh toán|thanh toan|chi tiền|chi tien|báo cáo|bao cao|tin nhắn|tin nhan)(?!\p{L})/iu;
+
+function isPureReadOnlyTail(text: string): boolean {
+  const trimmed = text.normalize('NFC').trim();
+  if (trimmed.length === 0) return false;
+  if (isTrivialOrClosingRemark(trimmed)) return true;
+  if (REFERS_BACK_TO_ACTION_NFC_RE.test(trimmed)) return false;
+  // Match bare money verbs on NFC text so the pronoun "chị" never collides with the payment verb "chi".
+  if (BARE_MONEY_VERB_NFC_RE.test(trimmed)) return false;
+  const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
+  const clauses = norm
+    .split(/[.!?;,\n]+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+  return (
+    clauses.length > 0 &&
+    clauses.every((c) => READ_OR_DRAFT_ONLY_RE.test(c) && detectR2R3ActionIntent(c) === null)
+  );
+}
+
 function normalizeTailForMatch(text: string): string {
   return trimOuterEdges(text.normalize('NFC').replace(/\s+/g, ' '), true);
 }
@@ -539,9 +567,11 @@ function isCompletedEventContext(text: string): boolean {
   // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); check per sentence
   // before splitting on commas, sequence connectors, or "và".
   for (const sentence of nfc.split(/[.!?\n]+/)) {
-    const vuaMatches = sentence.match(/(?<!\p{L})vừa(?!\p{L})/giu);
+    const isAscii = !/[^\x00-\x7F]/.test(sentence);
+    const vuaMatches = sentence.match(isAscii ? /\bvua\b/gi : /(?<!\p{L})vừa(?!\p{L})/giu);
     if (vuaMatches && vuaMatches.length >= 2) return false;
-    if (NON_COMPLETED_GUARD_NFC_RE.test(sentence) && detectR2R3ActionIntent(sentence) !== null) {
+    const guardRe = isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE;
+    if (guardRe.test(sentence) && detectR2R3ActionIntent(sentence) !== null) {
       return false;
     }
   }
@@ -555,10 +585,12 @@ function isCompletedEventContext(text: string): boolean {
   for (const clause of clauses) {
     if (detectR2R3ActionIntent(clause) === null) continue;
     sawRiskClause = true;
-    if (NON_COMPLETED_GUARD_NFC_RE.test(clause)) return false;
+    const isAscii = !/[^\x00-\x7F]/.test(clause);
+    if ((isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE).test(clause)) return false;
     // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
     // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
-    const remainder = clause.replace(COMPLETED_GOVERNED_RISK_NFC_RE, ' ');
+    const governedRe = isAscii ? COMPLETED_GOVERNED_RISK_ASCII_RE : COMPLETED_GOVERNED_RISK_NFC_RE;
+    const remainder = clause.replace(governedRe, ' ');
     if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
       return false;
     }
@@ -736,6 +768,7 @@ export function extractCoworkerSegmentInfo(
     runLeadingIsAction: boolean,
     rawTail: string,
     runLeadingIsTask = false,
+    runLeadTakesQuoteObj = false,
   ): number {
     if (startIdx >= endIdx) return endIdx;
     const { rest: tailRest } = stripLeadingContinuation(rawTail, runLeadingIsAction);
@@ -751,7 +784,9 @@ export function extractCoworkerSegmentInfo(
     const tailIsTrivial = isTrivialOrClosingRemark(tailText.replace(/^[.!?\s]+/, ''));
     if (tailIsTrivial || isContinuationTail(tailText)) return endIdx;
     const tailHasRisk = detectR2R3ActionIntent(tailText) !== null;
-    const tailIsSeparate = isSeparateTaskTail(tailText) || QUOTE_TASK_LEAD_NFC_RE.test(normalizeTailForMatch(tailText));
+    const tailIsSeparate =
+      isSeparateTaskTail(tailText) ||
+      (!runLeadTakesQuoteObj && QUOTE_TASK_LEAD_NFC_RE.test(normalizeTailForMatch(tailText)));
 
     let lastHard = -1;
     let lastExplicit = -1;
@@ -959,9 +994,20 @@ export function extractCoworkerSegmentInfo(
     const rawRunTrailing = nfc.slice(allSpans[runEnd]!.end, runAfter ? runAfter.start : nfc.length);
     // Require an object after the verb so bare verbs like "Gửi" in "Gửi @Dy và @Vy báo giá" stay merged.
     const leadingIsTask = hasLeading && isTaskWithObject(leadingText);
+    const leadingTakesQuoteObj =
+      hasLeading &&
+      QUOTE_TAKING_VERB_NFC_RE.test(leadingText.normalize('NFC').trim()) &&
+      !QUOTE_CONFLICT_OBJECT_NFC_RE.test(leadingText.normalize('NFC'));
     let groupEndIdx = runEnd;
     if (leadingIsNonGreeting && !leadingIsSharedContext && groupEndIdx > groupStartIdx) {
-      groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing, leadingIsTask);
+      groupEndIdx = chooseRunSplitIdx(
+        groupStartIdx,
+        groupEndIdx,
+        leadingIsAction,
+        rawRunTrailing,
+        leadingIsTask,
+        leadingTakesQuoteObj,
+      );
     }
     for (let i = groupStartIdx + 1; i <= groupEndIdx; i += 1) {
       groupKeys.add(allSpans[i]!.key);
@@ -1023,8 +1069,9 @@ export function extractCoworkerSegmentInfo(
         const semiRank = actionIntentRank(detectR2R3ActionIntent(semiJoined));
         const chosen = isSplitReadVerbObject || spaceRank > semiRank ? spaceJoined : semiJoined;
         segments.push(chosen);
-        const omitForClassification =
-          leadingIsCompletedContext && !REFERS_BACK_TO_ACTION_NFC_RE.test(trailingText);
+        // Fail closed: omit a completed-event lead from classificationText ONLY when the coworker's tail
+        // is an explicit read-only/draft query (or trivial particle) with no bare money verb or repeat marker.
+        const omitForClassification = leadingIsCompletedContext && isPureReadOnlyTail(trailingText);
         // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
         // (e.g. "các giao dịch chuyển khoản"); otherwise pick whichever join has the higher risk rank
         // (ties go to '; ') so a split money verb like "Chuyển @Ly khoản 5 triệu ... rồi gửi email" stays R3.

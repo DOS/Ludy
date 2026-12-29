@@ -937,11 +937,15 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
 
+    // Ambiguous delegation ("xử lý giúp anh") after a completed transfer fails closed as R3 for safety.
     const paidTransferContextMsg = 'Khách ABC đã chuyển khoản 5 triệu. @Ly và @Dy xử lý giúp anh';
     for (const key of ['finance', 'sales'] as const) {
       const info = extractCoworkerSegmentInfo(paidTransferContextMsg, key);
       expect(info.prompt).toBe('Khách ABC đã chuyển khoản 5 triệu.; xử lý giúp anh');
-      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
     }
 
     // "đã duyệt chi" authorizes a future payment and MUST remain R3 in both prompt and intent classification.
@@ -1772,5 +1776,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(retryPaymentMsg, 'sales').classificationText)).toBeNull();
+
+    // Bare money verbs after a completed payment lead MUST fail closed as R3 for both coworkers.
+    for (const followUpMoneyMsg of [
+      'Anh vừa chuyển khoản 5 triệu cho ABC. @Ly và @Dy chuyển thêm 3 triệu cho XYZ',
+      'Anh đã chuyển khoản 5 triệu cho ABC, còn thiếu 3 triệu. @Ly và @Dy chuyển giúp anh',
+      'Khách ABC đã chuyển khoản nhầm 5 triệu. @Ly và @Dy hoàn lại tiền',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(followUpMoneyMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Unaccented completed-event context followed by a pure read-only check omits the lead from classification.
+    const unaccentedPaidMsg = 'Khach ABC da thanh toan. @Ly va @Dy kiem tra cong no';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(unaccentedPaidMsg, key);
+      expect(info.prompt).toContain('Khach ABC da thanh toan');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
+    }
+
+    // "báo giá" stays attached when the leading verb can take a quote as its object.
+    for (const sep of [' và ', ', ']) {
+      const sendCustomerQuoteMsg = `Gửi khách ABC @Dy${sep}@Vy báo giá tháng này`;
+      expect(extractCoworkerSegment(sendCustomerQuoteMsg, 'sales')).toContain('báo giá tháng này');
+      expect(extractCoworkerSegment(sendCustomerQuoteMsg, 'gm')).toContain('báo giá tháng này');
+    }
   });
 });
