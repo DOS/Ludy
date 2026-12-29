@@ -183,6 +183,7 @@ import {
   type CalloutVariant,
   type MarkdownEmbedBlock,
   type MarkdownImage,
+  type NoteImageInsertHistory,
   type NoteImageInsertRange,
   type PendingNoteImageInsert,
   type WikiLinkResolver,
@@ -668,10 +669,12 @@ function Editor({
   const [uploadedImages, setUploadedImages] = useState<Readonly<Record<string, NoteAttachment>>>({});
   const [pendingPaste, setPendingPaste] = useState<readonly PendingNoteImageInsert[]>([]);
   const [loadingPrintImageIds, setLoadingPrintImageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const imageInsertHistoryRef = useRef<NoteImageInsertHistory | null>(null);
   useEffect(() => {
     setUploadedImages({});
     setPendingPaste([]);
     setLoadingPrintImageIds(new Set());
+    imageInsertHistoryRef.current = null;
   }, [note.id]);
   useEffect(() => {
     setUploadedImages((prev) => evictSyncedUploadedAttachments(prev, note.attachments));
@@ -778,6 +781,7 @@ function Editor({
     saver.reset(note.revision);
     latestValuesRef.current = nextValues;
     latestBodyRef.current = nextValues.body;
+    imageInsertHistoryRef.current = null;
     setValues(nextValues);
     setSummarySyncError(false);
   }, [note, saver, loadingBody]);
@@ -806,10 +810,13 @@ function Editor({
     setVySourceBody(null);
   };
 
-  const edit = (patch: Partial<NoteValues>) => {
+  const edit = (patch: Partial<NoteValues>, options?: { keepImageInsertHistory?: boolean }) => {
     if (locked) return;
     if (patch.body !== undefined) {
       invalidateSelectionVy();
+      if (!options?.keepImageInsertHistory) {
+        imageInsertHistoryRef.current = null;
+      }
     }
     const next = { ...latestValuesRef.current, ...patch };
     latestValuesRef.current = next;
@@ -834,12 +841,15 @@ function Editor({
       fromPaste,
       selection,
     );
-    const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX);
+    const priorHistory =
+      fromPaste && imageInsertHistoryRef.current?.resultBody === body ? imageInsertHistoryRef.current : null;
+    const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX, priorHistory);
     if (result.overflowed) {
       toast(t('embeds.bodyTooLong'), 'error');
     }
     if (!result.inserted) return;
-    edit({ body: result.value });
+    imageInsertHistoryRef.current = fromPaste ? result.history : null;
+    edit({ body: result.value }, { keepImageInsertHistory: fromPaste });
     setCursorPos(result.caret);
     setSelection({ start: result.caret, end: result.caret });
     requestAnimationFrame(() => {
@@ -929,6 +939,7 @@ function Editor({
       saver.reset(fresh.revision);
       latestValuesRef.current = nextValues;
       latestBodyRef.current = nextValues.body;
+      imageInsertHistoryRef.current = null;
       setValues(nextValues);
       setSummarySyncError(false);
       invalidateSelectionVy();

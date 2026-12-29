@@ -145,26 +145,85 @@ export function resolveManualImageSelection(
   return null;
 }
 
+export interface AppliedNoteImageEdit {
+  origStart: number;
+  origEnd: number;
+  curStart: number;
+  curEnd: number;
+  removed: number;
+}
+
+export interface NoteImageInsertHistory {
+  baseBody: string;
+  resultBody: string;
+  applied: AppliedNoteImageEdit[];
+  lastAppliedIdx: number;
+  lastCaret: number;
+}
+
+function shiftRangePastAppliedEdits(
+  range: { start: number; end: number },
+  origLen: number,
+  currentLen: number,
+  applied: readonly AppliedNoteImageEdit[],
+): { start: number; end: number; trackedOrig: { start: number; end: number } } {
+  const clampOrig = (n: number) => Math.max(0, Math.min(n, origLen));
+  const rStart = clampOrig(Math.min(range.start, range.end));
+  const rEnd = clampOrig(Math.max(range.start, range.end));
+  let chainedEnd: number | null = null;
+  let shift = 0;
+  for (let j = applied.length - 1; j >= 0; j--) {
+    const prev = applied[j]!;
+    const overlaps = !(rEnd < prev.origStart || rStart > prev.origEnd);
+    if (overlaps) {
+      chainedEnd = prev.curEnd;
+      break;
+    }
+    if (rStart > prev.origEnd) {
+      shift += prev.curEnd - prev.curStart - prev.removed;
+    }
+  }
+  if (chainedEnd !== null) {
+    return { start: chainedEnd, end: chainedEnd, trackedOrig: { start: rStart, end: rEnd } };
+  }
+  const atStart = Math.max(0, Math.min(rStart + shift, currentLen));
+  const atEnd = Math.max(atStart, Math.min(rEnd + shift, currentLen));
+  return { start: atStart, end: atEnd, trackedOrig: { start: rStart, end: rEnd } };
+}
+
 /**
  * Inserts one or more queued image Markdown snippets atomically in FIFO order.
- * The first item honors `resolveNoteImageInsertRange`; subsequent items with matching sourceBody shift past
- * earlier non-overlapping inserts, while coinciding/overlapping ranges (or fallback inserts) chain at the caret.
+ * Tracks the actual removed length per edit so coinciding non-collapsed selections never double-subtract text.
+ * Passing `priorHistory` lets sequential unfocused paste completions shift cleanly past earlier image inserts.
  */
 export function insertNoteImageMarkdownBatch(
   body: string,
   items: readonly PendingNoteImageInsert[],
   liveSelection: { start: number; end: number } | null,
   maxLength?: number,
-): { value: string; caret: number; inserted: boolean; overflowed: boolean } {
+  priorHistory?: NoteImageInsertHistory | null,
+): {
+  value: string;
+  caret: number;
+  inserted: boolean;
+  overflowed: boolean;
+  history: NoteImageInsertHistory | null;
+} {
   if (items.length === 0) {
-    return { value: body, caret: liveSelection?.end ?? body.length, inserted: false, overflowed: false };
+    return {
+      value: body,
+      caret: liveSelection?.end ?? body.length,
+      inserted: false,
+      overflowed: false,
+      history: priorHistory ?? null,
+    };
   }
-  const origLen = body.length;
-  const clampOrig = (n: number) => Math.max(0, Math.min(n, origLen));
-  const applied: Array<{ origStart: number; origEnd: number; curStart: number; curEnd: number }> = [];
-  let lastAppliedIdx = -1;
+  const usePrior = priorHistory != null && priorHistory.resultBody === body;
+  const baseBody = usePrior ? priorHistory.baseBody : body;
+  const applied: AppliedNoteImageEdit[] = usePrior ? priorHistory.applied.map((e) => ({ ...e })) : [];
+  let lastAppliedIdx = usePrior ? priorHistory.lastAppliedIdx : -1;
   let currentValue = body;
-  let caret = liveSelection?.end ?? body.length;
+  let caret = usePrior ? priorHistory.lastCaret : (liveSelection?.end ?? body.length);
   let inserted = false;
   let overflowed = false;
 
@@ -174,35 +233,16 @@ export function insertNoteImageMarkdownBatch(
     let atEnd: number;
     let trackedOrig: { start: number; end: number } | null = null;
 
-    if (idx === 0) {
+    if (!usePrior && idx === 0) {
       const resolved = resolveNoteImageInsertRange(currentValue, item.range, liveSelection);
       atStart = resolved.start;
       atEnd = resolved.end;
       trackedOrig = resolved;
-    } else if (item.range && (item.range.sourceBody === undefined || item.range.sourceBody === body)) {
-      const rStart = clampOrig(Math.min(item.range.start, item.range.end));
-      const rEnd = clampOrig(Math.max(item.range.start, item.range.end));
-      let chainedEnd: number | null = null;
-      let shift = 0;
-      for (let j = applied.length - 1; j >= 0; j--) {
-        const prev = applied[j]!;
-        const overlaps = !(rEnd < prev.origStart || rStart > prev.origEnd);
-        if (overlaps) {
-          chainedEnd = prev.curEnd;
-          break;
-        }
-        if (rStart > prev.origEnd) {
-          shift += prev.curEnd - prev.curStart - (prev.origEnd - prev.origStart);
-        }
-      }
-      if (chainedEnd !== null) {
-        atStart = chainedEnd;
-        atEnd = chainedEnd;
-      } else {
-        atStart = Math.max(0, Math.min(rStart + shift, currentValue.length));
-        atEnd = Math.max(atStart, Math.min(rEnd + shift, currentValue.length));
-      }
-      trackedOrig = { start: rStart, end: rEnd };
+    } else if (item.range && (item.range.sourceBody === undefined || item.range.sourceBody === baseBody)) {
+      const shifted = shiftRangePastAppliedEdits(item.range, baseBody.length, currentValue.length, applied);
+      atStart = shifted.start;
+      atEnd = shifted.end;
+      trackedOrig = shifted.trackedOrig;
     } else {
       atStart = caret;
       atEnd = caret;
@@ -214,6 +254,7 @@ export function insertNoteImageMarkdownBatch(
       break;
     }
     const delta = next.value.length - currentValue.length;
+    const removed = atEnd - atStart;
     for (let j = 0; j < applied.length; j++) {
       if (trackedOrig === null && j === lastAppliedIdx) continue;
       const prev = applied[j]!;
@@ -228,6 +269,7 @@ export function insertNoteImageMarkdownBatch(
         origEnd: trackedOrig.end,
         curStart: atStart,
         curEnd: next.caret,
+        removed,
       });
       lastAppliedIdx = applied.length - 1;
     } else if (lastAppliedIdx >= 0) {
@@ -237,7 +279,10 @@ export function insertNoteImageMarkdownBatch(
     caret = next.caret;
     inserted = true;
   }
-  return { value: currentValue, caret, inserted, overflowed };
+  const history: NoteImageInsertHistory | null = inserted
+    ? { baseBody, resultBody: currentValue, applied, lastAppliedIdx, lastCaret: caret }
+    : (priorHistory ?? null);
+  return { value: currentValue, caret, inserted, overflowed, history };
 }
 
 function renderFormattedSpan(text: string, keyPrefix: string, startIndex: number): { nodes: ReactNode[]; nextIndex: number } {

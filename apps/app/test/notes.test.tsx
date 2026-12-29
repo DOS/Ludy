@@ -374,7 +374,7 @@ describe('note Markdown (#1671)', () => {
     const firstMd = '![one.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)';
     const secondMd = '![two.png](/api/notes/attachments/22222222-2222-4222-8222-222222222222)';
     const empty = insertNoteImageMarkdownBatch('hello world', [], { start: 5, end: 5 }, 500);
-    expect(empty).toEqual({ value: 'hello world', caret: 5, inserted: false, overflowed: false });
+    expect(empty).toEqual({ value: 'hello world', caret: 5, inserted: false, overflowed: false, history: null });
 
     const ordered = insertNoteImageMarkdownBatch(
       'hello world',
@@ -432,6 +432,45 @@ describe('note Markdown (#1671)', () => {
     expect(mixedSource.overflowed).toBe(false);
     expect(mixedSource.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma\n${thirdMd}`);
 
+    // Overlapping non-collapsed selections only subtract text actually removed (never double-subtract).
+    const overlappingSelected = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: thirdMd, range: { start: 11, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(overlappingSelected.value).toBe(`${firstMd}\n${secondMd}\n beta \n${thirdMd}`);
+
+    // Two sequential unfocused paste completions at different offsets shift cleanly via history without splitting image 1.
+    const seq1 = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [{ markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+    );
+    const seq2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seq2.value).toBe(`alpha\n${firstMd}\n beta gamma\n${secondMd}`);
+
+    // Two sequential unfocused paste completions at the same offset preserve FIFO order.
+    const seqSame2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seqSame2.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma`);
+
     // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
     const partial = insertNoteImageMarkdownBatch(
       'hi',
@@ -453,7 +492,7 @@ describe('note Markdown (#1671)', () => {
       null,
       10,
     );
-    expect(none).toEqual({ value: 'hi', caret: 2, inserted: false, overflowed: true });
+    expect(none).toMatchObject({ value: 'hi', caret: 2, inserted: false, overflowed: true });
   });
 
   it('caps table columns and total padded cells to prevent quadratic expansion (#13800)', () => {
