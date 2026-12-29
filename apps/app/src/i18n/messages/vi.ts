@@ -981,10 +981,10 @@ export const vi = {
       categoryAria: 'Lọc mẫu theo nhóm nghiệp vụ',
       categories: {
         all: 'Tất cả',
-        sales: 'Bán hàng & Hợp đồng',
-        finance: 'Tài chính & Công nợ',
-        ops: 'Vận hành & Nhân sự',
-        support: 'Chăm sóc khách hàng',
+        sales_contracts: 'Bán hàng & Hợp đồng',
+        finance_ar: 'Tài chính & Công nợ',
+        operations_hr: 'Vận hành & Nhân sự',
+        customer_care: 'Chăm sóc khách hàng',
       },
       triggerLabel: 'Kích hoạt khi',
       modulesLabel: 'Phân hệ cần dùng',
@@ -992,44 +992,8 @@ export const vi = {
       enableNow: 'Bật ngay',
       createDraft: 'Tạo bản nháp',
       customize: 'Tùy chỉnh',
-    },
-    presets: {
-      deal_won_handoff: {
-        title: 'Chốt cơ hội -> Tạo việc triển khai & báo nhóm',
-        summary: 'Tự động tạo đầu việc bàn giao và thông báo nội bộ ngay khi một cơ hội bán hàng được chốt thắng.',
-      },
-      quote_accepted_kickoff: {
-        title: 'Khách duyệt báo giá -> Tạo việc & đề xuất ZNS đơn hàng',
-        summary: 'Tự động mở đầu việc triển khai và tạo đề xuất gửi ZNS xác nhận đơn hàng chờ duyệt.',
-      },
-      esign_signed_close_notify: {
-        title: 'Ký xong eSign -> Tạo việc lưu hồ sơ & báo nhóm',
-        summary: 'Tự động tạo đầu việc kiểm tra hồ sơ đã ký và thông báo nội bộ cho người phụ trách.',
-      },
-      payment_received_alert: {
-        title: 'Tiền về tài khoản -> Báo tài chính & tạo việc đối chiếu',
-        summary: 'Khi chưa có đề xuất tự động, gửi thông báo nội bộ và tạo việc đối chiếu khoản thu.',
-      },
-      hr_leave_calendar_block: {
-        title: 'Duyệt nghỉ phép -> Chặn lịch nội bộ & báo quản trị viên',
-        summary: 'Tự động chặn lịch vắng mặt nội bộ trên Lịch chung và gửi thông báo cho chủ sở hữu cùng quản trị viên.',
-      },
-      meeting_minutes_followup_tasks: {
-        title: 'Xuất biên bản họp -> Tạo việc theo dõi',
-        summary: 'Khi biên bản cuộc họp có đầu việc, tự động tạo việc theo dõi nội bộ và báo nhóm.',
-      },
-      project_budget_80pct_alert: {
-        title: 'Dự án chạm 80% ngân sách -> Cảnh báo chủ doanh nghiệp',
-        summary: 'Tóm tắt tình hình ngân sách (có bản tóm tắt dự phòng khi AI tắt) và gửi cảnh báo ngay.',
-      },
-      inbound_message_triage_reply: {
-        title: 'Tin nhắn khách mới -> Phân loại, ghi chú & nháp trả lời',
-        summary: 'Phân loại tin nhắn đầu tiên, thêm ghi chú nội bộ và tạo đề xuất trả lời chờ duyệt từng mục.',
-      },
-      booking_scheduled_prep_brief: {
-        title: 'Khách đặt lịch hẹn -> Tóm tắt, tạo việc & đề xuất nhắc ZNS',
-        summary: 'Tóm tắt thông tin chuẩn bị, tạo đầu việc nội bộ và tạo đề xuất gửi ZNS nhắc lịch hẹn chờ duyệt.',
-      },
+      installed: 'Đã thêm',
+      showInstalled: 'Xem trong Luồng của tôi',
     },
     builder: {
       createTitle: 'Tạo luồng tự động hóa',
@@ -1044,7 +1008,7 @@ export const vi = {
       triggerTitle: 'Khi nào luồng chạy',
       triggerTypeLabel: 'Loại kích hoạt',
       triggerEventLabel: 'Sự kiện / lịch kích hoạt',
-      scheduleUnavailableHint: 'Luồng chạy theo sự kiện tức thì đang hoạt động; kích hoạt theo lịch định kỳ sẽ mở ở đợt tiếp theo.',
+      scheduleFromTemplateHint: 'Muốn chạy theo lịch (hóa đơn quá hạn, cơ hội im lặng), hãy bắt đầu từ thẻ Mẫu có sẵn.',
       confidentialTrigger: 'Nguồn bảo mật: nhật ký sẽ tự ẩn nội dung nhạy cảm',
       conditionsTitle: 'Điều kiện lọc (tùy chọn)',
       addCondition: 'Thêm điều kiện',
@@ -1304,8 +1268,9 @@ export const vi = {
       enabled: 'Đã bật luồng tự động hóa.',
       paused: 'Đã tạm dừng luồng tự động hóa.',
       archived: 'Đã lưu trữ luồng tự động hóa.',
-      presetEnabled: 'Đã tạo và bật luồng từ mẫu có sẵn.',
-      presetCreatedDraft: 'Đã tạo bản nháp từ mẫu có sẵn. Kiểm tra cấu hình trước khi bật.',
+      templateEnabled: 'Đã thêm và bật luồng từ mẫu có sẵn.',
+      templateDraft: 'Đã thêm mẫu dưới dạng bản nháp. Kiểm tra rồi bật trong Luồng của tôi.',
+      templateNeedsTarget: 'Đã lưu bản nháp vì còn thiếu kênh, dự án hoặc giai đoạn cơ hội. Điền phần còn thiếu, lưu lại rồi bật luồng.',
     },
   },
   externalMcp: {

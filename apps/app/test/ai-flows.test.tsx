@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Component and helper tests for Ludy Flows Slice 3 UI: workspace, status pills, starter presets,
+// Component and helper tests for Ludy Flows Slice 3 UI: workspace, status pills, starter templates,
 // Dry-Run preview, Run History & Step Trace drawer, non-admin read-only state, and Approval Inbox
 // source_flow_id attribution (#13542, Refs #13365).
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -9,12 +9,14 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PROJECT_TEMPLATE_KEYS,
-  FLOW_EVENT_TRIGGER_EVENTS,
+  FLOW_TEMPLATE_CATEGORIES,
+  FLOW_TRIGGER_EVENTS,
   zBuiltinProjectTemplateKey,
-  zFlowCreateInput,
   type FlowDryRunResult,
   type FlowRunView,
   type FlowStep,
+  type FlowTemplateView,
+  type FlowTriggerEvent,
   type FlowView,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
@@ -25,7 +27,6 @@ import {
   BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
   DRY_RUN_SUPPORTED_TRIGGERS,
   FLOW_ACTION_CATALOG,
-  STARTER_FLOW_PRESETS,
   buildStepDeepLink,
   computeFlowRiskSummary,
   deriveFlowDisplayStatus,
@@ -441,35 +442,144 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(html).not.toContain(`data-testid="flow-archive-btn-${FLOW_A_ID}"`);
   });
 
-  it('renders starter presets gallery with guardrail badges and missing-module indicators', () => {
-    const html = renderNode(
-      <FlowTemplatesGallery
-        installedModules={['kernel', 'finance']}
-        isAdmin
-        installingKey={null}
-        onQuickCreate={vi.fn()}
-        onCustomize={vi.fn()}
-      />,
-      'en',
-    );
-    expect(html).toContain('data-testid="flow-preset-deal_won_handoff"');
-    expect(html).toContain('data-testid="flow-preset-inbound_message_triage_reply"');
-    expect(html).toContain(en.aiFlowsPage.guardrails.autoRunShort);
-    expect(html).toContain(en.aiFlowsPage.guardrails.proposalOnlyShort);
-    expect(html).toContain(en.aiFlowsPage.guardrails.aiMeteredShort);
-    expect(html).toContain(en.aiFlowsPage.templates.moduleOff);
+  const templateView = (over: Partial<FlowTemplateView> = {}): FlowTemplateView => ({
+    templateKey: 'invoice_overdue_7d_reminder',
+    titleVi: 'Hóa đơn quá hạn',
+    titleEn: 'Overdue invoice',
+    descriptionVi: 'Ly soạn lời nhắc.',
+    descriptionEn: 'Ly drafts a reminder.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.invoice.overdue',
+    requiredModules: ['finance'],
+    missingModules: [],
+    readyForOrg: true,
+    hasAiStep: true,
+    maxRisk: 'R2',
+    autoActionCount: 0,
+    proposalActionCount: 1,
+    installedFlowIds: [],
+    ...over,
+  });
 
-    const readOnlyHtml = renderNode(
+  function renderGallery(templates: readonly FlowTemplateView[], isAdmin = true, locale: 'vi' | 'en' = 'en'): string {
+    return renderNode(
       <FlowTemplatesGallery
-        installedModules={['kernel', 'finance']}
-        isAdmin={false}
+        templates={templates}
+        isAdmin={isAdmin}
         installingKey={null}
-        onQuickCreate={vi.fn()}
+        onInstall={vi.fn()}
         onCustomize={vi.fn()}
+        onShowInstalled={vi.fn()}
       />,
-      'en',
+      locale,
     );
-    expect(readOnlyHtml).not.toContain('data-testid="preset-enable-btn-deal_won_handoff"');
+  }
+
+  it('renders the server templates with their badges, missing apps, installed mark and read-only state', () => {
+    const strings = en.aiFlowsPage;
+    const ready = renderGallery([templateView()]);
+    expect(ready).toContain('Overdue invoice');
+    expect(ready).not.toContain('Hóa đơn quá hạn');
+    expect(ready).toContain(strings.guardrails.proposalOnlyShort);
+    expect(ready).toContain(strings.guardrails.aiMeteredShort);
+    expect(ready).not.toContain(strings.guardrails.autoRunShort);
+    expect(ready).toContain(strings.templates.enableNow);
+    expect(ready).not.toContain(strings.templates.moduleOff);
+    expect(renderGallery([templateView()], true, 'vi')).toContain('Hóa đơn quá hạn');
+
+    const missing = renderGallery([templateView({ missingModules: ['finance'], readyForOrg: false })]);
+    expect(missing).toContain(strings.templates.moduleOff);
+    expect(missing).toContain(strings.templates.createDraft);
+    expect(missing).not.toContain(strings.templates.enableNow);
+
+    // A template already in use offers no second one-click enable: two running copies would do everything twice.
+    const installed = renderGallery([templateView({ installedFlowIds: [FLOW_A_ID] })]);
+    expect(installed).toContain(strings.templates.installed);
+    expect(installed).toContain('data-testid="template-show-btn-invoice_overdue_7d_reminder"');
+    expect(installed).not.toContain('data-testid="template-install-btn-invoice_overdue_7d_reminder"');
+
+    const readOnly = renderGallery([templateView()], false);
+    expect(readOnly).toContain('Overdue invoice');
+    expect(readOnly).not.toContain('data-testid="template-install-btn-');
+    expect(readOnly).not.toContain('data-testid="template-customize-btn-');
+  });
+
+  it('names every template category and trigger in both languages', () => {
+    for (const messages of [viMessages, en]) {
+      const page = messages.aiFlowsPage;
+      for (const category of FLOW_TEMPLATE_CATEGORIES) {
+        expect((page.templates.categories as Record<string, string>)[category], category).toBeTruthy();
+      }
+      for (const event of FLOW_TRIGGER_EVENTS) {
+        const key = event.replaceAll('.', '_');
+        expect((page.triggers as Record<string, string>)[key], key).toBeTruthy();
+      }
+    }
+  });
+
+  it('lets the step builder save template steps that use the linked deal, party and conversation of their trigger', () => {
+    // As packages/kernel/src/automation-flow-templates.ts builds them; the app may not import a module's server code.
+    const cases: Array<{ event: FlowTriggerEvent; steps: FlowStep[] }> = [
+      {
+        event: 'sign.envelope.completed',
+        steps: [
+          {
+            id: 'move_deal',
+            kind: 'action',
+            actionType: 'crm.flow.move_deal',
+            when: { kind: 'rule', field: 'envelope.hasDeal', op: 'eq', value: true },
+            config: { dealId: '{{trigger.deal.id}}', stageId: FLOW_C_ID },
+          },
+        ],
+      },
+      {
+        event: 'crm.deal.stale',
+        steps: [
+          {
+            id: 'draft_followup',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: { coworkerKey: 'sales', language: 'vi', purpose: 'deal_followup' },
+          },
+          {
+            id: 'propose_followup',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+            config: {
+              title: 'Gửi tin nhắn hỏi thăm cơ hội {{trigger.deal.id}}',
+              payload: { conversationId: '{{trigger.conversation.id}}', body: '{{steps.draft_followup.body}}' },
+            },
+          },
+        ],
+      },
+      {
+        event: 'finance.invoice.overdue',
+        steps: [
+          {
+            id: 'propose_reminder',
+            kind: 'action',
+            actionType: 'finance.payment_reminder.send_approved',
+            config: {
+              title: 'Nhắc thanh toán {{trigger.invoice.id}} cho {{trigger.party.id}}',
+              payload: { partyId: '{{trigger.party.id}}', stage: 'overdue' },
+            },
+          },
+        ],
+      },
+    ];
+    for (const { event, steps } of cases) {
+      const normalized = normalizeStepsForSubmit(steps);
+      expect(normalized, event).toEqual(steps);
+      const priorStepIds = new Set<string>();
+      for (const step of normalized) {
+        expect(validateStepConfig(step, event, priorStepIds), `${event}/${step.id}`).toBe(true);
+        priorStepIds.add(step.id);
+      }
+    }
   });
 
   it('renders Dry-Run preview with checked/matched counts, planned R0/R1 vs R2/R3 steps, and samples', () => {
@@ -620,39 +730,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(buckets.singleOnly.map((i) => i.id)).toEqual([PROP_SINGLE_ID]);
   });
 
-  it('validates every starter preset and builder proposal action against merged Slice 1b contract & strict payload shapes', () => {
-    const eventTriggerSet = new Set<string>(FLOW_EVENT_TRIGGER_EVENTS);
-    const executableProposalSet = new Set<string>(BUILDER_EXECUTABLE_PROPOSAL_ACTIONS);
-
-    for (const preset of STARTER_FLOW_PRESETS) {
-      // Every offered preset must use an event trigger actually dispatched by worker.ts relayBatch.
-      expect(preset.triggerType, preset.templateKey).toBe('event');
-      expect(eventTriggerSet.has(preset.triggerEvent), `${preset.templateKey} trigger ${preset.triggerEvent}`).toBe(true);
-
-      // Every preset must pass zFlowCreateInput strictly.
-      const parsed = zFlowCreateInput.safeParse({
-        name: preset.templateKey,
-        templateKey: preset.templateKey,
-        triggerType: preset.triggerType,
-        triggerEvent: preset.triggerEvent,
-        conditions: preset.conditions,
-        steps: [...preset.steps],
-      });
-      expect(parsed.success, `${preset.templateKey}: ${parsed.success ? '' : parsed.error.message}`).toBe(true);
-
-      // Every proposal step must be executable in Slice 1b and isolate strict payload under config.payload without leaking title into payload.
-      for (const step of preset.steps) {
-        const meta = FLOW_ACTION_CATALOG[step.actionType];
-        expect(meta, `${preset.templateKey}/${step.id}`).toBeDefined();
-        if (meta.mode === 'proposal') {
-          expect(executableProposalSet.has(step.actionType), `${preset.templateKey}/${step.actionType}`).toBe(true);
-          expect(step.config.payload, `${preset.templateKey}/${step.id} payload`).toBeDefined();
-          expect(typeof step.config.payload).toBe('object');
-          expect((step.config.payload as Record<string, unknown>).title).toBeUndefined();
-        }
-      }
-    }
-
+  it('validates builder proposal actions against the contract & strict payload shapes', () => {
     // Every builder-offered proposal action defaultConfig must keep strict payload under config.payload.
     for (const action of BUILDER_EXECUTABLE_PROPOSAL_ACTIONS) {
       const cfg = FLOW_ACTION_CATALOG[action].defaultConfig;

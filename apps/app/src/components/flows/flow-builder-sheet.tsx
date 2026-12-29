@@ -44,7 +44,6 @@ import {
   flowI18nKey,
   getAllowedOpsForFieldKind,
   type NestedConditionGroup,
-  type StarterFlowPreset,
 } from './flow-catalog.ts';
 import { FlowDryRunPanel } from './flow-dry-run-panel.tsx';
 
@@ -104,24 +103,6 @@ export function buildInitialStateFromFlow(flow: FlowView): BuilderInitialState {
         ? flow.steps.map((s) => ({ ...s, config: { ...s.config } }))
         : buildEmptyInitialState().steps,
     legalEntityId: flow.legalEntityId,
-  };
-}
-
-export function buildInitialStateFromPreset(
-  preset: StarterFlowPreset,
-  localizedTitle: string,
-  localizedSummary: string,
-): BuilderInitialState {
-  return {
-    mode: 'create',
-    name: localizedTitle,
-    description: localizedSummary,
-    templateKey: preset.templateKey,
-    triggerType: preset.triggerType,
-    triggerEvent: preset.triggerEvent,
-    conditions: extractFlatConditionRules(preset.conditions as unknown as Record<string, unknown>),
-    steps: preset.steps.map((s) => ({ ...s, config: { ...s.config } })),
-    legalEntityId: null,
   };
 }
 
@@ -1628,7 +1609,9 @@ export function FlowBuilderSheet({
                 )}
               </Field>
             </div>
-            <p className="text-xs text-muted-foreground">{t('builder.scheduleUnavailableHint')}</p>
+            {initial.mode === 'create' && (
+              <p className="text-xs text-muted-foreground">{t('builder.scheduleFromTemplateHint')}</p>
+            )}
           </Card>
 
           <Card padding="md" className="space-y-3">
