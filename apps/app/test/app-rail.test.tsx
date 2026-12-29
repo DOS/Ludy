@@ -1429,7 +1429,16 @@ describe('AppRail', () => {
     });
 
     const appsWithSuites: InstalledApp[] = [
-      ...mockApps,
+      {
+        id: 'work' as AppId,
+        home: '/$slug/tasks' as NavItem['to'],
+        groups: [{ id: 'work' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem] }],
+      },
+      {
+        id: 'finance' as AppId,
+        home: '/$slug/accounting' as NavItem['to'],
+        groups: [{ id: 'finance' as AppGroupId, items: [{ to: '/$slug/inbox', label: 'documents' as any, module: 'finance' } as NavItem] }],
+      },
       {
         id: 'marketing' as AppId,
         home: '/$slug/social' as NavItem['to'],

@@ -72,12 +72,13 @@ export async function collectAllAppEntryPaths(page: Page): Promise<string[]> {
     );
   expect(hubLinks.length).toBeGreaterThan(0);
   const visitedSuiteTestIds = new Set(hubLinks.map((entry) => entry.testId));
+  // Assert all default-enabled Business Domain Suites are discovered from Apps & AI Hub;
+  // optional suites like Analytics are still crawled automatically whenever enabled in the org.
   for (const suiteTestId of [
     'apps-hub-open-crm',
     'apps-hub-open-marketing',
     'apps-hub-open-hr',
     'apps-hub-open-sign',
-    'apps-hub-open-analytics',
   ]) {
     expect(visitedSuiteTestIds.has(suiteTestId), `Apps Hub should expose ${suiteTestId}`).toBe(true);
   }

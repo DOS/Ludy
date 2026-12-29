@@ -97,6 +97,7 @@ test('nothing on the sidebar screens slides, zooms, fades or pulses when the sys
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signInNewUser(page, newEmail('reduced-motion'));
   await createOrg(page, 'Công ty Giảm chuyển động');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const links = new Set<string>(await appScreens(page));
 
   const problems = new Set<string>();
