@@ -543,7 +543,7 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
 
     const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
     expect(resumed.status).toBe('waiting_approval');
-    expect(resumed.proposalsEnqueued).toBe(1);
+    expect(resumed.proposalsEnqueued).toHaveLength(1);
 
     const proposalRow = await admin(async (c) => {
       const res = await c.query<{
@@ -610,7 +610,7 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
     expect(d14Ai.dispatchJob).toBeDefined();
     const d14Resumed = await runAutomationFlowJob({ runtime: worker }, d14Ai.dispatchJob!);
     expect(d14Resumed.status).toBe('waiting_approval');
-    expect(d14Resumed.proposalsEnqueued).toBe(1);
+    expect(d14Resumed.proposalsEnqueued).toHaveLength(1);
     expect(capturedReqs).toHaveLength(1);
     const capturedReq = capturedReqs[0]!;
     expect(capturedReq.purpose).toBe('renewal_brief');
@@ -870,7 +870,7 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       },
     );
     expect(runRes.status).toBe('succeeded');
-    expect(runRes.proposalsEnqueued).toBe(0);
+    expect(runRes.proposalsEnqueued).toHaveLength(0);
 
     // Custom flow without the isMultiDocument guard fails with SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE
     // but must NOT increment consecutive_fails or pause the flow.
