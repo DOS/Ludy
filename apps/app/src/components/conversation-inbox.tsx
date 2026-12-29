@@ -4256,6 +4256,8 @@ export function ReplyBox({
                 <Textarea
                   ref={replyInputRef}
                   aria-label={t('replyLabel')}
+                  role="combobox"
+                  aria-haspopup="listbox"
                   aria-autocomplete="list"
                   aria-expanded={slashHasOptions}
                   aria-controls={slashHasOptions ? slashListboxId : undefined}
