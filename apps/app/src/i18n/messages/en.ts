@@ -61914,6 +61914,7 @@ export const en = {
       ATTACHMENT_FILE_MISSING: 'No attachment file was provided.',
       ATTACHMENT_INVALID: 'The attachment is empty, corrupted, password-protected, or exceeds processing limits.',
       ATTACHMENT_LIMIT_EXCEEDED: 'You have reached the attachment limit for this conversation or day.',
+      CHANNEL_LIMIT_EXCEEDED: 'You have reached the maximum limit of 100 personal topic channels; archive or remove unused channels first.',
       ATTACHMENT_TOO_LARGE: 'The attachment exceeds the allowed file size limit for this format.',
       ATTACHMENT_UNSUPPORTED_TYPE: 'Unsupported file type. Allowed types: PDF, e-invoice XML, DOCX, XLSX, CSV, and PNG, JPEG, or WebP images.',
       EXTRACT_UNAVAILABLE: 'The attachment reader service is temporarily unavailable; try again later.',
@@ -66910,6 +66911,16 @@ export const en = {
         activity: {
           detail: 'View workspace activity detail',
           list: 'List workspace activities',
+        },
+        channel: {
+          archive: 'Archive or restore a personal topic channel',
+          assign_thread: 'Assign or unassign a conversation thread to a topic channel',
+          create: 'Create a personal topic channel',
+          list: 'List personal topic channels',
+          update: 'Update a personal topic channel',
+        },
+        outputs: {
+          list: 'List workspace attachments and output drafts',
         },
         routine: {
           archive: 'Archive a scheduled routine',

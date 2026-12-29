@@ -109,6 +109,19 @@ export function sanitizeVyChannelName(raw: string): string {
   return cleaned;
 }
 
+// Clamps sanitized text to at most maxUtf16 UTF-16 code units without splitting surrogate pairs,
+// matching Zod `.max(N)` string length checks even when titles or filenames contain emoji.
+function plainUtf16Line(raw: string | null | undefined, maxUtf16: number): string {
+  const cleaned = plainLine(raw ?? '', maxUtf16);
+  if (cleaned.length <= maxUtf16) return cleaned;
+  let out = '';
+  for (const ch of cleaned) {
+    if (out.length + ch.length > maxUtf16) break;
+    out += ch;
+  }
+  return out.trim();
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -352,15 +365,22 @@ export function vyChannelProposalMatchSql(
     )`,
   ];
   if (scope.scopeProjectId !== null) {
-    clauses.push(sql<boolean>`(
-      ${sourceTaskIdExpr} IS NOT NULL
-      AND EXISTS (
-        SELECT 1
-          FROM ludy_projects.project_task pt
-         WHERE pt.org_id = ${orgId}::uuid
-           AND pt.project_id = ${scope.scopeProjectId}::uuid
-           AND pt.task_id = ${sourceTaskIdExpr}
-      )
+    clauses.push(sql<boolean>`EXISTS (
+      SELECT 1
+        FROM ludy_projects.project_task pt
+       WHERE pt.org_id = ${orgId}::uuid
+         AND pt.project_id = ${scope.scopeProjectId}::uuid
+         AND (
+           (${sourceTaskIdExpr} IS NOT NULL AND pt.task_id = ${sourceTaskIdExpr})
+           OR EXISTS (
+             SELECT 1
+               FROM ludy_kernel.task lt
+              WHERE lt.org_id = ${orgId}::uuid
+                AND lt.id = pt.task_id
+                AND lt.source_ref->>'type' = 'kernel.proposal'
+                AND lt.source_ref->>'id' = (${proposalIdExpr})::text
+           )
+         )
     )`);
   }
   if (scope.scopeApp !== null) {
@@ -814,8 +834,8 @@ export const vyOutputsList = defineQuery({
 
     const items: VyOutputItem[] = [];
     for (const row of attachmentRows) {
-      const safeTitle = plainLine(row.filename, 300) || 'Tệp đính kèm';
-      const safeContentType = plainLine(row.content_type, 128) || null;
+      const safeTitle = plainUtf16Line(row.filename, 300) || 'Tệp đính kèm';
+      const safeContentType = plainUtf16Line(row.content_type, 128) || null;
       items.push({
         id: `attachment:${row.id}`,
         kind: 'attachment',
@@ -907,6 +927,7 @@ export const vyOutputsList = defineQuery({
               'source_task_id',
               'requested_by_agent',
               'requested_by_run',
+              'requested_by_grant',
               'mcp_coworker',
               'created_at',
               'decided_at',
@@ -917,6 +938,7 @@ export const vyOutputsList = defineQuery({
             .execute();
 
     // Resolve caller's own thread links for visible proposals (batch query, zero N+1).
+    // When filtering by channelId, restrict thread links to that channel so outputs never point to another channel's thread.
     const proposalIds = proposalRows.map((p) => p.id);
     const threadLinkByProposalId = new Map<string, { threadId: string; channelId: string | null }>();
     if (!scopedThread && proposalIds.length > 0) {
@@ -928,6 +950,7 @@ export const vyOutputsList = defineQuery({
            AND coworker_key = 'gm'
            AND archived_at IS NULL
            AND proposal_id = ANY(${proposalIds}::uuid[])
+           AND (${channelScope?.channelId ?? null}::uuid IS NULL OR channel_id = ${channelScope?.channelId ?? null}::uuid)
          ORDER BY proposal_id, updated_at DESC, id DESC
          LIMIT ${perSourceLimit}`.execute(ctx.trx);
       for (const row of propThreads) {
@@ -938,17 +961,18 @@ export const vyOutputsList = defineQuery({
     for (const row of proposalRows) {
       const threadLink = threadLinkByProposalId.get(row.id) ?? null;
       const coworkerKey = coworkerKeyForProposalKind(row.kind);
-      // Authorship comes strictly from actual AI agent/run/coworker attribution, never from `tainted`
+      // Authorship comes strictly from actual AI agent/run/MCP grant attribution, never from `tainted`
       // (external non-AI sources such as partner API proposals can also be marked tainted).
       const aiGenerated = Boolean(
         row.requested_by_agent !== null ||
           row.requested_by_run !== null ||
+          row.requested_by_grant !== null ||
           row.mcp_coworker !== null,
       );
       const createdAt = toIso(row.created_at);
       const updatedAt = toIso(row.decided_at ?? row.created_at);
-      const safeTitle = plainLine(row.title, 300) || 'Đề xuất';
-      const safeKind = plainLine(row.kind, 80) || null;
+      const safeTitle = plainUtf16Line(row.title, 300) || 'Đề xuất';
+      const safeKind = plainUtf16Line(row.kind, 80) || null;
 
       items.push({
         id: `proposal:${row.id}`,

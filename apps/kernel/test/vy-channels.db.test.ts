@@ -301,10 +301,27 @@ suite('Vy Workspace v2 Slice 4 channels, activity channelId filter, and Outputs/
       { actor: asUser(peerId), orgId, idempotencyKey: randomUUID() },
     );
 
-    // Seed two proposals: one non-AI tainted finance proposal (tainted=true, no AI actor) and one AI-authored CRM proposal.
+    // Seed two proposals: one non-AI tainted finance proposal (tainted=true, no AI actor) and one AI-authored CRM proposal
+    // (linked to a real seeded agent + ai_run + source_task_id per proposal_agent_chain, plus an emoji-heavy >300 UTF-16 unit title).
     let finProposalId = '';
     let crmProposalId = '';
+    const aiAgentId = randomUUID();
+    const aiRunId = randomUUID();
+    const emojiTitle = `Báo giá khách hàng XYZ ${'🚀'.repeat(180)}`;
     await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
+         VALUES ($1, $2, 'crm.sales_lead', 'Dy', 'org_chart', $3)`,
+        [orgId, aiAgentId, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
+         VALUES ($1, $2, $3, 'crm', 'crm.quote', 'running', true, now(), now() + interval '30 minutes')`,
+        [orgId, aiRunId, aiAgentId],
+      );
+      await c.query('COMMIT');
       finProposalId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted)
@@ -315,10 +332,13 @@ suite('Vy Workspace v2 Slice 4 channels, activity channelId filter, and Outputs/
       ).rows[0]!.id;
       crmProposalId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, mcp_coworker)
-           VALUES ($1, 'crm.quote', 'crm.quote.send', 'Báo giá khách hàng XYZ', '{}', ARRAY[$2::uuid], '[]', true, 'sales')
+          `INSERT INTO ludy_kernel.proposal (
+             org_id, kind, command, title, payload, eligible_approvers, authors, tainted,
+             requested_by_agent, requested_by_run, source_task_id
+           )
+           VALUES ($1, 'crm.quote', 'crm.quote.send', $3, '{}', ARRAY[$2::uuid], '[]', true, $4, $5, $6)
            RETURNING id`,
-          [orgId, ownerId],
+          [orgId, ownerId, emojiTitle, aiAgentId, aiRunId, taskOutside],
         )
       ).rows[0]!.id;
     });
@@ -359,7 +379,32 @@ suite('Vy Workspace v2 Slice 4 channels, activity channelId filter, and Outputs/
     expect(finOutputs.items.some((i) => i.title === 'peer-secret-file.pdf')).toBe(false);
     expect(finOutputs.items.some((i) => i.proposalId === crmProposalId)).toBe(false);
 
-    // 3. vy.outputs.list scoped to crmChannel returns only the CRM proposal (aiGenerated=true), zero finance items.
+    // 3. vy.outputs.list scoped to crmChannel returns only the CRM proposal (aiGenerated=true, UTF-16 title <= 300),
+    //    and linking the same proposal to a newer thread in finChannel never hijacks crmChannel's threadId/channelId.
+    const crmPropThread = await rt.execute<CoworkerThreadView>(
+      'kernel.coworker.thread.create',
+      {
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-agent-1',
+        externalSessionId: `sess-crm-prop-${randomUUID()}`,
+        title: 'Luồng CRM cho đề xuất',
+        proposalId: crmProposalId,
+        channelId: crmChannel.id,
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<CoworkerThreadView>(
+      'kernel.coworker.thread.create',
+      {
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-agent-1',
+        externalSessionId: `sess-fin-prop-newer-${randomUUID()}`,
+        title: 'Luồng khác mới hơn cho cùng đề xuất',
+        proposalId: crmProposalId,
+        channelId: finChannel.id,
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
     const crmOutputs = await rt.query<VyOutputsListResult>(
       'kernel.vy.outputs.list',
       { channelId: crmChannel.id },
@@ -369,6 +414,9 @@ suite('Vy Workspace v2 Slice 4 channels, activity channelId filter, and Outputs/
     expect(crmOutputs.counts.proposal_draft).toBe(1);
     expect(crmOutputs.items[0]?.proposalId).toBe(crmProposalId);
     expect(crmOutputs.items[0]?.aiGenerated).toBe(true);
+    expect((crmOutputs.items[0]?.title.length ?? 0)).toBeLessThanOrEqual(300);
+    expect(crmOutputs.items[0]?.threadId).toBe(crmPropThread.id);
+    expect(crmOutputs.items[0]?.channelId).toBe(crmChannel.id);
 
     // 4. Unfiltered vy.outputs.list for owner NEVER leaks peer's attachment!
     const allOwnerOutputs = await rt.query<VyOutputsListResult>(
