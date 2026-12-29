@@ -93,6 +93,7 @@ export function CashForecastImportDialog({
   const [aiAppliedCount, setAiAppliedCount] = useState<number>(0);
   const [saveSummary, setSaveSummary] = useState<{ saved: number; failed: number; firstError: string | null } | null>(null);
   const [savingProgress, setSavingProgress] = useState<{ done: number; total: number } | null>(null);
+  const [parsingFile, setParsingFile] = useState(false);
 
   const remainingSlots = Math.max(0, limit - currentItemCount);
   const mappingComplete = hasRequiredImportMapping(mapping);
@@ -206,7 +207,7 @@ export function CashForecastImportDialog({
     },
   });
 
-  const isBusy = saveSelected.isPending || suggestColumns.isPending;
+  const isBusy = saveSelected.isPending || suggestColumns.isPending || parsingFile;
 
   const handleFileChange = async (file: File | undefined) => {
     const seq = ++fileParseSeqRef.current;
@@ -216,23 +217,34 @@ export function CashForecastImportDialog({
     setSaveSummary(null);
     setExcludedRowNos(new Set());
     setSavedRowNos(new Set());
+    // Clear the previous preview immediately so Save can never submit stale rows under a newly picked file name.
+    setTable(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (!file) {
       setFileName(null);
-      setTable(null);
+      setParsingFile(false);
       return;
     }
     setFileName(file.name);
-    const parsed = await parseScheduleFile(file);
-    // Ignore stale async parse results when a newer file was chosen before this read finished.
-    if (fileParseSeqRef.current !== seq) return;
-    if (!parsed.ok) {
+    setParsingFile(true);
+    try {
+      const parsed = await parseScheduleFile(file);
+      // Ignore stale async parse results when a newer file was chosen before this read finished.
+      if (fileParseSeqRef.current !== seq) return;
+      if (!parsed.ok) {
+        setTable(null);
+        setFileError(parsed.error);
+        return;
+      }
+      setTable(parsed.table);
+      setMapping(guessCashForecastColumnMapping(parsed.table.headers));
+    } catch {
+      if (fileParseSeqRef.current !== seq) return;
       setTable(null);
-      setFileError(parsed.error);
-      return;
+      setFileError(file.name.toLowerCase().endsWith('.xlsx') ? 'invalid_xlsx' : 'empty');
+    } finally {
+      if (fileParseSeqRef.current === seq) setParsingFile(false);
     }
-    setTable(parsed.table);
-    setMapping(guessCashForecastColumnMapping(parsed.table.headers));
   };
 
   const setColumnMapping = (field: CashForecastImportField, rawValue: string) => {
@@ -455,14 +467,16 @@ export function CashForecastImportDialog({
                       <caption className="sr-only">{t('previewCaption')}</caption>
                       <TableHeader>
                         <TableRow>
-                          <TableHead scope="col" className="w-10">
-                            <Checkbox
-                              checked={allValidChecked}
-                              disabled={validRows.length === 0 || isBusy}
-                              aria-label={t('selectAllValid')}
-                              onCheckedChange={(checked) => toggleAllValid(checked === true)}
-                              data-testid="cash-forecast-import-select-all"
-                            />
+                          <TableHead scope="col" className="w-12 p-1">
+                            <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                              <Checkbox
+                                checked={allValidChecked}
+                                disabled={validRows.length === 0 || isBusy}
+                                aria-label={t('selectAllValid')}
+                                onCheckedChange={(checked) => toggleAllValid(checked === true)}
+                                data-testid="cash-forecast-import-select-all"
+                              />
+                            </div>
                           </TableHead>
                           <TableHead scope="col">{t('columns.row')}</TableHead>
                           <TableHead scope="col">{t('columns.status')}</TableHead>
@@ -482,13 +496,15 @@ export function CashForecastImportDialog({
                           const isChecked = row.valid && !isSaved && !excludedRowNos.has(row.rowNo);
                           return (
                             <TableRow key={row.rowNo} data-testid="cash-forecast-import-preview-row">
-                              <TableCell>
-                                <Checkbox
-                                  checked={isChecked}
-                                  disabled={!row.valid || isSaved || isBusy}
-                                  aria-label={t('selectRowAria', { row: String(row.rowNo) })}
-                                  onCheckedChange={(checked) => toggleRow(row.rowNo, checked === true)}
-                                />
+                              <TableCell className="w-12 p-1">
+                                <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                                  <Checkbox
+                                    checked={isChecked}
+                                    disabled={!row.valid || isSaved || isBusy}
+                                    aria-label={t('selectRowAria', { row: String(row.rowNo) })}
+                                    onCheckedChange={(checked) => toggleRow(row.rowNo, checked === true)}
+                                  />
+                                </div>
                               </TableCell>
                               <TableCell className="tabular-nums text-xs text-muted-foreground">{row.rowNo}</TableCell>
                               <TableCell className="min-w-28 text-xs">

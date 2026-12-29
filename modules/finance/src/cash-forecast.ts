@@ -52,6 +52,7 @@ import {
   lastEndedPitPeriod,
   lastEndedQuarter,
   lastEndedVatPeriod,
+  pitWithholdingDueDate,
   vatDueDate,
   type ApprovedPayment,
   type EnteredForecastItem,
@@ -860,22 +861,26 @@ async function derivedTaxEstimates(
 
     if (pitKind !== null) {
       const pitPeriodKey = lastEndedPitPeriod(today, pitKind);
-      const pitPeriodEnd = vatPeriod(pitPeriodKey).to;
-      const openPit3335 = await openPit3335BalanceForPeriod(ctx, entity, pitPeriodEnd, today);
-      if (new Decimal(openPit3335).greaterThan(0)) {
-        const [done, pitReceipts] = await Promise.all([
-          obligationDone(ctx, entity, 'pit_withholding', pitPeriodKey),
-          loadLatestTaxReceipts(ctx, entity, 'pit_05_kk'),
-        ]);
-        if (pitReceipts.truncated) truncated = true;
-        const pitEstimate = derivePitWithholdingEstimate({
-          today,
-          pitFilingPeriod: pitKind,
-          openBalance3335: openPit3335,
-          done,
-          hasReceipt: pitReceipts.byKey.has(receiptKey('pit_05_kk', pitPeriodKey)),
-        });
-        if (pitEstimate !== null) estimates.push(pitEstimate);
+      const pitDue = pitWithholdingDueDate(pitPeriodKey, pitKind);
+      // Gate the TK 3335 aggregation on the statutory due date falling inside the 90-day horizon (matching VAT and CIT).
+      if (pitDue !== null && pitDue >= today && pitDue <= last) {
+        const pitPeriodEnd = vatPeriod(pitPeriodKey).to;
+        const openPit3335 = await openPit3335BalanceForPeriod(ctx, entity, pitPeriodEnd, today);
+        if (new Decimal(openPit3335).greaterThan(0)) {
+          const [done, pitReceipts] = await Promise.all([
+            obligationDone(ctx, entity, 'pit_withholding', pitPeriodKey),
+            loadLatestTaxReceipts(ctx, entity, 'pit_05_kk'),
+          ]);
+          if (pitReceipts.truncated) truncated = true;
+          const pitEstimate = derivePitWithholdingEstimate({
+            today,
+            pitFilingPeriod: pitKind,
+            openBalance3335: openPit3335,
+            done,
+            hasReceipt: pitReceipts.byKey.has(receiptKey('pit_05_kk', pitPeriodKey)),
+          });
+          if (pitEstimate !== null) estimates.push(pitEstimate);
+        }
       }
     }
   }

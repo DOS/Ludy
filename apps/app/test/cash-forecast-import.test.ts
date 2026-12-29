@@ -108,8 +108,9 @@ describe('heuristic column matching & PII masking (#13683)', () => {
     expect(JSON.stringify(masked)).not.toContain('2026-10-20');
   });
 
-  it('masks sample values so zero raw labels, names, or amounts leave the browser for AI suggestion', () => {
+  it('masks sample values including decomposed NFD Vietnamese combining marks so zero raw labels or amounts leave the browser', () => {
     expect(maskScheduleSample('Nguyễn Văn A - 15.000.000')).toBe('aaaaaa aaa a - 9');
+    expect(maskScheduleSample('Nguyễn Văn A'.normalize('NFD'))).toBe('aaaaaa aaa a');
     const parsed = parseScheduleCsvText('Tên,Tiền,Ngày\nCông ty ABC,25000000,2026-10-20\nTrả lương T10,12000000,2026-10-25');
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -164,10 +165,16 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(parseImportAmount('+5.000.000', 'VND')).toEqual({ amount: '5000000', negative: false, explicitPositive: true });
     expect(parseImportAmount('1,250.50 USD', 'USD')).toEqual({ amount: '1250.5', negative: false, explicitPositive: false });
     expect(parseImportAmount('1.250,50', 'EUR')).toEqual({ amount: '1250.5', negative: false, explicitPositive: false });
-    // Single separator + 3 digits on text cells must be treated as thousands grouping (NEVER 1.5 or 25).
-    expect(parseImportAmount('1,500', 'USD', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
-    expect(parseImportAmount('25,000', 'USD', 'text')).toEqual({ amount: '25000', negative: false, explicitPositive: false });
-    expect(parseImportAmount('1.500', 'EUR', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    // Zero-decimal currencies (VND) accept 1..3 digit thousands grouping ("15.000" -> 15000).
+    expect(parseImportAmount('15.000', 'VND', 'text')).toEqual({ amount: '15000', negative: false, explicitPositive: false });
+    // Mixed-separator decimal currency values ("1,500.00" USD / "1.500,00" EUR) parse unambiguously.
+    expect(parseImportAmount('1,500.00', 'USD', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1.500,00', 'EUR', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    // On decimal currencies, single separator + 3 digits ("1,500", "1.500", "25,000") is ambiguous between 1.5 and 1500: reject fail-closed.
+    expect(parseImportAmount('1,500', 'USD', 'text')).toBeNull();
+    expect(parseImportAmount('25,000', 'USD', 'text')).toBeNull();
+    expect(parseImportAmount('1.500', 'USD', 'text')).toBeNull();
+    expect(parseImportAmount('1.500', 'EUR', 'text')).toBeNull();
     // Native XLSX numeric cells always treat '.' as decimal, clean IEEE-754 float noise, and expand scientific notation.
     expect(parseImportAmount('1500.5', 'USD', 'number')).toEqual({ amount: '1500.5', negative: false, explicitPositive: false });
     expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false, explicitPositive: false });

@@ -26,7 +26,6 @@ import { isXlsxDate1904, MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRo
 
 export const MAX_CASH_FORECAST_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_CASH_FORECAST_IMPORT_ROWS = 1_000;
-export const CASH_FORECAST_IMPORT_FILE_EXTENSIONS = ['.csv', '.tsv', '.txt', '.xlsx'] as const;
 
 export type CashForecastImportFileError =
   | 'unsupported_type'
@@ -340,11 +339,12 @@ export async function parseScheduleFile(
   return { ok: false, error: 'unsupported_type' };
 }
 
-/** Masks cell values into structural shapes only (digits -> '9', letters -> 'a', capped at 16 chars) so zero PII or amounts ever leave the browser for AI column suggestion. */
+/** Masks cell values into structural shapes only (NFC-normalized, digits -> '9', letters -> 'a', combining marks dropped, capped at 16 chars) so zero PII or amounts ever leave the browser for AI column suggestion. */
 export function maskScheduleSample(raw: string): string {
-  const cleaned = stripControls(raw);
+  const cleaned = stripControls(raw).normalize('NFC');
   if (cleaned === '') return '';
   return Array.from(cleaned)
+    .filter((ch) => !/\p{M}/u.test(ch))
     .slice(0, CASH_FORECAST_IMPORT_SAMPLE_MAX)
     .map((ch) => {
       if (/\p{Nd}/u.test(ch)) return '9';
@@ -550,12 +550,15 @@ export function parseImportAmount(
     } else if (dots === 1 || commas === 1) {
       const sep = dots === 1 ? '.' : ',';
       const [intPart = '', fracPart = ''] = body.split(sep);
-      // Treat single separator followed by exactly 3 digits as thousands grouping when intPart is 1..3 non-zero digits
-      // (so USD "1,500" and EUR "1.500" become 1500 instead of silently truncating to 1.5).
-      // Reject >= 4 integer digits or zero-prefixed "0.500" on text cells as ambiguous.
+      // On zero-decimal currencies (VND/JPY/KRW), 1..3 non-zero digits + separator + 3 digits is unambiguous thousands grouping ("15.000" -> 15000).
+      // On decimal currencies (USD/EUR/etc.), single separator + 3 digits ("1.500" or "1,500") is ambiguous between 1.5 and 1500: reject fail-closed
+      // so neither direction is silently corrupted by 1000x (mixed "1,500.00" or XLSX numeric cells still import cleanly).
       if (fracPart.length === 3) {
-        if (intPart.length >= 1 && intPart.length <= 3 && !/^0+$/.test(intPart)) canonicalText = `${intPart}${fracPart}`;
-        else return null;
+        if (units === 0 && intPart.length >= 1 && intPart.length <= 3 && !/^0+$/.test(intPart)) {
+          canonicalText = `${intPart}${fracPart}`;
+        } else {
+          return null;
+        }
       } else {
         canonicalText = `${intPart}.${fracPart}`;
       }
