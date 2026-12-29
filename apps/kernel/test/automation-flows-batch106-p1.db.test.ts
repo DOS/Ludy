@@ -717,6 +717,60 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
     );
     expect(taskLeak.status).toBe('failed');
     expect(taskLeak.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+
+    // Private project cannot leak budget metrics into an arbitrary conversation note either.
+    const noteConvId = randomUUID();
+    const notePartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'organization', 'Note Guard Customer')`,
+        [orgId, notePartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (
+           org_id, id, channel_connection_id, kind, external_thread_id, party_id, last_seq
+         ) VALUES ($1, $2, $3, 'direct', 'thread-note-guard', $4, 1)`,
+        [orgId, noteConvId, channelConnId, notePartyId],
+      );
+    });
+    const budgetToConvNoteFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Private project -> conversation note leak guard',
+        triggerType: 'event',
+        triggerEvent: 'projects.budget.threshold_crossed',
+        steps: [
+          {
+            id: 'add_conv_note',
+            kind: 'action',
+            actionType: 'kernel.flow.add_conversation_note',
+            config: {
+              conversationId: noteConvId,
+              body: 'Private budget {{trigger.budget.projectId}} {{trigger.budget.usedPercent}}%',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: budgetToConvNoteFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    const noteLeak = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: budgetToConvNoteFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'projects.budget.threshold_crossed',
+        rawPayload: { projectId: privateProjectId, usedPercent: 92 },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(noteLeak.status).toBe('failed');
+    expect(noteLeak.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
 
   it('P1 #3: pins expectedRecipientEmail on payment reminder proposals, warns in inbox, and rejects fail-closed on email mutation', async () => {

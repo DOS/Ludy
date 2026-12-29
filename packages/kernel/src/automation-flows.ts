@@ -2817,6 +2817,55 @@ async function hydrateTriggerSnapshot(
   }
 }
 
+function stringReferencesTriggerOrDerived(
+  raw: unknown,
+  triggerDerivedSteps: ReadonlySet<string>,
+): boolean {
+  if (typeof raw !== 'string') return false;
+  if (/\{\{\s*trigger\./.test(raw)) return true;
+  if (triggerDerivedSteps.size === 0) return false;
+  for (const match of raw.matchAll(/\{\{\s*steps\.([a-zA-Z0-9_-]+)\./g)) {
+    const refId = match[1];
+    if (refId && triggerDerivedSteps.has(refId)) return true;
+  }
+  return false;
+}
+
+function valueReferencesTriggerOrDerived(
+  raw: unknown,
+  triggerDerivedSteps: ReadonlySet<string>,
+): boolean {
+  if (typeof raw === 'string') return stringReferencesTriggerOrDerived(raw, triggerDerivedSteps);
+  if (Array.isArray(raw)) {
+    return raw.some((item) => valueReferencesTriggerOrDerived(item, triggerDerivedSteps));
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.values(raw as Record<string, unknown>).some((v) =>
+      valueReferencesTriggerOrDerived(v, triggerDerivedSteps),
+    );
+  }
+  return false;
+}
+
+function computeTriggerDerivedStepIds(
+  steps: readonly FlowStep[],
+  upToExclusiveIndex: number,
+  priorStepModes: ReadonlyMap<string, string>,
+): Set<string> {
+  const derived = new Set<string>();
+  const limit = Math.min(upToExclusiveIndex, steps.length);
+  for (let i = 0; i < limit; i += 1) {
+    const s = steps[i]!;
+    if (
+      priorStepModes.get(s.id) === 'ai_executed' ||
+      valueReferencesTriggerOrDerived(s.config, derived)
+    ) {
+      derived.add(s.id);
+    }
+  }
+  return derived;
+}
+
 // --- Template resolution helper ---
 
 function resolveStepString(
@@ -4640,8 +4689,11 @@ export const flowDispatch = defineCommand({
       switch (step.actionType) {
         case 'projects.flow.create_project_from_template': {
           if (hydrated.confidential || hydrated.restrictedSource) {
-            autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
-            break;
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+            if (valueReferencesTriggerOrDerived([step.config.name, step.config.description], derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
           }
           const templateId =
             typeof step.config.templateId === 'string' && step.config.templateId.trim().length > 0
@@ -4796,8 +4848,13 @@ export const flowDispatch = defineCommand({
 
         case 'kernel.flow.create_task': {
           if (hydrated.confidential || hydrated.restrictedSource) {
-            autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
-            break;
+            // Refuse org-visible standalone tasks that interpolate restricted trigger/derived fields,
+            // while preserving static fallback notices for confidential envelope workflows (#13631).
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+            if (valueReferencesTriggerOrDerived([step.config.title, step.config.description], derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
           }
           const title = resolveStepString(step.config.title, snapshot, taintedStepIds, 200);
           const desc =
@@ -4921,6 +4978,13 @@ export const flowDispatch = defineCommand({
         }
 
         case 'kernel.flow.add_conversation_note': {
+          if (hydrated.confidential || hydrated.restrictedSource) {
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+            if (valueReferencesTriggerOrDerived(step.config.body, derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
+          }
           const conversationId = resolveStepString(
             step.config.conversationId ?? '{{trigger.conversation.id}}',
             snapshot,

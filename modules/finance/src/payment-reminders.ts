@@ -1370,15 +1370,20 @@ export const flowPreparePaymentReminder = defineCommand({
     const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
-    const recipientEmail = customer.email?.trim() ?? '';
-    if (!PLAIN_ADDRESS.test(recipientEmail)) {
+    const parsedRecipientEmail = z
+      .string()
+      .trim()
+      .toLowerCase()
+      .pipe(z.email().max(320))
+      .safeParse(customer.email ?? '');
+    if (!parsedRecipientEmail.success || !PLAIN_ADDRESS.test(parsedRecipientEmail.data)) {
       throw new DomainError(
         'CUSTOMER_EMAIL_REQUIRED',
         409,
         'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại',
       );
     }
-    const expectedRecipientEmail = recipientEmail.toLowerCase();
+    const expectedRecipientEmail = parsedRecipientEmail.data;
     if (
       input.expectedRecipientEmail !== undefined &&
       input.expectedRecipientEmail !== expectedRecipientEmail
