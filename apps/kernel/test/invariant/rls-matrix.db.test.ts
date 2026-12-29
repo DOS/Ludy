@@ -8627,7 +8627,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           title: 'RLS matrix journey step',
           owner_role: 'hr',
           status: 'pending',
-          is_sensitive: false,
+          is_sensitive: 'false',
         },
       };
     },
