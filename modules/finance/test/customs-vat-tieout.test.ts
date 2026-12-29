@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for TK 33312 customs VAT tie-out engine (Refs #13836).
 import { describe, expect, it } from 'vitest';
-import type { CustomsGntReceipt, VnaccsDeclaration } from '@ludy/kernel-contract';
+import { zCustomsNonNegativeMoney, zCustomsPositiveDecimal, type CustomsGntReceipt, type VnaccsDeclaration } from '@ludy/kernel-contract';
 import {
   CustomsTieOutError,
   ZERO_CUSTOMS_LEDGER_SNAPSHOT,
@@ -287,5 +287,13 @@ describe('customs-vat-tieout', () => {
         hasLedgerActivity: false,
       }),
     ).toThrow(expect.objectContaining({ code: 'TENANT_SCOPE_MISMATCH' }));
+
+    // Regression: oversized malformed decimals must fail fast without quadratic regex backtracking.
+    const started = Date.now();
+    expect(zCustomsPositiveDecimal.safeParse(`0.${'1'.repeat(900_000)}x`).success).toBe(false);
+    expect(zCustomsNonNegativeMoney.safeParse(`0.${'1'.repeat(900_000)}x`).success).toBe(false);
+    expect(zCustomsPositiveDecimal.safeParse('0.0005').success).toBe(true);
+    expect(zCustomsPositiveDecimal.safeParse('0.0').success).toBe(false);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });

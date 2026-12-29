@@ -45,20 +45,32 @@ export type CustomsDraftKind = (typeof CUSTOMS_DRAFT_KINDS)[number];
 export const zCustomsDraftKind = z.enum(CUSTOMS_DRAFT_KINDS);
 
 const NON_NEGATIVE_DECIMAL_RE = /^(?:0|[1-9]\d*)(?:\.\d{1,10})?$/;
-const POSITIVE_DECIMAL_RE = /^(?:0\.\d*[1-9]\d*|[1-9]\d*(?:\.\d{1,10})?)$/;
+const POSITIVE_DECIMAL_RE = /^(?:0\.0*[1-9]\d*|[1-9]\d*(?:\.\d{1,10})?)$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TAX_CODE_RE = /^(?:\d{10}(?:-\d{3})?|\d{12})$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 
-export const zCustomsNonNegativeMoney = z.string().trim().regex(NON_NEGATIVE_DECIMAL_RE, 'Amount must be a non-negative decimal string');
-export const zCustomsPositiveDecimal = z.string().trim().regex(POSITIVE_DECIMAL_RE, 'Value must be a positive decimal string');
+export const zCustomsNonNegativeMoney = z
+  .string()
+  .trim()
+  .refine((s) => s.length <= 40 && NON_NEGATIVE_DECIMAL_RE.test(s), 'Amount must be a non-negative decimal string');
+export const zCustomsPositiveDecimal = z
+  .string()
+  .trim()
+  .refine((s) => s.length <= 40 && POSITIVE_DECIMAL_RE.test(s), 'Value must be a positive decimal string');
 export const zCustomsIsoDate = z
   .string()
   .trim()
-  .regex(ISO_DATE_RE, 'Date must be YYYY-MM-DD')
+  .refine((s) => s.length === 10 && ISO_DATE_RE.test(s), 'Date must be YYYY-MM-DD')
   .refine(isCalendarDate, 'Date must be a valid calendar date');
-export const zCustomsTaxCode = z.string().trim().regex(TAX_CODE_RE, 'Invalid Vietnamese tax code');
-export const zCustomsCurrency = z.string().trim().regex(CURRENCY_RE, 'Currency must be a 3-letter ISO-4217 code');
+export const zCustomsTaxCode = z
+  .string()
+  .trim()
+  .refine((s) => s.length <= 14 && TAX_CODE_RE.test(s), 'Invalid Vietnamese tax code');
+export const zCustomsCurrency = z
+  .string()
+  .trim()
+  .refine((s) => s.length === 3 && CURRENCY_RE.test(s), 'Currency must be a 3-letter ISO-4217 code');
 
 export const zCustomsHsLine = z.object({
   lineNo: z.number().int().positive().max(CUSTOMS_MAX_HS_LINES),

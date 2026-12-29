@@ -1594,16 +1594,16 @@ function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[
         findDirectChildText(node, ['triGiaTinhThue']),
       importDutyVnd:
         findText(node, ['importDutyVnd', 'tongThueNK'], HS_LINE_TAGS) ??
-        findDirectChildText(node, ['thueNK', 'importDuty']),
+        findDirectChildText(node, ['thueNK', 'tienThueNK', 'importDuty']),
       sctVnd:
         findText(node, ['sctVnd', 'tongThueTTDB'], HS_LINE_TAGS) ??
-        findDirectChildText(node, ['thueTTDB', 'sct']),
+        findDirectChildText(node, ['thueTTDB', 'tienThueTTDB', 'sct']),
       envTaxVnd:
         findText(node, ['envTaxVnd', 'tongThueBVMT'], HS_LINE_TAGS) ??
-        findDirectChildText(node, ['thueBVMT', 'envTax']),
+        findDirectChildText(node, ['thueBVMT', 'tienThueBVMT', 'envTax']),
       importVatVnd:
         findText(node, ['importVatVnd', 'tongThueGTGT'], HS_LINE_TAGS) ??
-        findDirectChildText(node, ['thueGTGTNK', 'thueGTGT', 'importVat']),
+        findDirectChildText(node, ['thueGTGTNK', 'thueGTGT', 'tienThueGTGT', 'importVat']),
       ...(hsLines.length > 0 ? { hsLines } : {}),
     };
   });
