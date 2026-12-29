@@ -345,6 +345,14 @@ export function buildDeterministicSignFlowDraftPayload(
         'Standalone draft proposals cannot specify sourceId, quoteId, or salesOrderId',
       );
     }
+  } else if (effectiveSourceKind === 'project_acceptance') {
+    if (payload.quoteId != null || payload.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'project_acceptance draft proposals cannot specify quoteId or salesOrderId',
+      );
+    }
   }
 
   const rawSourceId =

@@ -405,6 +405,13 @@ suite('Ludy Flows x eSign draft security invariants (#13686)', () => {
     const fLaterMinutesDocx = await seedPdfFile(orgA, ownerA, 'later-private-minutes-docx');
 
     const { tplWithHrDocx, tplWithChildHrDocx, tplCleanChildDocx } = await admin(async (c) => {
+      const hrMeta = (
+        await c.query<{ storage_key: string; generation: string; sha256: string }>(
+          'SELECT storage_key, generation, sha256 FROM ludy_kernel.file WHERE org_id = $1 AND id = $2',
+          [orgA, hrFileA],
+        )
+      ).rows[0]!;
+
       const t1 = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_sign.template (
@@ -420,20 +427,13 @@ suite('Ludy Flows x eSign draft security invariants (#13686)', () => {
             safeFileMetaA.generation,
             safeFileMetaA.sha256,
             hrFileA,
-            (await c.query<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [orgA, hrFileA])).rows[0]!.storage_key,
-            (await c.query<{ generation: string }>('SELECT generation FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [orgA, hrFileA])).rows[0]!.generation,
-            (await c.query<{ sha256: string }>('SELECT sha256 FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [orgA, hrFileA])).rows[0]!.sha256,
+            hrMeta.storage_key,
+            hrMeta.generation,
+            hrMeta.sha256,
             ownerA,
           ],
         )
       ).rows[0]!.id;
-
-      const hrMeta = (
-        await c.query<{ storage_key: string; generation: string; sha256: string }>(
-          'SELECT storage_key, generation, sha256 FROM ludy_kernel.file WHERE org_id = $1 AND id = $2',
-          [orgA, hrFileA],
-        )
-      ).rows[0]!;
 
       // Clean doc_index = 1 keeps template.source_docx_file_id NULL; confidential docx lives ONLY on doc_index = 2.
       const t2 = (
@@ -604,18 +604,43 @@ suite('Ludy Flows x eSign draft security invariants (#13686)', () => {
       ),
     ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
 
-    // Direct helper check: mismatched org_id must fail closed (return true).
-    const mismatchBlocked = await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('SET LOCAL ROLE ludy_tenant');
-      await c.query(`SELECT pg_catalog.set_config('ludy.org_id', $1, true)`, [orgB]);
-      const r = await c.query<{ restricted: boolean }>(
-        `SELECT ludy_sign.is_confidential_flow_file($1::uuid, $2::uuid, NULL) AS restricted`,
-        [orgA, safeFileA],
-      );
-      await c.query('ROLLBACK');
-      return r.rows[0]!.restricted;
-    });
-    expect(mismatchBlocked).toBe(true);
+    // Direct helper check under real sealed system context (ludy_worker).
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
+    await workerClient.connect();
+    try {
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgB]);
+      const mismatchBlocked = (
+        await workerClient.query<{ restricted: boolean }>(
+          `SELECT ludy_sign.is_confidential_flow_file($1::uuid, $2::uuid, NULL) AS restricted`,
+          [orgA, safeFileA],
+        )
+      ).rows[0]!.restricted;
+      await workerClient.query('ROLLBACK');
+      expect(mismatchBlocked).toBe(true);
+
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      const safeAllowed = (
+        await workerClient.query<{ restricted: boolean }>(
+          `SELECT ludy_sign.is_confidential_flow_file($1::uuid, $2::uuid, NULL) AS restricted`,
+          [orgA, safeFileA],
+        )
+      ).rows[0]!.restricted;
+      const minutesBlocked = (
+        await workerClient.query<{ restricted: boolean }>(
+          `SELECT ludy_sign.is_confidential_flow_file($1::uuid, $2::uuid, NULL) AS restricted`,
+          [orgA, fLaterMinutesDocx.id],
+        )
+      ).rows[0]!.restricted;
+      await workerClient.query('ROLLBACK');
+      expect(safeAllowed).toBe(false);
+      expect(minutesBlocked).toBe(true);
+    } finally {
+      await workerClient.end();
+    }
   });
 });

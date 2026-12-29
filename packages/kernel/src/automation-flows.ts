@@ -1336,6 +1336,14 @@ async function prepareFlowSignDraftProposal(
         'Standalone draft proposals cannot specify sourceId, quoteId, or salesOrderId',
       );
     }
+  } else if (effectiveSourceKind === 'project_acceptance') {
+    if (parsed.data.quoteId != null || parsed.data.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'project_acceptance draft proposals cannot specify quoteId or salesOrderId',
+      );
+    }
   }
   const validatedSourceIdRaw =
     effectiveSourceKind === 'crm_quote'
