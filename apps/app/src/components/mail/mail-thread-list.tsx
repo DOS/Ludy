@@ -2,7 +2,7 @@
 // Pane 2 of Ludy Mail: Search bar, quick filters, bulk action bar, and WCAG-valid thread list
 // (uses role="grid"/role="row"/role="gridcell" when row action controls are active, and role="listbox"/role="option"
 // with zero nested interactive descendants when plain selection is rendered).
-import type { RefObject } from 'react';
+import { useRef, type RefObject } from 'react';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -23,11 +23,41 @@ import {
   MailUnreadIcon,
 } from './mail-icons.tsx';
 import {
+  insertMailSearchToken,
+  parseMailSearchQuery,
+  removeMailSearchToken,
+  type MailSearchToken,
+} from './mail-search-filters.ts';
+import {
   MAIL_AI_CATEGORY_LABELS,
   formatMailTimestamp,
   formatParticipantLabel,
 } from './mail-utils.ts';
 import type { MailQuickFilter, MailSyncStatus, MailThreadSummaryView } from './types.ts';
+
+export interface MailThreadListLabels {
+  fromChip: string;
+  fromChipAria: string;
+  removeFilterAria: (label: string) => string;
+  tokenHasAttachment: string;
+  tokenUnread: string;
+  tokenFlagged: string;
+  tokenImportant: string;
+  tokenFromPrefix: string;
+  activeFiltersAria: string;
+}
+
+const DEFAULT_LIST_LABELS: MailThreadListLabels = {
+  fromChip: 'from:',
+  fromChipAria: 'Thêm bộ lọc người gửi from: và đưa con trỏ vào ô tìm kiếm',
+  removeFilterAria: (label) => `Bỏ bộ lọc ${label}`,
+  tokenHasAttachment: 'Có tệp',
+  tokenUnread: 'Chưa đọc',
+  tokenFlagged: 'Gắn sao',
+  tokenImportant: 'Quan trọng',
+  tokenFromPrefix: 'Từ',
+  activeFiltersAria: 'Các bộ lọc đang áp dụng trong từ khóa',
+};
 
 export interface MailThreadListProps {
   folderTitle: string;
@@ -58,6 +88,7 @@ export interface MailThreadListProps {
   hasMore?: boolean | undefined;
   loadingMore?: boolean | undefined;
   onLoadMore?: (() => void) | undefined;
+  labels?: Partial<MailThreadListLabels> | undefined;
   className?: string | undefined;
 }
 
@@ -173,8 +204,43 @@ export function MailThreadList({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  labels,
   className,
 }: MailThreadListProps) {
+  const localSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const effectiveSearchInputRef = searchInputRef ?? localSearchInputRef;
+  const listLabels: MailThreadListLabels = { ...DEFAULT_LIST_LABELS, ...labels };
+  const parsedSearch = parseMailSearchQuery(searchQuery);
+  const activeTokens = parsedSearch.tokens;
+  const formatTokenLabel = (token: MailSearchToken): string => {
+    switch (token.kind) {
+      case 'has_attachment':
+        return listLabels.tokenHasAttachment;
+      case 'is_unread':
+        return listLabels.tokenUnread;
+      case 'is_flagged':
+        return listLabels.tokenFlagged;
+      case 'is_important':
+        return listLabels.tokenImportant;
+      case 'from':
+        return `${listLabels.tokenFromPrefix}: ${token.value}`;
+    }
+  };
+  const handleInsertFromToken = () => {
+    const nextQuery = insertMailSearchToken(searchQuery, 'from:');
+    onSearchChange(nextQuery);
+    const input = effectiveSearchInputRef.current;
+    if (input) {
+      input.focus();
+      if (typeof input.setSelectionRange === 'function') {
+        try {
+          input.setSelectionRange(nextQuery.length, nextQuery.length);
+        } catch {
+          // Some search input implementations reject setSelectionRange.
+        }
+      }
+    }
+  };
   const selectedSet = new Set(selectedIds);
   const selectedVisibleCount = threads.reduce(
     (count, thread) => (selectedSet.has(thread.id) ? count + 1 : count),
@@ -262,7 +328,7 @@ export function MailThreadList({
             className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground"
           />
           <Input
-            ref={searchInputRef}
+            ref={effectiveSearchInputRef}
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -296,13 +362,55 @@ export function MailThreadList({
                 aria-pressed={active}
                 data-testid={`mail-filter-${filter.id}`}
                 onClick={() => onQuickFilterChange(filter.id)}
-                className={cn(active && 'border-border font-medium text-foreground')}
+                className={cn(
+                  'max-md:min-h-11',
+                  active && 'border-border font-medium text-foreground',
+                )}
               >
                 {filter.label}
               </Button>
             );
           })}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-label={listLabels.fromChipAria}
+            data-testid="mail-filter-from-btn"
+            onClick={handleInsertFromToken}
+            className="font-mono max-md:min-h-11"
+          >
+            {listLabels.fromChip}
+          </Button>
         </div>
+
+        {activeTokens.length > 0 && (
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={listLabels.activeFiltersAria}
+            data-testid="mail-active-search-chips"
+          >
+            {activeTokens.map((token) => {
+              const tokenLabel = formatTokenLabel(token);
+              return (
+                <Button
+                  key={token.id}
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  aria-label={listLabels.removeFilterAria(tokenLabel)}
+                  data-testid={`mail-active-search-chip-${token.kind}`}
+                  onClick={() => onSearchChange(removeMailSearchToken(searchQuery, token))}
+                  className="max-w-full gap-1 border border-border/80 font-medium text-foreground max-md:min-h-11"
+                >
+                  <span className="truncate">{tokenLabel}</span>
+                  <NavIcon name="close" className="size-3 shrink-0" />
+                </Button>
+              );
+            })}
+          </div>
+        )}
 
         {onToggleBulkSelect && threads.length > 0 && !hasBulkSelection && (
           <div className="flex items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">

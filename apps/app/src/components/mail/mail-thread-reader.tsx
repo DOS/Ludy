@@ -11,13 +11,18 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { MailComposer } from './mail-composer.tsx';
 import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
+import { buildEmlFilename, buildThreadEml, downloadEmlFile } from './mail-export.ts';
 import {
   MailAlertIcon,
   MailArchiveIcon,
   MailArrowLeftIcon,
+  MailCollapseAllIcon,
+  MailDownloadIcon,
+  MailExpandAllIcon,
   MailForwardIcon,
   MailInboxIcon,
   MailPaperclipIcon,
+  MailPrintIcon,
   MailReplyIcon,
   MailSpamIcon,
   MailStarIcon,
@@ -25,6 +30,7 @@ import {
   MailUnreadIcon,
 } from './mail-icons.tsx';
 import { MailMessageFrame } from './mail-message-frame.tsx';
+import { MailThreadPrintDialog, type MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
 import {
   MAIL_AI_CATEGORY_LABELS,
   differentReplyTo,
@@ -45,6 +51,26 @@ import type {
   MailThreadDetailView,
 } from './types.ts';
 
+export interface MailThreadReaderLabels {
+  expandAll: string;
+  collapseAll: string;
+  messagesCount: (count: number) => string;
+  printThread: string;
+  printThreadAria: string;
+  exportEml: string;
+  exportEmlAria: string;
+}
+
+const DEFAULT_READER_LABELS: MailThreadReaderLabels = {
+  expandAll: 'Mở rộng tất cả',
+  collapseAll: 'Thu gọn tất cả',
+  messagesCount: (count) => `${count} thư`,
+  printThread: 'In',
+  printThreadAria: 'Mở bản in hội thoại email',
+  exportEml: 'Tải .eml',
+  exportEmlAria: 'Tải xuống tệp .eml lưu trữ hội thoại',
+};
+
 export interface MailThreadReaderProps {
   thread: MailThreadDetailView | null;
   /** The open mailbox's own address, which an answer never goes to. */
@@ -56,6 +82,8 @@ export interface MailThreadReaderProps {
   aiSummarizeLabel?: string | undefined;
   aiSummarizeRefreshLabel?: string | undefined;
   aiDraftLabel?: string | undefined;
+  labels?: Partial<MailThreadReaderLabels> | undefined;
+  printLabels?: Partial<MailThreadPrintLabels> | undefined;
   canSend?: boolean | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
   composerConflict?: MailDraftConflict | null | undefined;
@@ -101,6 +129,7 @@ export interface MailThreadReaderProps {
   /** Opens a new draft with the content of an email that failed to send. */
   onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
+  onExportEml?: ((thread: MailThreadDetailView) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   /** Why no thread is shown, when the address names one: still loading, or it cannot be opened. */
   pendingThreadState?: 'loading' | 'unavailable' | undefined;
@@ -117,6 +146,8 @@ export function MailThreadReader({
   aiSummarizeLabel = 'Tóm tắt với Vy',
   aiSummarizeRefreshLabel = 'Tóm tắt lại với Vy',
   aiDraftLabel = 'Vy gợi ý trả lời',
+  labels,
+  printLabels,
   canSend = true,
   composerDraft = null,
   composerConflict = null,
@@ -159,14 +190,21 @@ export function MailThreadReader({
   onDiscardComposer,
   onReopenFailed,
   onMessageExpand,
+  onExportEml,
   overrideContent,
   pendingThreadState,
   className,
 }: MailThreadReaderProps) {
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [aiSummaryOpen, setAiSummaryOpen] = useState(true);
+  const [printOpen, setPrintOpen] = useState(false);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const focusReopenedRef = useRef(false);
+  const readerLabels: MailThreadReaderLabels = { ...DEFAULT_READER_LABELS, ...labels };
+
+  useEffect(() => {
+    setPrintOpen(false);
+  }, [thread?.id]);
 
   // The composer opens below every message: bring a reopened email into view and move focus to it.
   useEffect(() => {
@@ -277,6 +315,40 @@ export function MailThreadReader({
     }
   };
 
+  const hasMultipleMessages = Boolean(thread && thread.messages.length >= 2);
+  const allMessagesExpanded = Boolean(
+    thread &&
+      thread.messages.length >= 2 &&
+      thread.messages.every((msg) => isMessageExpanded(msg.id)),
+  );
+
+  const handleToggleExpandAll = () => {
+    if (!thread || thread.messages.length < 2) return;
+    const nextExpanded = !allMessagesExpanded;
+    const nextPatch: Record<string, boolean> = {};
+    const newlyExpandedIds: string[] = [];
+    for (const msg of thread.messages) {
+      if (nextExpanded && !isMessageExpanded(msg.id)) {
+        newlyExpandedIds.push(msg.id);
+      }
+      nextPatch[msg.id] = nextExpanded;
+    }
+    setExpandedMap((prev) => ({ ...prev, ...nextPatch }));
+    for (const id of newlyExpandedIds) {
+      onMessageExpand?.(id);
+    }
+  };
+
+  const handleExportEml = () => {
+    if (!thread) return;
+    if (onExportEml) {
+      onExportEml(thread);
+      return;
+    }
+    const eml = buildThreadEml(thread);
+    downloadEmlFile(buildEmlFilename(thread.subject, thread.id), eml);
+  };
+
   return (
     <main
       aria-label={thread ? 'Nội dung hội thoại email' : 'Soạn thư mới'}
@@ -311,6 +383,32 @@ export function MailThreadReader({
                 Chỉ xem
               </Badge>
             )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={thread.messages.length === 0}
+              aria-label={readerLabels.printThreadAria}
+              onClick={() => setPrintOpen(true)}
+              data-testid="mail-reader-print-btn"
+              className="print:hidden max-md:min-h-11 max-md:min-w-11"
+            >
+              <MailPrintIcon />
+              <span className="hidden sm:inline lg:hidden 2xl:inline">{readerLabels.printThread}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={thread.messages.length === 0}
+              aria-label={readerLabels.exportEmlAria}
+              onClick={handleExportEml}
+              data-testid="mail-reader-export-eml-btn"
+              className="print:hidden max-md:min-h-11 max-md:min-w-11"
+            >
+              <MailDownloadIcon />
+              <span className="hidden sm:inline lg:hidden 2xl:inline">{readerLabels.exportEml}</span>
+            </Button>
             {onToggleStar && (
               <Button
                 type="button"
@@ -761,6 +859,30 @@ export function MailThreadReader({
           </div>
         )}
 
+        {hasMultipleMessages && thread && (
+          <div className="flex items-center justify-between gap-2 print:hidden">
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {readerLabels.messagesCount(thread.messages.length)}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-expanded={allMessagesExpanded}
+              onClick={handleToggleExpandAll}
+              data-testid="mail-toggle-expand-all-btn"
+              className="max-md:min-h-11"
+            >
+              {allMessagesExpanded ? (
+                <MailCollapseAllIcon className="size-3.5" />
+              ) : (
+                <MailExpandAllIcon className="size-3.5" />
+              )}
+              <span>{allMessagesExpanded ? readerLabels.collapseAll : readerLabels.expandAll}</span>
+            </Button>
+          </div>
+        )}
+
         <div className="space-y-3" data-testid="mail-messages-stack">
           {(() => {
             const replyTargetId = thread.messages.findLast((m) => m.status !== 'draft')?.id ?? null;
@@ -917,6 +1039,16 @@ export function MailThreadReader({
           </div>
         )}
       </div>
+
+      {thread && printOpen && (
+        <MailThreadPrintDialog
+          open={printOpen}
+          onOpenChange={setPrintOpen}
+          thread={thread}
+          mailboxEmail={mailboxEmail || undefined}
+          labels={printLabels}
+        />
+      )}
     </main>
   );
 }

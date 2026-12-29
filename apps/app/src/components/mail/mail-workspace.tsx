@@ -22,8 +22,10 @@ import {
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
-import { MailThreadList } from './mail-thread-list.tsx';
-import { MailThreadReader } from './mail-thread-reader.tsx';
+import { MailThreadList, type MailThreadListLabels } from './mail-thread-list.tsx';
+import type { MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
+import { MailThreadReader, type MailThreadReaderLabels } from './mail-thread-reader.tsx';
+import { parseMailSearchQuery, threadMatchesParsedSearch } from './mail-search-filters.ts';
 import {
   MAIL_FOLDER_LABELS,
   MAIL_SHORTCUTS,
@@ -137,6 +139,10 @@ export interface MailWorkspaceProps {
   onDiscardComposer?: (() => void) | undefined;
   onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
+  onExportEml?: ((thread: MailThreadDetailView) => void) | undefined;
+  listLabels?: Partial<MailThreadListLabels> | undefined;
+  readerLabels?: Partial<MailThreadReaderLabels> | undefined;
+  printLabels?: Partial<MailThreadPrintLabels> | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -324,6 +330,10 @@ export function MailWorkspace({
   onDiscardComposer,
   onReopenFailed,
   onMessageExpand,
+  onExportEml,
+  listLabels,
+  readerLabels,
+  printLabels,
   readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
@@ -431,19 +441,12 @@ export function MailWorkspace({
   );
 
   const filteredThreads = useMemo(() => {
-    const query = onSearchChange ? '' : searchQuery.trim().toLowerCase();
     const localFilter = controlledQuickFilter === undefined ? quickFilter : 'all';
+    const parsed = onSearchChange ? null : parseMailSearchQuery(searchQuery);
     return mailboxThreads.filter((thread) => {
       if (!threadMatchesQuickFilter(thread, localFilter)) return false;
-      if (!query) return true;
-      const hay = [
-        thread.subject,
-        thread.snippet,
-        ...thread.participants.map((p) => `${p.name ?? ''} ${p.address}`),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(query);
+      if (!parsed) return true;
+      return threadMatchesParsedSearch(thread, parsed);
     });
   }, [controlledQuickFilter, mailboxThreads, onSearchChange, quickFilter, searchQuery]);
 
@@ -1038,6 +1041,7 @@ export function MailWorkspace({
           }
           onOpenFolders={() => setMobilePane('folders')}
           onCompose={handleStartCompose}
+          labels={listLabels}
         />
       </div>
 
@@ -1144,6 +1148,9 @@ export function MailWorkspace({
               : undefined
           }
           onMessageExpand={onMessageExpand}
+          onExportEml={onExportEml}
+          labels={readerLabels}
+          printLabels={printLabels}
           overrideContent={readerOverrideSlot}
           pendingThreadState={pendingThreadState}
         />

@@ -117,6 +117,9 @@ export interface MailMessageView {
   replyTo?: MailAddress[] | undefined;
   subject: string;
   sentAt: string;
+  rfcMessageId?: string | null | undefined;
+  inReplyTo?: string | null | undefined;
+  referencesIds?: string[] | undefined;
   bodyText: string;
   htmlPreviewUrl?: string | null | undefined;
   htmlPreviewWithImagesUrl?: string | null | undefined;
