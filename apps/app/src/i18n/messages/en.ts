@@ -3031,8 +3031,8 @@ export const en = {
       noCashFlow: 'These books do not have this figure for the period yet.',
       mixed: 'The way these books are kept changed during the period, so some figures may be off. Ask your accountant to check them.',
       cards: {
-        moneyIn: { label: 'Money in', note: 'Received from {from} to {to}, loans and capital included.' },
-        moneyOut: { label: 'Money out', note: 'Paid from {from} to {to}, loan repayments included.' },
+        moneyIn: { label: 'Money in', note: 'Received from {from} to {to}, loans and capital included, after refunds.' },
+        moneyOut: { label: 'Money out', note: 'Paid from {from} to {to}, loan repayments included, after refunds.' },
         balance: { label: 'Balance', note: 'Cash and bank money you have on {date}.', open: 'Open bank statements' },
         toCollect: { label: 'To collect', note: 'What customers still owe you on {date}.', open: 'See who owes you' },
         toPay: { label: 'To pay', note: 'What you still owe suppliers on {date}.', open: 'See who to pay' },

@@ -105,6 +105,8 @@ describe('money in and out from the cash flow statement', () => {
     expect(ownerFlows(overview, b03(vnLines, '2026-04-01'))).toBeNull();
     expect(ownerFlows(overview, b03([...vnLines, line('02', '-1')]))).toBeNull();
     expect(ownerFlows(overview, b03([line('01', '5')]))).toBeNull();
+    // Only a supplier's refund in the period: the statement nets it into the payments.
+    expect(ownerFlows(overview, b03([line('02', '500000'), line('50', '500000', true)]))).toBeNull();
   });
 });
 

@@ -3061,8 +3061,8 @@ export const vi = {
       noCashFlow: 'Sổ sách hiện chưa có số liệu này cho kỳ đang xem.',
       mixed: 'Cách ghi sổ đã thay đổi trong kỳ này nên một số số liệu có thể lệch. Hãy nhờ kế toán kiểm tra lại.',
       cards: {
-        moneyIn: { label: 'Tiền vào', note: 'Đã nhận từ {from} đến {to}, gồm cả tiền vay và vốn góp.' },
-        moneyOut: { label: 'Tiền ra', note: 'Đã chi từ {from} đến {to}, gồm cả tiền trả nợ vay.' },
+        moneyIn: { label: 'Tiền vào', note: 'Đã nhận từ {from} đến {to}, gồm cả tiền vay và vốn góp, đã trừ tiền hoàn lại.' },
+        moneyOut: { label: 'Tiền ra', note: 'Đã chi từ {from} đến {to}, gồm cả tiền trả nợ vay, đã trừ tiền được hoàn.' },
         balance: { label: 'Còn lại', note: 'Tiền mặt và tiền trong ngân hàng đến ngày {date}.', open: 'Mở sao kê ngân hàng' },
         toCollect: { label: 'Cần thu', note: 'Khách hàng còn nợ bạn đến ngày {date}.', open: 'Xem ai đang nợ' },
         toPay: { label: 'Cần trả', note: 'Bạn còn nợ nhà cung cấp đến ngày {date}.', open: 'Xem cần trả ai' },

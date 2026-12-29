@@ -150,6 +150,7 @@ export function ownerFlows(data: Pick<FinanceOverview, 'from'>, statements: Cash
     else if (MONEY_OUT_CODES.has(line.code)) moneyOut -= units;
     else if (NET_CODES.has(line.code)) net = (net ?? 0n) + units;
   }
-  if (net === null || moneyIn - moneyOut !== net) return null;
+  // The statement nets a refund into the line it corrects, so a total below 0 is not money that came in or went out.
+  if (net === null || moneyIn - moneyOut !== net || moneyIn < 0n || moneyOut < 0n) return null;
   return { moneyIn: fromUnits(moneyIn), moneyOut: fromUnits(moneyOut), from: b03.from, to: b03.to };
 }

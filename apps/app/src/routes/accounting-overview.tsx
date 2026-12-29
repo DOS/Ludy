@@ -461,10 +461,10 @@ export function OverviewCards({
 }
 
 // Simple for an owner, Accountant for the full screen (#13865).
-function ViewToggle({ value, onChange }: { value: OverviewView; onChange: (next: OverviewView) => void }) {
+function ViewToggle({ value, disabled, onChange }: { value: OverviewView; disabled: boolean; onChange: (next: OverviewView) => void }) {
   const t = useTranslations('financeOverview.view');
   return (
-    <SegmentedControl value={value} onValueChange={onChange} size="sm" className="pointer-coarse:h-auto" aria-label={t('label')} data-testid="overview-view-toggle">
+    <SegmentedControl value={value} disabled={disabled} onValueChange={onChange} size="sm" className="pointer-coarse:h-auto" aria-label={t('label')} data-testid="overview-view-toggle">
       <SegmentedControlItem value="simple" className="pointer-coarse:min-h-11" data-testid="overview-view-simple">
         {t('simple')}
       </SegmentedControlItem>
@@ -508,6 +508,8 @@ export function AccountingOverviewPage() {
   const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
   const [view, chooseView] = useOverviewScreenView({ orgId: orgMatchesSlug ? org.data?.id : undefined, userId: me.data?.userId }, activeTab, 'overview', setActiveTab);
+  // The choice is kept per org and user, so the toggle waits for both.
+  const viewReady = orgMatchesSlug && me.data !== undefined;
   // Money in and out exist for a calendar period only, so the simple view starts on this month.
   const range = rangeChoice ?? (view === 'simple' ? 'this_month' : 'last_30_days');
   const input = { range, basis: view === 'simple' ? 'accrual' as const : basis, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
@@ -545,7 +547,7 @@ export function AccountingOverviewPage() {
           subtitle={t('simple.subtitle')}
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <ViewToggle value={view} onChange={chooseView} />
+              <ViewToggle value={view} disabled={!viewReady} onChange={chooseView} />
               <RangePicker value={range} onChange={setRangeChoice} />
             </div>
           }
@@ -572,7 +574,7 @@ export function AccountingOverviewPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <ViewToggle value={view} onChange={chooseView} />
+            <ViewToggle value={view} disabled={!viewReady} onChange={chooseView} />
             <SegmentedControl
               value={basis}
               onValueChange={setBasis}
