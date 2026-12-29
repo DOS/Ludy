@@ -260,7 +260,7 @@ BEGIN
           FROM ludy_hr.payroll_employment fut
          WHERE fut.org_id = v_org
            AND fut.employee_id = le.employee_id
-           AND fut.effective_from > pg_catalog.greatest(p_as_of, le.probation_end_on)
+           AND fut.effective_from > GREATEST(p_as_of, le.probation_end_on)
            AND fut.probation_end_on IS NULL
       )
     UNION ALL
@@ -596,7 +596,7 @@ BEGIN
             FROM ludy_hr.payroll_employment fut
            WHERE fut.org_id = v_org
              AND fut.employee_id = le.employee_id
-             AND fut.effective_from > pg_catalog.greatest(p_as_of, le.probation_end_on)
+             AND fut.effective_from > GREATEST(p_as_of, le.probation_end_on)
              AND fut.probation_end_on IS NULL
         )
     ),
