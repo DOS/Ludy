@@ -12,11 +12,13 @@
 //   (org_id, template_id, period_ym), blocking duplicates while pending/approved/executed and allowing regeneration
 //   after rejected/failed/expired proposals. NEVER posts journal_entry or cash_voucher directly; human approval is always required.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { booksOn, regimeOf } from './books.ts';
 import type { ExpenseBudgetCategory, MemberRole, RecurringExpenseVoucherType } from '@ludy/db';
 import {
   RECURRING_EXPENSE_TEMPLATES_MAX,
   VOUCHER_COMMAND,
+  zExpenseBudgetMonth,
   zFinanceRecurringExpenseGenerateDraftsInput,
   zFinanceRecurringExpenseGenerateDraftsResult,
   zFinanceRecurringExpenseTemplateRemoveInput,
@@ -25,6 +27,7 @@ import {
   zFinanceRecurringExpenseTemplateSetInput,
   zFinanceRecurringExpenseTemplatesList,
   zFinanceRecurringExpenseTemplatesListInput,
+  zId,
   type FinanceRecurringExpenseGenerateDraftsInput,
   type FinanceRecurringExpenseGenerateDraftsResult,
   type FinanceRecurringExpenseTemplateRemoveInput,
@@ -42,6 +45,7 @@ import { Decimal } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { VOUCHER_LABELS, voucherProblems, type VoucherProblem } from './domain/cash-voucher.ts';
 import { expenseVarianceClosingAccount, monthBounds } from './domain/expense-variance.ts';
 import {
@@ -624,10 +628,184 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
   },
 });
 
+export interface FlowRecurringExpenseCandidate {
+  readonly templateId: string;
+  readonly legalEntityId: string;
+  readonly month: string;
+  readonly category: ExpenseBudgetCategory;
+  readonly voucherType: RecurringExpenseVoucherType;
+  readonly voucherDate: string;
+  readonly dayOfMonth: number;
+  readonly amount: string;
+  readonly currency: string;
+  readonly expenseAccount: string;
+  readonly cashAccount: string;
+  readonly partyId: string | null;
+  readonly hasParty: boolean;
+  readonly description: string;
+  readonly costObject: { readonly kind: CostObjectKind; readonly code: string } | null;
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const baseMs = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(baseMs)) return isoDate;
+  return new Date(baseMs + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+function prevMonthYm(periodYm: string): string {
+  const year = Number(periodYm.slice(0, 4));
+  const month = Number(periodYm.slice(5, 7));
+  return new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+}
+
+// Read-only system command invoked by Ludy Flows scheduled sweep to find active recurring fixed-expense
+// templates due for the month that do not yet have a pending/approved/executed draft voucher proposal.
+// Strictly scoped by org_id and legal_entity_id. Never creates vouchers or posts ledger entries.
+export const financeFlowRecurringCandidatesCommand = defineCommand({
+  name: 'finance.flow.recurring_candidates',
+  input: z.strictObject({
+    legalEntityId: zId.nullable().optional(),
+    month: zExpenseBudgetMonth.optional(),
+    asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    enabledSinceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    leadDays: z.number().int().min(0).max(14).default(0),
+    limit: z.number().int().min(1).max(50).default(25),
+    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (ctx, input): Promise<FlowRecurringExpenseCandidate[]> => {
+    const today = input.asOfDate ?? (await databaseToday(ctx.trx));
+    const baseMonth = input.month ?? today.slice(0, 7);
+    const cutoffDate = addDaysIso(today, input.leadDays);
+    const cutoffMonth = cutoffDate.slice(0, 7);
+    const graceMinDate = addDaysIso(today, -5);
+    const dayOfToday = Number(today.slice(8, 10));
+    // Always evaluate the current month first so grace-window catch-ups never starve bills due today.
+    // For the previous month (days 1..5), only surface recent bills (voucherDate >= today - 5 days),
+    // never before the template existed or before the flow was enabled.
+    const monthsToCheck: string[] = [baseMonth];
+    if (!input.month && dayOfToday >= 1 && dayOfToday <= 5) {
+      monthsToCheck.push(prevMonthYm(baseMonth));
+    }
+    if (!input.month && cutoffMonth > baseMonth) {
+      monthsToCheck.push(cutoffMonth);
+    }
+    const bookCurrency = await orgBookCurrency(ctx);
+    const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
+    const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+
+    const entityIds: string[] = [];
+    if (input.legalEntityId) {
+      entityIds.push(await resolveLegalEntity(ctx, input.legalEntityId));
+    } else {
+      const entities = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute();
+      for (const e of entities) entityIds.push(e.id);
+    }
+
+    const results: FlowRecurringExpenseCandidate[] = [];
+    for (const month of monthsToCheck) {
+      const isPrevGraceMonth = month < baseMonth;
+      for (const entity of entityIds) {
+        if (results.length >= input.limit) break;
+        const { rows } = await sql<{
+          id: string;
+          legal_entity_id: string;
+          label: string;
+          category: ExpenseBudgetCategory;
+          voucher_type: RecurringExpenseVoucherType;
+          amount: string;
+          party_id: string | null;
+          expense_account: string;
+          cash_account: string;
+          day_of_month: number;
+          cost_object_kind: CostObjectKind | null;
+          cost_object_code: string | null;
+          created_vn_date: string;
+        }>`
+          SELECT
+            t.id,
+            t.legal_entity_id,
+            t.label,
+            t.category,
+            t.voucher_type,
+            t.amount::text AS amount,
+            t.party_id,
+            t.expense_account,
+            t.cash_account,
+            t.day_of_month,
+            t.cost_object_kind,
+            t.cost_object_code,
+            pg_catalog.to_char(t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS created_vn_date
+          FROM ludy_finance.recurring_expense_template t
+          WHERE t.org_id = ${ctx.orgId}
+            AND t.legal_entity_id = ${entity}
+            AND t.active = true
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_finance.recurring_expense_generation g
+              INNER JOIN ludy_kernel.proposal pr
+                ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+              WHERE g.org_id = t.org_id
+                AND g.legal_entity_id = t.legal_entity_id
+                AND g.template_id = t.id
+                AND g.period_ym = ${month}
+                AND pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})
+            )
+          ORDER BY t.day_of_month ASC, t.id ASC
+          LIMIT ${RECURRING_EXPENSE_TEMPLATES_MAX}`.execute(ctx.trx);
+
+        for (const row of rows) {
+          if (results.length >= input.limit) break;
+          const voucherDate = clampDayToMonth(month, Number(row.day_of_month));
+          if (voucherDate > cutoffDate) continue;
+          if (isPrevGraceMonth) {
+            if (voucherDate < graceMinDate) continue;
+            if (row.created_vn_date > voucherDate) continue;
+            if (input.enabledSinceDate && voucherDate < input.enabledSinceDate) continue;
+          }
+          const runKey = `${compactUuid(row.id)}:${month}`.toLowerCase();
+          if (excludedRunKeys.has(runKey)) continue;
+          const costObject = costObjectOf(row) ?? null;
+          results.push({
+            templateId: row.id,
+            legalEntityId: row.legal_entity_id,
+            month,
+            category: row.category,
+            voucherType: row.voucher_type,
+            voucherDate,
+            dayOfMonth: Number(row.day_of_month),
+            amount: canonicalMoney(row.amount),
+            currency: bookCurrency,
+            expenseAccount: row.expense_account,
+            cashAccount: row.cash_account,
+            partyId: row.party_id,
+            hasParty: row.party_id !== null,
+            description: buildRecurringVoucherDescription(`Chi phí định kỳ: ${row.label}`, month),
+            costObject,
+          });
+        }
+      }
+      if (results.length >= input.limit) break;
+    }
+
+    return results;
+  },
+});
+
 export const recurringExpenseCommands = [
   financeRecurringExpenseTemplateSetCommand,
   financeRecurringExpenseTemplateRemoveCommand,
   financeRecurringExpenseGenerateDraftsCommand,
+  financeFlowRecurringCandidatesCommand,
 ];
 
 export const recurringExpenseQueries = [financeRecurringExpenseTemplatesListQuery];

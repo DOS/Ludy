@@ -8,10 +8,12 @@
 // - finance.expense_budget.reset_defaults (R1 internal command, owner/admin, user actors only): deletes manual caps for
 //   a month (or one category) under the entity advisory lock so the read query falls back to trailing 3-month averages.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { BudgetLineCategory, ExpenseBudgetCategory, MemberRole } from '@ludy/db';
 import {
   EXPENSE_BUDGET_CATEGORIES,
   EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
+  zExpenseBudgetMonth,
   zFinanceExpenseBudgetResetDefaultsInput,
   zFinanceExpenseBudgetResetDefaultsResult,
   zFinanceExpenseBudgetSaved,
@@ -20,6 +22,7 @@ import {
   zFinanceExpenseBudgetsGetInput,
   zFinanceExpenseBudgetsRollup,
   zFinanceExpenseBudgetsRollupInput,
+  zId,
   type ExpenseBudgetRegime,
   type FinanceExpenseBudgetResetDefaultsInput,
   type FinanceExpenseBudgetResetDefaultsResult,
@@ -413,5 +416,105 @@ export const financeExpenseBudgetResetDefaultsCommand = defineCommand({
   },
 });
 
-export const expenseBudgetCommands = [financeExpenseBudgetSetCommand, financeExpenseBudgetResetDefaultsCommand];
+export interface FlowBudgetAlertCandidate {
+  readonly legalEntityId: string;
+  readonly month: string;
+  readonly regime: ExpenseBudgetRegime;
+  readonly currency: string;
+  readonly category: ExpenseBudgetCategory;
+  readonly status: 'warning' | 'over';
+  readonly threshold: number;
+  readonly thresholdBucket: 't80' | 't100';
+  readonly warningPct: number;
+  readonly percentUsed: string | null;
+  readonly usedPercentNumber: number | null;
+  readonly budgetAmount: string;
+  readonly actualAmount: string;
+  readonly remainingAmount: string;
+  readonly totalBudget: string;
+  readonly totalActual: string;
+}
+
+// Read-only system command invoked by Ludy Flows scheduled sweep to surface aggregate-only
+// operating expense budget threshold alerts (80%/warningPct and 100%). Zero PII: never returns
+// party names, tax codes, template labels, or raw ledger lines.
+export const financeFlowBudgetAlertsCommand = defineCommand({
+  name: 'finance.flow.budget_alerts',
+  input: z.strictObject({
+    legalEntityId: zId.nullable().optional(),
+    month: zExpenseBudgetMonth.optional(),
+    minThreshold: z.enum(['warning', 'over']).default('warning'),
+    limit: z.number().int().min(1).max(50).default(25),
+    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (ctx, input): Promise<FlowBudgetAlertCandidate[]> => {
+    const today = await databaseToday(ctx.trx);
+    const month = input.month ?? today.slice(0, 7);
+    const bookCurrency = await orgBookCurrency(ctx);
+    const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
+    const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+
+    const entityIds: string[] = [];
+    if (input.legalEntityId) {
+      entityIds.push(await resolveLegalEntity(ctx, input.legalEntityId));
+    } else {
+      const entities = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute();
+      for (const e of entities) entityIds.push(e.id);
+    }
+
+    const results: FlowBudgetAlertCandidate[] = [];
+    for (const entity of entityIds) {
+      if (results.length >= input.limit) break;
+      const budgets = await financeExpenseBudgetsGet(ctx, { month, legalEntityId: entity });
+      for (const row of budgets.categories) {
+        if (results.length >= input.limit) break;
+        if (row.status !== 'warning' && row.status !== 'over') continue;
+        if (input.minThreshold === 'over' && row.status !== 'over') continue;
+        const thresholdBucket: 't80' | 't100' = row.status === 'over' ? 't100' : 't80';
+        const runKey = `${compactUuid(entity)}:${month}:${row.category}:${thresholdBucket}`.toLowerCase();
+        if (excludedRunKeys.has(runKey)) continue;
+        const warningPct = row.warningPct ?? EXPENSE_BUDGET_WARNING_PCT_DEFAULT;
+        const threshold = row.status === 'over' ? 100 : warningPct;
+        const usedPercentNumber = row.percentUsed !== null ? Number(row.percentUsed) : null;
+        results.push({
+          legalEntityId: entity,
+          month,
+          regime: budgets.regime,
+          currency: bookCurrency,
+          category: row.category,
+          status: row.status,
+          threshold,
+          thresholdBucket,
+          warningPct,
+          percentUsed: row.percentUsed,
+          usedPercentNumber:
+            usedPercentNumber !== null && Number.isFinite(usedPercentNumber) ? usedPercentNumber : null,
+          budgetAmount: row.budget,
+          actualAmount: row.actual,
+          remainingAmount: row.remaining,
+          totalBudget: budgets.kpis.totalBudget,
+          totalActual: budgets.kpis.totalActual,
+        });
+      }
+    }
+
+    return results;
+  },
+});
+
+export const expenseBudgetCommands = [
+  financeExpenseBudgetSetCommand,
+  financeExpenseBudgetResetDefaultsCommand,
+  financeFlowBudgetAlertsCommand,
+];
 export const expenseBudgetQueries = [financeExpenseBudgetsGetQuery, financeExpenseBudgetsRollupQuery];

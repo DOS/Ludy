@@ -186,7 +186,9 @@ import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { expenseBudgetCommands, expenseBudgetQueries } from './expense-budgets.ts';
+export type { FlowBudgetAlertCandidate } from './expense-budgets.ts';
 import { recurringExpenseCommands, recurringExpenseQueries } from './recurring-expenses.ts';
+export type { FlowRecurringExpenseCandidate } from './recurring-expenses.ts';
 import { recurringSalesInvoiceCommands, recurringSalesInvoiceQueries } from './recurring-sales.ts';
 export * from './domain/recurring-sales.ts';
 export {
