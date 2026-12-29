@@ -862,7 +862,7 @@ export function ProjectsPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="min-h-11 gap-1.5 px-2.5 md:min-h-9"
+                        className="gap-1.5 px-2.5 max-md:min-h-11 max-md:min-w-11 md:min-h-9"
                       />
                     }
                   >

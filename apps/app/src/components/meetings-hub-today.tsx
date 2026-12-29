@@ -73,7 +73,7 @@ export function MeetingsHubTodayPanel({ slug, onSchedule, nowMs }: MeetingsHubTo
           to="/$slug/calendar"
           params={{ slug }}
           data-testid="meetings-hub-today-calendar"
-          className={`text-xs font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
+          className={`text-xs font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET} max-md:min-w-11 max-md:justify-end`}
         >
           {t('openCalendar')}
         </Link>
