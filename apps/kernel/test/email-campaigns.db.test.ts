@@ -598,9 +598,16 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       const did = randomUUID();
       delayedFillerIds.push(did);
       await admin(
-        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, message_id_header, status, created_at, sent_at)
-         VALUES ($1::uuid, $2::uuid, 'marketing', 'email.campaign_test_external', $3::uuid, 'email.campaign_test', 'delayed-freq@example.test', $4, '[TEST] delayed', $5, 'sent', now() - interval '48 hours', now() - interval '1 hour')`,
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, message_id_header, status, created_at)
+         VALUES ($1::uuid, $2::uuid, 'marketing', 'email.campaign_test_external', $3::uuid, 'email.campaign_test', 'delayed-freq@example.test', $4, '[TEST] delayed', $5, 'sending', now() - interval '48 hours')`,
         [owner.orgId, did, camp.id, delayedHash, `<${did}@example.test>`],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent',
+                sent_at = now() - interval '1 hour'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [owner.orgId, did],
       );
     }
     const delayedFreqCapRes = await api.execute<EmailCampaignTestSendResult>(
