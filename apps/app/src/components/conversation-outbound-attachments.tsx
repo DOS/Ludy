@@ -10,6 +10,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Spinner } from '@ludy/ui/components/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../i18n/locale.ts';
 import { outboundAcceptAttribute } from '../lib/conversation-outbound-media.ts';
@@ -146,20 +147,26 @@ export function OutboundAttachButton({
           }}
         />
       )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
-        disabled={!rules.supported || disabled}
-        title={unsupportedReason ?? t('attachButtonTitle')}
-        aria-label={unsupportedReason ? `${t('attachButton')}: ${unsupportedReason}` : t('attachButton')}
-        data-testid="outbound-attachment-button"
-        onClick={() => inputRef.current?.click()}
-      >
-        <MailPaperclipIcon className="size-3.5" />
-        <span>{t('attachButton')}</span>
-      </Button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
+              disabled={!rules.supported || disabled}
+              aria-label={unsupportedReason ? `${t('attachButton')}: ${unsupportedReason}` : t('attachButton')}
+              data-testid="outbound-attachment-button"
+              onClick={() => inputRef.current?.click()}
+            />
+          }
+        >
+          <MailPaperclipIcon className="size-3.5" />
+          <span>{t('attachButton')}</span>
+        </TooltipTrigger>
+        <TooltipContent>{unsupportedReason ?? t('attachButtonTitle')}</TooltipContent>
+      </Tooltip>
       {unsupportedReason && (
         <span
           className="text-xs text-muted-foreground"

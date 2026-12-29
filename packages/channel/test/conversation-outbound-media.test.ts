@@ -192,7 +192,7 @@ describe('outbound media reply adapters (#13812)', () => {
   });
 
   it('TelegramConversations sends photo/video/document with caption', async () => {
-    const requests: Array<{ url: string; body: BodyInit | null | undefined }> = [];
+    const requests: Array<{ url: string; body: RequestInit['body'] }> = [];
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       requests.push({ url: String(input), body: init?.body });
       return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), {
