@@ -62,7 +62,7 @@ export interface ReplyDraftRequest {
   maxChars: number;
   savedReplies?: readonly DraftSavedReply[];
   // Optional read-only original post context for comment_thread replies (#13677): untrusted background only.
-  postContext?: { excerpt?: string; permalink?: string } | null;
+  postContext?: { excerpt?: string | undefined; permalink?: string | undefined } | null | undefined;
   // The org's name and its saved voice notes: style only.
   orgName?: string | null;
   voice?: string | null;

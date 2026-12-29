@@ -2286,7 +2286,7 @@ export function ConversationPostContextCard({
 }: {
   provider: string;
   postId: string | null;
-  postContext?: ConversationPostContext | null;
+  postContext?: ConversationPostContext | null | undefined;
 }) {
   const t = useTranslations('conversations.postContext');
   const permalink = resolveConversationPostPermalink({

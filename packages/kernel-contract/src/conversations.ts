@@ -57,14 +57,20 @@ export const CONVERSATION_POSTS_MAX = 20;
 export const CONVERSATION_POST_EXCERPT_MAX = 500;
 export const CONVERSATION_POST_PERMALINK_MAX = 2000;
 
-const POST_CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+function hasPostControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 // Validates a social post permalink as a safe https: URL with no embedded credentials, whitespace or control chars (#13677).
 export function safeConversationPostPermalink(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (trimmed === '' || trimmed.length > CONVERSATION_POST_PERMALINK_MAX) return null;
-  if (POST_CONTROL_CHARS.test(trimmed) || /\s/u.test(trimmed)) return null;
+  if (hasPostControlChars(trimmed) || /\s/u.test(trimmed)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -88,7 +94,7 @@ export function resolveConversationPostPermalink(args: {
   if (canonical) return canonical;
   if (args.provider !== 'facebook_page' || typeof args.postId !== 'string') return null;
   const trimmedId = args.postId.trim();
-  if (trimmedId === '' || trimmedId.length > 300 || POST_CONTROL_CHARS.test(trimmedId)) return null;
+  if (trimmedId === '' || trimmedId.length > 300 || hasPostControlChars(trimmedId)) return null;
   return safeConversationPostPermalink(`https://www.facebook.com/${encodeURIComponent(trimmedId)}`);
 }
 
