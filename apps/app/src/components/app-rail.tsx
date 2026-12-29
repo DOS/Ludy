@@ -1175,6 +1175,7 @@ export function AppRail({
   const appsHubHref = appsHubTo.replace('$slug', encodedSlug);
   const appsHubSelected = activePinnedTo === null && currentAppId === 'ai';
   const appsHubLabel = t('apps.ai');
+  const appsHubShortLabel = t('appsHub');
   const hiddenWorkspaceApps = useMemo(
     () => workspaceApps.filter((a) => hiddenSet.has(a.id) && a.id !== transientActiveApp?.id),
     [workspaceApps, hiddenSet, transientActiveApp],
@@ -1498,7 +1499,7 @@ export function AppRail({
             >
               <RailItemBody
                 layout={layout}
-                label={appsHubLabel}
+                label={layout === 'stacked' ? appsHubShortLabel : appsHubLabel}
                 isSelected={appsHubSelected}
                 icon={
                   <NavIcon

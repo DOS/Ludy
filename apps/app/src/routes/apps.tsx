@@ -1,20 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Full-page "Ứng dụng" catalog inside the unified "Ứng dụng & AI" Hub (#13388):
-// - All org members: search (VI diacritic-insensitive + EN), filter by category, open apps in 1 click,
-//   and pin/unpin workspace apps (plus Calendar and Mail shortcuts) to their personal AppRail.
-// - Owners/Admins only (`canChange` on verified active org): inline Add/Remove (Bật/Tắt) org module
-//   toggles via kernel.org.set_app (with confirmation dialog when turning off an active module)
-//   and direct "Thiết lập" (Setup) links to each app's settings screen.
+// Compact WeCom-style 4-column "Ứng dụng" launcher (#13777) inside the unified Apps & AI Hub (#13388):
+// - Single compact top toolbar: horizontal category tabs, inline search (VI diacritic-insensitive + EN),
+//   and a right-aligned "Quản lý" button opening a slide-over Sheet drawer.
+// - Uniform ~70px 4-column launcher tiles with colored icon squircles, 1-line title & description,
+//   and a top-right pin icon button (always accessible on touch/focus/pinned, hover-revealed on desktop).
+// - Slide-over "Quản lý ứng dụng" drawer holds Owner/Admin org module switches (including multi-module
+//   sub-switches), Setup links, off/notInPlan badges, ConfirmDialog on disable, and rail reset.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack, isKnownModule, modulesOfApp, type AppId } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
@@ -44,6 +53,23 @@ import { fold } from '../lib/palette.ts';
 const KEEPS = ['finance', 'social', 'ads', 'crm', 'meetings'] as const;
 type Keeps = (typeof KEEPS)[number];
 const isKeepsModule = (id: string): id is Keeps => (KEEPS as readonly string[]).includes(id);
+
+// Distinct theme-token icon squircle accents per app (safe for both light & dark themes, tools/ui-colors.mjs).
+const APP_ICON_TONE: Record<AppId, string> = {
+  messenger: 'bg-primary/15 text-primary ring-1 ring-inset ring-primary/25 dark:bg-primary/20 dark:ring-primary/30',
+  mail: 'bg-label-blue/15 text-label-blue ring-1 ring-inset ring-label-blue/25 dark:bg-label-blue/20 dark:ring-label-blue/30',
+  calendar: 'bg-label-orange/15 text-label-orange ring-1 ring-inset ring-label-orange/25 dark:bg-label-orange/20 dark:ring-label-orange/30',
+  meetings: 'bg-label-purple/15 text-label-purple ring-1 ring-inset ring-label-purple/25 dark:bg-label-purple/20 dark:ring-label-purple/30',
+  work: 'bg-label-green/15 text-label-green ring-1 ring-inset ring-label-green/25 dark:bg-label-green/20 dark:ring-label-green/30',
+  notes: 'bg-label-yellow/15 text-label-yellow ring-1 ring-inset ring-label-yellow/25 dark:bg-label-yellow/20 dark:ring-label-yellow/30',
+  crm: 'bg-label-pink/15 text-label-pink ring-1 ring-inset ring-label-pink/25 dark:bg-label-pink/20 dark:ring-label-pink/30',
+  marketing: 'bg-label-red/15 text-label-red ring-1 ring-inset ring-label-red/25 dark:bg-label-red/20 dark:ring-label-red/30',
+  finance: 'bg-label-teal/15 text-label-teal ring-1 ring-inset ring-label-teal/25 dark:bg-label-teal/20 dark:ring-label-teal/30',
+  hr: 'bg-label-orange/15 text-label-orange ring-1 ring-inset ring-label-orange/25 dark:bg-label-orange/20 dark:ring-label-orange/30',
+  sign: 'bg-primary/15 text-primary ring-1 ring-inset ring-primary/25 dark:bg-primary/20 dark:ring-primary/30',
+  analytics: 'bg-label-blue/15 text-label-blue ring-1 ring-inset ring-label-blue/25 dark:bg-label-blue/20 dark:ring-label-blue/30',
+  ai: 'bg-label-purple/15 text-label-purple ring-1 ring-inset ring-label-purple/25 dark:bg-label-purple/20 dark:ring-label-purple/30',
+};
 
 interface OrgAppRow {
   readonly id: string;
@@ -103,7 +129,7 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
   }
 }
 
-interface CatalogAppCardEntry {
+interface CatalogAppEntry {
   readonly appId: AppId;
   readonly categoryId: WorkplaceCategoryId;
   readonly label: string;
@@ -128,18 +154,19 @@ export function AppsPage() {
   const tModules = useTranslations('modules');
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const idBase = useId();
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
+  const [manageOpen, setManageOpen] = useState(false);
   const [askingModule, setAskingModule] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
-  // Reset transient search, filter, and confirm dialog state cleanly on org switch.
+  // Reset transient search, filter, drawer, and confirm dialog state cleanly on org switch.
   useEffect(() => {
     setQuery('');
     setCategory('all');
+    setManageOpen(false);
     setAskingModule(null);
     setAnnouncement('');
   }, [slug]);
@@ -162,6 +189,7 @@ export function AppsPage() {
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   // Fail-closed authorization: require verified org slug, owner/admin role, AND server canChange (closes org-switch cache races).
   const canManageOrgApps = Boolean(orgMatchesSlug && managerHere && orgAppsQuery.data?.canChange);
+  const showManageButton = canManageOrgApps || canCustomizeRail;
   const showAiConnections = readMcpEnabled();
 
   const activeWorkspaceApps = useMemo(() => {
@@ -186,7 +214,6 @@ export function AppsPage() {
     [activeWorkspaceApps, hiddenSet],
   );
   const {
-    orderedApps: orderedPinnedApps,
     hasCustomOrder,
     reset: resetAppOrder,
   } = useAppRailOrder(verifiedRailOrgKey, pinnedWorkspaceApps, activeWorkspaceApps);
@@ -257,9 +284,9 @@ export function AppsPage() {
     setAnnouncement(tNav('appOrderMenu.resetAllAnnouncement'));
   };
 
-  // Build all catalog entries grouped in Workplace order, excluding `ai` (user is already inside Apps & AI).
-  const allEntries = useMemo<readonly CatalogAppCardEntry[]>(() => {
-    const out: CatalogAppCardEntry[] = [];
+  // Build all catalog entries in Workplace order, excluding `ai` (user is already inside Apps & AI).
+  const allEntries = useMemo<readonly CatalogAppEntry[]>(() => {
+    const out: CatalogAppEntry[] = [];
     for (const def of WORKPLACE_CATEGORIES) {
       for (const appId of def.appIds) {
         if (appId === 'ai') continue;
@@ -270,7 +297,7 @@ export function AppsPage() {
           return row ? [row] : [];
         });
         // Non-admins only see active, role-permitted apps.
-        // Owners/admins also see deployment-installed org apps that are currently turned off so they can enable them inline.
+        // Owners/admins also see deployment-installed org apps that are currently turned off inside the Manage drawer.
         if (!activeApp && !(canManageOrgApps && switchableRows.length > 0)) continue;
 
         const hasAlwaysOnKernelItem = Boolean(
@@ -303,37 +330,33 @@ export function AppsPage() {
     return out;
   }, [activeAppsById, canManageOrgApps, deploymentById, tNav]);
 
-  const availableCategories = useMemo<readonly WorkplaceCategoryId[]>(() => {
-    const present = new Set(allEntries.map((entry) => entry.categoryId));
-    return WORKPLACE_CATEGORIES.map((def) => def.id).filter((id) => present.has(id));
-  }, [allEntries]);
+  // Main WeCom launcher shows only enabled/active workspace apps in a uniform 4-column grid.
+  const activeEntries = useMemo(
+    () => allEntries.filter((entry) => entry.activeApp !== null),
+    [allEntries],
+  );
 
-  const filteredGroups = useMemo(() => {
+  const availableCategories = useMemo<readonly WorkplaceCategoryId[]>(() => {
+    const present = new Set(activeEntries.map((entry) => entry.categoryId));
+    return WORKPLACE_CATEGORIES.map((def) => def.id).filter((id) => present.has(id));
+  }, [activeEntries]);
+
+  const filteredApps = useMemo(() => {
     const foldedQuery = fold(query.trim());
     const tokens = foldedQuery ? foldedQuery.split(/\s+/).filter(Boolean) : [];
-    const grouped = new Map<WorkplaceCategoryId, CatalogAppCardEntry[]>();
-    for (const def of WORKPLACE_CATEGORIES) {
-      grouped.set(def.id, []);
-    }
-    for (const entry of allEntries) {
-      if (category !== 'all' && entry.categoryId !== category) continue;
+    return activeEntries.filter((entry) => {
+      if (category !== 'all' && entry.categoryId !== category) return false;
       if (tokens.length > 0) {
         const catTitle = tNav(`workplace.categories.${entry.categoryId}`);
         const subModuleNames = entry.multiModuleRows.map((row) => nameOfModule(row.id)).join(' ');
         const haystack = fold(
           `${entry.label} ${entry.description} ${catTitle} ${WORKPLACE_SEARCH_KEYWORDS[entry.appId] ?? ''} ${subModuleNames}`,
         );
-        if (!tokens.every((token) => haystack.includes(token))) continue;
+        if (!tokens.every((token) => haystack.includes(token))) return false;
       }
-      grouped.get(entry.categoryId)?.push(entry);
-    }
-    return WORKPLACE_CATEGORIES.flatMap((def) => {
-      const items = grouped.get(def.id) ?? [];
-      return items.length > 0
-        ? [{ id: def.id, title: tNav(`workplace.categories.${def.id}`), items }]
-        : [];
+      return true;
     });
-  }, [allEntries, category, query, tNav, tModules]); // oxlint-disable-line react-hooks/exhaustive-deps
+  }, [activeEntries, category, query, tNav, tModules]); // oxlint-disable-line react-hooks/exhaustive-deps
 
   const askingTarget = askingModule ? deploymentRows.find((row) => row.id === askingModule) : undefined;
   const encodedSlug = encodeURIComponent(slug);
@@ -343,138 +366,20 @@ export function AppsPage() {
   };
 
   return (
-    <PageCanvas>
+    <PageCanvas className="space-y-4 pb-24 md:pb-28">
       <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="apps-hub-announcement">
         {announcement}
       </div>
 
-      <PageHeader
-        title={t('title')}
-        subtitle={canManageOrgApps ? t('subtitle') : t('subtitleMember')}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {canCustomizeRail && hasCustomPrefs && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleResetRail}
-                data-testid="apps-hub-reset-rail"
-                className="min-h-11 md:min-h-9"
-              >
-                <ProjectIcon name="repeat" className="size-3.5" />
-                {t('resetRail')}
-              </Button>
-            )}
-            <Link
-              to="/$slug/agents"
-              params={{ slug }}
-              data-testid="apps-hub-open-agents"
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 md:min-h-9')}
-            >
-              <NavIcon name="agents" className="size-4" />
-              {t('aiBannerAction')}
-            </Link>
-          </div>
-        }
-      />
+      <PageHeader title={t('title')} />
 
-      {/* Pinned apps strip ("Đã ghim lên thanh trái") */}
-      {canCustomizeRail && (
-        <section
-          aria-labelledby={`${idBase}-pinned-heading`}
-          data-testid="apps-hub-pinned-strip"
-          className="mb-6 rounded-xl border border-border/70 bg-muted/30 p-3.5 sm:p-4"
-        >
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ProjectIcon name="pin" className="size-4 text-primary" />
-              <h2 id={`${idBase}-pinned-heading`} className="text-sm font-semibold text-foreground">
-                {t('pinnedTitle')}
-              </h2>
-              <Badge variant="secondary" className="tabular-nums">
-                {t('pinnedCount', { count: String(orderedPinnedApps.length) })}
-              </Badge>
-            </div>
-          </div>
-
-          {orderedPinnedApps.length === 0 ? (
-            <p className="text-xs text-muted-foreground" data-testid="apps-hub-pinned-empty">
-              {t('pinnedEmpty')}
-            </p>
-          ) : (
-            <ul className="flex flex-wrap gap-2">
-              {orderedPinnedApps.map((app) => {
-                const label = tNav(`apps.${app.id}`);
-                const href = app.home.replace('$slug', encodedSlug);
-                return (
-                  <li
-                    key={app.id}
-                    data-testid={`apps-hub-pinned-chip-${app.id}`}
-                    className="inline-flex items-center overflow-hidden rounded-lg border border-border bg-card shadow-2xs"
-                  >
-                    <a
-                      href={href}
-                      onClick={(event) => {
-                        if (
-                          event.defaultPrevented ||
-                          event.button !== 0 ||
-                          event.metaKey ||
-                          event.ctrlKey ||
-                          event.shiftKey ||
-                          event.altKey
-                        ) {
-                          return;
-                        }
-                        event.preventDefault();
-                        openApp(app.home);
-                      }}
-                      className="inline-flex min-h-11 items-center gap-2 px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5 md:text-xs"
-                    >
-                      <NavIcon name={APP_ICON[app.id]} className="size-4 text-primary md:size-3.5" />
-                      <span>{label}</span>
-                    </a>
-                    <button
-                      type="button"
-                      data-testid={`apps-hub-pinned-unpin-${app.id}`}
-                      aria-label={tNav('workplace.unpinAppAria', { name: label })}
-                      onClick={() => handleTogglePin(app.id)}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center border-l border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:min-w-8"
-                    >
-                      <NavIcon name="close" className="size-3.5" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {/* Search & Category filter bar */}
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:max-w-sm">
-          <NavIcon
-            name="search"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-          />
-          <input
-            ref={searchRef}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            data-testid="apps-hub-search"
-            aria-label={t('searchAria')}
-            placeholder={t('searchPlaceholder')}
-            className="min-h-11 w-full rounded-lg border border-field-border bg-background pr-3 pl-9 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:h-9 md:min-h-0"
-          />
-        </div>
-
+      {/* Single compact top toolbar: category tabs + inline search + right-aligned Manage button */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div
           role="group"
           aria-label={t('categoryTabsLabel')}
           data-testid="apps-hub-categories"
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5 whitespace-nowrap lg:pb-0"
         >
           <button
             type="button"
@@ -482,10 +387,10 @@ export function AppsPage() {
             aria-pressed={category === 'all'}
             onClick={() => setCategory('all')}
             className={cn(
-              'inline-flex min-h-11 items-center rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
+              'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
               category === 'all'
-                ? 'border-primary/40 bg-primary/10 text-primary'
-                : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+                ? 'bg-accent text-foreground'
+                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
             {t('categoryAll')}
@@ -498,26 +403,57 @@ export function AppsPage() {
               aria-pressed={category === catId}
               onClick={() => setCategory(catId)}
               className={cn(
-                'inline-flex min-h-11 items-center rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
+                'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
                 category === catId
-                  ? 'border-primary/40 bg-primary/10 text-primary'
-                  : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+                  ? 'bg-accent text-foreground'
+                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               )}
             >
               {tNav(`workplace.categories.${catId}`)}
             </button>
           ))}
         </div>
+
+        <div className="flex shrink-0 items-center gap-2 lg:ml-auto">
+          <div className="relative min-w-0 flex-1 lg:w-52 lg:flex-none">
+            <NavIcon
+              name="search"
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              ref={searchRef}
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              data-testid="apps-hub-search"
+              aria-label={t('searchAria')}
+              placeholder={t('searchPlaceholder')}
+              className="min-h-11 w-full rounded-lg border border-field-border bg-card pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:h-8 md:min-h-0"
+            />
+          </div>
+
+          {showManageButton && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="apps-hub-manage-trigger"
+              onClick={() => setManageOpen(true)}
+              className="min-h-11 shrink-0 gap-1.5 px-3 text-xs md:h-8 md:min-h-0 md:px-2.5"
+            >
+              <NavIcon name="settings" className="size-3.5 text-muted-foreground" />
+              <span>{t('manageButton')}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
-      {setApp.error && (
-        <div className="mb-4">
-          <ErrorText>{errorMessage(setApp.error)}</ErrorText>
-        </div>
+      {setApp.error && !manageOpen && (
+        <ErrorText>{errorMessage(setApp.error)}</ErrorText>
       )}
 
-      {/* Categorized catalog grid */}
-      {filteredGroups.length === 0 ? (
+      {/* Uniform WeCom 4-column compact app launcher grid */}
+      {filteredApps.length === 0 ? (
         <div data-testid="apps-hub-empty">
           <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
           {(query.trim() !== '' || category !== 'all') && (
@@ -540,23 +476,116 @@ export function AppsPage() {
           )}
         </div>
       ) : (
-        <div className="space-y-7">
-          {filteredGroups.map((group) => {
-            const headingId = `${idBase}-cat-${group.id}`;
+        <ul
+          data-testid="apps-hub-grid"
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          {filteredApps.map((entry) => {
+            const activeApp = entry.activeApp!;
+            const isPinned = !hiddenSet.has(entry.appId);
+            const href = activeApp.home.replace('$slug', encodedSlug);
+            const pinLabel = isPinned
+              ? tNav('workplace.unpinAppAria', { name: entry.label })
+              : tNav('workplace.pinAppAria', { name: entry.label });
+
             return (
-              <section
-                key={group.id}
-                aria-labelledby={headingId}
-                data-testid={`apps-hub-group-${group.id}`}
-                className="space-y-3"
+              <li
+                key={entry.appId}
+                data-testid={`apps-hub-card-${entry.appId}`}
+                data-active="true"
+                className="group relative"
               >
-                <h2 id={headingId} className="text-sm font-semibold text-foreground">
-                  {group.title}
-                </h2>
-                <ul className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-                  {group.items.map((entry) => {
+                <a
+                  href={href}
+                  data-testid={`apps-hub-open-${entry.appId}`}
+                  onClick={(event) => {
+                    if (
+                      event.defaultPrevented ||
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    openApp(activeApp.home);
+                  }}
+                  className={cn(
+                    'flex min-h-[72px] w-full items-center gap-3 rounded-xl border border-border bg-card px-3.5 transition-colors hover:border-border/80 hover:bg-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:h-[70px] md:min-h-0',
+                    canCustomizeRail ? 'pr-14 md:pr-10 [@media(hover:none)]:pr-14' : 'pr-3.5',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'flex size-9 shrink-0 items-center justify-center rounded-xl',
+                      APP_ICON_TONE[entry.appId],
+                    )}
+                  >
+                    <NavIcon name={APP_ICON[entry.appId]} className="size-[18px]" strokeWidth={1.9} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] leading-snug font-semibold text-foreground">
+                      {entry.label}
+                    </div>
+                    <div className="mt-0.5 truncate text-xs leading-snug text-muted-foreground">
+                      {entry.description}
+                    </div>
+                  </div>
+                </a>
+
+                {canCustomizeRail && (
+                  <button
+                    type="button"
+                    data-testid={`apps-hub-pin-${entry.appId}`}
+                    aria-pressed={isPinned}
+                    aria-label={pinLabel}
+                    title={isPinned ? tNav('workplace.unpinTooltip') : tNav('workplace.pinTooltip')}
+                    onClick={() => handleTogglePin(entry.appId)}
+                    className={cn(
+                      'absolute top-1/2 right-1.5 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-lg transition-opacity focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:top-2 md:right-2 md:size-7 md:min-h-0 md:min-w-0 md:translate-y-0 md:rounded-md [@media(hover:none)]:top-1/2 [@media(hover:none)]:right-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:-translate-y-1/2',
+                      isPinned
+                        ? 'bg-primary/12 text-primary opacity-100 hover:bg-primary/20'
+                        : 'text-muted-foreground opacity-100 hover:bg-accent hover:text-foreground [@media(hover:hover)]:md:opacity-0 [@media(hover:hover)]:md:group-hover:opacity-100 [@media(hover:hover)]:md:group-focus-within:opacity-100 [@media(hover:hover)]:md:focus-visible:opacity-100',
+                    )}
+                  >
+                    <ProjectIcon name={isPinned ? 'pin' : 'pinOff'} className="size-3.5" />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {/* Slide-over "Quản lý ứng dụng" drawer */}
+      {showManageButton && (
+        <Sheet open={manageOpen} onOpenChange={setManageOpen}>
+          <SheetContent
+            side="right"
+            closeLabel={t('manageClose')}
+            data-testid="apps-hub-manage-drawer"
+            className="sm:max-w-[400px]"
+          >
+            <SheetHeader>
+              <SheetTitle>{t('manageTitle')}</SheetTitle>
+              <SheetDescription>
+                {canManageOrgApps ? t('manageSubtitle') : t('manageSubtitleMember')}
+              </SheetDescription>
+            </SheetHeader>
+
+            <SheetBody className="p-0">
+              {setApp.error && (
+                <div className="border-b border-border p-4">
+                  <ErrorText>{errorMessage(setApp.error)}</ErrorText>
+                </div>
+              )}
+
+              {canManageOrgApps ? (
+                <ul className="divide-y divide-border" data-testid="apps-hub-manage-list">
+                  {allEntries.map((entry) => {
                     const isAppActive = entry.activeApp !== null;
-                    const isPinned = isAppActive && !hiddenSet.has(entry.appId);
                     const singleRow = entry.singleModuleRow;
                     const singleStatus = singleRow
                       ? !singleRow.entitled
@@ -565,247 +594,261 @@ export function AppsPage() {
                           ? 'on'
                           : 'off'
                       : null;
-                    const setupTarget =
-                      canManageOrgApps && isAppActive
-                        ? resolveAppSetupTarget(entry.appId, activeModules)
-                        : null;
-                    const href = entry.activeApp ? entry.activeApp.home.replace('$slug', encodedSlug) : null;
+                    const setupTarget = isAppActive
+                      ? resolveAppSetupTarget(entry.appId, activeModules)
+                      : null;
+                    const allSubNotInPlan =
+                      singleRow === null &&
+                      entry.multiModuleRows.length > 0 &&
+                      entry.multiModuleRows.every((row) => !row.entitled);
+                    const handleSetupClick = (event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => {
+                      if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                        setManageOpen(false);
+                      }
+                    };
+                    const showSubtitleOn = singleStatus === 'on' || (singleRow === null && isAppActive);
 
                     return (
-                      <li key={entry.appId}>
-                        <Card
-                          data-testid={`apps-hub-card-${entry.appId}`}
-                          data-active={isAppActive ? 'true' : 'false'}
-                          className={cn(
-                            'flex h-full flex-col justify-between gap-3 p-4 transition-colors motion-reduce:transition-none',
-                            !isAppActive && 'border-dashed bg-muted/20',
-                          )}
-                        >
-                          <div className="space-y-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex min-w-0 items-start gap-3">
-                                <span
-                                  className={cn(
-                                    'flex size-10 shrink-0 items-center justify-center rounded-xl border',
-                                    isAppActive
-                                      ? 'border-primary/20 bg-primary/10 text-primary'
-                                      : 'border-border bg-muted text-muted-foreground',
-                                  )}
-                                >
-                                  <NavIcon name={APP_ICON[entry.appId]} className="size-5" />
+                      <li
+                        key={entry.appId}
+                        data-testid={`apps-hub-manage-row-${entry.appId}`}
+                        className="space-y-2.5 px-4 py-3"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={cn(
+                                'flex size-8 shrink-0 items-center justify-center rounded-lg',
+                                APP_ICON_TONE[entry.appId],
+                                !isAppActive && 'opacity-45',
+                              )}
+                            >
+                              <NavIcon name={APP_ICON[entry.appId]} className="size-4" strokeWidth={1.9} />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-foreground">
+                                  {entry.label}
                                 </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <h3 className="truncate text-sm font-semibold text-foreground">
-                                      {entry.label}
-                                    </h3>
-                                    {singleStatus === 'off' && (
-                                      <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                        {t('statusOff')}
-                                      </Badge>
-                                    )}
-                                    {singleStatus === 'notInPlan' && (
-                                      <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                        {t('statusNotInPlan')}
-                                      </Badge>
-                                    )}
-                                  </div>
-                                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                                    {entry.description}
-                                  </p>
-                                </div>
+                                {(singleStatus === 'off' || (singleRow === null && !isAppActive && !allSubNotInPlan)) && (
+                                  <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
+                                    {t('statusOff')}
+                                  </Badge>
+                                )}
+                                {(singleStatus === 'notInPlan' || allSubNotInPlan) && (
+                                  <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
+                                    {t('statusNotInPlan')}
+                                  </Badge>
+                                )}
                               </div>
-
-                              {/* Owners/Admins ONLY: inline Add/Remove switch for single-module apps */}
-                              {canManageOrgApps && singleRow && (
-                                <div
-                                  className="flex min-h-11 shrink-0 items-center md:min-h-0"
-                                  data-testid={`apps-hub-org-toggle-${singleRow.id}`}
-                                >
-                                  <Switch
-                                    checked={singleRow.enabled && singleRow.entitled}
-                                    disabled={
-                                      !singleRow.entitled ||
-                                      (setApp.isPending && setApp.variables?.module !== singleRow.id)
-                                    }
-                                    aria-label={tOrgApps('switchLabel', { app: entry.label })}
-                                    aria-busy={
-                                      setApp.isPending && setApp.variables?.module === singleRow.id
-                                        ? true
-                                        : undefined
-                                    }
-                                    onCheckedChange={(checked) => {
-                                      if (setApp.isPending) return;
-                                      if (checked) commitModuleToggle(singleRow.id, true);
-                                      else setAskingModule(singleRow.id);
-                                    }}
-                                  />
-                                </div>
+                              {showSubtitleOn && (
+                                <div className="truncate text-xs text-muted-foreground">{t('statusOn')}</div>
                               )}
                             </div>
-
-                            {/* Owners/Admins ONLY: inline module switches for multi-module apps (Teamwork, Marketing) */}
-                            {canManageOrgApps && entry.multiModuleRows.length > 0 && (
-                              <div
-                                data-testid={`apps-hub-submodules-${entry.appId}`}
-                                className="rounded-lg border border-border/70 bg-muted/30"
-                              >
-                                <p className="sr-only">{t('subModulesLabel', { name: entry.label })}</p>
-                                <ul className="divide-y divide-border/60">
-                                  {entry.multiModuleRows.map((row) => {
-                                    const modLabel = nameOfModule(row.id);
-                                    const modStatus = !row.entitled
-                                      ? 'notInPlan'
-                                      : row.enabled
-                                        ? 'on'
-                                        : 'off';
-                                    return (
-                                      <li
-                                        key={row.id}
-                                        data-testid={`apps-hub-org-toggle-${row.id}`}
-                                        className="flex min-h-11 items-center justify-between gap-2 px-2.5 py-1 text-xs md:min-h-8"
-                                      >
-                                        <span className="min-w-0 truncate text-foreground">{modLabel}</span>
-                                        <div className="flex shrink-0 items-center gap-2">
-                                          {modStatus !== 'on' && (
-                                            <Badge variant="outline" className="text-xs">
-                                              {tOrgApps(`status.${modStatus}`)}
-                                            </Badge>
-                                          )}
-                                          <Switch
-                                            checked={row.enabled && row.entitled}
-                                            disabled={
-                                              !row.entitled ||
-                                              (setApp.isPending && setApp.variables?.module !== row.id)
-                                            }
-                                            aria-label={tOrgApps('switchLabel', { app: modLabel })}
-                                            aria-busy={
-                                              setApp.isPending && setApp.variables?.module === row.id
-                                                ? true
-                                                : undefined
-                                            }
-                                            onCheckedChange={(checked) => {
-                                              if (setApp.isPending) return;
-                                              if (checked) commitModuleToggle(row.id, true);
-                                              else setAskingModule(row.id);
-                                            }}
-                                          />
-                                        </div>
-                                      </li>
-                                    );
-                                  })}
-                                </ul>
-                              </div>
-                            )}
                           </div>
 
-                          {/* Card action footer */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {href && entry.activeApp && (
-                                <a
-                                  href={href}
-                                  data-testid={`apps-hub-open-${entry.appId}`}
-                                  onClick={(event) => {
-                                    if (
-                                      event.defaultPrevented ||
-                                      event.button !== 0 ||
-                                      event.metaKey ||
-                                      event.ctrlKey ||
-                                      event.shiftKey ||
-                                      event.altKey
-                                    ) {
-                                      return;
-                                    }
-                                    event.preventDefault();
-                                    openApp(entry.activeApp!.home);
-                                  }}
+                          <div className="flex shrink-0 items-center gap-2">
+                            {setupTarget && (
+                              setupTarget.to === '/$slug/hr/employees' ? (
+                                <Link
+                                  to="/$slug/hr/employees"
+                                  params={{ slug }}
+                                  search={setupTarget.search}
+                                  data-testid={`apps-hub-setup-${entry.appId}`}
+                                  aria-label={t('setupAppAria', { name: entry.label })}
+                                  onClick={handleSetupClick}
                                   className={cn(
-                                    buttonVariants({ variant: 'default', size: 'sm' }),
-                                    'min-h-11 md:min-h-8',
+                                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                                    'min-h-11 px-2.5 text-xs md:h-7 md:min-h-0 md:px-2',
                                   )}
                                 >
-                                  {t('openApp')}
-                                </a>
-                              )}
+                                  {t('setupApp')}
+                                </Link>
+                              ) : setupTarget.to === '/$slug/settings/security' ? (
+                                <Link
+                                  to="/$slug/settings/security"
+                                  params={{ slug }}
+                                  hash={setupTarget.hash}
+                                  data-testid={`apps-hub-setup-${entry.appId}`}
+                                  aria-label={t('setupAppAria', { name: entry.label })}
+                                  onClick={handleSetupClick}
+                                  className={cn(
+                                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                                    'min-h-11 px-2.5 text-xs md:h-7 md:min-h-0 md:px-2',
+                                  )}
+                                >
+                                  {t('setupApp')}
+                                </Link>
+                              ) : (
+                                <Link
+                                  to={setupTarget.to}
+                                  params={{ slug }}
+                                  data-testid={`apps-hub-setup-${entry.appId}`}
+                                  aria-label={t('setupAppAria', { name: entry.label })}
+                                  onClick={handleSetupClick}
+                                  className={cn(
+                                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                                    'min-h-11 px-2.5 text-xs md:h-7 md:min-h-0 md:px-2',
+                                  )}
+                                >
+                                  {t('setupApp')}
+                                </Link>
+                              )
+                            )}
 
-                              {canManageOrgApps && setupTarget && (
-                                setupTarget.to === '/$slug/hr/employees' ? (
-                                  <Link
-                                    to="/$slug/hr/employees"
-                                    params={{ slug }}
-                                    search={setupTarget.search}
-                                    data-testid={`apps-hub-setup-${entry.appId}`}
-                                    aria-label={t('setupAppAria', { name: entry.label })}
-                                    className={cn(
-                                      buttonVariants({ variant: 'outline', size: 'sm' }),
-                                      'min-h-11 md:min-h-8',
-                                    )}
-                                  >
-                                    <NavIcon name="settings" className="size-3.5" />
-                                    {t('setupApp')}
-                                  </Link>
-                                ) : setupTarget.to === '/$slug/settings/security' ? (
-                                  <Link
-                                    to="/$slug/settings/security"
-                                    params={{ slug }}
-                                    hash={setupTarget.hash}
-                                    data-testid={`apps-hub-setup-${entry.appId}`}
-                                    aria-label={t('setupAppAria', { name: entry.label })}
-                                    className={cn(
-                                      buttonVariants({ variant: 'outline', size: 'sm' }),
-                                      'min-h-11 md:min-h-8',
-                                    )}
-                                  >
-                                    <NavIcon name="settings" className="size-3.5" />
-                                    {t('setupApp')}
-                                  </Link>
-                                ) : (
-                                  <Link
-                                    to={setupTarget.to}
-                                    params={{ slug }}
-                                    data-testid={`apps-hub-setup-${entry.appId}`}
-                                    aria-label={t('setupAppAria', { name: entry.label })}
-                                    className={cn(
-                                      buttonVariants({ variant: 'outline', size: 'sm' }),
-                                      'min-h-11 md:min-h-8',
-                                    )}
-                                  >
-                                    <NavIcon name="settings" className="size-3.5" />
-                                    {t('setupApp')}
-                                  </Link>
-                                )
-                              )}
-                            </div>
-
-                            {isAppActive && canCustomizeRail && (
-                              <Button
-                                type="button"
-                                variant={isPinned ? 'secondary' : 'ghost'}
-                                size="sm"
-                                data-testid={`apps-hub-pin-${entry.appId}`}
-                                aria-pressed={isPinned}
-                                onClick={() => handleTogglePin(entry.appId)}
-                                className={cn(
-                                  'min-h-11 md:min-h-8',
-                                  isPinned && 'text-primary',
-                                )}
+                            {singleRow && (
+                              <div
+                                className="flex min-h-11 items-center md:min-h-0"
+                                data-testid={`apps-hub-org-toggle-${singleRow.id}`}
                               >
-                                <ProjectIcon name={isPinned ? 'pin' : 'pinOff'} className="size-3.5" />
-                                <span>{isPinned ? t('unpinApp') : t('pinApp')}</span>
-                                <span className="sr-only"> ({entry.label})</span>
-                              </Button>
+                                <Switch
+                                  checked={singleRow.enabled && singleRow.entitled}
+                                  disabled={
+                                    !singleRow.entitled ||
+                                    (setApp.isPending && setApp.variables?.module !== singleRow.id)
+                                  }
+                                  aria-label={tOrgApps('switchLabel', { app: entry.label })}
+                                  aria-busy={
+                                    setApp.isPending && setApp.variables?.module === singleRow.id
+                                      ? true
+                                      : undefined
+                                  }
+                                  onCheckedChange={(checked) => {
+                                    if (setApp.isPending) return;
+                                    if (checked) commitModuleToggle(singleRow.id, true);
+                                    else setAskingModule(singleRow.id);
+                                  }}
+                                />
+                              </div>
                             )}
                           </div>
-                        </Card>
+                        </div>
+
+                        {entry.multiModuleRows.length > 0 && (
+                          <div
+                            data-testid={`apps-hub-submodules-${entry.appId}`}
+                            className="ml-10 overflow-hidden rounded-lg border border-border/70 bg-muted/30"
+                          >
+                            <p className="sr-only">{t('subModulesLabel', { name: entry.label })}</p>
+                            <ul className="divide-y divide-border/60">
+                              {entry.multiModuleRows.map((row) => {
+                                const modLabel = nameOfModule(row.id);
+                                const modStatus = !row.entitled
+                                  ? 'notInPlan'
+                                  : row.enabled
+                                    ? 'on'
+                                    : 'off';
+                                return (
+                                  <li
+                                    key={row.id}
+                                    data-testid={`apps-hub-org-toggle-${row.id}`}
+                                    className="flex min-h-11 items-center justify-between gap-2 px-3 py-1.5 text-xs md:min-h-8"
+                                  >
+                                    <span className="min-w-0 truncate text-muted-foreground">{modLabel}</span>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      {modStatus !== 'on' && (
+                                        <Badge variant="outline" className="text-xs">
+                                          {tOrgApps(`status.${modStatus}`)}
+                                        </Badge>
+                                      )}
+                                      <Switch
+                                        checked={row.enabled && row.entitled}
+                                        disabled={
+                                          !row.entitled ||
+                                          (setApp.isPending && setApp.variables?.module !== row.id)
+                                        }
+                                        aria-label={tOrgApps('switchLabel', { app: modLabel })}
+                                        aria-busy={
+                                          setApp.isPending && setApp.variables?.module === row.id
+                                            ? true
+                                            : undefined
+                                        }
+                                        onCheckedChange={(checked) => {
+                                          if (setApp.isPending) return;
+                                          if (checked) commitModuleToggle(row.id, true);
+                                          else setAskingModule(row.id);
+                                        }}
+                                      />
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
                 </ul>
-              </section>
-            );
-          })}
-        </div>
+              ) : (
+                <div className="p-4">
+                  <h3 className="mb-2 text-xs font-medium text-muted-foreground">{t('managePinSection')}</h3>
+                  <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+                    {activeEntries.map((entry) => {
+                      const isPinned = !hiddenSet.has(entry.appId);
+                      return (
+                        <li
+                          key={entry.appId}
+                          data-testid={`apps-hub-manage-pin-row-${entry.appId}`}
+                          className="flex min-h-11 items-center justify-between gap-3 px-3 py-2"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={cn(
+                                'flex size-7 shrink-0 items-center justify-center rounded-lg',
+                                APP_ICON_TONE[entry.appId],
+                              )}
+                            >
+                              <NavIcon name={APP_ICON[entry.appId]} className="size-3.5" strokeWidth={1.9} />
+                            </span>
+                            <span className="truncate text-xs font-medium text-foreground">{entry.label}</span>
+                          </div>
+                          <Switch
+                            checked={isPinned}
+                            aria-label={
+                              isPinned
+                                ? tNav('workplace.unpinAppAria', { name: entry.label })
+                                : tNav('workplace.pinAppAria', { name: entry.label })
+                            }
+                            onCheckedChange={() => handleTogglePin(entry.appId)}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </SheetBody>
+
+            <SheetFooter className="flex-row items-center justify-between gap-2 sm:justify-between">
+              {canCustomizeRail && presetReady ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!hasCustomPrefs}
+                  onClick={handleResetRail}
+                  data-testid="apps-hub-reset-rail"
+                  className="min-h-11 text-xs md:h-8 md:min-h-0"
+                >
+                  <ProjectIcon name="repeat" className="size-3.5" />
+                  <span>{t('resetRail')}</span>
+                </Button>
+              ) : (
+                <span />
+              )}
+              <Button
+                type="button"
+                size="sm"
+                data-testid="apps-hub-manage-done"
+                onClick={() => setManageOpen(false)}
+                className="min-h-11 shrink-0 px-4 text-xs md:h-8 md:min-h-0"
+              >
+                {t('manageDone')}
+              </Button>
+            </SheetFooter>
+          </SheetContent>
+        </Sheet>
       )}
 
       {/* Confirmation dialog when turning off an active org module (owners/admins only) */}

@@ -219,8 +219,16 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page.getByTestId('apps-hub-category-growth')).toBeVisible();
   await expect(page.getByTestId('apps-hub-category-operations')).toBeVisible();
   await expect(page.getByTestId('apps-hub-category-intelligence')).toBeVisible();
-  await expect(page.getByTestId('apps-hub-pinned-strip')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-pinned-strip')).toHaveCount(0);
+  await expect(page.getByTestId('apps-hub-open-agents')).toHaveCount(0);
+  // Owner/admin Setup links and module switches live inside the Manage slide-over drawer (#13777).
+  const manageBtn = page.getByTestId('apps-hub-manage-trigger');
+  await expect(manageBtn).toBeVisible();
+  await manageBtn.click();
+  await expect(page.getByTestId('apps-hub-manage-drawer')).toBeVisible();
   await expect(page.getByTestId('apps-hub-setup-finance')).toBeVisible();
+  await page.getByTestId('apps-hub-manage-done').click();
+  await expect(page.getByTestId('apps-hub-manage-drawer')).toBeHidden();
 
   // Instant Vietnamese diacritic-insensitive search inside full-page Apps Hub.
   const hubSearch = page.getByTestId('apps-hub-search');
@@ -250,11 +258,13 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page).toHaveURL(/\/vy$/);
   await expect(appRail.getByTestId('rail-app-transient-finance')).toHaveCount(0);
 
-  // Reset default from Apps Hub restores Finance to AppRail.
+  // Reset default from Manage drawer restores Finance to AppRail.
   await appsHubTrigger.click();
   await expect(page).toHaveURL(/\/apps$/);
+  await page.getByTestId('apps-hub-manage-trigger').click();
   await page.getByTestId('apps-hub-reset-rail').click();
   await expect(appRail.getByTestId('rail-app-link-finance')).toBeVisible();
+  await page.getByTestId('apps-hub-manage-done').click();
 
   // Re-unpin one app right before logout so we verify clearShellChromeCache wipes rail prefs and preset markers on sign-out.
   await page.getByTestId('apps-hub-pin-finance').click();

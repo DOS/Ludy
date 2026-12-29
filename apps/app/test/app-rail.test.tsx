@@ -1387,6 +1387,9 @@ describe('AppRail', () => {
     expect(html).not.toContain('data-app-id="ai"');
     expect(html).toContain('href="/acme/apps"');
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-ai"[^>]*aria-current="page"/);
+    // Collapsed stacked rail renders concise `appsHub` ("Ứng dụng"/"Apps") to avoid truncation (#13777).
+    expect(html).toContain('>appsHub</span>');
+    expect(html).toContain('aria-label="apps.ai"');
   });
 
   it('omits the Apps & AI divider when no workspace apps render above it (#13691)', () => {
