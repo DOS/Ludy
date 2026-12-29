@@ -453,6 +453,31 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(ratioOut.usedAi).toBe(true);
     expect(ratioOut.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const wordRatioValidOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: '1 bước trong tổng số 3 bước đã hoàn thành, chưa hoàn thành 2 bước.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(wordRatioValidOut.usedAi).toBe(true);
+    expect(wordRatioValidOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const enWordRatioValidOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Completed 1 of the 3 steps, not yet completed 2 steps.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(enWordRatioValidOut.usedAi).toBe(true);
+    expect(enWordRatioValidOut.ai).toEqual({ ok: true, reason: 'ok' });
+
     const overdueBreakdownOut = await runHrJourneyAudit(
       {
         ...SAMPLE_ONBOARDING_FACT,
@@ -472,6 +497,26 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     );
     expect(overdueBreakdownOut.usedAi).toBe(true);
     expect(overdueBreakdownOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const swappedBreakdownOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Đã hoàn thành 1/6 bước, 5 quá hạn (4 ở ngày 1, 1 ở ngày 30).',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(swappedBreakdownOut.usedAi).toBe(false);
+    expect(swappedBreakdownOut.ai).toEqual({ ok: false, reason: 'refused' });
   });
 
   it('refuses contextual mismatches, spelled-out counts, ungrounded integers, decimals, formatted numbers, non-ASCII digits, and onboarding milestones on exit journeys', async () => {
@@ -491,9 +536,17 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       '3 bước hội nhập đã hoàn thành, 1 bước quá hạn.',
       'All 3 steps are completed.',
       'Completed 1 of 5 steps.',
+      'Completed 1 of the 5 steps.',
       'Completed 1 out of 5 steps.',
+      'Đã hoàn thành 1 trong 5 bước.',
+      'Đã hoàn thành 1 trên tổng số 5 bước.',
+      'Đã hoàn thành 1 bước trong tổng số 5 bước.',
       'Đã hoàn thành 1 trên 5 bước.',
       'Đã hoàn thành 1 trong tổng số 5 bước.',
+      'Chưa hoàn thành 5 bước.',
+      'Not yet completed 5 steps.',
+      '1 bước trễ 30 ngày.',
+      '1 step is 30 days late.',
       'Còn 3 bước đang quá hạn.',
       '3 bước hội nhập quá hạn.',
       '3 steps are overdue.',

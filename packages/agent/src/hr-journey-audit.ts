@@ -192,7 +192,7 @@ const FORBIDDEN_AUTO_MUTATE_RE =
 const NUMBER_TOKEN_RE = /\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?/gu;
 const NON_ASCII_NUMBER_RE = /(?![0-9])\p{N}/u;
 const RATIO_RE =
-  /(\d+(?:[.,]\d+)?)(?:\s*\/\s*|\s+(?:out\s+of|of|trên|trong\s+(?:tổng\s+)?số)\s+)(\d+(?:[.,]\d+)?)/giu;
+  /(\d+(?:[.,]\d+)?)(?:\s*\/\s*|\s+(?:(?:bước|mục|việc|steps?|items?|tasks?)\s+)?(?:out\s+of(?:\s+(?:the|all))?|of(?:\s+(?:the|all))?|trên(?:\s+tổng(?:\s+số)?)?|trong(?:\s+(?:tổng\s+)?số)?)\s+)(\d+(?:[.,]\d+)?)/giu;
 
 // Reject spelled-out counts in Vietnamese/English next to journey count nouns (0 to 2 intervening words).
 // Omits bare "không"/"no" and excludes "một số" ("some") so ordinary phrasing stays allowed.
@@ -224,8 +224,19 @@ const ONBOARDING_MILESTONE_SUFFIX_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])${ONB_MS}(?:(?:${ONB_MS_LIST_SEP}${ONB_MS}){1,3})?[-\\s]+(?:ngày|days?)(?![\\p{L}\\p{N}])(?!\\s+(?:bước|mục|nhóm|việc|đề\\s+xuất|steps?|items?|tasks?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))`,
   'giu',
 );
-const SUFFIX_OVERDUE_BEFORE_RE = /(?:quá\s+hạn|overdue)\s*(?:[:=]\s*)?(?:[\p{L}-]+\s+){0,1}$/iu;
-const SUFFIX_OVERDUE_AFTER_RE = /^(?:[-/\s]+(?:[\p{L}-]+\s+){0,1})?(?:quá\s+hạn|overdue)(?![\p{L}\p{N}])/iu;
+const LATE_WORDS = '(?:quá\\s+hạn|overdue|trễ|chậm|muộn|late|delayed|past\\s+due)';
+const SUFFIX_OVERDUE_BEFORE_RE = new RegExp(
+  `${LATE_WORDS}\\s*(?:[:=]\\s*)?(?:[\\p{L}-]+\\s+){0,3}$`,
+  'iu',
+);
+const SUFFIX_OVERDUE_AFTER_RE = new RegExp(
+  `^(?:[-/\\s]+(?:[\\p{L}-]+\\s+){0,3})?${LATE_WORDS}(?![\\p{L}\\p{N}])`,
+  'iu',
+);
+const OVERDUE_BY_MILESTONE_RE = new RegExp(
+  `${NUM_TOKEN}\\s+(?:(?:bước|mục|việc|steps?|items?|tasks?)\\s+)?(?:ở|tại|at|on)\\s+(?:mốc\\s+ngày|mốc|ngày|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
 
 function stripSafeOnboardingSuffixMilestones(text: string): string {
   return text.replace(ONBOARDING_MILESTONE_SUFFIX_RE, (match, offset: number, full: string) => {
@@ -277,6 +288,10 @@ const REMAINING_AFTER_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])còn(?:\\s+lại)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:bước|mục|việc|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:quá\\s+hạn|overdue|đề\\s+xuất|proposals?|đã\\s+hoàn\\s+thành|completed)(?![\\p{L}\\p{N}]))`,
   'giu',
 );
+const REMAINING_COMPLETION_AFTER_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:chưa(?:\\s+được)?\\s+hoàn\\s+thành|not(?:\\s+yet)?\\s+completed)(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  'giu',
+);
 const MISSING_CATEGORY_AFTER_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:thiếu|missing)\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,2}\\s+(?:nhóm|categor(?:y|ies))(?![\\p{L}\\p{N}])`,
   'giu',
@@ -303,6 +318,7 @@ interface JourneyGrounding {
   proposalCount: number;
   countNumbers: ReadonlySet<string>;
   overdueNumbers: ReadonlySet<string>;
+  overdueByMilestone: Readonly<Record<string, number>>;
   allowOnboardingMilestones: boolean;
 }
 
@@ -344,6 +360,7 @@ function buildJourneyGrounding(
     proposalCount,
     countNumbers,
     overdueNumbers,
+    overdueByMilestone: input.overdueByMilestone,
     allowOnboardingMilestones: input.journeyKind === 'onboarding',
   };
 }
@@ -355,6 +372,15 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
 
   let rest = normalized;
   if (grounding.allowOnboardingMilestones) {
+    // Bind "<n> ở/tại/at/on ngày/day <m>" to the exact overdueByMilestone entry before stripping milestone text.
+    for (const match of rest.matchAll(OVERDUE_BY_MILESTONE_RE)) {
+      const countToken = match[1];
+      const dayToken = match[2];
+      if (!countToken || !dayToken) return true;
+      const expected = grounding.overdueByMilestone[`day_${dayToken}`] ?? 0;
+      if (countToken !== String(expected)) return true;
+    }
+
     // Strip ranges and safe-terminated lists before single milestone literals so "ngày 1-90" or "days 30, 60, and 90." stay intact
     // while "Day 1, 30 tasks are overdue" and "30-60 days overdue" are preserved for validation.
     rest = rest
@@ -390,6 +416,10 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
     if (match[1] !== expectedRemaining) return true;
   }
   rest = rest.replace(REMAINING_AFTER_RE, ' ; ');
+  for (const match of rest.matchAll(REMAINING_COMPLETION_AFTER_RE)) {
+    if (match[1] !== expectedRemaining) return true;
+  }
+  rest = rest.replace(REMAINING_COMPLETION_AFTER_RE, ' ; ');
 
   // Non-ratio numbers bound to "hoàn thành" / "completed" (either side) must match completedItems,
   // except negated forms which must match remainingItems.
