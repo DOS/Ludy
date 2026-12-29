@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Inline click-to-edit metadata & accessible Popover select pickers for Projects (#7977, #9216).
-import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import type {
-  ProjectMilestone,
-  ProjectSeat,
-  ProjectTaskCard,
-  ProjectTaskPriority,
+import {
+  PROJECT_TASK_TITLE_MAX,
+  type ProjectColumn,
+  type ProjectMilestone,
+  type ProjectSeat,
+  type ProjectTaskCard,
+  type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -17,9 +20,10 @@ import { ProjectIcon, type ProjectIconName } from '@ludy/ui/components/project-i
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
+import { TASK_STATUSES, taskDueDay, taskDueFromDay, type TaskStatus } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { isImeComposingEvent } from '../lib/project-board-shortcuts.ts';
 import {
   applyOptimisticTaskFieldPatch,
   captureCurrentOrg,
@@ -35,15 +39,28 @@ import {
   type OptimisticFieldContext,
 } from '../lib/project-optimistic.ts';
 import {
+  COLUMN_COLOR_DOT_CLASS,
   PRIORITY_BADGE_VARIANT,
   PRIORITY_ICON_NAME,
   PROJECT_TASK_PRIORITIES,
   isTaskOverdue,
+  resolveBoardColumnId,
+  taskStatusVariant,
 } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
+import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
 import { toast } from '../lib/toast.ts';
 import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
 import { isTaskStaleRevision, taskRevisionPrecondition } from './task-checklist.tsx';
+
+export const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
+  todo: 'bg-muted-foreground/50',
+  in_progress: 'bg-primary',
+  waiting: 'bg-warning',
+  in_review: 'bg-proposal',
+  done: 'bg-success',
+  cancelled: 'bg-muted-foreground/30',
+};
 
 function focusElementDeferred(el: { focus?: (opts?: FocusOptions) => void } | null | undefined): void {
   if (!el || typeof el.focus !== 'function') return;
@@ -383,6 +400,7 @@ export function InlinePriorityEditor({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-testid="task-priority-badge"
+        data-inline-editor="priority"
         data-empty={priority === 'none' ? 'true' : undefined}
         aria-label={t('inlineMeta.editPriorityAria', { value: priorityLabel })}
         onClick={(e) => e.stopPropagation()}
@@ -623,6 +641,7 @@ export function InlineAssigneeEditor({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-testid="task-assignee-chip"
+        data-inline-editor="assignee"
         aria-label={t('inlineMeta.editAssigneeAria', { value: seat.label })}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
@@ -1226,5 +1245,472 @@ export function InlineDueDateEditor({
         </form>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Inline status/column Popover editor shared across Board cards and List rows (#13849). */
+export function InlineStatusEditor({
+  task,
+  customColumns = [],
+  canEdit,
+  includeCancelled = true,
+  variant = 'card',
+  onMoveStatus,
+  onMoveColumn,
+  triggerTestId,
+  popoverTestId,
+}: {
+  task: ProjectTaskCard;
+  customColumns?: readonly ProjectColumn[] | undefined;
+  canEdit: boolean;
+  includeCancelled?: boolean | undefined;
+  variant?: 'card' | 'list' | 'dot' | undefined;
+  onMoveStatus?: ((taskId: string, nextStatus: TaskStatus) => void) | undefined;
+  onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
+  triggerTestId?: string | undefined;
+  popoverTestId?: string | undefined;
+}) {
+  const t = useTranslations('projects');
+  const tt = useTranslations('tasks');
+  const activeQueryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const statusLocked = task.checkedOut || pendingCreate;
+  const hasCustomCols = customColumns.length > 0 && onMoveColumn !== undefined;
+  const resolvedColId = customColumns.length > 0 ? resolveBoardColumnId(customColumns, task) : null;
+  const resolvedCol = resolvedColId ? customColumns.find((c) => c.id === resolvedColId) : undefined;
+  const dotClass = resolvedCol ? COLUMN_COLOR_DOT_CLASS[resolvedCol.color] : STATUS_DOT_CLASS[task.status];
+  const labelText = resolvedCol ? resolvedCol.name : tt(`status.${task.status}`);
+  const ariaLabel = hasCustomCols
+    ? t('task.changeColumnOf', { title: taskTitleText(task) })
+    : t('task.changeStatusOf', { title: taskTitleText(task) });
+  const editable =
+    canEdit &&
+    !statusLocked &&
+    (onMoveStatus !== undefined || (customColumns.length > 0 && onMoveColumn !== undefined));
+  const resolvedTriggerTestId =
+    triggerTestId ?? (variant === 'dot' ? 'list-row-status-trigger' : 'task-status-badge');
+  const resolvedPopoverTestId =
+    popoverTestId ?? (variant === 'dot' ? 'list-row-status-popover' : 'inline-status-popover');
+  const colOptionPrefix = variant === 'dot' ? 'list-column-option-' : 'inline-column-option-';
+  const statusOptionPrefix = variant === 'dot' ? 'list-status-option-' : 'inline-status-option-';
+  const visibleStatuses: readonly TaskStatus[] =
+    includeCancelled || task.status === 'cancelled'
+      ? TASK_STATUSES
+      : TASK_STATUSES.filter((st) => st !== 'cancelled');
+
+  if (
+    !canEdit ||
+    (onMoveStatus === undefined && onMoveColumn === undefined) ||
+    (variant !== 'dot' && task.checkedOut)
+  ) {
+    return (
+      <Badge
+        variant={taskStatusVariant(task.status)}
+        className="h-5 shrink-0 gap-1 px-1.5 text-xs"
+        data-testid={resolvedTriggerTestId}
+        data-status={task.status}
+      >
+        <span className={cn('size-1.5 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+        <span className="truncate">{labelText}</span>
+      </Badge>
+    );
+  }
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    focusElementDeferred(triggerRef.current);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        disabled={!editable}
+        data-testid={resolvedTriggerTestId}
+        data-inline-editor="status"
+        data-status={task.status}
+        aria-label={ariaLabel}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndFocusTrigger();
+          }
+        }}
+        render={
+          <button
+            ref={triggerRef}
+            type="button"
+            className={cn(
+              'shrink-0 rounded-md transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+              variant === 'dot'
+                ? 'grid size-11 place-items-center hover:bg-muted md:size-6'
+                : 'inline-flex min-h-11 min-w-6 max-w-40 items-center gap-1.5 border border-border/70 bg-muted/40 px-2 text-left text-xs font-medium text-foreground hover:bg-muted md:min-h-6',
+            )}
+          />
+        }
+      >
+        {variant === 'dot' ? (
+          <span className={cn('size-2.5 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+        ) : (
+          <>
+            <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+            <span className="truncate">{labelText}</span>
+          </>
+        )}
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        data-testid={resolvedPopoverTestId}
+        aria-label={ariaLabel}
+        className="max-h-72 w-48 overflow-y-auto p-1"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => handlePopoverOptionListKeyDown(e, closeAndFocusTrigger)}
+      >
+        <div className="space-y-0.5" role="group" aria-label={ariaLabel}>
+          {hasCustomCols && onMoveColumn ? (
+            <>
+              {customColumns.map((col) => {
+                const active = resolvedColId === col.id && task.status !== 'cancelled';
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-status={col.taskStatus}
+                    data-testid={`${colOptionPrefix}${col.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!editable) return;
+                      closeAndFocusTrigger();
+                      if (!active) onMoveColumn(task.id, col);
+                    }}
+                    className={cn(
+                      'flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                      active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted',
+                    )}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <span
+                        className={cn('size-2 shrink-0 rounded-full', COLUMN_COLOR_DOT_CLASS[col.color])}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{col.name}</span>
+                    </span>
+                    {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+              {(includeCancelled || task.status === 'cancelled') && onMoveStatus && (
+                <button
+                  type="button"
+                  aria-pressed={task.status === 'cancelled'}
+                  data-status="cancelled"
+                  data-testid={`${colOptionPrefix}cancelled`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!editable) return;
+                    closeAndFocusTrigger();
+                    if (task.status !== 'cancelled') onMoveStatus(task.id, 'cancelled');
+                  }}
+                  className={cn(
+                    'flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                    task.status === 'cancelled'
+                      ? 'bg-primary/10 font-medium text-primary'
+                      : 'text-foreground hover:bg-muted',
+                  )}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT_CLASS.cancelled)} aria-hidden="true" />
+                    <span className="truncate">{tt('status.cancelled')}</span>
+                  </span>
+                  {task.status === 'cancelled' && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+                </button>
+              )}
+            </>
+          ) : (
+            visibleStatuses.map((st) => {
+              const active = task.status === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  aria-pressed={active}
+                  data-status={st}
+                  data-testid={`${statusOptionPrefix}${st}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!editable || !onMoveStatus) return;
+                    closeAndFocusTrigger();
+                    if (!active) onMoveStatus(task.id, st);
+                  }}
+                  className={cn(
+                    'flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                    active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted',
+                  )}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT_CLASS[st])} aria-hidden="true" />
+                    <span className="truncate">{tt(`status.${st}`)}</span>
+                  </span>
+                  {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Inline task title rename with IME-safe Escape/Enter, optimistic cache patch, and mobile touch controls (#13849). */
+export function InlineTitleEditor({
+  slug,
+  task,
+  projectId,
+  canEdit,
+  variant = 'card',
+  pendingCreate = false,
+  editing,
+  onEditingChange,
+  returnFocusRef,
+  onTitleSaved,
+  linkClassName,
+}: {
+  slug: string;
+  task: ProjectTaskCard;
+  projectId?: string | undefined;
+  canEdit: boolean;
+  variant?: 'card' | 'list' | undefined;
+  pendingCreate?: boolean | undefined;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
+  returnFocusRef?: RefObject<HTMLButtonElement | null> | undefined;
+  onTitleSaved?: ((taskId: string, title: string) => void) | undefined;
+  linkClassName?: string | undefined;
+}) {
+  const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
+  const [draft, setDraft] = useState(task.title);
+  const effectivePending = pendingCreate || isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !effectivePending;
+  const displayTitle = taskTitleText(task);
+  const hiddenWarning = editing ? taskTitleHidden({ title: draft, tainted: task.tainted }) : null;
+
+  type TitlePayload = {
+    id: string;
+    title: string;
+    expectedRevision?: number | undefined;
+    idempotencyKey: string;
+  };
+  type TitleUpdateVars = {
+    payload: TitlePayload;
+    originOrg: string | null;
+  };
+  type TaskUpdateResult = { taskId?: string; revision?: number | undefined };
+  const baseUpdateTask = orpc.tasks.update.mutationOptions();
+  const updateTitle = useMutation<TaskUpdateResult | undefined, unknown, TitleUpdateVars, OptimisticFieldContext>({
+    ...(baseUpdateTask.mutationKey ? { mutationKey: baseUpdateTask.mutationKey } : {}),
+    mutationFn: (vars) =>
+      serializeTaskMutation(activeQueryClient, vars.payload.id, async () => {
+        if (!isSameOrgContext(vars.originOrg)) return undefined;
+        const latestRev = readLatestTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          vars.payload.expectedRevision,
+          projectId,
+          vars.originOrg,
+        );
+        const rpcPayload =
+          latestRev !== undefined ? { ...vars.payload, expectedRevision: latestRev } : vars.payload;
+        const res =
+          typeof baseUpdateTask.mutationFn === 'function'
+            ? await (baseUpdateTask.mutationFn as (v: TitlePayload) => Promise<TaskUpdateResult | undefined>)(
+                rpcPayload,
+              )
+            : await orpc.tasks.update.call(rpcPayload);
+        if (res && typeof res.revision === 'number' && isSameOrgContext(vars.originOrg)) {
+          updateOptimisticTaskRevision(
+            activeQueryClient,
+            vars.payload.id,
+            res.revision,
+            projectId,
+            vars.originOrg,
+          );
+        }
+        return res;
+      }),
+    onMutate: (vars) =>
+      applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.payload.id,
+        projectId,
+        field: 'title',
+        patch: { title: vars.payload.title },
+        originOrg: vars.originOrg,
+      }),
+    onSuccess: (res, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
+      if (res && typeof res.revision === 'number') {
+        updateOptimisticTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          res.revision,
+          projectId,
+          vars.originOrg,
+        );
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { title: vars.payload.title });
+    },
+    onError: (err, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
+      if (isTaskStaleRevision(err)) {
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(task.title);
+    }
+  }, [editing, task.title]);
+
+  const cancel = () => {
+    setDraft(task.title);
+    onEditingChange(false);
+    focusElementDeferred(returnFocusRef?.current);
+  };
+
+  const commit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed === task.title || isOptimisticTaskPending(activeQueryClient, task.id)) {
+      cancel();
+      return;
+    }
+    onEditingChange(false);
+    focusElementDeferred(returnFocusRef?.current);
+    if (onTitleSaved) {
+      onTitleSaved(task.id, trimmed);
+      return;
+    }
+    updateTitle.mutate({
+      payload: {
+        id: task.id,
+        title: trimmed,
+        ...taskRevisionPrecondition(task.revision),
+        idempotencyKey: crypto.randomUUID(),
+      },
+      originOrg: captureCurrentOrg(),
+    });
+  };
+
+  if (editing && editable) {
+    return (
+      <form
+        data-testid="task-inline-title-form"
+        onSubmit={commit}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (isImeComposingEvent(e)) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            cancel();
+          }
+        }}
+        className={cn('min-w-0 space-y-1.5', variant === 'card' ? 'mt-1.5 w-full' : 'flex-1')}
+      >
+        <Input
+          type="text"
+          autoFocus
+          maxLength={PROJECT_TASK_TITLE_MAX}
+          value={draft}
+          data-testid="task-inline-title-input"
+          aria-label={t('inlineMeta.renameTitleAria', { title: displayTitle })}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposingEvent(e) && e.key === 'Enter') {
+              e.preventDefault();
+            }
+          }}
+          className="h-11 w-full text-sm md:h-8"
+        />
+        {hiddenWarning && (
+          <p className="truncate text-xs text-warning" data-testid="task-inline-title-hidden-warning">
+            {hiddenWarning}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="task-inline-title-cancel"
+            onClick={(e) => {
+              e.stopPropagation();
+              cancel();
+            }}
+            className="min-h-11 px-2.5 text-xs md:min-h-7"
+          >
+            {t('inlineMeta.cancelTitle')}
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            data-testid="task-inline-title-save"
+            disabled={!draft.trim()}
+            className="min-h-11 px-2.5 text-xs md:min-h-7"
+          >
+            {t('inlineMeta.saveTitle')}
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
+  if (effectivePending) {
+    return (
+      <span
+        data-testid={variant === 'card' ? 'task-card-title' : undefined}
+        className={cn(
+          linkClassName,
+          variant === 'list' && 'min-w-0 truncate rounded text-sm font-medium text-foreground/80',
+        )}
+      >
+        {displayTitle}
+      </span>
+    );
+  }
+
+  return (
+    <Link
+      to="/$slug/tasks/$id"
+      params={{ slug, id: task.id }}
+      draggable={false}
+      data-testid={variant === 'card' ? 'task-card-title' : undefined}
+      onDoubleClick={(e) => {
+        if (!editable) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setDraft(task.title);
+        onEditingChange(true);
+      }}
+      className={linkClassName}
+    >
+      {variant === 'list' ? <span className="truncate">{displayTitle}</span> : displayTitle}
+    </Link>
   );
 }

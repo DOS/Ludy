@@ -8,6 +8,9 @@ export type ProjectBoardShortcutAction =
   | 'next_task'
   | 'prev_task'
   | 'edit_task'
+  | 'assign_task'
+  | 'set_priority'
+  | 'set_status'
   | 'toggle_select'
   | 'toggle_filter'
   | 'toggle_display'
@@ -142,6 +145,12 @@ export function resolveProjectBoardShortcutAction(
       return 'edit_task';
     case 'e':
       return 'edit_task';
+    case 'a':
+      return 'assign_task';
+    case 'p':
+      return 'set_priority';
+    case 's':
+      return 'set_status';
     case 'x':
       return 'toggle_select';
     case 'f':
