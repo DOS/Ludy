@@ -212,7 +212,8 @@ export function MailAttachmentPreviewDialog({
   const [zoomPercent, setZoomPercent] = useState(100);
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentHandle | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
-  const [pdfFailed, setPdfFailed] = useState(false);
+  const [pdfDocFailed, setPdfDocFailed] = useState(false);
+  const [pdfFailedPage, setPdfFailedPage] = useState<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const safeName = attachment ? sanitizeAttachmentFilename(attachment.filename) : '';
@@ -228,7 +229,8 @@ export function MailAttachmentPreviewDialog({
   useEffect(() => {
     setZoomPercent(100);
     setPdfPage(1);
-    setPdfFailed(false);
+    setPdfDocFailed(false);
+    setPdfFailedPage(null);
   }, [attachment?.id, open]);
 
   // Load PDF bytes via Ludy's CSP-safe, zero-WASM pdf.js helper (lib/sign-pdf.ts).
@@ -239,7 +241,8 @@ export function MailAttachmentPreviewDialog({
     }
     let cancelled = false;
     let activeHandle: PdfDocumentHandle | null = null;
-    setPdfFailed(false);
+    setPdfDocFailed(false);
+    setPdfFailedPage(null);
 
     void import('../../lib/sign-pdf.ts')
       .then(({ loadPdfDocument }) => loadPdfDocument(pdfBytes))
@@ -254,7 +257,7 @@ export function MailAttachmentPreviewDialog({
       .catch(() => {
         if (!cancelled) {
           setPdfDoc(null);
-          setPdfFailed(true);
+          setPdfDocFailed(true);
         }
       });
 
@@ -281,11 +284,11 @@ export function MailAttachmentPreviewDialog({
       .renderPage(pdfPage, canvas, scale, controller.signal)
       .then(() => {
         if (cancelled || controller.signal.aborted) return;
-        setPdfFailed(false);
+        setPdfFailedPage((prev) => (prev === pdfPage ? null : prev));
       })
       .catch(() => {
         if (cancelled || controller.signal.aborted) return;
-        setPdfFailed(true);
+        setPdfFailedPage(pdfPage);
       });
 
     return () => {
@@ -295,11 +298,12 @@ export function MailAttachmentPreviewDialog({
   }, [open, effectiveKind, pdfDoc, pdfPage, zoomPercent]);
 
   const totalPages = Math.max(1, pdfDoc?.pageCount ?? 1);
+  const currentPageFailed = pdfDocFailed || pdfFailedPage === pdfPage;
   const canZoom =
     !loading &&
     !error &&
     ((effectiveKind === 'image' && Boolean(blobUrl)) ||
-      (effectiveKind === 'pdf' && Boolean(pdfBytes) && !pdfFailed));
+      (effectiveKind === 'pdf' && Boolean(pdfBytes) && !currentPageFailed));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -337,7 +341,7 @@ export function MailAttachmentPreviewDialog({
               <p className="max-w-md text-sm text-muted-foreground">{t('previewBlockedNotice')}</p>
             </div>
           ) : effectiveKind === 'pdf' && pdfBytes ? (
-            pdfFailed ? (
+            pdfDocFailed ? (
               <div
                 className="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center"
                 data-testid="mail-attachment-preview-pdf-fallback"
@@ -347,11 +351,24 @@ export function MailAttachmentPreviewDialog({
               </div>
             ) : (
               <div className="flex min-h-64 flex-col items-center gap-2 overflow-auto p-2">
+                {pdfFailedPage === pdfPage && (
+                  <div
+                    className="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center"
+                    data-testid="mail-attachment-preview-pdf-fallback"
+                  >
+                    <MailAlertIcon className="size-6 text-warning" />
+                    <p className="max-w-md text-sm text-muted-foreground">{t('previewPdfFallbackHint')}</p>
+                  </div>
+                )}
                 <canvas
                   ref={canvasRef}
                   aria-label={safeName}
                   data-testid="mail-attachment-preview-pdf"
-                  className="max-w-none rounded-md border border-border bg-image-surface shadow-xs"
+                  className={
+                    pdfFailedPage === pdfPage
+                      ? 'hidden'
+                      : 'max-w-none rounded-md border border-border bg-image-surface shadow-xs'
+                  }
                 />
                 {totalPages > 1 && (
                   <div className="flex items-center gap-2 pt-1 text-xs">

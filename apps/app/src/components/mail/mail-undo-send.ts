@@ -83,8 +83,13 @@ export function removeFailedUndoSend<TMeta>(
 
 // In-memory store keyed by orgSlug so a send that fails after leaving Mail (or switching orgs)
 // is never discarded silently and reappears immediately when the user returns to that org's Mail.
+let nextUndoSendRecordId = 1;
 const failedUndoSendsByOrg = new Map<string, FailedUndoSendRecord<unknown>[]>();
 const failedUndoSendListeners = new Set<() => void>();
+
+export function allocateUndoSendRecordId(): number {
+  return nextUndoSendRecordId++;
+}
 
 function emitFailedUndoSends(): void {
   for (const listener of failedUndoSendListeners) listener();

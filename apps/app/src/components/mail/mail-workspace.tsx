@@ -758,7 +758,7 @@ export function MailWorkspace({
     (ids: string[]) => {
       if (!canArchive || !onArchiveThreads || ids.length === 0) return;
       onArchiveThreads(ids);
-      setSelectedBulkIds([]);
+      setSelectedBulkIds((prev) => prev.filter((id) => !ids.includes(id)));
       setAnnouncement(`Đã lưu trữ ${ids.length} hội thoại.`);
     },
     [canArchive, onArchiveThreads],
@@ -768,7 +768,7 @@ export function MailWorkspace({
     (ids: string[]) => {
       if (!canTrash || !onTrashThreads || ids.length === 0) return;
       onTrashThreads(ids);
-      setSelectedBulkIds([]);
+      setSelectedBulkIds((prev) => prev.filter((id) => !ids.includes(id)));
       setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thùng rác.`);
     },
     [canTrash, onTrashThreads],
@@ -1038,7 +1038,7 @@ export function MailWorkspace({
             canSend && onMarkThreadsRead
               ? (ids) => {
                   onMarkThreadsRead(ids);
-                  setSelectedBulkIds([]);
+                  untick(ids);
                   setAnnouncement(`Đã đánh dấu đã đọc ${ids.length} hội thoại.`);
                 }
               : undefined

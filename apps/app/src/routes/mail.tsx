@@ -40,6 +40,7 @@ import {
 } from '../components/mail/mail-attachment-preview.tsx';
 import { buildMailContactSuggestions } from '../components/mail/mail-contact-suggestions.ts';
 import {
+  allocateUndoSendRecordId,
   createUndoSendController,
   deleteFailedUndoSendForOrg,
   getFailedUndoSendsForOrg,
@@ -145,6 +146,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 interface QueuedUndoSend {
+  recordId: number;
   orgSlug: string;
   payload: MailComposerSendPayload;
   draftSnapshot: MailComposerDraft;
@@ -1324,8 +1326,7 @@ export function MailPage() {
             contentId: null,
           }));
 
-        const api = clientForOrg(queued.orgSlug);
-      const saved = await api.mail.draftSave({
+        const saved = await client.mail.draftSave({
           mailboxId,
           ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
           ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
@@ -2366,7 +2367,7 @@ export function MailPage() {
       }
 
       saveFailedUndoSendForOrg(queued.orgSlug, {
-        id: queued.sessionId,
+        id: queued.recordId,
         mailboxId: queued.originMailboxId,
         subject: subjectText,
         errorMessage: errMsg,
@@ -2574,6 +2575,7 @@ export function MailPage() {
           return allocated;
         })();
       const queued: QueuedUndoSend = {
+        recordId: allocateUndoSendRecordId(),
         orgSlug: slug,
         payload: pending.payload,
         draftSnapshot,
@@ -2644,7 +2646,7 @@ export function MailPage() {
           const mergedDraft = mergeQueuedDraftWithLatest(entry);
           if (activeMailboxIdRef.current !== entry.originMailboxId || latestDraftRef.current) {
             saveFailedUndoSendForOrg(entry.orgSlug, {
-              id: entry.sessionId,
+              id: entry.recordId,
               mailboxId: entry.originMailboxId,
               subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
               errorMessage: t('undoSendCancelled'),
@@ -3002,7 +3004,7 @@ export function MailPage() {
                   restoreDraftIntoComposer({
                     draft: item.meta.draft,
                     replyContext: item.meta.replyContext,
-                    chainToken: item.meta.chainToken,
+                    chainToken: null,
                     conflict: item.meta.conflict,
                     errMsg: item.cancelled ? null : item.errorMessage,
                   });
