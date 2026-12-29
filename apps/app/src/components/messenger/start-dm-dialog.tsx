@@ -22,6 +22,7 @@ export interface MessengerOrgMember {
   readonly displayName: string | null;
   readonly email: string;
   readonly role: string;
+  readonly avatarFileId?: string | null | undefined;
 }
 
 export interface StartDmDialogProps {
