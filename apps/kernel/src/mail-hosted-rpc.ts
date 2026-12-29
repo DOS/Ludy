@@ -15,6 +15,7 @@ import {
   type MailHostedDomainVerifyResult,
   type MailHostedDomainView,
   type MailHostedMailboxAliasSetInput,
+  type MailHostedMailboxBeginPasswordResetResult,
   type MailHostedMailboxCreateRpcInput,
   type MailHostedMailboxGetResult,
   type MailHostedMailboxListInput,
@@ -790,17 +791,33 @@ export async function resetHostedMailboxPasswordRpc(
 ): Promise<MailHostedMailboxResetPasswordResult> {
   return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
     const provisioning = requireProvisioning(deps);
-    const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
-      'mail.hosted_mailbox.get',
-      { mailboxId: input.mailboxId },
-      { actor, orgId },
-    );
-    if (domainStatus === 'pending') {
-      throw new DomainError(
-        'HOSTED_DOMAIN_NOT_VERIFIED',
-        409,
-        'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+    let mailbox: MailHostedMailboxView;
+    if (input.idempotencyKey) {
+      // Atomically claim or replay idempotencyKey BEFORE calling external provisioning.rotatePassword
+      // so a replayed older request can never silently roll back a newer Stalwart password (#13632).
+      const begin = await deps.runtime.execute<MailHostedMailboxBeginPasswordResetResult>(
+        'mail.hosted_mailbox.begin_password_reset',
+        { mailboxId: input.mailboxId, idempotencyKey: input.idempotencyKey },
+        { actor, orgId },
       );
+      if (begin.replayed) {
+        return begin.result;
+      }
+      mailbox = begin.mailbox;
+    } else {
+      const loaded = await deps.runtime.query<MailHostedMailboxGetResult>(
+        'mail.hosted_mailbox.get',
+        { mailboxId: input.mailboxId },
+        { actor, orgId },
+      );
+      if (loaded.domainStatus === 'pending') {
+        throw new DomainError(
+          'HOSTED_DOMAIN_NOT_VERIFIED',
+          409,
+          'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+        );
+      }
+      mailbox = loaded.mailbox;
     }
 
     let result;
@@ -822,8 +839,9 @@ export async function resetHostedMailboxPasswordRpc(
         mailboxId: mailbox.id,
         operatorManaged: result.operatorManaged,
         operatorActionHint: result.operatorActionHint ?? null,
+        ...(input.idempotencyKey ? { claimedIdempotencyKey: input.idempotencyKey } : {}),
       },
-      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+      { actor, orgId },
     );
   });
 }

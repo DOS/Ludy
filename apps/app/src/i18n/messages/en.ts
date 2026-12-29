@@ -62612,6 +62612,7 @@ export const en = {
         alias_set: 'Update aliases on a company mailbox',
         suspend: 'Suspend a company mailbox',
         resume: 'Resume a suspended company mailbox',
+        begin_password_reset: 'Claim idempotency before resetting a company mailbox password',
         record_password_reset: 'Record a company mailbox password reset',
         ack_revoke: 'Acknowledge company mailbox credential rotation',
         transfer_preflight: 'Verify R3 offboarding transfer preconditions for a company mailbox',

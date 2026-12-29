@@ -3,9 +3,11 @@
 // Network-free single-write-path commands and queries for hosted custom domains, sealed DKIM keys,
 // DNS verification state, and company-provisioned mailbox lifecycle (create, alias, suspend, resume,
 // and R3 fresh-MFA offboarding transfer).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  columns,
   plainLine,
   tableWrite,
   zMailHostedDomainBeginClaimReleaseInput,
@@ -22,6 +24,8 @@ import {
   zMailHostedMailboxAckRevokeInput,
   zMailHostedMailboxAckRevokeResult,
   zMailHostedMailboxAliasSetInput,
+  zMailHostedMailboxBeginPasswordResetInput,
+  zMailHostedMailboxBeginPasswordResetResult,
   zMailHostedMailboxCreateInput,
   zMailHostedMailboxGetInput,
   zMailHostedMailboxGetResult,
@@ -43,6 +47,7 @@ import {
   type MailHostedDomainStatus,
   type MailHostedDomainView,
   type MailHostedMailboxAckRevokeResult,
+  type MailHostedMailboxBeginPasswordResetResult,
   type MailHostedMailboxGetResult,
   type MailHostedMailboxListResult,
   type MailHostedMailboxResetPasswordResult,
@@ -71,6 +76,39 @@ import { mailManifest } from './manifest.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const STALE_HOSTED_REVOKE_SWEEP_MS = 10 * 60 * 1000;
+const PASSWORD_RESET_RECORD_COMMAND = 'mail.hosted_mailbox.record_password_reset';
+
+const KERNEL_IDEMPOTENCY_KEY_TABLES = {
+  ludy_kernel: {
+    idempotency_key: columns(['org_id', 'actor_key', 'key', 'command', 'request_sha256', 'created_at'], {
+      response: 'pii',
+    }),
+  },
+};
+
+interface StoredPasswordResetInProgressState {
+  state: 'in_progress';
+  mailboxId: string;
+  claimedAt: string;
+}
+
+function buildPasswordResetRequestHash(orgId: string, actorKey: string, mailboxId: string): string {
+  return createHash('sha256')
+    .update(`${orgId}\0${actorKey}\0${PASSWORD_RESET_RECORD_COMMAND}\0${mailboxId}`)
+    .digest('hex');
+}
+
+function isStoredPasswordResetInProgress(value: unknown): value is StoredPasswordResetInProgressState {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return v.state === 'in_progress' && typeof v.mailboxId === 'string' && typeof v.claimedAt === 'string';
+}
+
+function parseStoredPasswordResetCompleted(value: unknown): MailHostedMailboxResetPasswordResult | null {
+  if (value === null || typeof value !== 'object' || !('value' in value)) return null;
+  const parsed = zMailHostedMailboxResetPasswordResult.safeParse((value as { value?: unknown }).value);
+  return parsed.success ? parsed.data : null;
+}
 
 export const MAIL_HOSTED_DOMAIN_REGISTERED_EVENT = 'mail.hosted_domain.registered';
 export const MAIL_HOSTED_DOMAIN_REMOVED_EVENT = 'mail.hosted_domain.removed';
@@ -1983,6 +2021,148 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
   },
 });
 
+export const mailHostedMailboxBeginPasswordReset = defineCommand({
+  name: 'mail.hosted_mailbox.begin_password_reset',
+  input: zMailHostedMailboxBeginPasswordResetInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: ADMINS,
+  writes: [
+    tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', [
+      'org_id',
+      'actor_key',
+      'key',
+      'command',
+      'request_sha256',
+      'response',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<MailHostedMailboxBeginPasswordResetResult> => {
+    const { userId } = requireHumanAdmin(ctx);
+    const actorKey = `user:${userId}`;
+    const requestHash = buildPasswordResetRequestHash(ctx.orgId, actorKey, input.mailboxId);
+    const inProgressState: StoredPasswordResetInProgressState = {
+      state: 'in_progress',
+      mailboxId: input.mailboxId,
+      claimedAt: ctx.now.toISOString(),
+    };
+
+    // Atomically claim or replay idempotencyKey before any external Stalwart password rotation so a
+    // replayed or overlapping older request can never roll back a newer password (#13632).
+    // Lock order across begin/record is always (idempotency_key -> mailbox_account) to prevent deadlocks.
+    const claimed = await ctx.trx
+      .insertInto('ludy_kernel.idempotency_key')
+      .values({
+        org_id: ctx.orgId,
+        actor_key: actorKey,
+        key: input.idempotencyKey,
+        command: PASSWORD_RESET_RECORD_COMMAND,
+        request_sha256: requestHash,
+        response: JSON.stringify(inProgressState),
+      })
+      .onConflict((oc) => oc.doNothing())
+      .returning('key')
+      .executeTakeFirst();
+
+    if (!claimed) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.idempotency_key')
+        .select(['command', 'response'])
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', input.idempotencyKey)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (!existing || existing.command !== PASSWORD_RESET_RECORD_COMMAND) {
+        throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+      }
+
+      const completed = parseStoredPasswordResetCompleted(existing.response);
+      if (completed) {
+        if (completed.mailboxId !== input.mailboxId) {
+          throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+        }
+        ctx.audit({ mailboxId: input.mailboxId, replayed: true });
+        return zMailHostedMailboxBeginPasswordResetResult.parse({
+          replayed: true,
+          result: completed,
+        });
+      }
+
+      if (existing.response === null) {
+        throw new DomainError('RETRY', 409, 'Yêu cầu đặt lại mật khẩu đang được xử lý');
+      }
+      if (isStoredPasswordResetInProgress(existing.response)) {
+        if (existing.response.mailboxId !== input.mailboxId) {
+          throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+        }
+        throw new DomainError(
+          'RETRY',
+          409,
+          'Yêu cầu đặt lại mật khẩu với khóa idempotency này đang được xử lý hoặc chưa hoàn tất; hãy dùng khóa mới nếu cần đặt lại mật khẩu khác',
+        );
+      }
+
+      throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+    }
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select([
+        'id',
+        'scope',
+        'hosted_domain_id',
+        'email_address',
+        'display_name',
+        'status',
+        'hosted_external_id',
+        'hosted_quota_bytes',
+        'hosted_aliases',
+        'hosted_transferred_to_mailbox_id',
+        'hosted_transferred_at',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst()) as unknown as (HostedMailboxRow & { scope: string }) | undefined;
+
+    if (!row || row.status === 'disconnected') {
+      throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+    }
+    if (!row.hosted_domain_id || row.scope !== 'shared') {
+      throw new DomainError('HOSTED_MAILBOX_REQUIRED', 422, 'Chỉ hộp thư công ty được cấp phát mới có thể đặt lại mật khẩu');
+    }
+
+    const domainRow = await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .select(['id', 'domain', 'provisioning_provider', 'status', 'claim_release_started_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.hosted_domain_id)
+      .executeTakeFirst();
+    if (!domainRow) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (domainRow.claim_release_started_at !== null) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
+    }
+    if (domainRow.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
+    }
+
+    ctx.audit({ mailboxId: row.id, hostedDomainId: domainRow.id, replayed: false });
+    return zMailHostedMailboxBeginPasswordResetResult.parse({
+      replayed: false,
+      mailbox: toHostedMailboxView(row, {
+        domain: domainRow.domain,
+        provisioning_provider: domainRow.provisioning_provider as MailHostedProvisioningProvider,
+      }),
+      domainStatus: domainRow.status as MailHostedDomainStatus,
+    });
+  },
+});
+
 export const mailHostedMailboxRecordPasswordReset = defineCommand({
   name: 'mail.hosted_mailbox.record_password_reset',
   input: zMailHostedMailboxRecordPasswordResetInput,
@@ -1992,21 +2172,54 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', [
       'hosted_revoke_requested_at',
-      'hosted_revoke_requested_user_ids',
       'updated_at',
     ]),
+    tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', ['response']),
   ],
   handler: async (ctx, input): Promise<MailHostedMailboxResetPasswordResult> => {
-    requireHumanAdmin(ctx);
+    const { userId } = requireHumanAdmin(ctx);
+    const actorKey = `user:${userId}`;
+
+    if (input.claimedIdempotencyKey !== undefined) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.idempotency_key')
+        .select(['command', 'response'])
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', input.claimedIdempotencyKey)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (!existing || existing.command !== PASSWORD_RESET_RECORD_COMMAND) {
+        throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+      }
+      const completed = parseStoredPasswordResetCompleted(existing.response);
+      if (completed) {
+        if (completed.mailboxId !== input.mailboxId) {
+          throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+        }
+        return completed;
+      }
+      if (!isStoredPasswordResetInProgress(existing.response) || existing.response.mailboxId !== input.mailboxId) {
+        throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+      }
+    }
 
     const row = (await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'scope', 'hosted_domain_id', 'email_address', 'status'])
+      .select(['id', 'scope', 'hosted_domain_id', 'email_address', 'status', 'hosted_revoke_requested_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
       .forUpdate()
       .executeTakeFirst()) as
-      | { id: string; scope: string; hosted_domain_id: string | null; email_address: string; status: string }
+      | {
+          id: string;
+          scope: string;
+          hosted_domain_id: string | null;
+          email_address: string;
+          status: string;
+          hosted_revoke_requested_user_ids: string[];
+        }
       | undefined;
 
     if (!row || row.status === 'disconnected') {
@@ -2032,11 +2245,17 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
     }
 
+    // Never wipe hosted_revoke_requested_user_ids here: mail.mailbox.revoke_for_member removes each
+    // departed user individually via array_remove, so preserving non-empty pending user ids (and keeping
+    // hosted_revoke_requested_at set until they drain) ensures a zero-member mailbox is still auto-suspended
+    // even if an admin resets its password before revoke_for_member runs (matching ack_revoke, #13632).
+    const pendingUsers = Array.isArray(row.hosted_revoke_requested_user_ids)
+      ? row.hosted_revoke_requested_user_ids
+      : [];
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
-        hosted_revoke_requested_at: null,
-        hosted_revoke_requested_user_ids: [],
+        ...(pendingUsers.length === 0 ? { hosted_revoke_requested_at: null } : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2044,6 +2263,25 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       .execute();
 
     const rotatedAt = ctx.now.toISOString();
+    const result = zMailHostedMailboxResetPasswordResult.parse({
+      mailboxId: row.id,
+      emailAddress: row.email_address,
+      rotatedAt,
+      operatorManaged: input.operatorManaged,
+      operatorActionHint: input.operatorActionHint ?? null,
+    });
+
+    if (input.claimedIdempotencyKey !== undefined) {
+      await ctx.trx
+        .updateTable('ludy_kernel.idempotency_key')
+        .set({ response: JSON.stringify({ value: result }) })
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', input.claimedIdempotencyKey)
+        .where('command', '=', PASSWORD_RESET_RECORD_COMMAND)
+        .execute();
+    }
+
     await ctx.emit(MAIL_HOSTED_MAILBOX_PASSWORD_RESET_EVENT, {
       mailboxId: row.id,
       hostedDomainId: domainRow.id,
@@ -2055,13 +2293,7 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       operatorManaged: input.operatorManaged,
     });
 
-    return zMailHostedMailboxResetPasswordResult.parse({
-      mailboxId: row.id,
-      emailAddress: row.email_address,
-      rotatedAt,
-      operatorManaged: input.operatorManaged,
-      operatorActionHint: input.operatorActionHint ?? null,
-    });
+    return result;
   },
 });
 
@@ -2105,11 +2337,16 @@ export const mailHostedMailboxAckRevoke = defineCommand({
       const pendingUsers = Array.isArray(box.hosted_revoke_requested_user_ids)
         ? box.hosted_revoke_requested_user_ids
         : [];
+      // Require upstream suspension confirmation (box.id in suspendSet) before acknowledging a suspended
+      // mailbox so an older worker that rotated while status was still 'active' cannot clear the marker
+      // and cause the next job to skip Stalwart suspension (#13632).
+      const suspensionSatisfied = box.status !== 'suspended' || suspendSet.has(box.id);
       const shouldAck =
         ackSet.has(box.id) &&
         box.hosted_revoke_requested_at !== null &&
         new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime() &&
-        pendingUsers.length === 0;
+        pendingUsers.length === 0 &&
+        suspensionSatisfied;
       const shouldSuspend = suspendSet.has(box.id) && box.status !== 'suspended';
       if (shouldAck || shouldSuspend) {
         await ctx.trx
@@ -2212,6 +2449,7 @@ export const hostedDomainCommands = [
   mailHostedMailboxAliasSet,
   mailHostedMailboxSuspend,
   mailHostedMailboxResume,
+  mailHostedMailboxBeginPasswordReset,
   mailHostedMailboxRecordPasswordReset,
   mailHostedMailboxAckRevoke,
   mailHostedMailboxTransferPreflight,
