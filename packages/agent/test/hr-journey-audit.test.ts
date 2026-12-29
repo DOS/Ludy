@@ -324,6 +324,42 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(enDaysListOut.usedAi).toBe(true);
     expect(enDaysListOut.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const singleSuffixOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Lộ trình 90 ngày đầu: đã hoàn thành 1 trên 3 bước.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(singleSuffixOut.usedAi).toBe(true);
+    expect(singleSuffixOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const enFirst90DaysOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'In the first 90 days, completed 1 of 3 steps.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(enFirst90DaysOut.usedAi).toBe(true);
+    expect(enFirst90DaysOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const remainingStepsOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Còn 2 bước chưa hoàn thành, 1 bước quá hạn.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(remainingStepsOut.usedAi).toBe(true);
+    expect(remainingStepsOut.ai).toEqual({ ok: true, reason: 'ok' });
+
     const slashMilestoneListOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
         output: {
@@ -404,14 +440,28 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Đã hoàn thành 1/3 bước, còn 9 bước cần thêm.',
       'Đã hoàn thành 3/3 bước hội nhập.',
       'Đã hoàn thành 3 bước hội nhập.',
+      '3 bước hội nhập đã hoàn thành, 1 bước quá hạn.',
+      'All 3 steps are completed.',
+      'Completed 1 of 5 steps.',
+      'Completed 1 out of 5 steps.',
+      'Đã hoàn thành 1 trên 5 bước.',
+      'Đã hoàn thành 1 trong tổng số 5 bước.',
       'Còn 3 bước đang quá hạn.',
       '3 bước hội nhập quá hạn.',
       '3 steps are overdue.',
       'Thiếu 3 nhóm việc.',
+      '3 categories are missing.',
       'Thiếu 5 mốc hội nhập.',
+      '5 milestones are missing.',
       'Còn 30 bước quá hạn.',
       'Còn 30 nhóm việc.',
       'Ngày 1, 30 bước quá hạn.',
+      'Ngày 1, 30 việc quá hạn.',
+      'Day 1, 30 tasks are overdue.',
+      'Day 1, 30 checklist items are overdue.',
+      'Quá hạn 30-60 ngày.',
+      '30-60 days overdue.',
+      'Còn 3 bước chưa hoàn thành.',
       'Đã hoàn thành 1/3 bước, 5 quá hạn.',
       'Hoàn thành 1/30 bước hội nhập.',
       'Còn chín bước quá hạn.',
