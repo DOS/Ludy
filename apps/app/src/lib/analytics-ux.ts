@@ -77,6 +77,8 @@ export type KnownMetricKey = (typeof KNOWN_METRIC_KEYS)[number];
 
 const KNOWN_METRIC_KEY_SET: ReadonlySet<string> = new Set<string>(KNOWN_METRIC_KEYS);
 
+const NON_MONETARY_TOKENS = new Set<string>(['rate', 'pct', 'ratio', 'count', 'percent', 'percentage']);
+
 const CURRENCY_METRIC_HINTS = [
   'revenue',
   'spend',
@@ -150,6 +152,11 @@ const LATEST_AGGREGATION_TOKENS = new Set<string>([
   'rate',
   'pct',
   'ratio',
+  'avg',
+  'average',
+  'mean',
+  'median',
+  'margin',
 ]);
 
 function metricTokens(metricKey: string): string[] {
@@ -232,6 +239,9 @@ const HUNDRED = new Decimal(100);
 const ONE_TENTH = new Decimal('0.1');
 
 export function isMonetaryMetricKey(metricKey: string): boolean {
+  if (metricTokens(metricKey).some((token) => NON_MONETARY_TOKENS.has(token))) {
+    return false;
+  }
   const lower = metricKey.toLowerCase();
   return CURRENCY_METRIC_HINTS.some((hint) => lower.includes(hint));
 }
@@ -733,6 +743,12 @@ export interface ChartDimensions {
   padBottom: number;
 }
 
+function utcEpochDay(isoDate: string): number | null {
+  if (!isValidCalendarDate(isoDate)) return null;
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  return Number.isFinite(ms) ? Math.floor(ms / 86_400_000) : null;
+}
+
 export function buildChartGeometry(
   points: readonly AggregatedMetricPoint[],
   dims: ChartDimensions,
@@ -783,15 +799,38 @@ export function buildChartGeometry(
   const zeroY = yForValue(0);
   const baselineY = Math.min(plotBottom, Math.max(plotTop, zeroY));
   const count = points.length;
-  const slotWidth = plotWidth / Math.max(1, count);
-  const barWidth = Math.max(4, Math.min(34, slotWidth * 0.62));
+
+  // Map X strictly by calendar day offset when dates are valid so sparse series never distort trends.
+  const epochDays = points.map((p) => utcEpochDay(p.date));
+  const allValidDates = epochDays.every((d): d is number => d !== null);
+  const firstDay = allValidDates ? (epochDays[0] ?? 0) : 0;
+  const lastDay = allValidDates ? (epochDays[count - 1] ?? 0) : 0;
+  const daySpan = lastDay - firstDay;
+
+  const xs = points.map((_point, index) => {
+    if (count === 1) return plotLeft + plotWidth / 2;
+    if (allValidDates && daySpan > 0) {
+      const d = epochDays[index] ?? firstDay;
+      return plotLeft + ((d - firstDay) / daySpan) * plotWidth;
+    }
+    return plotLeft + (index / (count - 1)) * plotWidth;
+  });
+
+  let minGap = plotWidth;
+  for (let i = 1; i < xs.length; i += 1) {
+    const prevX = xs[i - 1];
+    const currX = xs[i];
+    if (prevX !== undefined && currX !== undefined) {
+      const gap = Math.abs(currX - prevX);
+      if (gap > 0 && gap < minGap) minGap = gap;
+    }
+  }
+  const defaultBarW = Math.min(28, (plotWidth / Math.max(1, count)) * 0.62);
+  const barWidth = Math.max(4, Math.min(defaultBarW, minGap * 0.72));
 
   const coords: ChartPointCoord[] = points.map((point, index) => {
     const safeVal = Number.isFinite(point.numericValue) ? point.numericValue : 0;
-    const x =
-      count === 1
-        ? plotLeft + plotWidth / 2
-        : plotLeft + (index / (count - 1)) * plotWidth;
+    const x = xs[index] ?? plotLeft + plotWidth / 2;
     const y = yForValue(safeVal);
     const barTop = Math.min(y, baselineY);
     const rawBarHeight = Math.abs(baselineY - y);

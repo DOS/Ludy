@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Accessible, responsive, semantic-token SVG charts and delta badges for Analytics (#13841).
 // Zero external chart dependencies, zero hardcoded hex colors, zero native title= tooltips.
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -196,14 +196,12 @@ export function AnalyticsSparkline({
   );
 }
 
-const CHART_DIMS = {
-  width: 600,
-  height: 190,
-  padLeft: 62,
-  padRight: 16,
-  padTop: 14,
-  padBottom: 14,
-};
+const CHART_HEIGHT = 188;
+const DEFAULT_CHART_WIDTH = 480;
+const CHART_PAD_LEFT = 54;
+const CHART_PAD_RIGHT = 16;
+const CHART_PAD_TOP = 14;
+const CHART_PAD_BOTTOM = 14;
 
 export function AnalyticsSeriesChart({
   label,
@@ -223,9 +221,40 @@ export function AnalyticsSeriesChart({
   const { locale } = useLocaleSetting();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [rovingIndex, setRovingIndex] = useState<number>(Math.max(0, points.length - 1));
+  const [containerWidth, setContainerWidth] = useState<number>(DEFAULT_CHART_WIDTH);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const pointRefs = useRef<Array<SVGGElement | null>>([]);
 
-  const geometry = buildChartGeometry(points, CHART_DIMS);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateWidth = (raw: number) => {
+      const next = Math.max(220, Math.round(raw));
+      setContainerWidth((prev) => (prev === next ? prev : next));
+    };
+    const initial = el.getBoundingClientRect().width;
+    if (initial > 0) updateWidth(initial);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry && entry.contentRect.width > 0) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const chartDims = {
+    width: containerWidth,
+    height: CHART_HEIGHT,
+    padLeft: CHART_PAD_LEFT,
+    padRight: CHART_PAD_RIGHT,
+    padTop: CHART_PAD_TOP,
+    padBottom: CHART_PAD_BOTTOM,
+  };
+
+  const geometry = buildChartGeometry(points, chartDims);
   if (!geometry) return null;
 
   const formatVal = (raw: string): string =>
@@ -261,11 +290,19 @@ export function AnalyticsSeriesChart({
       ? geometry.coords[Math.floor((geometry.coords.length - 1) / 2)]
       : undefined;
 
-  const slotWidth = geometry.plotWidth / Math.max(1, geometry.coords.length);
-  const barCenterX = (index: number): number =>
-    geometry.coords.length === 1
-      ? geometry.plotLeft + geometry.plotWidth / 2
-      : geometry.plotLeft + index * slotWidth + slotWidth / 2;
+  const hitBandForIndex = (index: number): { left: number; width: number } => {
+    const curr = geometry.coords[index];
+    if (!curr) return { left: geometry.plotLeft, width: geometry.plotWidth };
+    const prev = index > 0 ? geometry.coords[index - 1] : undefined;
+    const next = index < geometry.coords.length - 1 ? geometry.coords[index + 1] : undefined;
+    const left = prev ? (prev.x + curr.x) / 2 : Math.max(0, geometry.plotLeft - geometry.barWidth / 2);
+    const right = next
+      ? (curr.x + next.x) / 2
+      : Math.min(containerWidth, geometry.plotRight + geometry.barWidth / 2);
+    return { left, width: Math.max(8, right - left) };
+  };
+
+  const labelPercent = (x: number): string => `${((x / containerWidth) * 100).toFixed(2)}%`;
 
   const moveFocus = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(geometry.coords.length - 1, nextIdx));
@@ -326,15 +363,17 @@ export function AnalyticsSeriesChart({
         )}
       </div>
 
-      <div className="w-full overflow-hidden">
+      <div ref={containerRef} className="w-full overflow-hidden">
         <svg
           role="group"
           aria-label={chartAriaLabel}
-          viewBox={`0 0 ${CHART_DIMS.width} ${CHART_DIMS.height}`}
-          className="h-44 w-full select-none sm:h-48"
+          viewBox={`0 0 ${chartDims.width} ${chartDims.height}`}
+          width={chartDims.width}
+          height={chartDims.height}
+          className="block h-[188px] w-full select-none"
           onMouseLeave={() => setActiveIndex(null)}
         >
-          {/* Horizontal grid lines and Y-axis ticks */}
+          {/* Horizontal grid lines and Y-axis ticks (1 SVG unit == 1 CSS pixel) */}
           {yTicks.map((tick, idx) => (
             <g key={idx}>
               <line
@@ -351,7 +390,7 @@ export function AnalyticsSeriesChart({
                 x={geometry.plotLeft - 8}
                 y={tick.y + 4}
                 textAnchor="end"
-                fontSize="12"
+                fontSize="11"
                 fill="currentColor"
                 className="text-muted-foreground tabular-nums"
               >
@@ -363,9 +402,9 @@ export function AnalyticsSeriesChart({
           {/* Active crosshair guide */}
           {activeCoord && (
             <line
-              x1={chartKind === 'bar' ? barCenterX(activeCoord.index) : activeCoord.x}
+              x1={activeCoord.x}
               y1={geometry.plotTop}
-              x2={chartKind === 'bar' ? barCenterX(activeCoord.index) : activeCoord.x}
+              x2={activeCoord.x}
               y2={geometry.plotBottom}
               stroke="currentColor"
               strokeWidth="1"
@@ -374,16 +413,14 @@ export function AnalyticsSeriesChart({
             />
           )}
 
-          {/* Chart marks with roving tabindex and full-height hit columns */}
+          {/* Chart marks with roving tabindex and midpoint-bounded full-height hit columns */}
           {chartKind === 'bar' ? (
             geometry.coords.map((coord) => {
-              const cx = barCenterX(coord.index);
               const isActive = activeIndex === coord.index;
               const isNeg = coord.point.numericValue < 0;
               const barColorClass = isNeg ? 'text-destructive' : 'text-chart-2';
-              const x = cx - geometry.barWidth / 2;
-              const hitW = Math.max(geometry.barWidth + 6, slotWidth);
-              const hitX = cx - hitW / 2;
+              const x = coord.x - geometry.barWidth / 2;
+              const band = hitBandForIndex(coord.index);
               return (
                 <g
                   key={coord.point.date}
@@ -407,9 +444,9 @@ export function AnalyticsSeriesChart({
                   onKeyDown={(e) => handlePointKeyDown(e, coord.index)}
                 >
                   <rect
-                    x={hitX}
+                    x={band.left}
                     y={geometry.plotTop}
-                    width={hitW}
+                    width={band.width}
                     height={geometry.plotHeight}
                     fill="transparent"
                   />
@@ -464,16 +501,7 @@ export function AnalyticsSeriesChart({
                 const isActive = activeIndex === coord.index;
                 const isNeg = coord.point.numericValue < 0;
                 const showVisibleDot = isActive || geometry.coords.length <= 14;
-                const step =
-                  geometry.coords.length > 1
-                    ? geometry.plotWidth / (geometry.coords.length - 1)
-                    : geometry.plotWidth;
-                const hitLeft =
-                  coord.index === 0 ? geometry.plotLeft : Math.max(geometry.plotLeft, coord.x - step / 2);
-                const hitRight =
-                  coord.index === geometry.coords.length - 1
-                    ? geometry.plotRight
-                    : Math.min(geometry.plotRight, coord.x + step / 2);
+                const band = hitBandForIndex(coord.index);
                 return (
                   <g
                     key={coord.point.date}
@@ -497,9 +525,9 @@ export function AnalyticsSeriesChart({
                     onKeyDown={(e) => handlePointKeyDown(e, coord.index)}
                   >
                     <rect
-                      x={hitLeft}
+                      x={band.left}
                       y={geometry.plotTop}
-                      width={Math.max(8, hitRight - hitLeft)}
+                      width={band.width}
                       height={geometry.plotHeight}
                       fill="transparent"
                     />
@@ -525,19 +553,36 @@ export function AnalyticsSeriesChart({
         </svg>
       </div>
 
-      {/* Crisp HTML X-axis date labels so they stay legible at 375px mobile width */}
+      {/* Exact coordinate-aligned HTML X-axis labels */}
       {firstCoord && (
         <div
           aria-hidden="true"
-          className={cn(
-            'flex items-center pl-12 pr-2 text-[11px] text-muted-foreground tabular-nums',
-            geometry.coords.length === 1 ? 'justify-center' : 'justify-between',
-          )}
+          className="relative h-4 w-full text-[11px] leading-none text-muted-foreground tabular-nums"
         >
-          <span>{formatShortAxisDate(firstCoord.point.date, locale)}</span>
-          {midCoord && <span>{formatShortAxisDate(midCoord.point.date, locale)}</span>}
+          <span
+            className="absolute top-0 whitespace-nowrap"
+            style={{
+              left: labelPercent(firstCoord.x),
+              transform: geometry.coords.length === 1 ? 'translateX(-50%)' : 'translateX(0)',
+            }}
+          >
+            {formatShortAxisDate(firstCoord.point.date, locale)}
+          </span>
+          {midCoord && (
+            <span
+              className="absolute top-0 whitespace-nowrap -translate-x-1/2"
+              style={{ left: labelPercent(midCoord.x) }}
+            >
+              {formatShortAxisDate(midCoord.point.date, locale)}
+            </span>
+          )}
           {lastCoord && geometry.coords.length >= 2 && (
-            <span>{formatShortAxisDate(lastCoord.point.date, locale)}</span>
+            <span
+              className="absolute top-0 whitespace-nowrap -translate-x-full"
+              style={{ left: labelPercent(lastCoord.x) }}
+            >
+              {formatShortAxisDate(lastCoord.point.date, locale)}
+            </span>
           )}
         </div>
       )}

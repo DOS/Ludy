@@ -19,6 +19,7 @@ import {
   humanizeMetricKey,
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
+  isMonetaryMetricKey,
   isValidCalendarDate,
   metricAggregationMode,
   previousPeriodRange,
@@ -290,10 +291,18 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(metricAggregationMode('net_mrr')).toBe('latest');
       expect(metricAggregationMode('total_arr')).toBe('latest');
       expect(metricAggregationMode('daily_active_users')).toBe('latest');
+      expect(metricAggregationMode('average_order_value')).toBe('latest');
+      expect(metricAggregationMode('avg_session_duration')).toBe('latest');
+      expect(metricAggregationMode('profit_margin')).toBe('latest');
       expect(metricAggregationMode('retention_d7')).toBe('latest');
       expect(metricAggregationMode('custom_bounce_pct')).toBe('latest');
       expect(metricAggregationMode('revenue')).toBe('sum');
       expect(metricAggregationMode('orders')).toBe('sum');
+      expect(isMonetaryMetricKey('refund_rate')).toBe(false);
+      expect(isMonetaryMetricKey('refund_count')).toBe(false);
+      expect(isMonetaryMetricKey('revenue_ratio')).toBe(false);
+      expect(isMonetaryMetricKey('refund_amount')).toBe(true);
+      expect(isMonetaryMetricKey('revenue')).toBe(true);
 
       const rateSeries: AnalyticsDailyMetricPoint[] = [
         { date: '2026-12-14', metricKey: 'conversion_rate', currencyCode: 'VND', value: '2.5', sampleCount: 100, rowCount: 1 },
@@ -355,6 +364,19 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(mixed?.hasNegative).toBe(true);
       expect(mixed && mixed.coords[0]!.y > mixed.baselineY).toBe(true);
       expect(mixed && mixed.coords[2]!.y < mixed.baselineY).toBe(true);
+
+      const sparse = buildChartGeometry(
+        [
+          { date: '2026-12-01', value: '10', numericValue: 10, sampleCount: 1, rowCount: 1 },
+          { date: '2026-12-02', value: '20', numericValue: 20, sampleCount: 1, rowCount: 1 },
+          { date: '2026-12-30', value: '30', numericValue: 30, sampleCount: 1, rowCount: 1 },
+        ],
+        dims,
+      );
+      expect(sparse).not.toBeNull();
+      const gap1 = (sparse?.coords[1]?.x ?? 0) - (sparse?.coords[0]?.x ?? 0);
+      const gap2 = (sparse?.coords[2]?.x ?? 0) - (sparse?.coords[1]?.x ?? 0);
+      expect(gap2).toBeGreaterThan(gap1 * 20);
     });
   });
 });

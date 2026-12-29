@@ -159,14 +159,16 @@ export function AnalyticsOverviewPanel({
     : undefined;
 
   // Finance revenue in the backend is always a full calendar month for `to`'s month,
-  // so only compare MoM when `to` is the final day of its month and the previous window ends
-  // in the immediately preceding calendar month (avoids partial-MTD or skipped-month bias).
+  // so only compare MoM when `to` is a completed month-end date (`to < today`) and the previous
+  // window ends in the immediately preceding calendar month (avoids partial-MTD/future/skipped-month bias).
   const currentMonth = data.to.slice(0, 7);
   const previousMonth = previousData?.to.slice(0, 7);
+  const todayIso = vietnamToday(new Date());
   const revenueDelta =
     hasPrevious &&
     data.finance.available &&
     previousData.finance.available &&
+    data.to < todayIso &&
     isLastDayOfMonth(data.to) &&
     previousMonth &&
     isImmediatelyPreviousMonth(previousMonth, currentMonth)
