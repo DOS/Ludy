@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Contact } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 
 interface Asked {
   title: string;
@@ -124,7 +125,7 @@ const SRC = join(import.meta.dirname, '..', 'src');
 
 const render = (node: ReactNode, locale: 'en' | 'vi' = 'en'): string =>
   renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={locale === 'en' ? enMessages : viMessages}>
+    <IntlProvider locale={locale} timeZone="UTC" messages={catalog(locale)}>
       {node}
     </IntlProvider>,
   );
@@ -350,9 +351,18 @@ describe('CRM duplicate detection and merge (#13855)', () => {
       limit: 100,
     });
 
+    state.asked.length = 0;
     const detailHintsHtml = render(<CrmPartyDuplicateHints partyId={KEEP_ID} canManage enabled />);
     expect(detailHintsHtml).toContain('Acme Duplicate');
     expect(state.asked).toHaveLength(1);
+
+    // Non-BMP emoji near the 100-code-unit boundary must never exceed parties.pick's UTF-16 max(100) limit.
+    const longEmojiName = `${'A'.repeat(99)}😀`;
+    state.queryInputs.length = 0;
+    render(<CrmPartyDuplicatesList partyId={KEEP_ID} partyName={longEmojiName} canManage enabled />);
+    const pickInput = state.queryInputs.find((q) => q.path === 'parties.pick')?.input as { q?: string } | undefined;
+    expect(pickInput?.q).toBe('A'.repeat(99));
+    expect((pickInput?.q ?? '').length).toBeLessThanOrEqual(100);
   });
 
   it('wires DuplicateHints and CRM duplicate helpers cleanly across contacts, contact-detail, company-detail, and vendors with no title= tooltips', () => {
@@ -418,9 +428,11 @@ describe('CRM duplicate detection and merge (#13855)', () => {
       Object.keys(enMessages.contacts.reasons).sort(),
     );
     expect(enMessages.contacts.mergeConfirmDescription).not.toContain('Deals, activities');
-    expect(enMessages.contacts.mergeConfirmDescription).toContain('stay on that record');
-    expect(viMessages.contacts.mergeConfirmDescription).toContain('vẫn nằm trên bản ghi đó');
-    expect(enMessages.contacts.hintsIntro).toContain('stay on that record');
-    expect(viMessages.contacts.hintsIntro).toContain('vẫn nằm trên bản ghi đó');
+    expect(enMessages.contacts.mergeConfirmDescription).toContain('stay on the merged record');
+    expect(viMessages.contacts.mergeConfirmDescription).toContain('vẫn ở bản ghi cũ');
+    expect(enMessages.contacts.hintsIntro).toContain('stay on the merged record');
+    expect(viMessages.contacts.hintsIntro).toContain('vẫn ở bản ghi cũ');
+    expect(viMessages.contacts.hintsIntro.length).toBeLessThanOrEqual(140);
+    expect(viMessages.contacts.mergeConfirmDescription.length).toBeLessThanOrEqual(140);
   });
 });

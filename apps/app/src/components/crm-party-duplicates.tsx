@@ -30,7 +30,14 @@ export function useFinanceInstalled(): boolean {
 
 function useFinancePartyDuplicates(partyId: string, partyName: string, enabled: boolean, financeInstalled: boolean) {
   const trimmedName = partyName.trim();
-  const safeQuery = trimmedName ? Array.from(trimmedName).slice(0, 100).join('') : '';
+  const safeQuery = (() => {
+    let out = '';
+    for (const ch of trimmedName) {
+      if (out.length + ch.length > 100) break;
+      out += ch;
+    }
+    return out;
+  })();
   const query = useQuery({
     ...orpc.parties.pick.queryOptions({
       input: {
