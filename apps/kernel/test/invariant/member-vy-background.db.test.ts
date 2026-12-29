@@ -724,6 +724,17 @@ const fnCallRe = (qualifiedName: string) => {
   return new RegExp(`(?:^|[^a-z0-9_."])(${prefix}"?${escapeRe(fn)}"?)\\s*\\(`, "i");
 };
 
+// The taint loop asks about every tainted object in every definition, which came to ten seconds a scan (#13590). Both expressions above match an object's bare name only as
+// a whole run of [A-Za-z0-9_], so a text without that word cannot match and the expression is not run on it. The words are cut before lowercasing, so a character that
+// lowercases into a letter (U+212A) joins no two words. A name with any other character has a null word and is always tested.
+type NameMatcher = { word: string | null; re: RegExp };
+const identWords = (...texts: string[]) => new Set(texts.flatMap((t) => t.match(/[A-Za-z0-9_]+/g) ?? []).map((w) => w.toLowerCase()));
+const nameMatcher = (qualifiedName: string, re: RegExp): NameMatcher => {
+  const bare = qualifiedName.slice(qualifiedName.indexOf(".") + 1);
+  return { word: /^[A-Za-z0-9_]+$/.test(bare) ? bare.toLowerCase() : null, re };
+};
+const mayName = (words: ReadonlySet<string>, m: NameMatcher) => m.word === null || words.has(m.word);
+
 type SealedPolicyInput = {
   t: string;
   rawT?: string | undefined;
@@ -1081,7 +1092,11 @@ async function scanPolicyContextReads(
     return allowed?.some(([t, n]) => t === canonTable && n === policyName) ?? false;
   };
 
-  const procs = procRes.rows.map((p) => ({ ...p, cleanDef: stripSqlComments(p.body) }));
+  const procs = procRes.rows.map((p) => {
+    const cleanDef = stripSqlComments(p.body);
+    return { ...p, cleanDef, words: identWords(p.def, cleanDef) };
+  });
+  const viewWords = new Map(viewRes.rows.map((v) => [v.oid, identWords(v.def)]));
   const matchesProc = (p: { def: string; cleanDef: string }, re: RegExp) => re.test(p.def) || re.test(p.cleanDef);
   const procByOid = new Map(procs.map((p) => [p.oid, p]));
   const viewByOid = new Map(viewRes.rows.map((v) => [v.oid, v]));
@@ -1124,18 +1139,20 @@ async function scanPolicyContextReads(
         changed = true;
       }
     }
-    const taintedFnCallRes = [...taintedProcs].map((oid) => fnCallRe(procByOid.get(oid)!.name));
-    const taintedViewClauseRes = [...taintedViewOids].map((oid) => qualifiedOrClauseRefRe(viewByOid.get(oid)!.name, true));
+    const taintedFnCalls = [...taintedProcs].map((oid) => procByOid.get(oid)!.name).map((name) => nameMatcher(name, fnCallRe(name)));
+    const taintedViewClauses = [...taintedViewOids].map((oid) => viewByOid.get(oid)!.name).map((name) => nameMatcher(name, qualifiedOrClauseRefRe(name, true)));
     for (const v of viewRes.rows) {
       if (taintedViewOids.has(v.oid)) continue;
-      if (taintedViewClauseRes.some((re) => re.test(v.def)) || taintedFnCallRes.some((re) => re.test(v.def))) {
+      const names = (m: NameMatcher) => mayName(viewWords.get(v.oid)!, m) && m.re.test(v.def);
+      if (taintedViewClauses.some(names) || taintedFnCalls.some(names)) {
         taintedViewOids.add(v.oid);
         changed = true;
       }
     }
     for (const p of procs) {
       if (isStandardCtx(p.sig) || taintedProcs.has(p.oid)) continue;
-      if (taintedFnCallRes.some((re) => matchesProc(p, re)) || taintedViewClauseRes.some((re) => matchesProc(p, re))) {
+      const names = (m: NameMatcher) => mayName(p.words, m) && matchesProc(p, m.re);
+      if (taintedFnCalls.some(names) || taintedViewClauses.some(names)) {
         taintedProcs.add(p.oid);
         changed = true;
       }
