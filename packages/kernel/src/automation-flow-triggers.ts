@@ -109,6 +109,22 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.confidential': { kind: 'boolean' },
     },
   },
+  'sign.obligation.renewal_due': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'obligation.id': { kind: 'string' },
+      'obligation.expiryDate': { kind: 'string' },
+      'obligation.daysUntilRenewal': { kind: 'number' },
+      'obligation.bucket': { kind: 'string' },
+      'obligation.autoRenew': { kind: 'boolean' },
+      'obligation.renewalNoticeDays': { kind: 'number' },
+      'envelope.id': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.isMultiDocument': { kind: 'boolean' },
+    },
+  },
   'finance.payment_collection.received': {
     module: 'finance',
     confidential: false,
@@ -369,6 +385,19 @@ export function normalizeTriggerEvent(
         recordId: envelopeId,
         ids: { envelopeId, sourceId },
         scalars: { sourceKind, daysUntilExpiry },
+      };
+    }
+    case 'sign.obligation.renewal_due': {
+      const obligationId = readUuid(rawPayload, 'obligationId', 'obligation_id');
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const expiryDate = readStr(rawPayload, 'expiryDate', 'expiry_date');
+      const bucket = readStr(rawPayload, 'bucket');
+      const daysUntilRenewal = readNum(rawPayload, 'daysUntilRenewal', 'days_until_renewal');
+      return {
+        eventType,
+        recordId: obligationId,
+        ids: { obligationId, envelopeId },
+        scalars: { expiryDate, bucket, daysUntilRenewal },
       };
     }
     case 'finance.payment_collection.received': {

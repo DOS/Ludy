@@ -1743,6 +1743,84 @@ suite('channel connections through the API (ADR-0025)', () => {
       );
       expect(removal.ignored).toBeLessThanOrEqual(1);
 
+      // A Messenger-only Page (pages_messaging without pages_read_user_content) drops comment_thread
+      // events at intake while still ingesting direct messages and letting comment removals through (#13746).
+      const messengerOnly = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20004',
+        displayName: 'Page Messenger Only',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_manage_metadata', 'pages_messaging'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      const messengerIntake = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: messengerOnly.connectionId,
+          events: [
+            {
+              kind: 'comment_thread',
+              threadId: 'post_msg_only',
+              postId: 'post_msg_only',
+              messageId: 'cmt_msg_only',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: 'Should be dropped',
+              at: new Date().toISOString(),
+            },
+            {
+              kind: 'direct',
+              threadId: 'dm_msg_only',
+              messageId: 'msg_msg_only',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: 'Should be stored',
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(messengerIntake).toMatchObject({ stored: 1, duplicates: 0, ignored: 1 });
+      const { rows: storedKinds } = await admin((c) =>
+        c.query<{ kind: string }>(
+          'SELECT kind FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2',
+          [orgD.orgId, messengerOnly.connectionId],
+        ),
+      );
+      expect(storedKinds.map((r) => r.kind)).toEqual(['direct']);
+      const commentRemoval = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: messengerOnly.connectionId,
+          events: [
+            {
+              kind: 'comment_thread',
+              threadId: 'post_msg_only',
+              postId: 'post_msg_only',
+              messageId: 'cmt_missing',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(commentRemoval).toMatchObject({ stored: 1, duplicates: 0, ignored: 0 });
+      const { rows: tombstones } = await admin((c) =>
+        c.query<{ body: string; platform_removed_at: Date | null }>(
+          `SELECT body, platform_removed_at
+             FROM ludy_kernel.conversation_message
+            WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = 'cmt_missing'`,
+          [orgD.orgId, messengerOnly.connectionId],
+        ),
+      );
+      expect(tombstones).toHaveLength(1);
+      expect(tombstones[0]?.body).toBe('');
+      expect(tombstones[0]?.platform_removed_at).not.toBeNull();
+
       // Lead Ads ingestion is also refused after opt-out (missing leads_retrieval scope).
       expect(
         await worker.query<{ leadsAllowed: boolean }>(

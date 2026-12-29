@@ -40,6 +40,7 @@ import {
   type CashForecastColumnMapping,
   type CashForecastImportDefaults,
   type CashForecastImportFileError,
+  type ParsedImportRow,
   type ParsedScheduleTable,
 } from '../lib/cash-forecast-import.ts';
 import { toast } from '../lib/toast.ts';
@@ -58,6 +59,128 @@ const DEFAULT_PREFS: CashForecastImportDefaults = {
   category: 'other',
   recurrence: 'once',
 };
+
+export interface CashForecastImportPreviewTableProps {
+  rows: readonly ParsedImportRow[];
+  currency: string;
+  validCount: number;
+  allValidChecked: boolean;
+  isBusy: boolean;
+  savedRowNos: ReadonlySet<number>;
+  excludedRowNos: ReadonlySet<number>;
+  onToggleAllValid: (checked: boolean) => void;
+  onToggleRow: (rowNo: number, checked: boolean) => void;
+}
+
+export function CashForecastImportPreviewTable({
+  rows,
+  currency,
+  validCount,
+  allValidChecked,
+  isBusy,
+  savedRowNos,
+  excludedRowNos,
+  onToggleAllValid,
+  onToggleRow,
+}: CashForecastImportPreviewTableProps) {
+  const t = useTranslations('financeCashForecast.import');
+  const tItems = useTranslations('financeCashForecast.items');
+  const f = useFormat();
+
+  return (
+    <div className="max-h-72 overflow-x-auto rounded-md border">
+      <Table>
+        <caption className="sr-only">{t('previewCaption')}</caption>
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col" className="w-12 p-1">
+              <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                <Checkbox
+                  checked={allValidChecked}
+                  disabled={validCount === 0 || isBusy}
+                  aria-label={t('selectAllValid')}
+                  onCheckedChange={(checked) => onToggleAllValid(checked === true)}
+                  data-testid="cash-forecast-import-select-all"
+                />
+              </div>
+            </TableHead>
+            <TableHead scope="col">{t('columns.row')}</TableHead>
+            <TableHead scope="col">{t('columns.status')}</TableHead>
+            <TableHead scope="col">{t('fields.label')}</TableHead>
+            <TableHead scope="col">{t('fields.direction')}</TableHead>
+            <TableHead scope="col">{t('fields.category')}</TableHead>
+            <TableHead scope="col" className="text-right">
+              {t('fields.amount')}
+            </TableHead>
+            <TableHead scope="col">{t('fields.firstDate')}</TableHead>
+            <TableHead scope="col">{t('fields.recurrence')}</TableHead>
+            <TableHead scope="col">{t('fields.endDate')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => {
+            const isSaved = savedRowNos.has(row.rowNo);
+            const isChecked = row.valid && !isSaved && !excludedRowNos.has(row.rowNo);
+            return (
+              <TableRow key={row.rowNo} data-testid="cash-forecast-import-preview-row">
+                <TableCell className="w-12 p-1">
+                  <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                    <Checkbox
+                      checked={isChecked}
+                      disabled={!row.valid || isSaved || isBusy}
+                      aria-label={t('selectRowAria', { row: String(row.rowNo) })}
+                      onCheckedChange={(checked) => onToggleRow(row.rowNo, checked === true)}
+                    />
+                  </div>
+                </TableCell>
+                <TableCell className="tabular-nums text-xs text-muted-foreground">{row.rowNo}</TableCell>
+                <TableCell className="min-w-28 text-xs">
+                  {isSaved ? (
+                    <Badge variant="outline">{t('rowSaved')}</Badge>
+                  ) : row.valid ? (
+                    <Badge variant="secondary">{t('rowValid')}</Badge>
+                  ) : (
+                    <div className="space-y-0.5">
+                      <Badge variant="destructive">{t('rowInvalid')}</Badge>
+                      <p className="text-xs text-destructive">
+                        {row.errors.map((err) => t(`rowErrors.${err}`)).join('; ')}
+                      </p>
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="max-w-48 break-words text-xs">{row.payload?.label ?? (row.rawLabel || '-')}</TableCell>
+                <TableCell className="text-xs">{row.payload ? tItems(`direction.${row.payload.direction}`) : '-'}</TableCell>
+                <TableCell className="text-xs">{row.payload ? tItems(`category.${row.payload.category}`) : '-'}</TableCell>
+                <TableCell className="text-right tabular-nums text-xs">
+                  {row.payload ? f.money(row.payload.amount, currency) : row.rawAmount || '-'}
+                </TableCell>
+                <TableCell className="whitespace-nowrap tabular-nums text-xs">
+                  {row.payload ? f.date(row.payload.firstDate) : row.rawFirstDate || '-'}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {row.payload ? tItems(`recurrence.${row.payload.recurrence}`) : '-'}
+                </TableCell>
+                <TableCell className="whitespace-nowrap tabular-nums text-xs">
+                  {row.payload ? (
+                    row.payload.endDate ? (
+                      f.date(row.payload.endDate)
+                    ) : row.payload.recurrence !== 'once' ? (
+                      <span className="text-muted-foreground">{t('noEndDate')}</span>
+                    ) : (
+                      '-'
+                    )
+                  ) : (
+                    row.rawEndDate || '-'
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
 
 export interface CashForecastImportDialogProps {
   legalEntityId: string;
@@ -462,83 +585,17 @@ export function CashForecastImportDialog({
                     </p>
                   )}
 
-                  <div className="max-h-72 overflow-x-auto rounded-md border">
-                    <Table>
-                      <caption className="sr-only">{t('previewCaption')}</caption>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead scope="col" className="w-12 p-1">
-                            <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
-                              <Checkbox
-                                checked={allValidChecked}
-                                disabled={validRows.length === 0 || isBusy}
-                                aria-label={t('selectAllValid')}
-                                onCheckedChange={(checked) => toggleAllValid(checked === true)}
-                                data-testid="cash-forecast-import-select-all"
-                              />
-                            </div>
-                          </TableHead>
-                          <TableHead scope="col">{t('columns.row')}</TableHead>
-                          <TableHead scope="col">{t('columns.status')}</TableHead>
-                          <TableHead scope="col">{t('fields.label')}</TableHead>
-                          <TableHead scope="col">{t('fields.direction')}</TableHead>
-                          <TableHead scope="col">{t('fields.category')}</TableHead>
-                          <TableHead scope="col" className="text-right">
-                            {t('fields.amount')}
-                          </TableHead>
-                          <TableHead scope="col">{t('fields.firstDate')}</TableHead>
-                          <TableHead scope="col">{t('fields.recurrence')}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {visibleRows.map((row) => {
-                          const isSaved = savedRowNos.has(row.rowNo);
-                          const isChecked = row.valid && !isSaved && !excludedRowNos.has(row.rowNo);
-                          return (
-                            <TableRow key={row.rowNo} data-testid="cash-forecast-import-preview-row">
-                              <TableCell className="w-12 p-1">
-                                <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
-                                  <Checkbox
-                                    checked={isChecked}
-                                    disabled={!row.valid || isSaved || isBusy}
-                                    aria-label={t('selectRowAria', { row: String(row.rowNo) })}
-                                    onCheckedChange={(checked) => toggleRow(row.rowNo, checked === true)}
-                                  />
-                                </div>
-                              </TableCell>
-                              <TableCell className="tabular-nums text-xs text-muted-foreground">{row.rowNo}</TableCell>
-                              <TableCell className="min-w-28 text-xs">
-                                {isSaved ? (
-                                  <Badge variant="outline">{t('rowSaved')}</Badge>
-                                ) : row.valid ? (
-                                  <Badge variant="secondary">{t('rowValid')}</Badge>
-                                ) : (
-                                  <div className="space-y-0.5">
-                                    <Badge variant="destructive">{t('rowInvalid')}</Badge>
-                                    <p className="text-xs text-destructive">
-                                      {row.errors.map((err) => t(`rowErrors.${err}`)).join('; ')}
-                                    </p>
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="max-w-48 break-words text-xs">{row.payload?.label ?? (row.rawLabel || '-')}</TableCell>
-                              <TableCell className="text-xs">{row.payload ? tItems(`direction.${row.payload.direction}`) : '-'}</TableCell>
-                              <TableCell className="text-xs">{row.payload ? tItems(`category.${row.payload.category}`) : '-'}</TableCell>
-                              <TableCell className="text-right tabular-nums text-xs">
-                                {row.payload ? f.money(row.payload.amount, currency) : row.rawAmount || '-'}
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap tabular-nums text-xs">
-                                {row.payload ? f.date(row.payload.firstDate) : row.rawFirstDate || '-'}
-                              </TableCell>
-                              <TableCell className="text-xs">
-                                {row.payload ? tItems(`recurrence.${row.payload.recurrence}`) : '-'}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
+                  <CashForecastImportPreviewTable
+                    rows={visibleRows}
+                    currency={currency}
+                    validCount={validRows.length}
+                    allValidChecked={allValidChecked}
+                    isBusy={isBusy}
+                    savedRowNos={savedRowNos}
+                    excludedRowNos={excludedRowNos}
+                    onToggleAllValid={toggleAllValid}
+                    onToggleRow={toggleRow}
+                  />
                   {preview.rows.length > PREVIEW_LIMIT && (
                     <p className="text-xs text-subtle-foreground">
                       {t('previewCapped', { shown: String(PREVIEW_LIMIT), total: String(preview.rows.length) })}

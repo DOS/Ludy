@@ -171,7 +171,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       );
       await c.query(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by)
-         VALUES ($1, $2, 'facebook_page', $3, 'FB Page', ARRAY['pages_messaging', 'pages_manage_engagement']::text[], $4),
+         VALUES ($1, $2, 'facebook_page', $3, 'FB Page', ARRAY['pages_read_user_content', 'pages_messaging', 'pages_manage_engagement']::text[], $4),
                 ($1, $5, 'instagram', $6, 'IG Biz', ARRAY['instagram_manage_messages', 'instagram_manage_comments']::text[], $4),
                 ($1, $7, 'zalo_oa', $8, 'Zalo OA', ARRAY[]::text[], $4)`,
         [

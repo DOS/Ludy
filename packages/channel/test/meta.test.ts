@@ -14,6 +14,7 @@ import {
   newOAuthAttempt,
   oauthStateHash,
   platformUserHash,
+  subscribeFacebookPageWebhooks,
   type Fetch,
 } from '../src/index.ts';
 
@@ -449,5 +450,42 @@ describe('Graph', () => {
     expect((await callWithHeader(JSON.stringify({ act_1001: [{ estimated_time_to_regain_access: 0 }] }))).retryAfterMs).toBeUndefined();
     expect((await callWithHeader('not json')).retryAfterMs).toBeUndefined();
     expect((await callWithHeader(null)).retryAfterMs).toBeUndefined();
+  });
+
+  it('returns false when Meta rejects leadgen even if best-effort fallback without leadgen succeeds (#13746)', async () => {
+    const requestedFields: string[] = [];
+    const graph = new Graph(APP.appSecret, 'v24.0', async (_input, init) => {
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      const fields = form.get('subscribed_fields') ?? '';
+      requestedFields.push(fields);
+      if (fields.includes('leadgen')) {
+        return new Response(JSON.stringify({ error: { code: 200, message: '(#200) Requires leads_retrieval permission' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const fullScopes = ['pages_manage_metadata', 'pages_read_user_content', 'pages_messaging', 'leads_retrieval'];
+    expect(await subscribeFacebookPageWebhooks(graph, '111', 'page-token-111', fullScopes)).toBe(false);
+    expect(requestedFields).toEqual(['feed,messages,message_echoes,leadgen', 'feed,messages,message_echoes']);
+
+    // Lead-only Page makes one attempt and reports false when leadgen is rejected.
+    requestedFields.length = 0;
+    expect(await subscribeFacebookPageWebhooks(graph, '111', 'page-token-111', ['pages_manage_metadata', 'leads_retrieval'])).toBe(false);
+    expect(requestedFields).toEqual(['leadgen']);
+
+    // Returns true only when Meta confirms the full request including leadgen.
+    const okGraph = new Graph(APP.appSecret, 'v24.0', async () =>
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    expect(await subscribeFacebookPageWebhooks(okGraph, '111', 'page-token-111', fullScopes)).toBe(true);
   });
 });

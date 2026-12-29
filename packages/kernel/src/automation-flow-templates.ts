@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (14 one-click templates)
+// Curated Vietnamese OPC/SME starter template catalog (15 one-click templates)
 // for Ludy Flows (#13534, #13754, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
@@ -635,6 +635,62 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             postId: '{{trigger.variant.postId}}',
             variantId: '{{trigger.variant.id}}',
           },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_renewal_draft_proposal',
+    titleVi: 'Hợp đồng sắp gia hạn (30/14/7 ngày) -> Tóm tắt & đề xuất bản nháp eSign',
+    titleEn: 'Signed contract renewal due (30/14/7d) -> Brief & draft proposal',
+    descriptionVi:
+      'Quét nghĩa vụ gia hạn đã xác nhận ở mốc 30, 14 và 7 ngày (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), Vy tóm tắt ngắn từ siêu dữ liệu không mật (có mẫu dự phòng khi tắt AI) và đưa đề xuất bản nháp eSign vào Hộp duyệt.',
+    descriptionEn:
+      'Scan confirmed renewal obligations at 30, 14, and 7-day buckets (strictly excluding HR contracts, meeting minutes, and private retained envelopes), summarize sanitized non-confidential metadata with deterministic AI-off fallback, and queue a human-approved draft-only eSign proposal.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.obligation.renewal_due',
+    triggerConfig: { withinDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'summarize_renewal',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          purpose: 'renewal_brief',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt thông tin gia hạn hợp đồng đã ký từ siêu dữ liệu không mật để chuẩn bị bản nháp gia hạn.',
+        },
+      },
+      {
+        id: 'propose_renewal_draft',
+        kind: 'action',
+        actionType: 'sign.envelope_draft.create_approved',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
+        config: {
+          title:
+            'Đề xuất bản nháp gia hạn hợp đồng (mốc {{trigger.obligation.bucket}}, hết hạn {{trigger.obligation.expiryDate}})',
+          payload: {
+            sourceEnvelopeId: '{{trigger.envelope.id}}',
+            relationshipKind: 'renewal',
+            renewalBrief: '{{steps.summarize_renewal.summary}}',
+          },
+        },
+      },
+      {
+        id: 'notify_multidoc_template',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: true },
+        config: {
+          kind: 'kernel.flow_notice',
         },
       },
     ],

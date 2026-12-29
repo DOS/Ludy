@@ -175,6 +175,9 @@ function moduleForStep(step: VyRoutinePlanStep): string | null {
   if (step.domainRead === 'projects_today') {
     return 'projects';
   }
+  if (step.domainRead === 'sign_ops_pulse') {
+    return 'sign';
+  }
   return null;
 }
 
