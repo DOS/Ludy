@@ -235,24 +235,29 @@ export function isPrivateHrPulseStarter(
 
 export function isRoutineStarterActive(
   starter: Pick<VyRoutineStarterDefinition, 'starterKind' | 'persistedStarterKind' | 'coworkerPlan'>,
-  routines: readonly Pick<VyRoutineView, 'status' | 'starterKind' | 'coworkerPlan'>[],
+  routines: readonly Pick<VyRoutineView, 'status' | 'starterKind' | 'coworkerPlan' | 'ownerUserId'>[],
+  currentUserId?: string | null,
 ): boolean {
   const persisted = resolveStarterPersistedKind(starter);
   if (persisted !== 'custom') {
     return routines.some((r) => r.status !== 'archived' && r.starterKind === persisted);
   }
-  const starterReadsSorted = starter.coworkerPlan
-    .map((step) => step.domainRead)
+  const hrPrivate = isPrivateHrPulseStarter(starter);
+  const starterStepsSorted = starter.coworkerPlan
+    .map((step) => `${step.coworkerKey}:${step.domainRead}`)
     .sort()
     .join(',');
   return routines.some((r) => {
     if (r.status === 'archived' || r.starterKind !== 'custom') return false;
+    if (hrPrivate && currentUserId && r.ownerUserId?.toLowerCase() !== currentUserId.toLowerCase()) {
+      return false;
+    }
     if (r.coworkerPlan.length !== starter.coworkerPlan.length) return false;
     return (
       r.coworkerPlan
-        .map((step) => step.domainRead)
+        .map((step) => `${step.coworkerKey}:${step.domainRead}`)
         .sort()
-        .join(',') === starterReadsSorted
+        .join(',') === starterStepsSorted
     );
   });
 }

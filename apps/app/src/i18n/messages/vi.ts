@@ -82023,8 +82023,8 @@ export const vi = {
         },
         weekly_hr_operations_pulse: {
           name: 'Nhịp vận hành nhân sự hàng tuần',
-          description: '{gm} tổng hợp số lượng đề xuất chờ duyệt, thử việc và hợp đồng sắp hết hạn cùng bước hành trình chưa xong (chỉ số đếm ẩn danh, riêng tư theo người phụ trách).',
-          instruction: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt, hồ sơ thử việc và hợp đồng sắp hết hạn trong 30 ngày cùng các bước hội nhập và nghỉ việc còn thiếu hoặc quá hạn. Chỉ trả về số đếm tổng hợp ẩn danh, không nêu tên hay thông tin cá nhân.',
+          description: '{gm} tổng hợp số lượng duyệt nhân sự, thử việc/hợp đồng sắp hết hạn và hành trình chưa xong (chỉ số đếm ẩn danh, riêng tư).',
+          instruction: 'Tổng hợp số đề xuất chờ duyệt, thử việc/hợp đồng hết hạn 30 ngày và bước hành trình chưa xong. Chỉ đếm ẩn danh, không nêu tên.',
           scheduleLabel: 'Thứ Hai, 08:00',
           adminOnlyNote: 'Chỉ chủ sở hữu hoặc quản trị viên mới bật và chạy được mẫu riêng tư này.',
         },

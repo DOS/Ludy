@@ -978,7 +978,7 @@ export function VyRoutinesPanel({
                 entitlements,
                 provisioningEnabled,
               );
-              const alreadyActive = isRoutineStarterActive(starter, routines);
+              const alreadyActive = isRoutineStarterActive(starter, routines, currentUserId);
               const isHrPulse = isPrivateHrPulseStarter(starter);
               const blockedForNonAdmin = isHrPulse && !canManageCoworkers;
               const isActivating = activatingStarterKind === starter.starterKind;

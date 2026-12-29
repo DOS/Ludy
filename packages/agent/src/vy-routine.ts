@@ -908,7 +908,7 @@ function extractScheduleFromPrompt(
   return { scheduleKind: 'weekdays', cronExpr: `${minute} ${hour} * * 1-5` };
 }
 
-function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
+function extractPlanFromFolded(accentedLower: string, folded: string): VyRoutineDraftPlanStep[] {
   const steps: VyRoutineDraftPlanStep[] = [];
   const usedKeys = new Set<string>();
   const addStep = (read: VyRoutineDraftDomainRead, actionKind?: VyRoutineDraftActionKind) => {
@@ -929,7 +929,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
 
   // HR operations pulse (Vy coordinates aggregate counts-only read; never creates shared tasks)
   const hasExplicitHrCue =
-    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|offboarding(?:\s+(?:gaps?|checklist))?|exit\s+journey|journey\s+gaps?|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hop\s+dong\s+(?:nhan\s+vien|nhan\s+su)\s+(?:sap\s+)?het\s+han|employee\s+contracts?\s+expir\w*|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
+    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|exit\s+journey|employee\s+offboarding|onboarding\s+journey|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hop\s+dong\s+(?:nhan\s+vien|nhan\s+su)\s+(?:sap\s+)?het\s+han|employee\s+contracts?\s+expir\w*|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
       folded,
     ) ||
     /(?<!\bbang\s)(?<!\bluong\s)(?<!\bpayroll\s)\bnhan\s+su(?:\s+(?:cua|dang|trong|bi)){0,2}\s+(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)\b/.test(
@@ -943,7 +943,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
       folded,
     );
   const hasAmbiguousHrTerm =
-    /\b(?:contracts?\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|hoi\s+nhap)\b/.test(
+    /\b(?:contracts?\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|offboarding(?:\s+(?:gaps?|checklist))?|journey\s+gaps?|hoi\s+nhap)\b/.test(
       folded,
     );
   const hasHrPulse =
@@ -962,9 +962,15 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasMonthClose = /\b(?:chot\s+so|khoa\s+so|month[- ]?close|month[- ]?end\s+status|closing\s+blockers?)\b/.test(
     folded,
   );
+  // Strip accented non-payroll homographs ("số lượng", "chất lượng", "khối lượng") before folding
+  // so real payroll terms like "sổ lương" and "hồ sơ lương" continue to match finance_overview.
+  const hasAccentedVi = VI_ACCENT_RE.test(accentedLower);
+  const foldedForFinance = hasAccentedVi
+    ? foldVietnamese(accentedLower.replace(/\b(?:số|chất|khối)\s+lượng\b/gu, ' '))
+    : folded.replace(/\b(?:so|chat|khoi)\s+luong\b/g, ' ');
   const hasFinanceOverview =
-    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|(?<!\bso\s)(?<!\bchat\s)(?<!\bkhoi\s)luong|cash\s*flow|accounting|finance|payroll)\b/.test(
-      folded,
+    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|cash\s*flow|accounting|finance|payroll)\b/.test(
+      foldedForFinance,
     ) ||
     (!hasHrPulse && /\bnhan\s+su\b/.test(folded));
   const mentionsLy = /\bly\b/.test(foldedForCoworkerNames);
@@ -1055,7 +1061,7 @@ function buildFallbackTitle(
     if (hasLy) return 'Finance & overdue receivables review';
     if (hasDy) return 'Sales pipeline & stale deals review';
     if (hasUy) return 'Content & ad campaign pace review';
-    if (hasHrPulse) return 'Weekly HR operations pulse review';
+    if (hasHrPulse) return 'HR operations pulse review';
     return 'Scheduled Vy check-in';
   }
   if (hasLy && hasDy) return 'Rà soát công nợ & deal kẹt định kỳ';
@@ -1094,7 +1100,7 @@ export function parseVyRoutineDraftDeterministic(
   const folded = foldVietnamese(boundedRaw);
 
   const { scheduleKind, cronExpr } = extractScheduleFromPrompt(accentedLower, folded);
-  const coworkerPlan = extractPlanFromFolded(folded);
+  const coworkerPlan = extractPlanFromFolded(accentedLower, folded);
   const coworkers = deriveCoworkersFromPlan(coworkerPlan);
 
   let unhiredPolicy: VyRoutineDraftUnhiredPolicy = 'deterministic_fallback';

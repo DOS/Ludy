@@ -1004,7 +1004,7 @@ export const vyRoutineRunNow = defineCommand({
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
     }
     const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
-    if (hrPrivate && routine.owner_user_id?.toLowerCase() !== userId.toLowerCase()) {
+    if (hrPrivate && routine.owner_user_id !== null && routine.owner_user_id.toLowerCase() !== userId.toLowerCase()) {
       throw new DomainError(
         'FORBIDDEN',
         403,

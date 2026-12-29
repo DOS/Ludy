@@ -82017,8 +82017,8 @@ export const en = {
         },
         weekly_hr_operations_pulse: {
           name: 'Weekly HR operations pulse',
-          description: '{gm} summarizes pending HR approval counts, probation and contract expiry alerts, and onboarding or exit journey gaps (anonymized counts only, private to the owner).',
-          instruction: 'Summarize counts of pending HR approvals, probation and contracts expiring within 30 days, and pending or overdue onboarding and exit journey steps. Return anonymized aggregate counts only, with no names or personal data.',
+          description: '{gm} summarizes pending HR approvals, expiring probation/contracts, and journey gaps (anonymized counts only, private).',
+          instruction: 'Summarize pending HR approvals, probation/contracts expiring in 30 days, and journey gaps. Counts only, no names or PII.',
           scheduleLabel: 'Monday, 08:00',
           adminOnlyNote: 'Only owners or admins can enable and run this private summary.',
         },

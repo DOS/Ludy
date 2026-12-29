@@ -627,7 +627,7 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(enPulse.coworkerPlan).toEqual([
       { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
     ]);
-    expect(enPulse.title).toBe('Weekly HR operations pulse review');
+    expect(enPulse.title).toBe('HR operations pulse review');
 
     // AI-on path with valid structured output containing hr_operations_pulse.
     const aiGenerator: VyRoutineDraftParseGenerator = async () => ({
@@ -728,6 +728,27 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       locale: 'vi',
     });
     expect(employeeContractsVi.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    // Accented payroll homographs ("sổ lương") still match finance_overview.
+    const payrollLedgerDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra sổ lương hàng tháng',
+      locale: 'vi',
+    });
+    expect(payrollLedgerDraft.coworkerPlan.some((s) => s.domainRead === 'finance_overview')).toBe(true);
+    expect(payrollLedgerDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    // Customer journey gaps and client offboarding stay outside HR pulse.
+    const customerJourneyDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Review customer journey gaps every Monday',
+      locale: 'en',
+    });
+    expect(customerJourneyDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const clientOffboardingDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Check client offboarding checklist every Friday',
+      locale: 'en',
+    });
+    expect(clientOffboardingDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
 
     // Mixed prompts with hr_operations_pulse normalize every step's actionKind to 'none'.
     const mixedHrReceivables = parseVyRoutineDraftDeterministic({
