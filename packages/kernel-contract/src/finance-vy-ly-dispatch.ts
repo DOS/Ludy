@@ -22,6 +22,7 @@ import {
   zConfidenceTier,
   zId,
   zLocalDate,
+  zMoney,
   zVatPeriod,
   zVatWarning,
 } from './schemas.ts';
@@ -240,10 +241,15 @@ export const zVyLyRecurringExpenseDraftItem = z.strictObject({
 });
 export type VyLyRecurringExpenseDraftItem = z.infer<typeof zVyLyRecurringExpenseDraftItem>;
 
+export const zVyLyNonNegativeMoney = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(?:\.\d{1,8})?$/, 'amount must be a non-negative decimal string');
+
 export const zVyLyVatTieSideBrief = z.strictObject({
-  working: zVyLySignedDecimalAmount,
-  ledger: zVyLySignedDecimalAmount,
-  difference: zVyLySignedDecimalAmount,
+  working: zMoney,
+  ledger: zMoney,
+  difference: zMoney,
 });
 export type VyLyVatTieSideBrief = z.infer<typeof zVyLyVatTieSideBrief>;
 
@@ -253,7 +259,7 @@ export const zVyLyVatFlaggedInvoiceItem = z.strictObject({
   series: z.string().max(40),
   number: z.string().max(60),
   issueDate: zLocalDate,
-  vatAmount: zVyLySignedDecimalAmount,
+  vatAmount: zMoney,
   warnings: z.array(zVatWarning).max(10),
 });
 export type VyLyVatFlaggedInvoiceItem = z.infer<typeof zVyLyVatFlaggedInvoiceItem>;
@@ -362,9 +368,9 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     asOfDate: zLocalDate,
     currency: z.string().regex(/^[A-Z]{3}$/),
     hasData: z.boolean(),
-    indicator22: zVyLySignedDecimalAmount,
-    indicator24: zVyLySignedDecimalAmount,
-    indicator35: zVyLySignedDecimalAmount,
+    indicator22: zMoney,
+    indicator24: zMoney,
+    indicator35: zMoney,
     inputTie: zVyLyVatTieSideBrief,
     outputTie: zVyLyVatTieSideBrief,
     hasMismatch: z.boolean(),
@@ -372,7 +378,7 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     outputInvoiceCount: z.number().int().nonnegative(),
     flaggedCount: z.number().int().nonnegative(),
     lateSalesCount: z.number().int().nonnegative(),
-    totalAmount: zVyLyDecimalAmount,
+    totalAmount: zVyLyNonNegativeMoney,
     itemCount: z.number().int().nonnegative(),
     items: z.array(zVyLyVatFlaggedInvoiceItem).max(VY_LY_VAT_FLAGGED_ITEMS_MAX),
     taintedAiInput: z.boolean(),

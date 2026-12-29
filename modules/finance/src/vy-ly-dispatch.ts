@@ -39,6 +39,7 @@ import {
   zVyLyDispatchResult,
   zVyLyDraftAckPayload,
   zVyLyReadinessResult,
+  type BankAccountSuggestRead,
   type FinanceCloseAutopilotPrepareResult,
   type VyLyApPayoutDraftItem,
   type VyLyArReminderDraftItem,
@@ -64,7 +65,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { suggestBankLineAccountFromMatch } from './bank-account-suggest.ts';
+import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from './bank-account-suggest.ts';
 import { BANK_LINE_PENDING_COMMANDS, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgBookCurrency, orgLocale } from './book-currency.ts';
@@ -1775,37 +1776,37 @@ async function handleVatTieAuditBriefDispatch(
   }
 
   // Strictly zero-PII structural projection: omit partyName and partyTaxCode from the draft payload.
+  const seenFlaggedIds = new Set<string>();
+  const toFlaggedItem = (
+    doc: { id: string; series: string; number: string; issueDate: string; vatAmount: string; warnings: VyLyVatFlaggedInvoiceItem['warnings'] },
+    direction: 'purchase' | 'sale',
+  ): VyLyVatFlaggedInvoiceItem | null => {
+    if (doc.warnings.length === 0 || seenFlaggedIds.has(doc.id)) return null;
+    seenFlaggedIds.add(doc.id);
+    return {
+      documentId: doc.id,
+      direction,
+      series: doc.series.slice(0, 40),
+      number: doc.number.slice(0, 60),
+      issueDate: doc.issueDate,
+      vatAmount: money(doc.vatAmount).toFixed(),
+      warnings: doc.warnings.slice(0, 10),
+    };
+  };
   const allFlagged: VyLyVatFlaggedInvoiceItem[] = [
-    ...report.input.documents
-      .filter((doc) => doc.warnings.length > 0)
-      .map((doc) => ({
-        documentId: doc.id,
-        direction: 'purchase' as const,
-        series: doc.series.slice(0, 40),
-        number: doc.number.slice(0, 60),
-        issueDate: doc.issueDate,
-        vatAmount: money(doc.vatAmount).toFixed(),
-        warnings: doc.warnings.slice(0, 10),
-      })),
-    ...report.output.documents
-      .filter((doc) => doc.warnings.length > 0)
-      .map((doc) => ({
-        documentId: doc.id,
-        direction: 'sale' as const,
-        series: doc.series.slice(0, 40),
-        number: doc.number.slice(0, 60),
-        issueDate: doc.issueDate,
-        vatAmount: money(doc.vatAmount).toFixed(),
-        warnings: doc.warnings.slice(0, 10),
-      })),
-  ].sort(
-    (a, b) =>
-      a.direction.localeCompare(b.direction) ||
-      a.issueDate.localeCompare(b.issueDate) ||
-      a.series.localeCompare(b.series) ||
-      a.number.localeCompare(b.number) ||
-      a.documentId.localeCompare(b.documentId),
-  );
+    ...report.input.documents.map((doc) => toFlaggedItem(doc, 'purchase')),
+    ...report.output.documents.map((doc) => toFlaggedItem(doc, 'sale')),
+    ...report.supplementary.documents.map((doc) => toFlaggedItem(doc, 'sale')),
+  ]
+    .filter((item): item is VyLyVatFlaggedInvoiceItem => item !== null)
+    .sort(
+      (a, b) =>
+        a.direction.localeCompare(b.direction) ||
+        a.issueDate.localeCompare(b.issueDate) ||
+        a.series.localeCompare(b.series) ||
+        a.number.localeCompare(b.number) ||
+        a.documentId.localeCompare(b.documentId),
+    );
 
   const items = allFlagged.slice(0, VY_LY_VAT_FLAGGED_ITEMS_MAX);
   const hasMismatch = !inputDiff.isZero() || !outputDiff.isZero();
@@ -2005,6 +2006,10 @@ async function handleBankUnmatchedTriagePackDispatch(
   });
   const parties = await readParties(queryCtx);
   const matchedByLine = await lineMatchesFor(queryCtx, orderedLines, parties, currency);
+  const suggestCache: BankAccountSuggestCache = {
+    booksByKey: new Map(),
+    optionsByKey: new Map(),
+  };
 
   // Strictly zero-PII structural projection: never copy raw bank descriptions, references, or counterparty accounts.
   const items: VyLyBankUnmatchedTriageItem[] = [];
@@ -2017,9 +2022,17 @@ async function handleBankUnmatchedTriagePackDispatch(
     }
     const direction: 'in' | 'out' = amountDec.isNegative() ? 'out' : 'in';
     const match = matchedByLine.get(line.id);
+    const emptyRead: BankAccountSuggestRead = {
+      eligible: false,
+      direction,
+      description: '',
+      options: [],
+      learned: null,
+      keyword: null,
+    };
     const suggestion = match
-      ? await suggestBankLineAccountFromMatch(queryCtx, line, currency, match.made)
-      : { regime: null, read: { eligible: false, direction, description: '', options: [], learned: null, keyword: null } };
+      ? await suggestBankLineAccountFromMatch(queryCtx, line, currency, match.made, suggestCache)
+      : { regime: null, read: emptyRead };
     const picked = suggestion.read.eligible
       ? suggestion.read.learned
         ? { source: 'learned' as const, account: suggestion.read.learned }

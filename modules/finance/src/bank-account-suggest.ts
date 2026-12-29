@@ -22,7 +22,7 @@ import { chartAccounts } from './accounts.ts';
 import { bankLineRegimeFor, learnedAccount } from './bank-account-rules.ts';
 import { bankLineStates, findBankLine, lineMatchFor, readParties, type StoredBankLine } from './bank-match.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
-import { booksOn } from './books.ts';
+import { booksOn, type BooksOn } from './books.ts';
 import type { BankLineVoucher } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 
@@ -30,11 +30,17 @@ const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const NOTHING: BankAccountSuggestRead = { eligible: false, direction: 'out', description: '', options: [], learned: null, keyword: null };
 
+export interface BankAccountSuggestCache {
+  booksByKey: Map<string, BooksOn>;
+  optionsByKey: Map<string, BankAccountSuggestRead['options']>;
+}
+
 export async function suggestBankLineAccountFromMatch(
   ctx: QueryContext,
   line: StoredBankLine,
   bookCurrency: string,
   made: Pick<BankLineVoucher, 'suggested' | 'candidates'>,
+  cache?: BankAccountSuggestCache,
 ): Promise<{ regime: BankLineRegime | null; read: BankAccountSuggestRead }> {
   const amount = new Decimal(line.amount);
   if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) {
@@ -44,15 +50,25 @@ export async function suggestBankLineAccountFromMatch(
   if (made.suggested !== null || made.candidates.length > 0) {
     return { regime: null, read: NOTHING };
   }
-  const books = await booksOn(ctx, line.legalEntityId, line.date);
+  const booksKey = `${line.legalEntityId}:${line.date}`;
+  let books = cache?.booksByKey.get(booksKey);
+  if (!books) {
+    books = await booksOn(ctx, line.legalEntityId, line.date);
+    cache?.booksByKey.set(booksKey, books);
+  }
   const regime = bankLineRegimeFor(books);
   if (regime === null) return { regime: null, read: NOTHING };
-  const codes = bankLineAccountCodes(regime, direction);
-  const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });
-  const options: BankAccountSuggestRead['options'] = [];
-  for (const code of codes) {
-    const account = chart.get(code);
-    if (account && account.active && !account.custom) options.push({ code, name: account.name });
+  const optionsKey = `${booksKey}:${regime}:${direction}`;
+  let options = cache?.optionsByKey.get(optionsKey);
+  if (!options) {
+    const codes = bankLineAccountCodes(regime, direction);
+    const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });
+    options = [];
+    for (const code of codes) {
+      const account = chart.get(code);
+      if (account && account.active && !account.custom) options.push({ code, name: account.name });
+    }
+    cache?.optionsByKey.set(optionsKey, options);
   }
   if (options.length === 0) return { regime, read: NOTHING };
   const learned = await learnedAccount(ctx, line, options);

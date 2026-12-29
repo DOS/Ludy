@@ -630,6 +630,14 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(vatQuarter.kind).toBe('vat_tie_audit_brief');
     expect(vatQuarter.month).toBe('2026-Q4');
 
+    // Word-boundary regression: '3331' must NOT match AP's '331'.
+    const vat3331 = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Doi chieu 133 va 3331 thang 2026-10',
+    });
+    expect(vat3331.kind).toBe('vat_tie_audit_brief');
+    expect(vat3331.month).toBe('2026-10');
+
     const bankTriage = deterministicVyLyDispatchPlanFallback({
       ...FACTS,
       taskText: 'Nho Ly phan loai cac dong sao ke chua khop',
@@ -692,5 +700,34 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }),
       'vat-tie-key-0001',
     );
+
+    // Quarterly VAT brief with a month-scoped precheck tool falls back to defaultMonth for that tool.
+    const quarterPrecheckTool = vi.fn(async () => ({ ok: true }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(async () => ACTIVE_READINESS, execute),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => ({
+          output: {
+            kind: 'vat_tie_audit_brief',
+            month: '2026-Q4',
+            stage: null,
+            readTools: ['ly_vat_position', 'ly_month_close'],
+            rationale: 'Doi chieu thue GTGT quy 4 nam 2026.',
+          },
+          usage: { inputTokens: 10, outputTokens: 10 },
+        }),
+        executeReadTool: quarterPrecheckTool,
+      },
+      {
+        taskText: 'Doi chieu GTGT 2026-Q4',
+        idempotencyKey: 'vat-tie-key-0002',
+        todayIso: FACTS.todayIso,
+        defaultMonth: '2026-10',
+        runReadPrecheck: true,
+      },
+    );
+    expect(quarterPrecheckTool).toHaveBeenCalledWith('ly_vat_position', { period: '2026-Q4' });
+    expect(quarterPrecheckTool).toHaveBeenCalledWith('ly_month_close', { month: '2026-10' });
   });
 });

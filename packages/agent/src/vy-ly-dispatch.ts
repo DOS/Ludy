@@ -168,7 +168,7 @@ const AUTONOMOUS_EXECUTION_CLAIM_RE =
 
 export const zVyLyDispatchPlanAiOut = z.strictObject({
   kind: z.enum(VY_LY_AGENT_DISPATCH_KINDS).nullable(),
-  month: zVatPeriodStr.nullable(),
+  month: z.union([zCloseMonthStr, zVatPeriodStr]).nullable(),
   stage: z.enum(['pre_due_3d', 'due', 'overdue']).nullable(),
   readTools: z.array(z.enum(VY_LY_AGENT_READ_TOOL_NAMES)).max(VY_LY_PLAN_READ_TOOLS_MAX),
   rationale: z.string().min(1).max(VY_LY_PLAN_RATIONALE_MAX_CHARS),
@@ -315,12 +315,12 @@ export function deterministicVyLyDispatchPlanFallback(
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
-  const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|133.*3331|3331.*133|kiem tra thue gtgt)/.test(text);
+  const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
   const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
   const matchesRecurring = /(?:chi phi dinh ky|recurring expense|hoa don dinh ky|thieu hoa don dinh ky|bien dong chi phi dinh ky)/.test(text);
-  const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|331)/.test(text);
-  const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|131)/.test(text);
+  const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|\b331\b)/.test(text);
+  const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|\b131\b)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
 
   // Disambiguate AP vs AR before generic overdue keywords; return null if both AP and AR conflict.
@@ -939,7 +939,7 @@ export async function orchestrateVyToLyDispatch(
   const readResults: Array<{ tool: VyLyAgentToolName; result: unknown }> = [];
   if (input.runReadPrecheck && deps.executeReadTool && readToolsToRun.length > 0) {
     const allowedReadTools = new Set<string>(readiness.readTools ?? VY_LY_AGENT_READ_TOOL_NAMES);
-    const targetMonth =
+    const targetPeriod =
       dispatchInput.kind === 'month_end_close_pack' ||
       dispatchInput.kind === 'tax_risk_audit_brief' ||
       dispatchInput.kind === 'recurring_expense_draft_pack'
@@ -947,6 +947,8 @@ export async function orchestrateVyToLyDispatch(
         : dispatchInput.kind === 'vat_tie_audit_brief'
           ? dispatchInput.period
           : input.defaultMonth;
+    // Quarter periods (YYYY-Qn) are valid for ly_vat_position, but month-scoped precheck tools require YYYY-MM.
+    const targetMonth = zCloseMonthStr.safeParse(targetPeriod).success ? targetPeriod : input.defaultMonth;
     const entityField = input.legalEntityId ? { legalEntityId: input.legalEntityId } : {};
     for (const tool of readToolsToRun) {
       if (!allowedReadTools.has(tool)) continue;
@@ -955,9 +957,11 @@ export async function orchestrateVyToLyDispatch(
         tool === 'ly_expense_variance' ||
         tool === 'ly_unusual_entries'
           ? { month: targetMonth, ...entityField }
-          : tool === 'ly_vat_position' || tool === 'ly_budget_variance'
-            ? { period: targetMonth, ...entityField }
-            : { ...entityField };
+          : tool === 'ly_vat_position'
+            ? { period: targetPeriod, ...entityField }
+            : tool === 'ly_budget_variance'
+              ? { period: targetMonth, ...entityField }
+              : { ...entityField };
       const res = await deps.executeReadTool(tool, toolInput);
       readResults.push({ tool, result: res });
     }
