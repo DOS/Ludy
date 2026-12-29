@@ -338,6 +338,79 @@ export interface AdmitUploadOptions {
   readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
 }
 
+export async function admitOrgUploadBytes(
+  ctx: CommandContext,
+  input: { sizeBytes: number; sha256?: string | undefined },
+  limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+  options?: AdmitUploadOptions,
+): Promise<{ counted: boolean }> {
+  if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
+  // Resolve commercial storage quota before acquiring any DB advisory lock (Section 3.5 / 4.4).
+  const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+  if (input.sha256 !== undefined) {
+    const stored = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('sha256', '=', input.sha256)
+      .where('original_deleted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    if (stored) return { counted: false };
+  }
+  let currentStorageBytes: bigint | null = null;
+  let projectedStorageBytes: bigint | null = null;
+  if (storageQuota) {
+    currentStorageBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId, ctx.now);
+    projectedStorageBytes = currentStorageBytes + BigInt(input.sizeBytes);
+    if (storageQuota.hard !== null && (currentStorageBytes >= BigInt(storageQuota.hard) || projectedStorageBytes > BigInt(storageQuota.hard))) {
+      throw storageQuotaExceededError(storageQuota.hard, Number(currentStorageBytes), input.sizeBytes);
+    }
+  }
+  const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
+    WITH w AS (
+      SELECT created_at, amount,
+             sum(amount) OVER (ORDER BY created_at, id) AS prefix,
+             sum(amount) OVER () AS total
+      FROM ludy_kernel.org_usage
+      WHERE org_id = ${ctx.orgId} AND metric = ${UPLOAD_USAGE_METRIC}
+        AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
+    )
+    SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
+           (SELECT ceil(extract(epoch FROM created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) - pg_catalog.now()))::int
+            FROM w WHERE total - prefix + ${String(input.sizeBytes)}::numeric <= ${limitBytes}::numeric ORDER BY created_at LIMIT 1) AS wait_seconds`.execute(ctx.trx);
+  const row = rows[0];
+  if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+  const limitMb = megabytes(limitBytes);
+  if (BigInt(input.sizeBytes) > BigInt(limitBytes)) {
+    throw new DomainError('UPLOAD_LIMIT_REACHED', 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
+  }
+  if (BigInt(row.used.split('.')[0] ?? '0') + BigInt(input.sizeBytes) > BigInt(limitBytes)) {
+    const wait = row.wait_seconds ?? USAGE_WINDOW_HOURS * 3600;
+    throw new DomainError(
+      'UPLOAD_LIMIT_REACHED',
+      429,
+      `Tổ chức đã tải lên đủ ${limitMb} MB trong 24 giờ qua; hãy thử lại sau ${waitText(wait)}`,
+      { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: wait },
+    );
+  }
+  await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: UPLOAD_USAGE_METRIC, amount: String(input.sizeBytes) }).execute();
+  if (storageQuota) {
+    await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
+  }
+  if (storageQuota && storageQuota.soft !== null && projectedStorageBytes !== null && currentStorageBytes !== null && projectedStorageBytes >= BigInt(storageQuota.soft)) {
+    await emitQuotaSoftWarning(ctx, {
+      resource: 'storage_bytes',
+      period: vietnamMonthBounds(ctx.now).period,
+      limit: storageQuota.soft,
+      current: Number(projectedStorageBytes),
+      before: Number(currentStorageBytes),
+    });
+  }
+  return { counted: true };
+}
+
 export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY, options?: AdmitUploadOptions) {
   if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
   return defineCommand({
@@ -358,70 +431,7 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
       if (ctx.actor.type === 'user' && ctx.actor.extension && input.sha256 !== undefined) {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
       }
-      // Resolve commercial storage quota before acquiring any DB advisory lock (Section 3.5 / 4.4).
-      const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
-      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
-      if (input.sha256 !== undefined) {
-        const stored = await ctx.trx
-          .selectFrom('ludy_kernel.file')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('sha256', '=', input.sha256)
-          .where('original_deleted_at', 'is', null)
-          .limit(1)
-          .executeTakeFirst();
-        if (stored) return { counted: false };
-      }
-      let currentStorageBytes: bigint | null = null;
-      let projectedStorageBytes: bigint | null = null;
-      if (storageQuota) {
-        currentStorageBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId, ctx.now);
-        projectedStorageBytes = currentStorageBytes + BigInt(input.sizeBytes);
-        if (storageQuota.hard !== null && (currentStorageBytes >= BigInt(storageQuota.hard) || projectedStorageBytes > BigInt(storageQuota.hard))) {
-          throw storageQuotaExceededError(storageQuota.hard, Number(currentStorageBytes), input.sizeBytes);
-        }
-      }
-      const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
-        WITH w AS (
-          SELECT created_at, amount,
-                 sum(amount) OVER (ORDER BY created_at, id) AS prefix,
-                 sum(amount) OVER () AS total
-          FROM ludy_kernel.org_usage
-          WHERE org_id = ${ctx.orgId} AND metric = ${UPLOAD_USAGE_METRIC}
-            AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
-        )
-        SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
-               (SELECT ceil(extract(epoch FROM created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) - pg_catalog.now()))::int
-                FROM w WHERE total - prefix + ${String(input.sizeBytes)}::numeric <= ${limitBytes}::numeric ORDER BY created_at LIMIT 1) AS wait_seconds`.execute(ctx.trx);
-      const row = rows[0];
-      if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-      const limitMb = megabytes(limitBytes);
-      if (BigInt(input.sizeBytes) > BigInt(limitBytes)) {
-        throw new DomainError('UPLOAD_LIMIT_REACHED', 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
-      }
-      if (BigInt(row.used.split('.')[0] ?? '0') + BigInt(input.sizeBytes) > BigInt(limitBytes)) {
-        const wait = row.wait_seconds ?? USAGE_WINDOW_HOURS * 3600;
-        throw new DomainError(
-          'UPLOAD_LIMIT_REACHED',
-          429,
-          `Tổ chức đã tải lên đủ ${limitMb} MB trong 24 giờ qua; hãy thử lại sau ${waitText(wait)}`,
-          { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: wait },
-        );
-      }
-      await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: UPLOAD_USAGE_METRIC, amount: String(input.sizeBytes) }).execute();
-      if (storageQuota) {
-        await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
-      }
-      if (storageQuota && storageQuota.soft !== null && projectedStorageBytes !== null && currentStorageBytes !== null && projectedStorageBytes >= BigInt(storageQuota.soft)) {
-        await emitQuotaSoftWarning(ctx, {
-          resource: 'storage_bytes',
-          period: vietnamMonthBounds(ctx.now).period,
-          limit: storageQuota.soft,
-          current: Number(projectedStorageBytes),
-          before: Number(currentStorageBytes),
-        });
-      }
-      return { counted: true };
+      return admitOrgUploadBytes(ctx, input, limitBytes, options);
     },
   });
 }

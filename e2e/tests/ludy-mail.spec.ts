@@ -185,6 +185,10 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await page.getByTestId('mail-send-confirm-btn').click();
   await expect(page.getByTestId('mail-send-confirm-dialog')).toBeHidden({ timeout: 15_000 });
   await expect(page.getByTestId('mail-composer')).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByTestId('mail-undo-send-toast')).toBeVisible({ timeout: 5_000 });
+  await page.getByTestId('mail-undo-send-now-btn').click();
+  await expect(page.getByTestId('mail-undo-send-toast')).toBeHidden({ timeout: 5_000 });
+  await expect(page.getByTestId('mail-live-region')).toContainText(/hàng đợi|queued/i, { timeout: 15_000 });
 
   // 6. Verify 1440px Light & Dark mode responsive + axe checks.
   await setTheme(page, 'light');

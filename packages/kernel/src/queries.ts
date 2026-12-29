@@ -65,6 +65,7 @@ import { engageAboutOf, engageExtraFieldsOf, engageViewOf } from './engage-view.
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
+import { userAvatarQueries } from './user-avatar.ts';
 import { orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { buildAgentQueries } from './agents.ts';
@@ -148,7 +149,7 @@ export function orgDetailQuery(options: OrgDetailOptions) {
         .executeTakeFirstOrThrow();
       const memberRows = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
-        .select(['user_id', 'role'])
+        .select(['user_id', 'role', 'avatar_file_id'])
         .where('org_id', '=', ctx.orgId)
         .orderBy('created_at')
         .execute();
@@ -156,7 +157,7 @@ export function orgDetailQuery(options: OrgDetailOptions) {
       const profiles = await memberProfiles(ctx.trx, memberRows.map((m) => m.user_id));
       const members = memberRows.flatMap((m) => {
         const profile = profiles.get(m.user_id);
-        return profile ? [{ user_id: m.user_id, email: profile.email, display_name: profile.displayName, role: m.role }] : [];
+        return profile ? [{ user_id: m.user_id, email: profile.email, display_name: profile.displayName, role: m.role, avatar_file_id: m.avatar_file_id }] : [];
       });
       // Owners and admins see the inbound address, and how many messages to the org's addresses retired in the last
       // 30 days were dropped (#139).
@@ -182,7 +183,14 @@ export function orgDetailQuery(options: OrgDetailOptions) {
         // The Inbox's own address (#2439), issued the first time an owner or admin opens the Inbox; null until then.
         conversationAddress: seesInbound && tenant.conversation_token ? `${tenant.conversation_token}@${options.inboundDomain}` : null,
         inboundDroppedCount,
-        members: members.map((m) => ({ userId: m.user_id, email: m.email, displayName: m.display_name, role: m.role })),
+        members: members.map((m) => ({
+          userId: m.user_id,
+          email: m.email,
+          displayName: m.display_name,
+          role: m.role,
+          // Omit avatarFileId when null so existing member-profile exact-shape invariants stay intact (#13783).
+          ...(m.avatar_file_id ? { avatarFileId: m.avatar_file_id } : {}),
+        })),
         // What the signed-in member holds through org-wide role assignments (#1279).
         permissions: await myPermissions(ctx),
         approvalPreset: tenant.approval_preset,
@@ -1329,6 +1337,33 @@ export function isHrEvidenceFileSource(source: string): boolean {
   return source === 'hr_evidence';
 }
 
+export function isUserAvatarFileSource(source: string): boolean {
+  return source === 'user_avatar';
+}
+
+async function canReadUserAvatarFile(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  file: Pick<AccessibleOrgFile, 'id' | 'created_by'>,
+): Promise<boolean> {
+  const { rows: ctxRows } = await sql<{ actor_type: string | null; user_id: string | null }>`
+    SELECT ludy_kernel.ctx_actor_type() AS actor_type,
+           ludy_kernel.ctx_user_id()::text AS user_id
+  `.execute(ctx.trx);
+  const actorType = ctxRows[0]?.actor_type ?? null;
+  const userId = ctxRows[0]?.user_id ?? null;
+  if (actorType === 'system') return true;
+  if (actorType !== 'user' || !userId) return false;
+  if (file.created_by === userId) return true;
+  const active = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('avatar_file_id', '=', file.id)
+    .limit(1)
+    .executeTakeFirst();
+  return active !== undefined;
+}
+
 async function canReadHrEvidenceFile(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   file: Pick<AccessibleOrgFile, 'id' | 'created_by' | 'upload_entity_id'>,
@@ -1438,6 +1473,11 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
   if (isHrEvidenceFileSource(file.source)) {
     if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     if (!(await canReadHrEvidenceFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  }
+  // User profile avatars (#13783): erased rows and unattached/replaced avatars of other users return 404.
+  if (isUserAvatarFileSource(file.source)) {
+    if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+    if (!(await canReadUserAvatarFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
@@ -1598,5 +1638,5 @@ export function kernelQueries(
   });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyChannelQueries, ...vyRoutineQueries];
+  return [orgDetailQuery(options), ...userAvatarQueries, orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyChannelQueries, ...vyRoutineQueries];
 }

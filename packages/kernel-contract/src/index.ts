@@ -203,6 +203,9 @@ export const AGREEMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'i
 export const EXPENSE_RECEIPT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 // HR certificate, training, and skill evidence (#13235): a PDF, or the photo or scan of the record.
 export const HR_EVIDENCE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+// First-party user profile avatars (#13783): safe raster images only, EXIF/metadata stripped server-side, 2 MiB cap.
+export const USER_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const MAX_USER_AVATAR_BYTES = 2 * 1024 * 1024;
 export const ACCEPTED_UPLOAD_TYPES = ['application/xml', 'text/xml', 'application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
 // Bulk intake (#314): a ZIP of documents, up to MAX_UPLOAD_BYTES like any document. It is stored as a file, opened in
 // the parsing sandbox by the worker, and every entry the sandbox returns becomes a document of its own.

@@ -17,20 +17,24 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import { buildOptimisticMessage, objectRecordPath } from '../../lib/messenger.ts';
+import { buildOptimisticMessage, isSameMessageSenderGroup, objectRecordPath } from '../../lib/messenger.ts';
 import { SAFETY_POLL_MS, pollEvery } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { MessengerComposer } from './message-composer.tsx';
 import { MessengerMessageItem } from './message-item.tsx';
+import type { MessengerProfileSubject } from './profile-popover.tsx';
 
 export interface MessengerThreadPanelProps {
+  embedded?: boolean | undefined;
   slug: string;
   channelId: string;
   channelName: string;
   parentMessage: MessengerMessageView;
   gmName: string;
   currentUserId: string | undefined;
+  currentUserDisplayName?: string | null | undefined;
   memberNames: ReadonlyMap<string, string>;
+  memberProfiles?: ReadonlyMap<string, MessengerProfileSubject> | undefined;
   mentionCandidates?: MessengerMentionCandidatesResult | undefined;
   onMentionQueryChange?: ((query: string) => void) | undefined;
   canApprove: boolean;
@@ -47,6 +51,8 @@ export interface MessengerThreadPanelProps {
   aiStatus: AiAvailabilityStatus;
   live: boolean;
   onClose: () => void;
+  onOpenProfile?: ((subject: MessengerProfileSubject) => void) | undefined;
+  onStartDm?: ((userId: string) => void) | undefined;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
   onSaveThreadNote?: ((rootMessageId: string) => void) | undefined;
@@ -59,13 +65,16 @@ export interface MessengerThreadPanelProps {
 }
 
 export function MessengerThreadPanel({
+  embedded = false,
   slug,
   channelId,
   channelName,
   parentMessage,
   gmName,
   currentUserId,
+  currentUserDisplayName,
   memberNames,
+  memberProfiles,
   mentionCandidates,
   onMentionQueryChange,
   canApprove,
@@ -82,6 +91,8 @@ export function MessengerThreadPanel({
   aiStatus,
   live,
   onClose,
+  onOpenProfile,
+  onStartDm,
   onToggleReaction,
   onCreateTask,
   onSaveThreadNote,
@@ -189,13 +200,18 @@ export function MessengerThreadPanel({
     };
   }, [replies, onThreadRepliesChange]);
 
+  const Container = embedded ? 'div' : 'aside';
   return (
-    <aside
-      aria-label={t('title')}
-      className="flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30"
+    <Container
+      aria-label={embedded ? undefined : t('title')}
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-col bg-background'
+          : 'flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30'
+      }
       data-testid="messenger-thread-panel"
     >
-      <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 lg:h-12 lg:py-0">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
         <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{t('title')}</h2>
         <div className="flex shrink-0 items-center gap-1">
           {canPackageThread && onOpenVyPackager ? (
@@ -261,7 +277,9 @@ export function MessengerThreadPanel({
             message={parentMessage}
             gmName={gmName}
             currentUserId={currentUserId}
+            currentUserDisplayName={currentUserDisplayName}
             memberNames={memberNames}
+            memberProfiles={memberProfiles}
             coworkers={mentionCandidates?.coworkers}
             canApprove={canApprove}
             isOrgAdmin={isOrgAdmin}
@@ -277,6 +295,8 @@ export function MessengerThreadPanel({
             onEditMessage={onEditMessage}
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
+            onOpenProfile={onOpenProfile}
+            onStartDm={onStartDm}
             onAppCardReplyPrompt={(promptText) =>
               setReplyPrefill((prev) => ({
                 parentMessageId: parentMessage.id,
@@ -287,7 +307,7 @@ export function MessengerThreadPanel({
           />
         </div>
 
-        <div className="mt-3 space-y-1">
+        <div className="mt-3 space-y-0.5">
           {repliesQuery.isPending ? (
             <RowsSkeleton />
           ) : repliesQuery.error ? (
@@ -295,15 +315,18 @@ export function MessengerThreadPanel({
           ) : replies.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">{t('empty')}</p>
           ) : (
-            replies.map((reply) => (
+            replies.map((reply, idx) => (
               <MessengerMessageItem
                 key={reply.id}
                 slug={slug}
                 message={reply}
                 gmName={gmName}
                 currentUserId={currentUserId}
+                currentUserDisplayName={currentUserDisplayName}
                 memberNames={memberNames}
+                memberProfiles={memberProfiles}
                 coworkers={mentionCandidates?.coworkers}
+                compact={isSameMessageSenderGroup(idx > 0 ? replies[idx - 1] : null, reply)}
                 canApprove={canApprove}
                 isOrgAdmin={isOrgAdmin}
                 canManageCoworkers={canManageCoworkers}
@@ -318,6 +341,8 @@ export function MessengerThreadPanel({
                 onEditMessage={onEditMessage}
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
+                onOpenProfile={onOpenProfile}
+                onStartDm={onStartDm}
                 onAppCardReplyPrompt={(promptText) =>
                   setReplyPrefill((prev) => ({
                     parentMessageId: parentMessage.id,
@@ -360,6 +385,6 @@ export function MessengerThreadPanel({
           });
         }}
       />
-    </aside>
+    </Container>
   );
 }

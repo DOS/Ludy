@@ -326,6 +326,8 @@ export const coreContractParts = {
       .input(z.object({ userId: zId, role: zRole, idempotencyKey: zId }))
       .output(z.object({ userId: zId, role: zRole, previousRole: zRole })),
     removeMember: oc.input(z.object({ userId: zId, idempotencyKey: zId })).output(z.object({ userId: zId, previousRole: zRole })),
+    // Self-only profile avatar removal (#13783); upload goes through POST /api/me/avatar so magic bytes and EXIF stripping run server-side.
+    clearMyAvatar: oc.input(z.strictObject({})).output(z.object({ userId: zId, avatarFileId: z.null() })),
     // Role assignments (issue #1279): owners and admins read the roles the deployment offers and who holds which; owners
     // grant and revoke (R3: fresh MFA). A retry with the same idempotencyKey returns the first result.
     memberRoles: oc.output(zMemberRoles),

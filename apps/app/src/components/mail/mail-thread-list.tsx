@@ -16,6 +16,7 @@ import {
   MailComposeIcon,
   MailInboxIcon,
   MailPaperclipIcon,
+  MailReadIcon,
   MailSpamIcon,
   MailStarIcon,
   MailTrashIcon,
@@ -44,6 +45,7 @@ export interface MailThreadListProps {
   onSelectThread: (threadId: string) => void;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onToggleBulkSelect?: ((threadId: string, checked: boolean) => void) | undefined;
+  onToggleSelectAll?: ((checked: boolean) => void) | undefined;
   onBulkArchive?: ((threadIds: string[]) => void) | undefined;
   onBulkTrash?: ((threadIds: string[]) => void) | undefined;
   onBulkMarkRead?: ((threadIds: string[]) => void) | undefined;
@@ -158,6 +160,7 @@ export function MailThreadList({
   onSelectThread,
   onToggleStar,
   onToggleBulkSelect,
+  onToggleSelectAll,
   onBulkArchive,
   onBulkTrash,
   onBulkMarkRead,
@@ -173,8 +176,28 @@ export function MailThreadList({
   className,
 }: MailThreadListProps) {
   const selectedSet = new Set(selectedIds);
+  const selectedVisibleCount = threads.reduce(
+    (count, thread) => (selectedSet.has(thread.id) ? count + 1 : count),
+    0,
+  );
+  const allVisibleSelected = threads.length > 0 && selectedVisibleCount === threads.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
   const hasBulkSelection = selectedIds.length > 0;
   const hasRowControls = Boolean(onToggleBulkSelect || onToggleStar);
+  const hasQuickActions = Boolean(onBulkArchive || onBulkTrash || onBulkMarkRead || onBulkMarkUnread);
+
+  const handleSelectAllChange = (checked: boolean) => {
+    if (onToggleSelectAll) {
+      onToggleSelectAll(checked);
+      return;
+    }
+    if (!onToggleBulkSelect) return;
+    for (const thread of threads) {
+      const isChecked = selectedSet.has(thread.id);
+      if (checked && !isChecked) onToggleBulkSelect(thread.id, true);
+      if (!checked && isChecked) onToggleBulkSelect(thread.id, false);
+    }
+  };
 
   return (
     <section
@@ -281,12 +304,38 @@ export function MailThreadList({
           })}
         </div>
 
+        {onToggleBulkSelect && threads.length > 0 && !hasBulkSelection && (
+          <div className="flex items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+            <label className="inline-flex cursor-pointer items-center gap-2 max-md:min-h-11">
+              <Checkbox
+                checked={allVisibleSelected}
+                indeterminate={someVisibleSelected}
+                aria-label={allVisibleSelected ? 'Bỏ chọn tất cả hội thoại' : 'Chọn tất cả hội thoại'}
+                data-testid="mail-select-all-checkbox"
+                onCheckedChange={(checked) => handleSelectAllChange(Boolean(checked))}
+              />
+              <span>Chọn tất cả</span>
+            </label>
+          </div>
+        )}
+
         {hasBulkSelection && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs"
             data-testid="mail-bulk-bar"
           >
-            <span className="font-medium text-foreground">Đã chọn {selectedIds.length} hội thoại</span>
+            <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-foreground max-md:min-h-11">
+              {onToggleBulkSelect && (
+                <Checkbox
+                  checked={allVisibleSelected}
+                  indeterminate={someVisibleSelected}
+                  aria-label={allVisibleSelected ? 'Bỏ chọn tất cả hội thoại' : 'Chọn tất cả hội thoại'}
+                  data-testid="mail-select-all-checkbox"
+                  onCheckedChange={(checked) => handleSelectAllChange(Boolean(checked))}
+                />
+              )}
+              <span>Đã chọn {selectedIds.length} hội thoại</span>
+            </label>
             <div className="flex flex-wrap items-center gap-1">
               {onBulkRestore && (
                 <Button
@@ -413,7 +462,7 @@ export function MailThreadList({
                   aria-selected={isSelected}
                   data-testid={`mail-thread-item-${thread.id}`}
                   className={cn(
-                    'flex items-start gap-2 px-3 py-2.5 transition-colors',
+                    'group/row relative flex items-start gap-2 px-3 py-2.5 transition-colors',
                     isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
                   )}
                 >
@@ -439,6 +488,69 @@ export function MailThreadList({
                     </button>
                   </div>
 
+                  {hasQuickActions && (
+                    <div
+                      role="gridcell"
+                      data-testid={`mail-thread-quick-actions-${thread.id}`}
+                      className="pointer-events-none absolute top-2 right-9 hidden items-center gap-0.5 rounded-lg border border-border bg-card/95 p-0.5 opacity-0 shadow-xs transition-opacity lg:flex lg:group-focus-within/row:pointer-events-auto lg:group-focus-within/row:opacity-100 lg:group-hover/row:pointer-events-auto lg:group-hover/row:opacity-100"
+                    >
+                      {(thread.unreadCount > 0 ? onBulkMarkRead : onBulkMarkUnread) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={
+                            thread.unreadCount > 0
+                              ? 'Đánh dấu đã đọc hội thoại'
+                              : 'Đánh dấu chưa đọc hội thoại'
+                          }
+                          data-testid={`mail-thread-quick-read-${thread.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (thread.unreadCount > 0) onBulkMarkRead?.([thread.id]);
+                            else onBulkMarkUnread?.([thread.id]);
+                          }}
+                        >
+                          {thread.unreadCount > 0 ? (
+                            <MailReadIcon className="size-3.5" />
+                          ) : (
+                            <MailUnreadIcon className="size-3.5" />
+                          )}
+                        </Button>
+                      )}
+                      {onBulkArchive && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="Lưu trữ hội thoại"
+                          data-testid={`mail-thread-quick-archive-${thread.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onBulkArchive([thread.id]);
+                          }}
+                        >
+                          <MailArchiveIcon className="size-3.5" />
+                        </Button>
+                      )}
+                      {onBulkTrash && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="Chuyển hội thoại vào thùng rác"
+                          data-testid={`mail-thread-quick-trash-${thread.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onBulkTrash([thread.id]);
+                          }}
+                        >
+                          <MailTrashIcon className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
                   {onToggleStar && (
                     <div role="gridcell" className="mt-0.5 shrink-0">
                       <Button
@@ -449,7 +561,10 @@ export function MailThreadList({
                         aria-pressed={thread.isFlagged}
                         data-testid={`mail-thread-star-${thread.id}`}
                         onClick={() => onToggleStar(thread.id, !thread.isFlagged)}
-                        className={thread.isFlagged ? 'text-warning' : 'text-muted-foreground'}
+                        className={cn(
+                          'max-md:min-h-11 max-md:min-w-11',
+                          thread.isFlagged ? 'text-warning' : 'text-muted-foreground',
+                        )}
                       >
                         <MailStarIcon filled={thread.isFlagged} className="size-4" />
                       </Button>

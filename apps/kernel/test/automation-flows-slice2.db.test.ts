@@ -698,11 +698,11 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       {},
       { orgId, actor: asUser(owner) },
     );
-    expect(templates).toHaveLength(19);
+    expect(templates).toHaveLength(21);
     const keys = new Set(templates.map((t) => t.templateKey));
-    expect(keys.size).toBe(19);
+    expect(keys.size).toBe(21);
 
-    // Archive any template copies installed by earlier tests in this suite before verifying all 19 install cleanly (#13615, #13754, #13796).
+    // Archive any template copies installed by earlier tests in this suite before verifying all 21 install cleanly (#13615, #13754, #13796, #13795).
     for (const tpl of templates) {
       for (const existingId of tpl.installedFlowIds) {
         await app.execute('kernel.flow.archive', { flowId: existingId }, { orgId, actor: asUser(owner) });

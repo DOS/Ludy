@@ -14,7 +14,7 @@ export interface MentionMemberLike {
   email: string;
 }
 
-function foldForSearch(value: string): string {
+export function foldForSearch(value: string): string {
   return value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
