@@ -4,6 +4,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  MAIL_PREVIEW_PARTS_MAX,
   zMailAiActionItem,
   zMailAttachmentFinderItem,
   zMailAttachmentGetInput,
@@ -445,7 +446,8 @@ export async function recomputeThreadMetadata(
         .onRef('m.id', '=', 'a.message_id'),
     )
     .select([
-      sql<number>`pg_catalog.count(*)::int`.as('cnt'),
+      // A picture shown in the email body is not a file to look for (#13671).
+      sql<number>`(pg_catalog.count(*) FILTER (WHERE NOT a.is_inline))::int`.as('cnt'),
       sql<boolean>`COALESCE(pg_catalog.bool_or(a.invoice_candidate), false)`.as('has_inv'),
     ])
     .where('m.org_id', '=', ctx.orgId)
@@ -729,12 +731,35 @@ export const mailMessagePreviewSource = defineQuery({
       throw new DomainError('MAIL_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy nội dung email');
     }
 
+    // Parts the HTML may name by Content-ID (#13671). Same message only; the preview checks type, size and hash.
+    const parts = msg.sanitized_html_key
+      ? await ctx.trx
+          .selectFrom('ludy_mail.message_attachment')
+          .select(['content_id', 'content_type', 'size_bytes', 'sha256', 'storage_key'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', msg.mailbox_id)
+          .where('message_id', '=', msg.id)
+          .where('content_id', 'is not', null)
+          .orderBy('is_inline', 'desc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .limit(MAIL_PREVIEW_PARTS_MAX)
+          .execute()
+      : [];
+
     return zMailMessagePreviewSourceView.parse({
       messageId: msg.id,
       mailboxId: msg.mailbox_id,
       sanitizedHtmlKey: msg.sanitized_html_key,
       bodyText: msg.body_text,
       hasRemoteImages: msg.has_remote_images,
+      parts: parts.map((part) => ({
+        contentId: part.content_id,
+        contentType: part.content_type,
+        sizeBytes: Number(part.size_bytes),
+        sha256: part.sha256,
+        storageKey: part.storage_key,
+      })),
     });
   },
 });

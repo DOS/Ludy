@@ -8,6 +8,9 @@ import type { Address, Attachment } from 'postal-mime';
 import sanitizeHtml from 'sanitize-html';
 import {
   EXTRACT_LIMITS,
+  mailCidImageRefs,
+  mailInlineImageType,
+  normalizeMailCid,
   type ExtractedMailAddress,
   type ExtractedMailAttachment,
   type ExtractedMailMime,
@@ -389,7 +392,7 @@ function sanitizeLinkHref(rawHref: string | undefined): string | null {
 // Strict raster-only data URI allowlist for inline images (matches docs/plan/ludy-mail.md Section 7: never SVG).
 // Capped at 256k base64 chars (~192 KiB decoded) so a single inline data URI cannot crowd out the rest of the HTML cap.
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]{1,256000}$/i;
-// Strict cid: URI pattern for inline MIME Content-ID references resolved by Slice 2b.
+// Strict cid: URI pattern for inline MIME Content-ID references the preview resolves (#13671).
 const SAFE_CID_URI_RE = /^cid:[A-Za-z0-9._@+%=-]{1,255}$/i;
 
 type ClassifiedImageSrc =
@@ -989,16 +992,6 @@ function parseSentAt(date: string | undefined): string | null {
   return /^\d{4}-\d{2}-\d{2}T/.test(iso) ? iso : null;
 }
 
-function collectReferencedCids(html: string | null): Set<string> {
-  const cids = new Set<string>();
-  if (!html) return cids;
-  for (const match of html.matchAll(/\bsrc="cid:([^"]+)"/gi)) {
-    const cid = match[1]?.trim().toLowerCase();
-    if (cid) cids.add(cid);
-  }
-  return cids;
-}
-
 /**
  * Parses a raw RFC 5322 MIME payload inside the apps/extract sandbox with strict depth, part,
  * size, HTML allowlist, tracking-pixel, and attachment metadata/content caps.
@@ -1054,7 +1047,9 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
     : null;
   const bodyText = plainFromPart ?? plainFromSanitizedHtml;
 
-  const referencedCids = collectReferencedCids(sanitizedHtml);
+  const referencedCids = new Set(sanitizedHtml ? mailCidImageRefs(sanitizedHtml) : []);
+  const inlineCids = new Set<string>();
+  let inlineBytes = 0;
   const allAttachments = email.attachments ?? [];
   const keptCount = Math.min(allAttachments.length, EXTRACT_LIMITS.maxMailAttachments);
   const truncatedAttachments = Math.min(Math.max(0, allAttachments.length - keptCount), 10_000);
@@ -1067,12 +1062,6 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
     const contentType = sanitizeContentType(rawAttachment.mimeType);
     const filename = sanitizeAttachmentFilename(rawAttachment.filename, contentType, i);
     const contentId = sanitizeContentId(rawAttachment.contentId);
-    const isInline =
-      rawAttachment.disposition === 'inline'
-        ? true
-        : rawAttachment.disposition === 'attachment'
-          ? false
-          : rawAttachment.related === true || (contentId !== null && referencedCids.has(contentId.toLowerCase()));
     const rawBuf = toBuffer(rawAttachment.content);
     const sizeBytes = Math.min(rawBuf.byteLength, EXTRACT_LIMITS.maxEmailBytes);
     const sha256 = createHash('sha256').update(rawBuf).digest('hex');
@@ -1081,6 +1070,24 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
     const withinTotalCap = cumulativeBytes + rawBuf.byteLength <= EXTRACT_LIMITS.maxMailTotalAttachmentBytes;
     const includeBytes = withinIndividualCap && withinTotalCap;
     if (includeBytes) cumulativeBytes += rawBuf.byteLength;
+
+    // Inline means "the preview shows it as a picture", because the reader hides inline parts from the file list (#13671).
+    // Content-Disposition: inline alone is not enough: some mail apps send PDFs and other documents that way.
+    const cid = contentId === null ? null : normalizeMailCid(contentId);
+    const isInline =
+      rawAttachment.disposition !== 'attachment' &&
+      includeBytes &&
+      rawBuf.byteLength > 0 &&
+      cid !== null &&
+      referencedCids.has(cid) &&
+      !inlineCids.has(cid) &&
+      mailInlineImageType(contentType) !== null &&
+      rawBuf.byteLength <= EXTRACT_LIMITS.maxMailInlineImageBytes &&
+      inlineBytes + rawBuf.byteLength <= EXTRACT_LIMITS.maxMailInlineImagesTotalBytes;
+    if (isInline) {
+      inlineCids.add(cid);
+      inlineBytes += rawBuf.byteLength;
+    }
 
     attachments.push({
       filename,

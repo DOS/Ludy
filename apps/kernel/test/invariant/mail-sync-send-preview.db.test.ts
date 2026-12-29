@@ -392,6 +392,126 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asUser(ownerA), orgId: orgA.orgId });
   });
 
+  it('embeds only the pictures of the previewed message, as data: URIs under the unchanged CSP (#13671)', async () => {
+    const owner = await seedUser('inline-owner');
+    const org = await createOrg(api, asUser(owner), 'Inline Org');
+    const mailbox = await api.execute<{ id: string }>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'inline@mail2b.test', displayName: 'Inline' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    const shot = Buffer.from('89504e470d0a1a0a01', 'hex');
+    const secret = Buffer.from('89504e470d0a1a0a02', 'hex');
+    const pdf = Buffer.from('%PDF-1.4\n');
+    const partOf = (bytes: Buffer, over: { filename: string; contentType: string; contentId: string; isInline: boolean }) => ({
+      ...over,
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      contentBase64: bytes.toString('base64'),
+      truncated: false,
+    });
+    const mails: Record<string, { sanitizedHtml: string; attachments: ReturnType<typeof partOf>[] }> = {
+      first: {
+        sanitizedHtml: '<p>Hi</p><img src="cid:shot@x.test" alt="s" /><img src="cid:other@x.test" alt="o" /><img src="cid:doc@x.test" alt="d" />',
+        attachments: [
+          partOf(shot, { filename: 'shot.png', contentType: 'image/png', contentId: 'shot@x.test', isInline: true }),
+          partOf(pdf, { filename: 'doc.pdf', contentType: 'application/pdf', contentId: 'doc@x.test', isInline: false }),
+        ],
+      },
+      second: {
+        sanitizedHtml: '<img src="cid:other@x.test" alt="o" />',
+        attachments: [partOf(secret, { filename: 'other.png', contentType: 'image/png', contentId: 'other@x.test', isInline: true })],
+      },
+    };
+    const sandbox = new LudyMailSandboxConnector();
+    for (const name of Object.keys(mails)) {
+      sandbox.enqueueInbound(mailbox.id, {
+        providerMessageId: `sb-inline-${name}`,
+        providerThreadId: `sb-thr-inline-${name}`,
+        providerFolderIds: ['INBOX'],
+        isRead: false,
+        isFlagged: false,
+        rawRfc822: Buffer.from(name, 'utf8'),
+      });
+    }
+    const extractStub: ExtractClient = {
+      async extract(_kind, bytes) {
+        const name = Buffer.from(bytes as Uint8Array).toString('utf8');
+        return {
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'alice@partner.test', name: 'Alice' },
+            to: [{ address: 'inline@mail2b.test', name: null }],
+            cc: [],
+            bcc: [],
+            replyTo: [],
+            subject: name,
+            messageId: `<inline-${name}@partner.test>`,
+            inReplyTo: null,
+            references: [],
+            sentAt: new Date().toISOString(),
+            bodyText: name,
+            hasRemoteImages: false,
+            strippedTrackingPixels: 0,
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
+            ...mails[name],
+          },
+        } as never;
+      },
+    };
+    await runMailSyncJob(
+      {
+        workerDb,
+        runtime: workerRuntime,
+        store,
+        extract: extractStub,
+        broker,
+        mailProviders: { imapSmtp: new LudyMailImapSmtpConnector(), sandbox },
+      },
+      { orgId: org.orgId, mailboxId: mailbox.id },
+    );
+
+    const listed = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: mailbox.id, folder: 'inbox' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    const bySubject = new Map(listed.items.map((item) => [item.subject, item]));
+    // The PDF is a file to look for; a picture shown in the body is not.
+    expect(bySubject.get('first')?.hasAttachments).toBe(true);
+    expect(bySubject.get('second')?.hasAttachments).toBe(false);
+
+    const detail = await api.query<{ messages: Array<{ id: string }> }>(
+      'mail.thread.get',
+      { threadId: bySubject.get('first')!.id },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    const ticketRes = await app.request('/api/mail/message-preview/ticket', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await tokenFor(owner)}`,
+        'x-ludy-org': org.slug,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ messageId: detail.messages[0]!.id }),
+    });
+    expect(ticketRes.status).toBe(200);
+    const url = new URL(((await ticketRes.json()) as { previewUrl: string }).previewUrl);
+    const preview = await app.request(url.pathname + url.search);
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get('content-security-policy')).toContain("default-src 'none'; style-src 'unsafe-inline'; img-src data:;");
+    const html = await preview.text();
+    expect(html).toContain(`<img src="data:image/png;base64,${shot.toString('base64')}" alt="s" />`);
+    // Another message's picture and a document stay out, even when this email names them.
+    expect(html).not.toContain(secret.toString('base64'));
+    expect(html).not.toContain(pdf.toString('base64'));
+    expect(html).toContain('src="cid:other@x.test"');
+  });
+
   it('enforces 409 DRAFT_CONFLICT, RFC 5322 recipient & CR/LF guards, and human-only external_call crash idempotency', async () => {
     const owner = await seedUser('send-owner');
     const org = await createOrg(api, asUser(owner), 'Send Guard Org');

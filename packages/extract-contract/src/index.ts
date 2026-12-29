@@ -151,6 +151,10 @@ export const EXTRACT_LIMITS = {
   maxMailContentTypeChars: 128,
   maxMailContentIdChars: 255,
   maxMailSignatureMarkdownChars: 8_000,
+  // Pictures an email embeds by Content-ID (#13671). The parser marks a part inline, and the preview embeds it, under these
+  // same caps, so a picture the preview leaves out is listed as a file instead.
+  maxMailInlineImageBytes: 5 * MiB,
+  maxMailInlineImagesTotalBytes: 12 * MiB,
   // MISA 5-catalog import (.xlsx envelope) and deterministic closing PDF dossier (#13401).
   maxMisaCatalogBytes: 10 * MiB,
   maxMisaCatalogRequestBytes: Math.ceil((10 * MiB) / 3) * 4 + 16 * 1024,
@@ -363,6 +367,52 @@ export const zExtractedMailAddress = z.strictObject({
   name: zText.nullable(),
 });
 export type ExtractedMailAddress = z.infer<typeof zExtractedMailAddress>;
+
+// The picture types a mail preview may embed as a data: URI. Raster only, never SVG (docs/plan/ludy-mail.md Section 7).
+const MAIL_INLINE_IMAGE_TYPES: ReadonlyMap<string, string> = new Map([
+  ['image/png', 'image/png'],
+  ['image/jpeg', 'image/jpeg'],
+  ['image/jpg', 'image/jpeg'],
+  ['image/pjpeg', 'image/jpeg'],
+  ['image/gif', 'image/gif'],
+  ['image/webp', 'image/webp'],
+]);
+
+/** The media type to embed a part as, or null when a mail preview must not embed it. */
+export function mailInlineImageType(contentType: string): string | null {
+  return MAIL_INLINE_IMAGE_TYPES.get(contentType.trim().toLowerCase()) ?? null;
+}
+
+/** One comparable form for a Content-ID and for the percent-encoded cid: URL that names it (RFC 2392). */
+export function normalizeMailCid(raw: string): string | null {
+  let value = raw.trim();
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // Not percent-encoded: compare it as written.
+  }
+  value = value.trim().toLowerCase();
+  return value.length > 0 && value.length <= EXTRACT_LIMITS.maxMailContentIdChars ? value : null;
+}
+
+// Matches only a real <img> tag of sanitized HTML: sanitize-html escapes < and > in text and attribute values, so the scan
+// from one "<img" never passes the next "<" and stays linear.
+const MAIL_CID_IMG_RE = /(<img\b[^<>]*?\ssrc=")cid:([^"<>]{1,255})"/gi;
+
+/** The normalized Content-ID of every <img src="cid:..."> of sanitized mail HTML, in order, repeats included. */
+export function mailCidImageRefs(sanitizedHtml: string): (string | null)[] {
+  return Array.from(sanitizedHtml.matchAll(MAIL_CID_IMG_RE), (match) => normalizeMailCid(match[2] ?? ''));
+}
+
+/** Replaces the source of each <img src="cid:..."> with what `sourceOf` returns for its position; null leaves it as is. */
+export function replaceMailCidImages(sanitizedHtml: string, sourceOf: (index: number) => string | null): string {
+  let index = 0;
+  return sanitizedHtml.replace(MAIL_CID_IMG_RE, (whole: string, before: string) => {
+    const source = sourceOf(index);
+    index += 1;
+    return source === null ? whole : `${before}${source}"`;
+  });
+}
 
 export const zExtractedMailAttachment = z
   .strictObject({

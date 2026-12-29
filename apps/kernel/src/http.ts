@@ -246,6 +246,7 @@ import {
   verifyEmailPreviewTicket,
   wellFormedEmailPreviewTicket,
 } from './email-preview-ticket.ts';
+import { embedMailInlineImages } from './mail-inline-images.ts';
 import {
   MAIL_PREVIEW_TICKET_KEY_LABEL,
   MAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
@@ -11515,7 +11516,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (sha256Hex(bytes) !== expectedSha) {
             return refused();
           }
-          htmlBody = Buffer.from(bytes).toString('utf8');
+          htmlBody = await embedMailInlineImages(Buffer.from(bytes).toString('utf8'), source.parts, { orgId: payload.orgId, store });
         } catch (error) {
           if (error instanceof BlobNotFoundError) {
             htmlBody = `<!doctype html><html><head><meta charset="utf-8"></head><body><pre style="white-space:pre-wrap;font-family:system-ui,-apple-system,sans-serif;margin:0">${escapePlainTextHtml(source.bodyText)}</pre></body></html>`;
