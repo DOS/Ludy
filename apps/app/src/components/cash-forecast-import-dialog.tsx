@@ -3,7 +3,7 @@
 // - Parses spreadsheets entirely client-side via parseScheduleFile (reusing readFirstSheet with refuseMacros + refuseFormulas).
 // - Works 100% deterministically with AI off using bilingual VI/EN heuristic matching and manual column pickers.
 // - Optional metered AI column-mapping button sends only headers and masked sample shapes (digits -> '9', letters -> 'a', never raw labels or amounts)
-//   to financeCashForecast.suggestImportColumns. Zero coworker chat drawer, zero "Ask Ly" button (DESIGN.md 1.1).
+//   to financeCashForecast.suggestImportColumns. Zero coworker chat drawer or direct coworker chat CTA (DESIGN.md 1.1).
 // - Humans review valid/invalid rows and confirm before saving each selected row via Runtime.execute('finance.cash_forecast_item_set').
 import { useMutation } from '@tanstack/react-query';
 import { useMemo, useRef, useState } from 'react';

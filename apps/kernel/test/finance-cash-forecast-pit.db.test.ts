@@ -95,20 +95,30 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     });
   }
 
-  async function seedReversal(o: Org, entity: string, date: string, reversesEntryId: string, originalDebit3335: string, originalCredit3335: string): Promise<void> {
+  async function seedReversal(o: Org, entity: string, date: string, reversesEntryId: string): Promise<void> {
     const entryId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
+      const origLines = await c.query<{ line_no: number; account_code: string; debit: string; credit: string }>(
+        `SELECT line_no, account_code, debit::text, credit::text
+         FROM ludy_finance.journal_line
+         WHERE org_id = $1 AND entry_id = $2
+         ORDER BY line_no ASC`,
+        [o.orgId, reversesEntryId],
+      );
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
          VALUES ($1, $2, $3, 'Đảo bút toán TNCN', 'finance.manual_journal', $2, $4, $5)`,
         [o.orgId, entryId, date, reversesEntryId, entity],
       );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '3335', $3, $4, $5), ($1, $2, 2, '112', $4, $3, $5)`,
-        [o.orgId, entryId, originalCredit3335, originalDebit3335, entity],
-      );
+      for (const line of origLines.rows) {
+        // Mirror every original line exactly (swap debit/credit) to satisfy the DB reversal-mirror trigger.
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [o.orgId, entryId, line.line_no, line.account_code, line.credit, line.debit, entity],
+        );
+      }
       await syncPeriodBalanceDelta(c, o.orgId, entryId);
       await c.query('COMMIT');
     });
@@ -261,11 +271,11 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     const octPayment = await seedPitPayment(o, o.entity, '2026-10-06', '4000000');
 
     // Reversal of October accrual (effective date in Oct) must NOT reduce September.
-    await seedReversal(o, o.entity, '2026-10-07', octAccrual, '0', '5000000');
+    await seedReversal(o, o.entity, '2026-10-07', octAccrual);
     // Reversal of October payment restores the 4M liability.
-    await seedReversal(o, o.entity, '2026-10-08', octPayment, '4000000', '0');
+    await seedReversal(o, o.entity, '2026-10-08', octPayment);
     // Reversal of September 2M accrual posted in October (effective date in Sep) reduces September from 8M to 6M.
-    await seedReversal(o, o.entity, '2026-10-09', sepAccrualB, '0', '2000000');
+    await seedReversal(o, o.entity, '2026-10-09', sepAccrualB);
     expect(sepAccrualA).toBeTruthy();
 
     const res = await forecast(o);
