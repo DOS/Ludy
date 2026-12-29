@@ -569,6 +569,13 @@ function leadingStartsWithImperative(text: string): boolean {
   return false;
 }
 
+const UNPAID_GOVERNED_RISK_NFC_RE =
+  /(?<!\p{L})chưa\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá)(?!\p{L})/giu;
+const UNPAID_GOVERNED_RISK_ASCII_RE =
+  /\bchua\s+(?:(?:chuyen khoan|chuyen tien)\s+thanh toan|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\b/gi;
+const STATUS_Q_END_RISK_NFC_RE =
+  /(?<!\p{L})(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\s*$/iu;
+
 function isCompletedEventContext(text: string): boolean {
   const nfc = text.normalize('NFC');
   const rawSentences = nfc.match(/[^.!?\n]+[.!?\n]*/g) ?? [];
@@ -579,32 +586,46 @@ function isCompletedEventContext(text: string): boolean {
     const isAscii = isAsciiOnly(sentence);
     const vuaMatches = sentence.match(isAscii ? /\bvua\b/gi : /(?<!\p{L})vừa(?!\p{L})/giu);
     if (vuaMatches && vuaMatches.length >= 2) return false;
-    // Allow a "đã ... chưa?" payment-status question ONLY for its own sentence;
+    // Allow "... chưa?" status questions and "chưa <risk>" status statements ONLY for their own sentence;
     // every other sentence still goes through the full directive guard and remainder checks.
-    const statusQuestionRe = /(?<!\p{L})(?:đã|da)(?!\p{L})[^.!?\n]{1,120}(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu;
-    const checkSentence = statusQuestionRe.test(sentence)
-      ? sentence.replace(/(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu, '')
-      : sentence;
+    const statusQuestionRe = /(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu;
+    const isStatusQuestion = statusQuestionRe.test(sentence);
+    const unpaidRe = isAscii ? UNPAID_GOVERNED_RISK_ASCII_RE : UNPAID_GOVERNED_RISK_NFC_RE;
+    const withoutQuestionEnd = isStatusQuestion ? sentence.replace(statusQuestionRe, '').trim() : sentence;
+    const withoutUnpaid = withoutQuestionEnd.replace(unpaidRe, ' ');
+    const hadUnpaid = withoutUnpaid !== withoutQuestionEnd;
+    if (hadUnpaid) sawRiskClause = true;
+    const guardTarget = isStatusQuestion
+      ? withoutUnpaid.replace(STATUS_Q_END_RISK_NFC_RE, ' ')
+      : withoutUnpaid;
     const guardRe = isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE;
-    if (guardRe.test(checkSentence) && detectR2R3ActionIntent(checkSentence) !== null) {
+    if (guardRe.test(guardTarget) && detectR2R3ActionIntent(sentence) !== null) {
       return false;
     }
-    const clauses = checkSentence
+    const clauses = withoutQuestionEnd
       .split(/[;,]+/)
       .flatMap((c) => c.split(STRICT_SEQ_CONNECTOR_NFC_RE))
       .flatMap((c) => c.split(COORD_CONJ_NFC_RE))
       .map((c) => c.trim())
       .filter((c) => c.length > 0);
-    for (const clause of clauses) {
-      if (detectR2R3ActionIntent(clause) === null) continue;
-      sawRiskClause = true;
+    for (let ci = 0; ci < clauses.length; ci += 1) {
+      const clause = clauses[ci]!;
+      const clauseHasRisk = detectR2R3ActionIntent(clause) !== null;
       const clauseAscii = isAsciiOnly(clause);
-      if ((clauseAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE).test(clause)) return false;
-      // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
-      // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
       const governedRe = clauseAscii ? COMPLETED_GOVERNED_RISK_ASCII_RE : COMPLETED_GOVERNED_RISK_NFC_RE;
-      const remainder = clause.replace(governedRe, ' ');
-      if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
+      const clauseUnpaidRe = clauseAscii ? UNPAID_GOVERNED_RISK_ASCII_RE : UNPAID_GOVERNED_RISK_NFC_RE;
+      let remainder = clause.replace(governedRe, ' ').replace(clauseUnpaidRe, ' ');
+      if (isStatusQuestion && ci === clauses.length - 1) {
+        remainder = remainder.replace(STATUS_Q_END_RISK_NFC_RE, ' ');
+      }
+      if (clauseHasRisk) {
+        sawRiskClause = true;
+        if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
+          return false;
+        }
+      }
+      // Fail closed on bare money verbs or repeat-action references in ANY clause (even without full R2/R3 phrases).
+      if (BARE_MONEY_VERB_NFC_RE.test(remainder) || REFERS_BACK_TO_ACTION_NFC_RE.test(remainder)) {
         return false;
       }
     }

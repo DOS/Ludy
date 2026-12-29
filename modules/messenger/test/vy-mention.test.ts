@@ -1859,5 +1859,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Bare money follow-up verbs inside a completed-event lead MUST fail closed as R3.
+    for (const leadBareMoneyMsg of [
+      'Anh đã thanh toán đợt 1 cho ABC, chuyển nốt 3 triệu còn lại. @Ly và @Dy nhé',
+      'Khách ABC đã thanh toán. Hoàn lại 2 triệu cho khách. @Ly và @Dy nhé',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(leadBareMoneyMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Status question without "đã" and "chưa <risk>" statement omit the lead for read-only tails.
+    for (const unpaidStatusMsg of [
+      'Khách ABC thanh toán chưa? @Ly kiểm tra công nợ, @Dy gửi email',
+      'Hóa đơn ABC chưa thanh toán. @Ly kiểm tra công nợ, @Dy gửi email',
+    ]) {
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unpaidStatusMsg, 'finance').classificationText),
+      ).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unpaidStatusMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
   });
 });
