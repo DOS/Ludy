@@ -143,11 +143,12 @@ export function ConnectPlatformGrid({
         </div>
       )}
 
-      {other.length > 0 && (
+      {other.length > 0 ? (
         <div className="space-y-3">
           <button
             type="button"
             aria-expanded={showOther}
+            data-testid="connect-other-platforms-toggle"
             onClick={() => setShowOther((v) => !v)}
             className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
@@ -157,27 +158,45 @@ export function ConnectPlatformGrid({
             </svg>
           </button>
           {showOther && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {other.map((p) => (
-                <Card key={p} className="flex flex-col justify-between gap-4 p-4">
-                  <div className="flex items-center gap-3">
-                    <PlatformBadge provider={p} />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">{providerName(p)}</p>
-                      <p className="truncate text-xs text-muted-foreground">{taglineOf(p)}</p>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {other.map((p) => (
+                  <Card key={p} className="flex flex-col justify-between gap-4 p-4">
+                    <div className="flex items-center gap-3">
+                      <PlatformBadge provider={p} />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">{providerName(p)}</p>
+                        <p className="truncate text-xs text-muted-foreground">{taglineOf(p)}</p>
+                      </div>
                     </div>
-                  </div>
-                  <Button variant="outline" size="sm" className="w-full max-md:min-h-11" onClick={() => onPick(p)}>
-                    {t('connect.connectBtn')}
-                  </Button>
-                </Card>
-              ))}
+                    <Button variant="outline" size="sm" className="w-full max-md:min-h-11" onClick={() => onPick(p)}>
+                      {t('connect.connectBtn')}
+                    </Button>
+                  </Card>
+                ))}
+              </div>
+              {enabled.unavailableOAuth.length > 0 && <UnavailablePlatformsList unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />}
             </div>
           )}
         </div>
+      ) : (
+        enabled.unavailableOAuth.length > 0 && <UnavailablePlatforms unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />
       )}
+    </div>
+  );
+}
 
-      {enabled.unavailableOAuth.length > 0 && <UnavailablePlatforms unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />}
+function UnavailablePlatformsList({ unavailable, oauth }: { unavailable: readonly string[]; oauth: readonly OAuthProvider[] }) {
+  const t = useTranslations('social');
+  return (
+    <div className="rounded-lg border border-border/70 bg-muted/30 p-3 text-muted-foreground" data-testid="connect-unavailable-platforms">
+      <p className="text-xs text-subtle-foreground">{t('otherPlatformsHint')}</p>
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs">
+        {unavailable.map((p) => (
+          <li key={p}>{providerName(p)}</li>
+        ))}
+      </ul>
+      {!oauth.includes('google_business') && <p className="mt-1.5 text-xs text-subtle-foreground">{t('gbpSetupHint')}</p>}
     </div>
   );
 }
@@ -341,7 +360,10 @@ export function SocialConnectDialog({
               <DialogDescription>{t('connect.dialogSubtitle')}</DialogDescription>
             </DialogHeader>
             {primary.length === 0 && other.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t('nothingToConnect')}</p>
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">{t('nothingToConnect')}</p>
+                {enabled.unavailableOAuth.length > 0 && <UnavailablePlatforms unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />}
+              </div>
             ) : (
               <div className="space-y-4">
                 {primary.length > 0 && (
@@ -362,11 +384,12 @@ export function SocialConnectDialog({
                   </div>
                 )}
 
-                {other.length > 0 && (
+                {other.length > 0 ? (
                   <div className="space-y-2.5 border-t border-border pt-3">
                     <button
                       type="button"
                       aria-expanded={showOther}
+                      data-testid="connect-other-platforms-toggle"
                       onClick={() => setShowOther((v) => !v)}
                       className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                     >
@@ -376,25 +399,28 @@ export function SocialConnectDialog({
                       </svg>
                     </button>
                     {showOther && (
-                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                        {other.map((p) => (
-                          <button
-                            key={p}
-                            type="button"
-                            onClick={() => handleTileClick(p)}
-                            className="flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-card p-3 text-center transition-colors hover:border-primary/40 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                          >
-                            <PlatformBadge provider={p} />
-                            <span className="text-sm font-medium text-foreground">{providerName(p)}</span>
-                            <span className="line-clamp-1 text-xs text-muted-foreground">{taglineOf(p)}</span>
-                          </button>
-                        ))}
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                          {other.map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => handleTileClick(p)}
+                              className="flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-card p-3 text-center transition-colors hover:border-primary/40 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                            >
+                              <PlatformBadge provider={p} />
+                              <span className="text-sm font-medium text-foreground">{providerName(p)}</span>
+                              <span className="line-clamp-1 text-xs text-muted-foreground">{taglineOf(p)}</span>
+                            </button>
+                          ))}
+                        </div>
+                        {enabled.unavailableOAuth.length > 0 && <UnavailablePlatformsList unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />}
                       </div>
                     )}
                   </div>
+                ) : (
+                  enabled.unavailableOAuth.length > 0 && <UnavailablePlatforms unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />
                 )}
-
-                {enabled.unavailableOAuth.length > 0 && <UnavailablePlatforms unavailable={enabled.unavailableOAuth} oauth={enabled.readyOAuth} />}
               </div>
             )}
             {oauthError ? <ErrorText>{errorMessage(oauthError)}</ErrorText> : null}

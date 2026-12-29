@@ -160,6 +160,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
    - On `kernel.member.removed`, a keeping worker job opens `ludy_mail.mailbox_credential_open_for_revoke` (which succeeds even after membership removal or `mail` toggle-off, authorized ONLY for revoke/wipe), revokes OAuth tokens at the provider (or wipes locally for Outlook Graph, which lacks per-app revocation), deletes `mailbox_credential`, and marks the mailbox `disconnected`.
 3. **Shared team mailbox (`scope = 'shared'`):**
    - Created and managed by org `owner` or `admin` via `mail.mailbox.connect_shared` and `mail.mailbox.member_set` (R2).
+   - `mail.mailbox.update` (R1) changes a connected mailbox's sender name, signature and automatic Vy triage: the owner of a private mailbox, or an org `owner` / `admin` or the mailbox's `manager` for a shared one (#13645).
    - Access is granted explicitly via `ludy_mail.mailbox_member` (`manager`, `sender`, `viewer`).
    - Only members listed in `mailbox_member` see the shared mailbox in their switcher and can read its threads; `viewer` is refused by commands and triggers on draft/send/delete, and unshared `author_only` drafts stay hidden from other shared-mailbox members until explicitly shared or sent.
 

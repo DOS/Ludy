@@ -11,12 +11,14 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { FOLLOWUP_FREE_MAIL_DOMAINS } from '@ludy/kernel-contract';
+import { Runtime, memberBriefingRuntime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runMeetingSummary, runNotesEnhance, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { NOTIFY_COMMANDS } from '../src/worker.ts';
 import { summaryReadyMailTemplate } from '../src/summary-ready-mail.ts';
+import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -192,10 +194,25 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     const sent = await mails(meetingId);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to_address: 'recorder@summary-run.test', source: 'meetings.summary_ready', source_id: meetingId, status: 'queued' });
-    expect(Object.keys(sent[0]?.payload ?? {}).sort()).toEqual(['lang', 'org', 'path']);
+    expect(Object.keys(sent[0]?.payload ?? {}).sort()).toEqual(['lang', 'org', 'path', 'recipientUserId', 'runId']);
+    expect(sent[0]?.payload?.runId).toBe(out.runId);
+    expect(sent[0]?.payload?.recipientUserId).toBe(users.recorder);
     expect(String(sent[0]?.payload?.path)).toMatch(new RegExp(`^/[a-z0-9-]+/meetings/${meetingId}$`));
-    // No word of the draft and no title is in the notice, the stored mail (subject included) or the rendered one.
-    const rendered = await summaryReadyMailTemplate.render({ messageId: randomUUID(), subject: sent[0]?.subject ?? null, payload: sent[0]?.payload ?? {}, publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
+    // No word of the draft and no title is in the notice, the stored mail (subject included), or a legacy v1 link-only render;
+    // v2 payload without sealed queryBriefing fails closed (null).
+    expect(
+      await summaryReadyMailTemplate.render({
+        messageId: randomUUID(),
+        subject: sent[0]?.subject ?? null,
+        payload: sent[0]?.payload ?? {},
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+      }),
+    ).toBeNull();
+    const v1Payload = { lang: sent[0]?.payload?.lang, org: sent[0]?.payload?.org, path: sent[0]?.payload?.path };
+    const rendered = await summaryReadyMailTemplate.render({ messageId: randomUUID(), subject: sent[0]?.subject ?? null, payload: v1Payload, publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
     expect(rendered?.text).toMatch(new RegExp(`https://ludy\\.test/[a-z0-9-]+/meetings/${meetingId}`));
     expect(rendered?.text).toContain(`/meetings/${meetingId}`);
     for (const copy of [JSON.stringify(await notices(meetingId)), JSON.stringify(sent), JSON.stringify(rendered)]) {
@@ -309,5 +326,232 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     expect(text).not.toContain('Họp tuần');
     expect(text).not.toContain('summary-run.test');
     noCanary(text);
+  });
+
+  it('renders rich Summary/Decisions/Action Items via sealed member_briefing, supports internal attendee opt-in, and degrades/fails closed cleanly (#13619)', async () => {
+    // Default opt-in setting is OFF for privacy.
+    expect(await runtime.query('meetings.summary_mail.get', {}, { actor: asUser('recorder'), orgId })).toEqual({
+      sendToInternalAttendees: false,
+    });
+    // Turn internal attendee opt-in ON via Runtime.execute.
+    expect(await exec('recorder', 'meetings.summary_mail.set', { sendToInternalAttendees: true })).toEqual({
+      sendToInternalAttendees: true,
+    });
+    try {
+      const meetingId = await seedMeeting('recorder');
+      // Add active internal member + demoted viewer + external-domain (free-mail) member as meeting_reader rows:
+      // only active internal org-domain member may receive automatic opt-in summary mail.
+      const externalMemberId = await upsertIdentity(createDb(pools[0]!), {
+        issuer: 'summary-run',
+        subject: 'external-freemail-reader',
+        email: `outsider-reader@${FOLLOWUP_FREE_MAIL_DOMAINS[0]}`,
+        name: 'External Reader',
+      });
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
+        [orgId, externalMemberId],
+      );
+      await sqlAdmin(
+        'INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6), ($1, $7, $3, $8)',
+        [orgId, randomUUID(), meetingId, users.attendee, randomUUID(), users.viewer, randomUUID(), externalMemberId],
+      );
+      const out = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
+      expect(out.state).toBe('ready');
+      expect(await dispatchAll(meetingId)).toEqual([{ notified: true, mailed: true }]);
+
+      // Recorder and active internal attendee received queued mails; viewer and external-domain member got nothing.
+      // Only the recorder gets the "minutes draft ready" in-app notice (attendees receive email only while draft is unpublished).
+      const meetingNotices = await notices(meetingId);
+      expect(meetingNotices.map((n) => n.user_id)).toEqual([users.recorder]);
+      const queuedMails = (
+        await sqlAdmin<{ id: string; to_address: string; subject: string | null; payload: Record<string, unknown> }>(
+          `SELECT id, to_address, subject, payload FROM ludy_kernel.mail_message
+           WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2
+           ORDER BY to_address`,
+          [orgId, meetingId],
+        )
+      ).rows;
+      expect(queuedMails.map((m) => m.to_address)).toEqual(['attendee@summary-run.test', 'recorder@summary-run.test']);
+      // Replay of the same summary-ready event sends zero duplicate attendee or recorder emails.
+      expect(await dispatchAll(meetingId)).toEqual([{ notified: false, mailed: false }]);
+      const afterReplayCount = (
+        await sqlAdmin<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2`,
+          [orgId, meetingId],
+        )
+      ).rows[0]?.n;
+      expect(afterReplayCount).toBe(2);
+
+      // Regenerating the summary on the same meeting notifies/emails the recorder for the new run,
+      // but NEVER spams internal attendees with a second automatic summary email for the same meeting.
+      const rerun = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
+      expect(rerun.state).toBe('ready');
+      await dispatchAll(meetingId);
+      const attendeeMailCount = (
+        await sqlAdmin<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.mail_message
+           WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2 AND to_address = 'attendee@summary-run.test'`,
+          [orgId, meetingId],
+        )
+      ).rows[0]?.n;
+      expect(attendeeMailCount).toBe(1);
+      noCanary(JSON.stringify(queuedMails));
+      expect(JSON.stringify(queuedMails)).not.toContain('Họp tuần');
+
+      // Sealed member_briefing render for recorder delivers rich structured Summary, Decisions, Action Items, and meeting title inside body.
+      const recMail = queuedMails.find((m) => m.to_address === 'recorder@summary-run.test')!;
+      const recRendered = await summaryReadyMailTemplate.render({
+        messageId: recMail.id,
+        sourceId: meetingId,
+        subject: recMail.subject,
+        payload: recMail.payload,
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+        queryBriefing: <T>(name: string, arg: unknown) =>
+          memberBriefingRuntime(worker, orgId, { memberUserId: users.recorder as string, mailId: recMail.id }).query<T>(name, arg),
+      });
+      expect(recRendered).not.toBeNull();
+      expect(recRendered?.subject).not.toContain('Họp tuần');
+      expect(recRendered?.text).toContain('Họp tuần');
+      expect(recRendered?.text).toContain(SECRET_ANSWER);
+      expect(recRendered?.text).toContain('Giữ giá cũ');
+      expect(recRendered?.text).toContain('Gửi báo giá');
+
+      // Sealed member_briefing render for active internal attendee also renders rich summary while opt-in is ON.
+      const attMail = queuedMails.find((m) => m.to_address === 'attendee@summary-run.test')!;
+      const attRendered = await summaryReadyMailTemplate.render({
+        messageId: attMail.id,
+        sourceId: meetingId,
+        subject: attMail.subject,
+        payload: attMail.payload,
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+        queryBriefing: <T>(name: string, arg: unknown) =>
+          memberBriefingRuntime(worker, orgId, { memberUserId: users.attendee as string, mailId: attMail.id }).query<T>(name, arg),
+      });
+      expect(attRendered).not.toBeNull();
+      expect(attRendered?.text).toContain(SECRET_ANSWER);
+
+      // Turning opt-in OFF before render immediately fails closed for the internal attendee (null -> no email).
+      await exec('recorder', 'meetings.summary_mail.set', { sendToInternalAttendees: false });
+      const attAfterOptOut = await summaryReadyMailTemplate.render({
+        messageId: attMail.id,
+        sourceId: meetingId,
+        subject: attMail.subject,
+        payload: attMail.payload,
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+        queryBriefing: <T>(name: string, arg: unknown) =>
+          memberBriefingRuntime(worker, orgId, { memberUserId: users.attendee as string, mailId: attMail.id }).query<T>(name, arg),
+      });
+      expect(attAfterOptOut).toBeNull();
+
+      // Deleting/clearing preview degrades gracefully to link-only for the active recorder.
+      await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+      const recFallback = await summaryReadyMailTemplate.render({
+        messageId: recMail.id,
+        sourceId: meetingId,
+        subject: recMail.subject,
+        payload: recMail.payload,
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+        queryBriefing: <T>(name: string, arg: unknown) =>
+          memberBriefingRuntime(worker, orgId, { memberUserId: users.recorder as string, mailId: recMail.id }).query<T>(name, arg),
+      });
+      expect(recFallback).not.toBeNull();
+      expect(recFallback?.text).toContain(`/meetings/${meetingId}`);
+      noCanary(recFallback?.text ?? '');
+    } finally {
+      await exec('recorder', 'meetings.summary_mail.set', { sendToInternalAttendees: false });
+    }
+  });
+
+  it('refuses to resurrect summary_mail_preview after concurrent redaction or PDPL erasure and rejects extra action_item keys (#13619)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const out = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
+    expect(out.state).toBe('ready');
+
+    // Extra unexpected JSONB keys on action_items must be rejected with SUMMARY_PREVIEW_INVALID (22023).
+    const extraKeyErr = await sqlAdmin(
+      `SELECT ludy_meetings.summary_mail_preview_upsert($1, $2, $3, $4, 'vi', false, 'ok', '[]'::jsonb, $5::jsonb, now() + interval '1 hour')`,
+      [orgId, meetingId, out.runId, users.recorder, JSON.stringify([{ title: 'Ok', extra: 'hidden-pii' }])],
+    ).then(
+      () => null,
+      (err: unknown) => (err as { code?: string; message?: string }),
+    );
+    expect(extraKeyErr?.code).toBe('42501'); // admin has no tenant ctx; verify via app user ctx below.
+
+    const userExtraKeyErr = await (async () => {
+      const c = await pools[0]!.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgId, contextToken(users.recorder as string, orgId)]);
+        await c.query(
+          `SELECT ludy_meetings.summary_mail_preview_upsert($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'vi', false, 'ok', '[]'::jsonb, $5::jsonb, pg_catalog.now() + interval '1 hour')`,
+          [orgId, meetingId, out.runId, users.recorder, JSON.stringify([{ title: 'Ok', extra: 'hidden-pii' }])],
+        );
+        await c.query('ROLLBACK');
+        return null;
+      } catch (err: unknown) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        return err as { code?: string; message?: string };
+      } finally {
+        c.release();
+      }
+    })();
+    expect(userExtraKeyErr?.code).toBe('22023');
+    expect(userExtraKeyErr?.message).toContain('SUMMARY_PREVIEW_INVALID');
+
+    // Clear existing preview, then simulate an ok meetings.transcript.redact audit row at/after ai_run.started_at
+    // and verify summary_mail_preview_upsert returns false and stores zero preview rows.
+    await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, target_type, target_id, outcome, input_sha256, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.transcript.redact', $3, 'meetings.meeting', $4, 'ok', $5, '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.recorder, randomUUID(), meetingId, '0'.repeat(64)],
+    );
+    await exec('recorder', 'meetings.summary.ready', {
+      meetingId,
+      runId: out.runId,
+      preview: { summary: SECRET_ANSWER, decisions: ['Giữ giá cũ'], actionItems: [] },
+    });
+    const afterRedact = (
+      await sqlAdmin<{ n: number }>(
+        'SELECT count(*)::int AS n FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2',
+        [orgId, meetingId],
+      )
+    ).rows[0]?.n;
+    expect(afterRedact).toBe(0);
+
+    // Same guard for an ok org-wide kernel.personal_data.erase audit row at/after ai_run.started_at.
+    const meetingId2 = await seedMeeting('recorder');
+    const out2 = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId2);
+    expect(out2.state).toBe('ready');
+    await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId2]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'kernel.personal_data.erase', $3, 'ok', $4, '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.owner, randomUUID(), '0'.repeat(64)],
+    );
+    await exec('recorder', 'meetings.summary.ready', {
+      meetingId: meetingId2,
+      runId: out2.runId,
+      preview: { summary: SECRET_ANSWER, decisions: ['Giữ giá cũ'], actionItems: [] },
+    });
+    const afterErase = (
+      await sqlAdmin<{ n: number }>(
+        'SELECT count(*)::int AS n FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2',
+        [orgId, meetingId2],
+      )
+    ).rows[0]?.n;
+    expect(afterErase).toBe(0);
   });
 });

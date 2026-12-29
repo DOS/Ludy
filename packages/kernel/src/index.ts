@@ -109,6 +109,7 @@ export {
   flowScheduleCandidates,
   flowTemplatesList,
   flowUpdate,
+  serializeStepSummary,
   type FlowActionMeta,
   type FlowAiPreflightRequestPayload,
   type FlowAiPreflightResult,

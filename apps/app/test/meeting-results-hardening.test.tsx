@@ -381,6 +381,7 @@ describe('MeetingResults hardening', () => {
     await settle();
     expect(callsTo('meetings.results.saveSummary')).toEqual([expect.objectContaining({ meetingId: MEETING_1, summary: 'Chốt giá', decisions: ['Giữ giá', 'Giao thứ sáu'] })]);
     expect(state.invalidatedKeys.toSorted()).toEqual([
+      JSON.stringify(['meetings', 'followup', 'draft', { meetingId: MEETING_1 }]),
       JSON.stringify(['meetings', 'results', 'get', { meetingId: MEETING_1 }]),
       JSON.stringify(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }]),
     ]);

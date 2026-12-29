@@ -33,6 +33,7 @@ import {
   type MailCrossAppSendAttachmentToFinanceResult,
   type MailThreadLinkTargetKind,
   type MailThreadLinkView,
+  type MessengerMessageChannelRef,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, fileKey, type CommandContext } from '@ludy/kernel-runtime';
 import { isoOf, parseAddressList, requireHumanMailUser, requireMailboxAccess } from './threads.ts';
@@ -40,21 +41,30 @@ import { isoOf, parseAddressList, requireHumanMailUser, requireMailboxAccess } f
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-function toThreadLinkView(row: {
-  id: string;
-  mailbox_id: string;
-  thread_id: string;
-  target_kind: string;
-  target_id: string;
-  created_by: string;
-  created_at: Date | string;
-}): MailThreadLinkView {
+function toThreadLinkView(
+  row: {
+    id: string;
+    mailbox_id: string;
+    thread_id: string;
+    target_kind: string;
+    target_id: string;
+    created_by: string;
+    created_at: Date | string;
+  },
+  chatTarget?: { channelId: string; parentMessageId: string | null } | null,
+): MailThreadLinkView {
   return zMailThreadLinkView.parse({
     id: row.id,
     mailboxId: row.mailbox_id,
     threadId: row.thread_id,
     targetKind: row.target_kind,
     targetId: row.target_id,
+    ...(row.target_kind === 'messenger_message'
+      ? {
+          channelId: chatTarget?.channelId ?? null,
+          parentMessageId: chatTarget?.parentMessageId ?? null,
+        }
+      : {}),
     createdBy: row.created_by,
     createdAt: isoOf(row.created_at),
   });
@@ -68,6 +78,7 @@ async function upsertThreadLink(
     targetKind: MailThreadLinkTargetKind;
     targetId: string;
     createdBy: string;
+    chatTarget?: { channelId: string; parentMessageId: string | null } | null;
   },
 ): Promise<{ link: MailThreadLinkView; alreadyLinked: boolean }> {
   const inserted = await ctx.trx
@@ -86,7 +97,7 @@ async function upsertThreadLink(
     .executeTakeFirst();
 
   if (inserted) {
-    return { link: toThreadLinkView(inserted), alreadyLinked: false };
+    return { link: toThreadLinkView(inserted, params.chatTarget), alreadyLinked: false };
   }
 
   const existing = await ctx.trx
@@ -97,7 +108,7 @@ async function upsertThreadLink(
     .where('target_kind', '=', params.targetKind)
     .where('target_id', '=', params.targetId)
     .executeTakeFirstOrThrow();
-  return { link: toThreadLinkView(existing), alreadyLinked: true };
+  return { link: toThreadLinkView(existing, params.chatTarget), alreadyLinked: true };
 }
 
 async function requireTargetAppEnabled(
@@ -175,7 +186,43 @@ export const mailThreadLinks = defineQuery({
       .limit(100)
       .execute();
 
-    return rows.map(toThreadLinkView);
+    // Resolve channelId/parentMessageId for saved Messenger links in one batched caller-RLS query
+    // (zero cross-module SQL; fail-closed: inaccessible private/DM channels resolve to null).
+    const messengerMessageIds = [
+      ...new Set(rows.filter((r) => r.target_kind === 'messenger_message').map((r) => r.target_id)),
+    ];
+    const chatTargetByMessageId = new Map<string, { channelId: string; parentMessageId: string | null }>();
+    if (messengerMessageIds.length > 0) {
+      const messengerEnabled =
+        ctx.installed('messenger') &&
+        (typeof ctx.appEnabled === 'function' ? await ctx.appEnabled('messenger') : false);
+      if (messengerEnabled) {
+        try {
+          const resolved = await ctx.query<MessengerMessageChannelRef[]>('messenger.message.channels', {
+            messageIds: messengerMessageIds,
+          });
+          if (resolved.status === 'ok') {
+            for (const ref of resolved.value) {
+              chatTargetByMessageId.set(ref.messageId, {
+                channelId: ref.channelId,
+                parentMessageId: ref.parentMessageId,
+              });
+            }
+          }
+        } catch (err) {
+          if (!(err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN'))) {
+            throw err;
+          }
+        }
+      }
+    }
+
+    return rows.map((row) =>
+      toThreadLinkView(
+        row,
+        row.target_kind === 'messenger_message' ? (chatTargetByMessageId.get(row.target_id) ?? null) : undefined,
+      ),
+    );
   },
 });
 
@@ -294,7 +341,7 @@ export const mailCrossAppCrmMatches = defineQuery({
       threadId: thread.id,
       crmEnabled,
       matches,
-      existingLinks: existingRows.map(toThreadLinkView),
+      existingLinks: existingRows.map((row) => toThreadLinkView(row)),
     });
   },
 });
@@ -465,11 +512,14 @@ export const mailCrossAppForwardToChat = defineCommand({
     const body = cardLines.join('\n').slice(0, 4000);
 
     // Enforces target Messenger channel membership & ACL under caller's own user RLS context.
-    const sent = await ctx.run<{ message: { id: string; channelId: string } }>('messenger.message.send', {
-      channelId: input.channelId,
-      body,
-      ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
-    });
+    const sent = await ctx.run<{ message: { id: string; channelId: string; parentMessageId?: string | null } }>(
+      'messenger.message.send',
+      {
+        channelId: input.channelId,
+        body,
+        ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
+      },
+    );
 
     const { link } = await upsertThreadLink(ctx, {
       mailboxId: thread.mailbox_id,
@@ -477,6 +527,10 @@ export const mailCrossAppForwardToChat = defineCommand({
       targetKind: 'messenger_message',
       targetId: sent.message.id,
       createdBy: userId,
+      chatTarget: {
+        channelId: sent.message.channelId,
+        parentMessageId: sent.message.parentMessageId ?? null,
+      },
     });
 
     ctx.audit({

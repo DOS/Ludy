@@ -173,7 +173,7 @@ import {
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
-import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
+import { meetingsTranscribeBusyDeferral, runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepDyStaleDealTriage, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
@@ -199,6 +199,7 @@ import {
   BRIEF_LINES_SWEEP_MAX_BATCHES,
   MEETINGS_BRIEF_DAILY_CRON,
   drainExpiredMorningBriefLines,
+  drainExpiredSummaryMailPreviews,
   runMeetingsBriefDailySweep,
   type MeetingsBriefWriter,
 } from './meetings-brief-daily.ts';
@@ -3395,7 +3396,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
       if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
-      await runMeetingsTranscribe(transcribeDeps, job.data);
+      const outcome = await runMeetingsTranscribe(transcribeDeps, job.data);
+      // Bounded delayed re-enqueue on VY_RUN_BUSY (#13488): only for autoStart jobs before audio_used_at is stamped or any audio is read/sent.
+      // retryLimit stays 0 and each deferred round uses its own singletonKey tail so pg-boss accepts it while this job is active.
+      if (outcome === 'busy') {
+        const deferral = meetingsTranscribeBusyDeferral(job.data);
+        if (deferral) {
+          await boss.send(QUEUES.meetingsTranscribe, deferral.data, {
+            singletonKey: jobKey(job.data.orgId, QUEUES.meetingsTranscribe, deferral.keyTail),
+            startAfter: deferral.startAfterSeconds,
+            retryLimit: 0,
+            expireInSeconds: 4 * 3600,
+          });
+          console.log(
+            `[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe re-enqueued after VY_RUN_BUSY (attempt ${deferral.data.deferAttempt}, delay ${deferral.startAfterSeconds}s)`,
+          );
+        } else {
+          console.log(`[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe busy deferral cap reached; manual transcription remains available`);
+        }
+      }
     });
     // Live notes (#3110, L4a-2): one job per window the recorder's tick started, on the same provider and never retried for the same reason.
     const liveDeps: MeetingsLiveNotesDeps = { ...transcribeDeps };
@@ -3789,6 +3808,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
         briefLinesPurged = drain.deleted;
         if (!drain.drained) console.warn(`[meetings-brief-purge] nightly run stopped at ${drain.batches} batches after deleting ${drain.deleted} expired rows: a backlog remains`);
+        const previewDrain = await drainExpiredSummaryMailPreviews(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
+        briefLinesPurged += previewDrain.deleted;
+        if (!previewDrain.drained) console.warn(`[meetings-summary-preview-purge] nightly run stopped at ${previewDrain.batches} batches after deleting ${previewDrain.deleted} expired rows: a backlog remains`);
       } catch (error) {
         failure ??= error;
       }
@@ -4003,6 +4025,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       try {
         const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_SWEEP_MAX_BATCHES });
         if (drain.deleted > 0) console.log(`[meetings-brief-purge] deleted ${drain.deleted} expired rows in ${drain.batches} batches${drain.drained ? '' : ', a backlog remains'}`);
+        const previewDrain = await drainExpiredSummaryMailPreviews(deps.workerDb, { maxBatches: BRIEF_LINES_SWEEP_MAX_BATCHES });
+        if (previewDrain.deleted > 0) {
+          console.log(`[meetings-summary-preview-purge] deleted ${previewDrain.deleted} expired rows in ${previewDrain.batches} batches${previewDrain.drained ? '' : ', a backlog remains'}`);
+        }
       } catch (error) {
         console.warn('[meetings-brief-purge] sweep purge failed', error instanceof Error ? error.name : 'error');
       }

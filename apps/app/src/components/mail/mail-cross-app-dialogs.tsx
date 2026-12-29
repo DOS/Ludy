@@ -63,14 +63,17 @@ export function MailThreadLinksStrip({
       {links.map((link) => {
         const chipTestId = `mail-thread-link-${link.targetKind}-${link.targetId}`;
         if (link.targetKind === 'messenger_message') {
-          const channelId = chatChannelByMessageId[link.targetId];
-          return messengerEnabled ? (
+          const channelId =
+            link.channelId !== undefined ? link.channelId : (chatChannelByMessageId[link.targetId] ?? null);
+          const parentMessageId = link.parentMessageId ?? undefined;
+          return messengerEnabled && channelId ? (
             <Link
               key={link.id}
               to="/$slug/messenger"
               params={{ slug }}
               search={{
-                ...(channelId ? { channel: channelId } : {}),
+                channel: channelId,
+                ...(parentMessageId ? { thread: parentMessageId } : {}),
                 message: link.targetId,
               }}
               data-testid={chipTestId}

@@ -7395,6 +7395,11 @@ export function createRpcHandler(
         get: os.meetings.morning.get.handler(meetingsQuery('meetings.morning.get')),
         set: os.meetings.morning.set.handler(meetingsCommand('meetings.morning.set')),
       },
+      // Per-recorder opt-in to auto-email post-meeting summaries to internal org attendees (#13619): defaults OFF for privacy.
+      summaryMail: {
+        get: os.meetings.summaryMail.get.handler(meetingsQuery('meetings.summary_mail.get')),
+        set: os.meetings.summaryMail.set.handler(meetingsCommand('meetings.summary_mail.set')),
+      },
       // The opt-in weekly notice of the week's meetings (#4967): the member's own setting; see modules/meetings/src/weekly.ts.
       weekly: {
         get: os.meetings.weekly.get.handler(meetingsQuery('meetings.weekly.get')),
@@ -24303,7 +24308,8 @@ export function createRpcHandler(
               mailboxId,
               provider: input.provider,
               emailAddress: account.emailAddress,
-              displayName: account.displayName,
+              // Signing in again keeps the sender name a person may have changed since (#13645).
+              displayName: existing?.displayName ?? account.displayName,
               credential: {
                 keyId: sealed.keyId,
                 envelope: sealed.envelope.toString('base64'),
@@ -24404,6 +24410,7 @@ export function createRpcHandler(
       ),
       mailboxGet: os.mail.mailboxGet.handler(mailQuery('mail.mailbox.get')),
       mailboxDisconnect: os.mail.mailboxDisconnect.handler(mailCommand('mail.mailbox.disconnect')),
+      mailboxUpdate: os.mail.mailboxUpdate.handler(mailCommand('mail.mailbox.update')),
       mailboxSyncNow: os.mail.mailboxSyncNow.handler(mailCommand('mail.mailbox.sync_now')),
       mailboxMembers: os.mail.mailboxMembers.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {

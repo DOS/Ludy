@@ -705,33 +705,102 @@ export function mergeThreadPages(input: {
 }
 
 /**
- * Thread shown in the reader. An unfiltered list opens its first thread by default. A filtered list never does:
- * opening marks a thread read, which removes it from `Unread` and would open, and mark read, the next one in turn.
+ * Thread shown in the reader. A thread named in the address is always the one shown, whatever folder it is in: another
+ * thread must never open, and be marked read, in its place. Otherwise an unfiltered list opens its first thread by
+ * default. A filtered list never does: opening marks a thread read, which removes it from `Unread` and would open, and
+ * mark read, the next one in turn.
  */
 export function resolveActiveThreadId(input: {
   requestedThreadId: string | undefined;
-  directOpenThreadId: string | null;
   threads: ReadonlyArray<{ id: string }>;
-  listSettled: boolean;
   quickFilter: MailQuickFilter;
 }): string | null {
-  const { requestedThreadId, directOpenThreadId, threads, listSettled, quickFilter } = input;
-  if (requestedThreadId) {
-    if (requestedThreadId === directOpenThreadId || threads.some((item) => item.id === requestedThreadId)) {
-      return requestedThreadId;
-    }
-    // Keep a deep-linked thread while the list is still loading, paginated, searched or filtered;
-    // otherwise avoid querying foreign or nonexistent thread IDs and fall back to the first thread.
-    if (!listSettled || quickFilter !== 'all') return requestedThreadId;
-  }
+  const { requestedThreadId, threads, quickFilter } = input;
+  if (requestedThreadId) return requestedThreadId;
   if (quickFilter !== 'all') return null;
   return threads[0]?.id ?? null;
+}
+
+/** Edits of one composer session, counted, so a save clears only the edits it holds. */
+export interface MailDraftEdits {
+  sessionId: number;
+  revision: number;
+  savedRevision: number;
+}
+
+export function recordDraftEdit(edits: MailDraftEdits, sessionId: number): MailDraftEdits {
+  return edits.sessionId === sessionId
+    ? { ...edits, revision: edits.revision + 1 }
+    : { sessionId, revision: 1, savedRevision: 0 };
+}
+
+/** `savedEdits` is the count read when the save took its copy of the draft: later edits stay unsaved. */
+export function recordDraftSaved(edits: MailDraftEdits, savedEdits: MailDraftEdits): MailDraftEdits {
+  return edits.sessionId === savedEdits.sessionId
+    ? { ...edits, savedRevision: Math.max(edits.savedRevision, savedEdits.revision) }
+    : edits;
+}
+
+export function hasDraftContent(draft: MailComposerDraft): boolean {
+  return (
+    draft.to.length > 0 ||
+    draft.cc.length > 0 ||
+    draft.bcc.length > 0 ||
+    draft.subject.trim().length > 0 ||
+    draft.bodyText.trim().length > 0
+  );
+}
+
+/**
+ * Whether closing the composer must save it first. A send in progress saves its own draft, and a version conflict needs
+ * the user to choose which version wins.
+ */
+export function shouldSaveDraftBeforeClosing(input: {
+  draft: MailComposerDraft | null;
+  edits: MailDraftEdits;
+  sessionId: number;
+  hasConflict: boolean;
+  sendInFlight: boolean;
+}): boolean {
+  const { draft, edits, sessionId, hasConflict, sendInFlight } = input;
+  if (!draft || hasConflict || sendInFlight) return false;
+  if (edits.sessionId !== sessionId || edits.revision <= edits.savedRevision) return false;
+  return Boolean(draft.draftId) || hasDraftContent(draft);
+}
+
+export interface MailViewAddress {
+  mailbox?: string | undefined;
+  folder?: string | undefined;
+  thread?: string | undefined;
+  filter?: string | undefined;
+  view?: string | undefined;
+}
+
+/** Whether two addresses show the same view, so choosing what is already open adds no browser history entry. */
+export function isSameMailView(a: MailViewAddress, b: MailViewAddress): boolean {
+  return (
+    a.mailbox === b.mailbox &&
+    a.folder === b.folder &&
+    a.thread === b.thread &&
+    a.filter === b.filter &&
+    a.view === b.view
+  );
 }
 
 export function buildAutoMarkReadKey(
   thread: Pick<ContractMailThreadSummaryView, 'id' | 'lastMessageAt' | 'messageCount' | 'unreadCount'>,
 ): string {
   return `${thread.id}:${thread.lastMessageAt}:${thread.messageCount}:${thread.unreadCount}`;
+}
+
+/** An open unread thread is marked read once per new state, and never while the user keeps it unread. */
+export function shouldAutoMarkRead(input: {
+  thread: Pick<ContractMailThreadSummaryView, 'id' | 'lastMessageAt' | 'messageCount' | 'unreadCount'>;
+  heldUnreadIds: ReadonlySet<string>;
+  lastMarkKey: string | undefined;
+}): boolean {
+  const { thread, heldUnreadIds, lastMarkKey } = input;
+  return thread.unreadCount > 0 && !heldUnreadIds.has(thread.id) && lastMarkKey !== buildAutoMarkReadKey(thread);
 }
 
 export function resolveReplyThreadingHeaders(input: {

@@ -533,6 +533,8 @@ export interface LudyMeetingsSchema {
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
   'ludy_meetings.next_meeting_block': MeetingsNextMeetingBlockTable;
   'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
+  'ludy_meetings.summary_mail_preview': MeetingsSummaryMailPreviewTable;
+  'ludy_meetings.summary_mail_setting': MeetingsSummaryMailSettingTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.tracker_term': MeetingsTrackerTermTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
@@ -9055,6 +9057,7 @@ export interface KernelMemberVyResultTable {
   private_read: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
+  source_result_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.member_vy_system_feature */
@@ -10355,6 +10358,32 @@ export interface MeetingsSampleDismissalTable {
   id: ColumnType<string, string | undefined, NotGranted>;
   user_id: ColumnType<string, string, NotGranted>;
   dismissed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_meetings.summary_mail_preview */
+export interface MeetingsSummaryMailPreviewTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  meeting_id: ColumnType<string, NotGranted, NotGranted>;
+  run_id: ColumnType<string, NotGranted, NotGranted>;
+  recorder_user_id: ColumnType<string, NotGranted, NotGranted>;
+  language: ColumnType<string, NotGranted, NotGranted>;
+  include_internal_attendees: ColumnType<boolean, NotGranted, NotGranted>;
+  summary: ColumnType<string, NotGranted, NotGranted>;
+  decisions: ColumnType<unknown, NotGranted, NotGranted>;
+  action_items: ColumnType<unknown, NotGranted, NotGranted>;
+  expires_at: ColumnType<Date, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+}
+
+/** ludy_meetings.summary_mail_setting */
+export interface MeetingsSummaryMailSettingTable {
+  org_id: string;
+  id: Generated<string>;
+  user_id: string;
+  send_to_internal_attendees: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_meetings.tracker_alert */

@@ -215,6 +215,10 @@ describe('MeetingsHubTodayPanel', () => {
     expect(html.split(viMessages.meetings.hub.today.noLink)).toHaveLength(2);
     expect(html).toContain('href="/acme/bookings"');
     expect(html).not.toContain('bg-primary');
+    const calendarLink = /<a\b[^>]*data-testid="meetings-hub-today-calendar"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(calendarLink).toContain('max-md:min-h-11');
+    expect(calendarLink).toContain('max-md:min-w-11');
+    expect(calendarLink).toContain('max-md:justify-end');
   });
 
   it('offers to schedule or to record AI Minutes when the day is clear, and neither to a viewer', () => {

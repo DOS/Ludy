@@ -8,6 +8,7 @@
 // - Executes Pane 3 cross-app superpowers: Send Invoice Attachment to Finance (stamped badge + persisted Finance chip),
 //   Create Teamwork Task (persisted Task chip), and Link CRM dialog
 // - Verifies Hosted Domains tab in MailSettingsDialog mounts MailHostedDomainsCard for org owners
+// - Edits the mailbox's sender name and signature in settings and sees the signature in the composer (#13645)
 // - Checks Attachment Finder view
 // - Composes & sends a reply with AI off through explicit human R2 confirmation dialog
 // - Checks responsive layout (zero horizontal overflow) & axe WCAG AA in Light and Dark modes at 1440px and 375px
@@ -145,6 +146,23 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('mail-settings-dialog')).toBeHidden({ timeout: 10_000 });
 
+  // 3e. Edit the connected mailbox's sender name and signature; the composer uses the new signature without a reload (#13645).
+  await page.getByTestId('mail-settings-btn').click();
+  await page.getByTestId('mail-settings-tab-mailboxes').click();
+  const prefsEditBtn = page.locator('[data-testid^="mail-prefs-edit-"]').first();
+  await prefsEditBtn.click();
+  const prefsForm = page.locator('[data-testid^="mail-prefs-form-"]');
+  await expect(prefsForm).toBeVisible();
+  await prefsForm.locator('[data-testid^="mail-prefs-name-"]').fill('Phòng Kinh doanh');
+  await prefsForm.locator('[data-testid^="mail-prefs-signature-"]').fill('Trân trọng,\nPhòng Kinh doanh 0900 000 000');
+  await assertNoOverflowAndAxeClean(page, 'mailbox settings form');
+  await prefsForm.locator('[data-testid^="mail-prefs-save-"]').click();
+  await expect(prefsForm).toBeHidden({ timeout: 15_000 });
+  await expect(prefsEditBtn).toBeFocused();
+  await expect(page.locator('[data-testid^="mail-settings-mailbox-"]').first()).toContainText('Phòng Kinh doanh');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('mail-settings-dialog')).toBeHidden({ timeout: 10_000 });
+
   // 4. Verify Attachment Finder displays the synced XML invoice attachment.
   await page.getByTestId('mail-attachments-nav-btn').click();
   await expect(page.getByTestId('mail-attachments-panel')).toBeVisible();
@@ -156,6 +174,7 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await page.getByTestId('mail-reader-reply-btn').click();
   await expect(page.getByTestId('mail-composer')).toBeVisible();
   await expect(page.getByTestId('mail-composer-ai-draft-btn')).toHaveCount(0);
+  await expect(page.getByTestId('mail-composer-signature-preview')).toContainText('Phòng Kinh doanh 0900 000 000');
   await page.getByTestId('mail-composer-body-input').fill('Cảm ơn đối tác, bên mình đã nhận được báo giá và hóa đơn mẫu.');
   await page.getByTestId('mail-composer-send-btn').click();
 
@@ -178,4 +197,34 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
 
   await setTheme(page, 'dark');
   await assertNoOverflowAndAxeClean(page, '375px dark');
+
+  // 8. On a phone, Back returns from an email to the list, and a link opens the email itself (#13657).
+  await page.goto(`/${slug}/mail`);
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list', { timeout: 20_000 });
+  await seededThreadText.first().click();
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'reader');
+  await expect(page).toHaveURL(/[?&]thread=/);
+  const linked = new URL(page.url());
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/${slug}/mail(?!.*thread=)`));
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list');
+
+  // The app's own back button steps back too, so the next Back does not land on the email again.
+  await seededThreadText.first().click();
+  await expect(page).toHaveURL(/[?&]thread=/);
+  await page.getByTestId('mail-reader-back-btn').click();
+  await expect(page).not.toHaveURL(/thread=/);
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list');
+
+  // Links from chat, tasks and CRM carry only the mailbox and the thread.
+  linked.searchParams.delete('folder');
+  await page.goto(linked.toString());
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'reader', { timeout: 20_000 });
+  await expect(page.getByTestId('mail-reader-subject')).toContainText('Báo giá Q1');
+
+  // An email that does not exist says so; no other email opens in its place.
+  linked.searchParams.set('thread', '00000000-0000-4000-8000-000000000000');
+  await page.goto(linked.toString());
+  await expect(page.getByTestId('mail-reader-unavailable')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('mail-reader-subject')).toHaveCount(0);
 });

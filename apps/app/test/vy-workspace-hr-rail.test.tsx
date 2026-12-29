@@ -113,7 +113,7 @@ describe('Ly HR watches in the Vy workspace rail (#9729)', () => {
     expect(hrWatchesToTasks([], LABELS)).toEqual([]);
   });
 
-  it('renders the watches with Ly attribution and 44 px rows in both languages', () => {
+  it('renders the watches with clean 2-line rows, no preparedBy attribution clutter, and 44 px rows in both languages (#13663)', () => {
     const tasks = hrWatchesToTasks([item({ id: 'probation-overdue', category: 'probation', bucket: 'overdue' })], LABELS);
     const html = { vi: '', en: '' };
     for (const locale of ['vi', 'en'] as const) {
@@ -122,11 +122,12 @@ describe('Ly HR watches in the Vy workspace rail (#9729)', () => {
         locale,
       );
       expect(html[locale]).toContain('data-testid="vy-rail-hr-watch"');
-      expect(html[locale]).toContain('data-testid="vy-rail-task-owner"');
+      expect(html[locale]).not.toContain('data-testid="vy-rail-task-owner"');
+      expect(html[locale]).not.toContain('data-testid="vy-rail-status-badge"');
       expect(html[locale]).toContain('min-h-11');
     }
-    expect(html.vi).toContain('Ly chuẩn bị');
-    expect(html.en).toContain('Prepared by Ly');
+    expect(html.vi).not.toContain('Ly chuẩn bị');
+    expect(html.en).not.toContain('Prepared by Ly');
   });
 
   it('routes certificate watches to /hr/employees?tab=records&section=certificates', () => {

@@ -301,6 +301,9 @@ export const meetingRetentionShred = defineCommand({
       // The quote and the text copied from the meeting into roadmap signals and triage items (#6037) can have been made from the drafts, so they go with them when the purge deleted rows. A deal-update note (#6245) and a
       // client-portal update draft (#7196) are made from published minutes only and stay (#7594).
       const draftCopies = rowCount > 0 ? await clearDraftCopies(ctx, input.meetingId) : 0;
+      if (rowCount > 0) {
+        await sql`SELECT ludy_meetings.summary_mail_preview_clear(${input.meetingId}::uuid)`.execute(ctx.trx);
+      }
       // The follow-up mails hold a copy of the draft the purge just deleted: it goes with it, as with a redaction (#5945). Only when the purge deleted rows.
       const draftMailPayloads = rowCount > 0 ? await dropFollowupPayloads(ctx, input.meetingId) : 0;
       ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied: rowCount > 0, rows: rowCount, mailPayloads: draftMailPayloads, clearedCopies: draftCopies });
@@ -316,6 +319,7 @@ export const meetingRetentionShred = defineCommand({
       // The follow-up mails hold a copy of the text the purge just deleted: it goes with it (#3016). Only when the purge ran (a meeting not yet due keeps its text).
       if (applied) {
         mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+        await sql`SELECT ludy_meetings.summary_mail_preview_clear(${input.meetingId}::uuid)`.execute(ctx.trx);
         // In an offboarding (or closed) org, the meeting delete trigger skips meeting_copies_clear so org_purge does not run it per meeting, which also skipped text retention shreds; calling clearCopies directly here clears all copied surfaces in offboarding orgs too while remaining idempotent (0 when the trigger already cleared them in an active org, and never reached by org_purge, #7591). The audit row keeps no clearedCopies count (the draft shred, which keeps the meeting, records its own count).
         await clearCopies(ctx, input.meetingId);
       }

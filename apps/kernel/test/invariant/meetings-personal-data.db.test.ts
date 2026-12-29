@@ -308,8 +308,11 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       'ludy_meetings.minutes_version.body',
       'ludy_meetings.hook_delivery.body',
       'ludy_meetings.chat_post_body.body',
-      // The private briefing and agenda texts (#7480): each free text the registry marks erase.
+      // The private briefing and agenda texts (#7480, #13619): each free text the registry marks erase.
       'ludy_meetings.morning_brief_lines.lines',
+      'ludy_meetings.summary_mail_preview.summary',
+      'ludy_meetings.summary_mail_preview.decisions',
+      'ludy_meetings.summary_mail_preview.action_items',
       'ludy_meetings.meeting_brief_draft.body',
       'ludy_meetings.calendar_agenda.title',
     ];
@@ -321,8 +324,15 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       expect(entry?.handling, key).toBe('erase');
       expect(['other', 'free_text'], key).toContain(entry?.kind);
     }
-    // The private briefing and agenda texts are free text exactly, not merely `other` (#7498).
-    for (const key of ['ludy_meetings.morning_brief_lines.lines', 'ludy_meetings.meeting_brief_draft.body', 'ludy_meetings.calendar_agenda.title'] as const) {
+    // The private briefing and agenda texts are free text exactly, not merely `other` (#7498, #13619).
+    for (const key of [
+      'ludy_meetings.morning_brief_lines.lines',
+      'ludy_meetings.summary_mail_preview.summary',
+      'ludy_meetings.summary_mail_preview.decisions',
+      'ludy_meetings.summary_mail_preview.action_items',
+      'ludy_meetings.meeting_brief_draft.body',
+      'ludy_meetings.calendar_agenda.title',
+    ] as const) {
       expect(PERSONAL_DATA_COLUMNS[key].kind, key).toBe('free_text');
     }
     // The invitee hashes of a synced calendar event are not text: they stay a hashed `other` column, so a change of its kind or handling is seen here (#7480).

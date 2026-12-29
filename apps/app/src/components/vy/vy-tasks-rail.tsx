@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Upgraded right-hand Activity/Tasks lifecycle rail (Mode A) for /$slug/vy (#10889, #13279).
-// Segmented lifecycle filter tabs, inline "+ Assign task to Vy" quick-create (works with AI off),
-// 1-click "Start" promotion for suggestions, rich semantic status badges, read-only coworker attribution,
-// metadata (money/due), and >= 44px phone touch targets.
+// Upgraded right-hand Activity/Tasks lifecycle rail (Mode A) for /$slug/vy (#10889, #13279, #13663).
+// Clean 2-line scannable rows, airy single-border header with pill filter tabs, inline "+ Assign task to Vy"
+// quick-create (works with AI off), 1-click "Start" promotion for suggestions, and >= 44px phone touch targets.
 import { useId, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import type { VyActivityLifecycleStatus } from '@ludy/kernel-contract';
-import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -19,6 +17,7 @@ import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
   VY_RAIL_FILTERS,
   groupVyRailItems,
+  isZeroAmountLabel,
   normalizeRailFilter,
   taskItemsToVyRailItems,
   type VyRailFilter,
@@ -90,24 +89,18 @@ const SECTION_DOT_CLASS: Record<VyRailSection, string> = {
   completed: 'bg-success',
 };
 
-function lifecycleBadgeVariant(
-  status: VyActivityLifecycleStatus,
-): 'brand' | 'warning' | 'success' | 'destructive' | 'proposal' | 'secondary' {
+// Concise Line 2 status text only when it adds signal beyond the section header.
+// Redundant states (needs_attention, started, suggested) stay omitted so rows remain calm and scannable.
+function informativeLine2Status(status: VyActivityLifecycleStatus | undefined): VyActivityLifecycleStatus | null {
   switch (status) {
     case 'working':
-    case 'started':
-      return 'brand';
     case 'ready_for_review':
-      return 'proposal';
-    case 'needs_attention':
-      return 'warning';
     case 'approved':
     case 'completed':
-      return 'success';
     case 'failed':
-      return 'destructive';
+      return status;
     default:
-      return 'secondary';
+      return null;
   }
 }
 
@@ -178,6 +171,28 @@ export function VyTasksRail({
     buttons?.[nextIndex]?.focus();
   };
 
+  // Up/Down/Home/End move through the item rows across sections; rows of a collapsed section are not in the way.
+  const handleItemKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    // With a modifier these are the browser's own scroll keys.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const panel = event.currentTarget.closest('[role="tabpanel"]');
+    if (!panel) return;
+    const rows = Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-vy-rail-item-id]')).filter(
+      (row) => row.closest('[hidden]') === null,
+    );
+    const current = rows.indexOf(event.currentTarget);
+    if (current === -1) return;
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? rows.length - 1
+          : (current + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+    event.preventDefault();
+    rows[next]?.focus();
+  };
+
   const handleActivateItem = (item: VyRailItem) => {
     const run = () => {
       if (onSelectItem) {
@@ -243,392 +258,395 @@ export function VyTasksRail({
       aria-label={t('title')}
       data-testid="vy-tasks-rail"
       className={cn(
-        'flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l',
+        'flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border/70 bg-background lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l lg:border-border/70',
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-        {onPanelTabChange ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <h2 className="sr-only">{t('title')}</h2>
-            <SegmentedControl
-              value={panelTab}
-              onValueChange={onPanelTabChange}
-              size="sm"
-              aria-label={t('panelSwitchLabel')}
-              data-testid="vy-right-panel-switch"
-              className="w-full max-w-full"
+      {/* Streamlined single-border header: view switch, subtle quick-create, airy filter pills */}
+      <div className="space-y-2 border-b border-border/60 px-3 pt-2.5 pb-2">
+        <div className="flex items-center justify-between gap-2">
+          {onPanelTabChange ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <h2 className="sr-only">{t('title')}</h2>
+              <SegmentedControl
+                value={panelTab}
+                onValueChange={onPanelTabChange}
+                size="sm"
+                aria-label={t('panelSwitchLabel')}
+                data-testid="vy-right-panel-switch"
+                className="w-full max-w-full border-0 bg-muted/50"
+              >
+                <SegmentedControlItem
+                  value="activity"
+                  data-testid="vy-right-panel-tab-activity"
+                  className="flex-1"
+                >
+                  <span className="truncate">{t('panelTabs.activity')}</span>
+                  {!isPending && railItems.length > 0 ? (
+                    <span
+                      data-testid="vy-rail-count"
+                      className="font-mono text-xs text-muted-foreground tabular-nums"
+                    >
+                      {railItems.length}
+                    </span>
+                  ) : null}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="outputs"
+                  data-testid="vy-right-panel-tab-outputs"
+                  className="flex-1"
+                >
+                  <span className="truncate">{t('panelTabs.outputs')}</span>
+                  {outputsCount > 0 ? (
+                    <span
+                      data-testid="vy-outputs-count"
+                      className="font-mono text-xs text-muted-foreground tabular-nums"
+                    >
+                      {outputsCount}
+                    </span>
+                  ) : null}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 px-1">
+              <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
+              {!isPending && railItems.length > 0 ? (
+                <span
+                  data-testid="vy-rail-count"
+                  className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {railItems.length}
+                </span>
+              ) : (
+                <span aria-hidden="true" className="inline-block h-4 min-w-6" />
+              )}
+            </div>
+          )}
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={closeLabel ?? tc('close')}
+              data-testid="vy-right-panel-collapse"
+              className={cn(
+                'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
+                PHONE_TARGET,
+              )}
             >
-              <SegmentedControlItem
-                value="activity"
-                data-testid="vy-right-panel-tab-activity"
-                className="flex-1"
+              <NavIcon name="close" className="size-4" />
+            </button>
+          ) : null}
+        </div>
+
+        {!(onPanelTabChange && panelTab === 'outputs' && outputsContent) ? (
+          <>
+            {activeChannelName ? (
+              <div
+                data-testid="vy-rail-channel-banner"
+                className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1 text-xs"
               >
-                <span className="truncate">{t('panelTabs.activity')}</span>
-                {!isPending && railItems.length > 0 ? (
-                  <span
-                    data-testid="vy-rail-count"
-                    className="font-mono text-xs text-muted-foreground tabular-nums"
+                <span className="min-w-0 truncate font-medium text-foreground">
+                  <span aria-hidden="true" className="mr-1 text-muted-foreground">#</span>
+                  {activeChannelName}
+                </span>
+                {onClearChannel ? (
+                  <button
+                    type="button"
+                    onClick={onClearChannel}
+                    data-testid="vy-rail-clear-channel"
+                    className={cn(
+                      'shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary transition-colors motion-reduce:transition-none hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
+                      PHONE_TARGET,
+                    )}
                   >
-                    {railItems.length}
-                  </span>
+                    {t('clearChannel')}
+                  </button>
                 ) : null}
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                value="outputs"
-                data-testid="vy-right-panel-tab-outputs"
-                className="flex-1"
-              >
-                <span className="truncate">{t('panelTabs.outputs')}</span>
-                {outputsCount > 0 ? (
-                  <span
-                    data-testid="vy-outputs-count"
-                    className="font-mono text-xs text-muted-foreground tabular-nums"
+              </div>
+            ) : null}
+
+            {/* Inline "+ Assign task to Vy" quick-create (works deterministically even when AI is off) */}
+            {canCreateTask && onQuickCreateTask ? (
+              quickCreateOpen ? (
+                <form
+                  onSubmit={(event) => void handleQuickCreateSubmit(event)}
+                  data-testid="vy-rail-quick-create-form"
+                  className="space-y-2 pt-0.5"
+                >
+                  <Input
+                    autoFocus
+                    value={quickCreateTitle}
+                    onChange={(event) => setQuickCreateTitle(event.target.value)}
+                    onKeyDown={handleQuickCreateKeyDown}
+                    disabled={quickCreateBusy}
+                    maxLength={300}
+                    placeholder={t('quickCreate.placeholder')}
+                    aria-label={t('quickCreate.button', { name: gmName })}
+                    data-testid="vy-rail-quick-create-input"
+                    className={cn('h-9 text-xs', PHONE_TARGET)}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={quickCreateBusy || quickCreateTitle.trim().length === 0}
+                      data-testid="vy-rail-quick-create-submit"
+                      className={cn('h-8 text-xs', PHONE_TARGET)}
+                    >
+                      {quickCreateBusy ? t('quickCreate.creating') : t('quickCreate.submit')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={quickCreateBusy}
+                      onClick={() => {
+                        setQuickCreateOpen(false);
+                        setQuickCreateError(null);
+                      }}
+                      className={cn('h-8 text-xs', PHONE_TARGET)}
+                    >
+                      {t('quickCreate.cancel')}
+                    </Button>
+                  </div>
+                  {quickCreateError ? (
+                    <p role="alert" className="text-xs text-destructive">
+                      {quickCreateError}
+                    </p>
+                  ) : null}
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateOpen(true)}
+                  data-testid="vy-rail-quick-create-trigger"
+                  className={cn(
+                    'flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    PHONE_TARGET,
+                  )}
+                >
+                  <NavIcon name="add" className="size-3.5 shrink-0" />
+                  <span className="truncate">{t('quickCreate.button', { name: gmName })}</span>
+                </button>
+              )
+            ) : null}
+
+            {/* Airy lifecycle filter pills */}
+            <div
+              role="tablist"
+              aria-label={t('filterLabel')}
+              data-testid="vy-rail-filter-tabs"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {VY_RAIL_FILTERS.map((tab, index) => {
+                const selected = activeFilter === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    id={`${idBase}-tab-${tab}`}
+                    aria-selected={selected}
+                    aria-controls={`${idBase}-panel`}
+                    tabIndex={selected ? 0 : -1}
+                    data-testid={`vy-rail-tab-${tab}`}
+                    onClick={() => onFilterChange(tab)}
+                    onKeyDown={(event) => handleTabKeyDown(event, index)}
+                    className={cn(
+                      'inline-flex flex-auto items-center justify-center whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
+                      PHONE_TARGET,
+                      selected
+                        ? 'bg-foreground/10 text-foreground'
+                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+                    )}
                   >
-                    {outputsCount}
-                  </span>
-                ) : null}
-              </SegmentedControlItem>
-            </SegmentedControl>
-          </div>
-        ) : (
-          <div className="flex min-w-0 items-center gap-2 px-1">
-            <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
-            {!isPending && railItems.length > 0 ? (
-              <span
-                data-testid="vy-rail-count"
-                className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums"
-              >
-                {railItems.length}
-              </span>
-            ) : (
-              <span aria-hidden="true" className="inline-block h-4 min-w-6" />
-            )}
-          </div>
-        )}
-        {onClose ? (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={closeLabel ?? tc('close')}
-            data-testid="vy-right-panel-collapse"
-            className={cn(
-              'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
-              PHONE_TARGET,
-            )}
-          >
-            <NavIcon name="close" className="size-4" />
-          </button>
+                    <span>{t(`tabs.${tab}`)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
         ) : null}
       </div>
 
       {onPanelTabChange && panelTab === 'outputs' && outputsContent ? (
         outputsContent
       ) : (
-        <>
-          {activeChannelName ? (
-            <div
-              data-testid="vy-rail-channel-banner"
-              className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3 py-1.5 text-xs"
-            >
-              <span className="min-w-0 truncate font-medium text-foreground">
-                <span aria-hidden="true" className="mr-1 text-muted-foreground">#</span>
-                {activeChannelName}
-              </span>
-              {onClearChannel ? (
-                <button
-                  type="button"
-                  onClick={onClearChannel}
-                  data-testid="vy-rail-clear-channel"
-                  className={cn(
-                    'shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary transition-colors motion-reduce:transition-none hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                    PHONE_TARGET,
-                  )}
-                >
-                  {t('clearChannel')}
-                </button>
+        <div
+          id={`${idBase}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${idBase}-tab-${activeFilter}`}
+          className="app-shell-scroll flex-1 overflow-y-auto"
+        >
+          {isPending ? (
+            <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/40">
+              <span className="sr-only">{tc('loading')}</span>
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="space-y-2 px-3.5 py-3">
+                  <Skeleton className="h-4 w-4/5" />
+                  <Skeleton className="h-3 w-1/2" />
+                </div>
+              ))}
+            </div>
+          ) : isError ? (
+            <div data-testid="vy-rail-error" className="space-y-2 p-4">
+              <p role="alert" className="text-xs text-destructive">
+                {formatRailError(error)}
+              </p>
+              {onRetry ? (
+                <Button type="button" size="sm" variant="outline" onClick={onRetry} className={cn(PHONE_TARGET)}>
+                  {t('retry')}
+                </Button>
               ) : null}
             </div>
-          ) : null}
-
-      {/* Inline "+ Assign task to Vy" quick-create (works deterministically even when AI is off) */}
-      {canCreateTask && onQuickCreateTask ? (
-        <div className="border-b border-border px-3 py-2">
-          {quickCreateOpen ? (
-            <form
-              onSubmit={(event) => void handleQuickCreateSubmit(event)}
-              data-testid="vy-rail-quick-create-form"
-              className="space-y-2"
-            >
-              <Input
-                autoFocus
-                value={quickCreateTitle}
-                onChange={(event) => setQuickCreateTitle(event.target.value)}
-                onKeyDown={handleQuickCreateKeyDown}
-                disabled={quickCreateBusy}
-                maxLength={300}
-                placeholder={t('quickCreate.placeholder')}
-                aria-label={t('quickCreate.button', { name: gmName })}
-                data-testid="vy-rail-quick-create-input"
-                className={cn('h-9 text-xs', PHONE_TARGET)}
-              />
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={quickCreateBusy || quickCreateTitle.trim().length === 0}
-                  data-testid="vy-rail-quick-create-submit"
-                  className={cn('h-8 text-xs', PHONE_TARGET)}
-                >
-                  {quickCreateBusy ? t('quickCreate.creating') : t('quickCreate.submit')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={quickCreateBusy}
-                  onClick={() => {
-                    setQuickCreateOpen(false);
-                    setQuickCreateError(null);
-                  }}
-                  className={cn('h-8 text-xs', PHONE_TARGET)}
-                >
-                  {t('quickCreate.cancel')}
-                </Button>
-              </div>
-              {quickCreateError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {quickCreateError}
-                </p>
-              ) : null}
-            </form>
+          ) : groups.length === 0 ? (
+            <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">
+              {t('empty')}
+            </div>
           ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setQuickCreateOpen(true)}
-              data-testid="vy-rail-quick-create-trigger"
-              className={cn('w-full justify-start gap-2 rounded-lg text-xs font-medium', PHONE_TARGET)}
-            >
-              <NavIcon name="add" className="size-3.5" />
-              <span className="truncate">{t('quickCreate.button', { name: gmName })}</span>
-            </Button>
-          )}
-        </div>
-      ) : null}
-
-      {/* Segmented lifecycle filter tabs */}
-      <div className="border-b border-border px-3 py-2">
-        <div
-          role="tablist"
-          aria-label={t('filterLabel')}
-          data-testid="vy-rail-filter-tabs"
-          className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-1"
-        >
-          {VY_RAIL_FILTERS.map((tab, index) => {
-            const selected = activeFilter === tab;
-            return (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                id={`${idBase}-tab-${tab}`}
-                aria-selected={selected}
-                aria-controls={`${idBase}-panel`}
-                tabIndex={selected ? 0 : -1}
-                data-testid={`vy-rail-tab-${tab}`}
-                onClick={() => onFilterChange(tab)}
-                onKeyDown={(event) => handleTabKeyDown(event, index)}
-                className={cn(
-                  'inline-flex flex-auto items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
-                  PHONE_TARGET,
-                  selected
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <span>{t(`tabs.${tab}`)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div
-        id={`${idBase}-panel`}
-        role="tabpanel"
-        aria-labelledby={`${idBase}-tab-${activeFilter}`}
-        className="app-shell-scroll flex-1 overflow-y-auto"
-      >
-        {isPending ? (
-          <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/60">
-            <span className="sr-only">{tc('loading')}</span>
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="space-y-2 px-4 py-3">
-                <Skeleton className="h-4 w-4/5" />
-                <Skeleton className="h-3 w-1/2" />
-              </div>
-            ))}
-          </div>
-        ) : isError ? (
-          <div data-testid="vy-rail-error" className="space-y-2 p-4">
-            <p role="alert" className="text-xs text-destructive">
-              {formatRailError(error)}
-            </p>
-            {onRetry ? (
-              <Button type="button" size="sm" variant="outline" onClick={onRetry} className={cn(PHONE_TARGET)}>
-                {t('retry')}
-              </Button>
-            ) : null}
-          </div>
-        ) : groups.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">
-            {t('empty')}
-          </div>
-        ) : (
-          <div className="divide-y divide-border/80">
-            {groups.map((group) => {
-              // When the user explicitly selects the Completed tab, always expand completed items.
-              const isCollapsed =
-                group.section === 'completed' && activeFilter === 'completed'
-                  ? false
-                  : collapsedSections[group.section] === true;
-              const listId = `${idBase}-section-${group.section}`;
-              return (
-                <section key={group.section} data-testid={`vy-rail-section-${group.section}`}>
-                  <h3>
-                    <button
-                      type="button"
-                      aria-expanded={!isCollapsed}
-                      aria-controls={listId}
-                      onClick={() => toggleSection(group.section)}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 bg-muted/30 px-4 py-2 text-left text-xs font-semibold text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
-                        PHONE_TARGET,
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className={cn('size-2 shrink-0 rounded-full', SECTION_DOT_CLASS[group.section])}
-                        />
-                        <span className="truncate">{t(`sections.${group.section}`)}</span>
-                        <span className="font-mono font-normal tabular-nums text-subtle-foreground">
-                          · {group.items.length}
-                        </span>
-                      </span>
-                      <NavIcon
-                        name="expand"
+            <div className="pb-3">
+              {groups.map((group) => {
+                // When the user explicitly selects the Completed tab, always expand completed items.
+                const isCollapsed =
+                  group.section === 'completed' && activeFilter === 'completed'
+                    ? false
+                    : collapsedSections[group.section] === true;
+                const listId = `${idBase}-section-${group.section}`;
+                return (
+                  <section key={group.section} data-testid={`vy-rail-section-${group.section}`}>
+                    <h3>
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        aria-controls={listId}
+                        onClick={() => toggleSection(group.section)}
                         className={cn(
-                          'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
-                          !isCollapsed && 'rotate-180',
+                          'flex w-full items-center justify-between gap-2 px-3.5 pt-3 pb-1.5 text-left text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
+                          PHONE_TARGET,
                         )}
-                      />
-                    </button>
-                  </h3>
-                  <ul id={listId} hidden={isCollapsed} className="divide-y divide-border/60">
-                    {group.items.map((item) => {
-                      const testId =
-                        item.source === 'hrWatch'
-                          ? 'vy-rail-hr-watch'
-                          : item.source === 'today'
-                            ? 'vy-rail-today-item'
-                            : 'vy-rail-task';
-                      const dotClass =
-                        item.severity === 'block'
-                          ? 'bg-destructive'
-                          : item.severity === 'warn'
-                            ? 'bg-warning'
-                            : SECTION_DOT_CLASS[item.section];
-                      const showStartSuggested =
-                        Boolean(onStartSuggestedItem) &&
-                        canCreateTask &&
-                        item.section === 'suggested' &&
-                        !item.inspectable;
-                      return (
-                        <li key={item.id} className="flex flex-col">
-                          <div className="flex items-stretch">
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className={cn('size-1.5 shrink-0 rounded-full', SECTION_DOT_CLASS[group.section])}
+                          />
+                          <span className="truncate">{t(`sections.${group.section}`)}</span>
+                          <span className="font-mono font-normal tabular-nums text-subtle-foreground">
+                            · {group.items.length}
+                          </span>
+                        </span>
+                        <NavIcon
+                          name="expand"
+                          className={cn(
+                            'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
+                            !isCollapsed && 'rotate-180',
+                          )}
+                        />
+                      </button>
+                    </h3>
+                    <ul id={listId} hidden={isCollapsed} className="divide-y divide-border/40">
+                      {group.items.map((item) => {
+                        const testId =
+                          item.source === 'hrWatch'
+                            ? 'vy-rail-hr-watch'
+                            : item.source === 'today'
+                              ? 'vy-rail-today-item'
+                              : 'vy-rail-task';
+                        const dotClass =
+                          item.severity === 'block'
+                            ? 'bg-destructive'
+                            : item.severity === 'warn'
+                              ? 'bg-warning'
+                              : SECTION_DOT_CLASS[item.section];
+                        const showStartSuggested =
+                          Boolean(onStartSuggestedItem) &&
+                          canCreateTask &&
+                          item.section === 'suggested' &&
+                          !item.inspectable;
+                        const statusKey = informativeLine2Status(item.lifecycleStatus);
+                        const nonZeroAmount =
+                          item.amountLabel && !isZeroAmountLabel(item.amountLabel) ? item.amountLabel : null;
+                        const line2Parts: string[] = [];
+                        if (statusKey) line2Parts.push(t(`status.${statusKey}`));
+                        if (item.timestamp) line2Parts.push(item.timestamp);
+                        if (nonZeroAmount) line2Parts.push(nonZeroAmount);
+                        if (item.subtitle) line2Parts.push(item.subtitle);
+                        const line2 = line2Parts.join(' · ');
+
+                        return (
+                          <li key={item.id} className="flex items-stretch">
                             <button
                               type="button"
                               onClick={() => handleActivateItem(item)}
+                              onKeyDown={handleItemKeyDown}
                               data-testid={testId}
                               data-vy-rail-item-id={item.id}
                               className={cn(
-                                'group flex min-h-11 min-w-0 flex-1 flex-col gap-1 px-4 py-2.5 text-left transition-colors motion-reduce:transition-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
+                                'group flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-0.5 px-3.5 py-2 text-left transition-colors motion-reduce:transition-none hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
                                 PHONE_TARGET,
                               )}
                             >
-                              <div className="flex w-full items-start gap-2">
+                              <span className="flex w-full items-center gap-2">
                                 <span
                                   aria-hidden="true"
                                   className={cn(
-                                    'mt-1.5 size-1.5 shrink-0 rounded-full',
+                                    'size-1.5 shrink-0 rounded-full',
                                     dotClass,
                                     item.lifecycleStatus === 'working' && 'motion-safe:animate-pulse',
                                   )}
                                 />
-                                <span className="min-w-0 flex-1 text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary">
+                                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary">
                                   {item.title}
                                 </span>
                                 {item.count !== undefined && item.count > 1 && (
-                                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                                  <span
+                                    data-testid="vy-rail-item-count"
+                                    className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground tabular-nums"
+                                  >
                                     {item.count}
                                   </span>
                                 )}
-                              </div>
+                              </span>
 
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-xs text-muted-foreground">
-                                {item.lifecycleStatus ? (
-                                  <Badge
-                                    variant={lifecycleBadgeVariant(item.lifecycleStatus)}
-                                    data-testid="vy-rail-status-badge"
-                                    className="px-1.5 text-xs"
-                                  >
-                                    {t(`status.${item.lifecycleStatus}`)}
-                                  </Badge>
-                                ) : null}
-                                {item.owner ? (
-                                  <span data-testid="vy-rail-task-owner">
-                                    {t('preparedBy', { name: item.owner })}
-                                  </span>
-                                ) : null}
-                                {item.amountLabel ? (
-                                  <span className="font-mono tabular-nums text-foreground">
-                                    {item.amountLabel}
-                                  </span>
-                                ) : null}
-                                <span className="tabular-nums">{item.timestamp}</span>
-                              </div>
+                              {line2.trim().length > 0 ? (
+                                <span
+                                  data-testid="vy-rail-item-meta"
+                                  className="block truncate pl-3.5 text-xs text-muted-foreground tabular-nums"
+                                >
+                                  {line2}
+                                </span>
+                              ) : null}
                             </button>
 
                             {showStartSuggested ? (
-                              <div className="flex shrink-0 items-center pr-3">
+                              <div className="flex shrink-0 items-center pr-2.5">
                                 <Button
                                   type="button"
                                   size="sm"
-                                  variant="outline"
+                                  variant="ghost"
                                   disabled={startingItemId !== null}
                                   onClick={() => void handleStartSuggested(item)}
                                   data-testid="vy-rail-start-suggested"
-                                  className={cn('h-7 px-2 text-xs', PHONE_TARGET)}
+                                  className={cn(
+                                    'h-7 rounded-full border border-border/70 px-2.5 text-xs text-foreground hover:bg-muted max-md:min-w-11',
+                                    PHONE_TARGET,
+                                  )}
                                 >
                                   {startingItemId === item.id ? t('startingSuggested') : t('startSuggested')}
                                 </Button>
                               </div>
                             ) : null}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              );
-            })}
-          </div>
-        )}
-      </div>
-        </>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
     </aside>
   );

@@ -45,7 +45,7 @@ import { canReadFilterTargets, openActionItemsQueries, resolveMeetingLinksBatch 
 import { speakerCommands } from './speaker.ts';
 import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
-import { summaryReadyCommands } from './summary-ready.ts';
+import { summaryReadyCommands, summaryReadyQueries } from './summary-ready.ts';
 import { summaryRunCommands, summaryRunQueries } from './summary-run.ts';
 import { dropDraftTranslationsForMember, translateCommands } from './translate.ts';
 import { speakingStyleQueries } from './speaking-style.ts';
@@ -1553,6 +1553,7 @@ export const meetingsQueries = [
   ...minutesDocxQueries,
   ...todayQueries,
   ...morningQueries,
+  ...summaryReadyQueries,
   ...weeklyQueries,
   ...assigneeQueries,
   ...adherenceQueries,

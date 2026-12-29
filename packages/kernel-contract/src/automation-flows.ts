@@ -159,6 +159,7 @@ export const FLOW_LIMITS = {
   MAX_TRIGGER_CONFIG_BYTES: 4096,
   MAX_CONDITIONS_BYTES: 8192,
   MAX_STEPS_BYTES: 16384,
+  MAX_STEP_SUMMARY_BYTES: 4096,
   MAX_RECURSION_DEPTH: 3,
   MAX_RUNS_PER_FLOW_HOUR: 60,
   MAX_RUNS_PER_FLOW_DAY: 500,
@@ -203,24 +204,90 @@ const zNestedConditionGroup = z.strictObject({
 
 const UTF8_ENCODER = new TextEncoder();
 
-// Match PostgreSQL jsonb::text spacing (": " and ", ") so contract size checks never lag behind DB CHECK constraints.
-function serializePgJsonbText(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'null';
+function formatPgJsonbNumber(value: number): string {
+  if (!Number.isFinite(value)) return 'null';
+  const raw = JSON.stringify(value);
+  const expIdx = raw.indexOf('e');
+  if (expIdx === -1) return raw;
+  const negative = raw.startsWith('-');
+  const mantissa = negative ? raw.slice(1, expIdx) : raw.slice(0, expIdx);
+  const exp = Number.parseInt(raw.slice(expIdx + 1), 10);
+  const dotIdx = mantissa.indexOf('.');
+  const intPart = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx);
+  const fracPart = dotIdx === -1 ? '' : mantissa.slice(dotIdx + 1);
+  const digits = intPart + fracPart;
+  const sign = negative ? '-' : '';
+  if (exp >= 0) {
+    const shift = exp - fracPart.length;
+    if (shift >= 0) {
+      return `${sign}${digits}${'0'.repeat(shift)}`;
+    }
+    const splitAt = intPart.length + exp;
+    return `${sign}${digits.slice(0, splitAt)}.${digits.slice(splitAt)}`;
   }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => serializePgJsonbText(item === undefined ? null : item)).join(', ')}]`;
+  const leadingZeros = -exp - intPart.length;
+  if (leadingZeros >= 0) {
+    return `${sign}0.${'0'.repeat(leadingZeros)}${digits}`;
+  }
+  const splitAt = intPart.length + exp;
+  return `${sign}${digits.slice(0, splitAt)}.${digits.slice(splitAt)}`;
+}
+
+function resolveJsonValue(value: unknown, key: string): unknown {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { toJSON?: unknown }).toJSON === 'function'
+  ) {
+    const converted = (value as { toJSON: (k: string) => unknown }).toJSON(key);
+    if (converted !== value) return converted;
+  }
+  return value;
+}
+
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+// Match PostgreSQL jsonb::text formatting (": " and ", ", plain decimal numbers, and JSON.stringify
+// toJSON/omission rules) so size checks never lag behind DB CHECK (octet_length(...::text) <= N).
+function serializeResolvedPgJsonbText(resolved: unknown): string {
+  if (resolved === null || isJsonOmitted(resolved)) {
+    return 'null';
+  }
+  if (typeof resolved === 'number') {
+    return formatPgJsonbNumber(resolved);
+  }
+  if (typeof resolved !== 'object') {
+    return JSON.stringify(resolved) ?? 'null';
+  }
+  if (resolved instanceof Number) {
+    return formatPgJsonbNumber(resolved.valueOf());
+  }
+  if (resolved instanceof String) {
+    return JSON.stringify(resolved.valueOf());
+  }
+  if (resolved instanceof Boolean) {
+    return resolved.valueOf() ? 'true' : 'false';
+  }
+  if (Array.isArray(resolved)) {
+    const items: string[] = [];
+    for (let i = 0; i < resolved.length; i += 1) {
+      items.push(serializeResolvedPgJsonbText(resolveJsonValue(resolved[i], String(i))));
+    }
+    return `[${items.join(', ')}]`;
   }
   const entries: string[] = [];
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (v === undefined) continue;
-    entries.push(`${JSON.stringify(k)}: ${serializePgJsonbText(v)}`);
+  for (const [k, rawV] of Object.entries(resolved as Record<string, unknown>)) {
+    const v = resolveJsonValue(rawV, k);
+    if (isJsonOmitted(v)) continue;
+    entries.push(`${JSON.stringify(k)}: ${serializeResolvedPgJsonbText(v)}`);
   }
   return `{${entries.join(', ')}}`;
 }
 
-function pgJsonbByteLength(value: unknown): number {
-  return UTF8_ENCODER.encode(serializePgJsonbText(value)).byteLength;
+export function pgJsonbByteLength(value: unknown): number {
+  return UTF8_ENCODER.encode(serializeResolvedPgJsonbText(resolveJsonValue(value, ''))).byteLength;
 }
 
 export const zFlowConditions = z

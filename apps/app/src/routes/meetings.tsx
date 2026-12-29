@@ -42,6 +42,7 @@ import { MeetingDigest } from '../components/meeting-digest.tsx';
 import { MeetingLoad } from '../components/meeting-load.tsx';
 import { TrackersWeek } from '../components/meeting-trackers.tsx';
 import { TodayAgenda, UpcomingAgenda } from '../components/meeting-agenda.tsx';
+import { SummaryMailSetting } from '../components/summary-mail-setting.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import {
   MeetingContextPickers,
@@ -1460,7 +1461,7 @@ export function MeetingsPage() {
   ]);
 
   return (
-    <div className="meetings-page-root space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="meetings-workspace">
+    <div className="meetings-page-root space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5 md:pb-24" data-testid="meetings-workspace">
       <div className="meetings-page-header">
         <PageHeader
           title={t('title')}
@@ -2109,7 +2110,7 @@ export function MeetingsPage() {
                         <Link
                           to="/$slug/meetings/sample"
                           params={{ slug }}
-                          className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-sm"
+                          className="inline-flex items-center rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:min-h-11"
                         >
                           {sampleMeeting.title}
                         </Link>
@@ -2362,6 +2363,7 @@ export function MeetingsPage() {
           <SheetBody className="space-y-4">
             {settingsOpen && (
               <>
+                <SummaryMailSetting />
                 <RetentionSettingsCard />
                 <ConsentPolicyCard />
                 <MinutesEsignCard />

@@ -110,6 +110,20 @@ export const zMailMailboxDisconnectInput = z.strictObject({
 });
 export type MailMailboxDisconnectInput = z.infer<typeof zMailMailboxDisconnectInput>;
 
+/** Changes the settings of a connected mailbox; a field left out keeps its value. An empty signature removes it. */
+export const zMailMailboxUpdateInput = z
+  .strictObject({
+    mailboxId: zId,
+    displayName: z.string().trim().min(1).max(200).optional(),
+    signatureMarkdown: z.string().max(4000).optional(),
+    autoAiTriageEnabled: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.displayName !== undefined || v.signatureMarkdown !== undefined || v.autoAiTriageEnabled !== undefined,
+    { message: 'at least one setting is required' },
+  );
+export type MailMailboxUpdateInput = z.infer<typeof zMailMailboxUpdateInput>;
+
 export const zMailMailboxFinishDisconnectInput = z.strictObject({
   mailboxId: zId,
 });
@@ -894,6 +908,8 @@ export const zMailThreadLinkView = z.strictObject({
   threadId: zId,
   targetKind: zMailThreadLinkTargetKind,
   targetId: zId,
+  channelId: zId.nullable().optional(),
+  parentMessageId: zId.nullable().optional(),
   createdBy: zId,
   createdAt: z.iso.datetime(),
 });

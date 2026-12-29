@@ -1087,7 +1087,26 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
 
       // Primitive & CSS class verification on ConversationThread.
       expect(container.querySelector('.ludy-thread-header-row')).not.toBeNull();
-      expect(container.querySelector('.ludy-thread-actions')).not.toBeNull();
+      const threadActions = container.querySelector('.ludy-thread-actions')!;
+      expect(threadActions).not.toBeNull();
+      const actionTokens = threadActions.className.split(/\s+/);
+      expect(actionTokens).toContain('flex-wrap');
+      expect(actionTokens).toContain('gap-2');
+      // Mobile header overlap guard (#13670): NativeSelect wrappers must not clamp height to h-7 on <md
+      // while the inner <select> expands to max-md:min-h-11 (44px), or the next wrapped row overlaps.
+      const intentSelect = container.querySelector('select[data-testid="intent-select"]')!;
+      const ownerSelect = container.querySelector('select[aria-label="Owner"]')!;
+      expect(intentSelect).not.toBeNull();
+      expect(ownerSelect).not.toBeNull();
+      for (const selectNode of [intentSelect, ownerSelect]) {
+        const wrapper = selectNode.parentNode!;
+        expect(wrapper.getAttribute('data-slot')).toBe('native-select-wrapper');
+        const wrapperTokens = wrapper.className.split(/\s+/);
+        expect(wrapperTokens).not.toContain('h-7');
+        expect(wrapperTokens).toContain('md:h-7');
+        expect(wrapperTokens).toContain('flex');
+        expect(wrapperTokens).toContain('max-w-full');
+      }
       expect(container.querySelector('.scroll-fade-y.scroll-fade-6.scroll-py-6')).not.toBeNull();
       expect(container.querySelector('.ludy-cv-row')).not.toBeNull();
       expect(container.querySelector('.ludy-msg-bubble')).not.toBeNull();

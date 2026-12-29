@@ -35,6 +35,8 @@ export interface VyRailItem {
   source: VyRailItemSource;
   section: VyRailSection;
   title: string;
+  /** Optional short secondary context for Line 2 (e.g. "Facebook (5) · Zalo (12)"). */
+  subtitle?: string;
   status: TaskStatus;
   timestamp: string;
   /** Read-only coworker attribution label (Ly, Dy, Uy, Vy). Never a chat button. */
@@ -56,6 +58,169 @@ export interface VyRailItem {
   inspectable?: boolean;
   /** Underlying task payload for legacy callers when source === 'task'. */
   task?: TaskItem;
+}
+
+const ZERO_DECIMAL_RE = /^-?0+(?:\.0+)?$/;
+
+/** Returns true when a raw decimal money string represents zero (no floating-point math). */
+export function isZeroDecimalAmount(amount: string | null | undefined): boolean {
+  if (amount === null || amount === undefined) return false;
+  const trimmed = amount.trim();
+  return trimmed.length > 0 && ZERO_DECIMAL_RE.test(trimmed);
+}
+
+/** Returns true when a formatted money label is empty, has no digits, or contains only zero digits (e.g. "0 đ", "0.00", "$0.00", "₫"). */
+export function isZeroAmountLabel(label: string | null | undefined): boolean {
+  if (!label) return true;
+  const digits = label.replace(/[^\d]/g, '');
+  if (digits.length === 0) return true;
+  return /^0+$/.test(digits);
+}
+
+function higherSeverity(a: TodaySeverity | undefined, b: TodaySeverity | undefined): TodaySeverity | undefined {
+  const rank: Record<TodaySeverity, number> = { block: 0, warn: 1, info: 2 };
+  if (!a) return b;
+  if (!b) return a;
+  return rank[a] <= rank[b] ? a : b;
+}
+
+interface PendingTodayRailEntry {
+  item: VyRailItem;
+  titleKey?: string;
+  titleParams?: Record<string, string | number>;
+}
+
+const CHANNEL_UNANSWERED_PROVIDERS = new Set([
+  'facebook_page',
+  'instagram',
+  'zalo_oa',
+  'telegram',
+  'whatsapp',
+  'tiktok_shop',
+  'web_chat',
+  'email',
+]);
+
+function channelUnansweredTitleKey(provider: string): string {
+  const key = CHANNEL_UNANSWERED_PROVIDERS.has(provider) ? provider : 'other';
+  return `conversations.channelUnanswered.${key}`;
+}
+
+function isTimestampedTodayTitleKey(titleKey: string | null | undefined): boolean {
+  return titleKey?.startsWith('conversations.') === true || titleKey?.startsWith('wake.') === true;
+}
+
+function dedupeAndGroupTodayEntries(
+  entries: readonly PendingTodayRailEntry[],
+  slug: string,
+  resolveChannelUnansweredTitle: (provider: string, count: number, fallback: string) => string,
+): VyRailItem[] {
+  const hasGranularConversationRow = entries.some((entry) => {
+    const id = entry.item.id;
+    return (
+      entry.titleKey === 'conversations.oneUnanswered' ||
+      entry.titleKey?.startsWith('conversations.channelUnanswered.') === true ||
+      entry.titleKey === 'conversations.channelUnanswered' ||
+      id.startsWith('today:conversations:conversation:') ||
+      id.startsWith('today:conversations:channel:')
+    );
+  });
+
+  const out: VyRailItem[] = [];
+  const groupIndexByKey = new Map<string, number>();
+  const groupIsAggregate = new Map<string, boolean>();
+
+  for (const entry of entries) {
+    const { item, titleKey, titleParams } = entry;
+    if (
+      hasGranularConversationRow &&
+      (titleKey === 'conversations.unanswered' || item.id === 'today:conversations:unanswered')
+    ) {
+      continue;
+    }
+
+    let groupKey: string | null = null;
+    let groupedProvider: string | null = null;
+    let isAggregate = false;
+    if (item.source === 'today') {
+      const channelIdMatch = /^today:conversations:channel:(.+)$/.exec(item.id);
+      if (titleKey === 'conversations.oneUnanswered' || titleKey === 'conversations.channelUnanswered') {
+        const provider =
+          channelIdMatch?.[1] ??
+          (typeof titleParams?.provider === 'string' && titleParams.provider.length > 0
+            ? titleParams.provider
+            : 'other');
+        groupedProvider = provider;
+        isAggregate = titleKey === 'conversations.channelUnanswered';
+        groupKey = `conv-provider:${item.section}:${provider}`;
+      } else if (titleKey?.startsWith('conversations.channelUnanswered.')) {
+        // Prefer the raw provider from item.id so distinct unknown providers (e.g. sandbox, custom_x) never collide in 'other'.
+        const provider = channelIdMatch?.[1] ?? (titleKey.slice('conversations.channelUnanswered.'.length) || 'other');
+        groupedProvider = provider;
+        isAggregate = true;
+        groupKey = `conv-provider:${item.section}:${provider}`;
+      } else if (item.id.startsWith('today:conversations:conversation:')) {
+        groupKey = `conv-title:${item.section}:${item.title}`;
+      }
+      // Non-conversation signals (e.g. wonDealNoInvoice, supplierBankChanged) may share list-level hrefs and amounts
+      // while representing distinct records, so never collapse them by title key.
+    }
+
+    if (groupKey === null) {
+      out.push(item);
+      continue;
+    }
+
+    const existingIdx = groupIndexByKey.get(groupKey);
+    if (existingIdx === undefined) {
+      groupIndexByKey.set(groupKey, out.length);
+      groupIsAggregate.set(groupKey, isAggregate);
+      out.push(item);
+      continue;
+    }
+
+    const prev = out[existingIdx]!;
+    const prevWasAggregate = groupIsAggregate.get(groupKey) === true;
+    // Avoid double-counting if a mixed payload pairs an aggregate channel row with an individual conversation row.
+    const totalCount =
+      prevWasAggregate !== isAggregate
+        ? Math.max(prev.count ?? 1, item.count ?? 1)
+        : (prev.count ?? 1) + (item.count ?? 1);
+    groupIsAggregate.set(groupKey, prevWasAggregate || isAggregate);
+    const mergedSeverity = higherSeverity(prev.severity, item.severity);
+    const mergedHref =
+      prev.href && item.href && prev.href === item.href
+        ? prev.href
+        : groupedProvider !== null
+          ? todayPath(slug, '/social/inbox?status=new')
+          : prev.href ?? item.href;
+    const mergedTitle =
+      groupedProvider !== null
+        ? resolveChannelUnansweredTitle(groupedProvider, totalCount, prev.title)
+        : prev.title;
+    const mergedId = groupedProvider !== null ? `today:conversations:channel:${groupedProvider}` : prev.id;
+
+    out[existingIdx] = {
+      ...prev,
+      id: mergedId,
+      title: mergedTitle,
+      count: totalCount,
+      ...(mergedSeverity ? { severity: mergedSeverity } : {}),
+      ...(mergedHref ? { href: mergedHref } : {}),
+    };
+  }
+
+  return out;
+}
+
+function formatDueTimestamp(
+  dueAt: string,
+  includeTime: boolean,
+  formatDate: (iso: string) => string,
+  formatDateTime: (iso: string) => string,
+  dueLabel: (formatted: string) => string,
+): string {
+  return dueLabel(includeTime ? formatDateTime(dueAt) : formatDate(dueAt));
 }
 
 export interface VyRailGroup {
@@ -212,7 +377,8 @@ function proposalAnnotationSeverity(items: readonly TodayItem[]): TodaySeverity 
  * Priority order for deduplication: TodayItem -> user TaskItem -> HR watch (HR watches keep distinct IDs even when sharing a screen).
  */
 export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
-  const result: VyRailItem[] = [];
+  const pendingToday: PendingTodayRailEntry[] = [];
+  const tail: VyRailItem[] = [];
   const seenIds = new Set<string>();
   const seenTaskIds = new Set<string>();
 
@@ -239,21 +405,36 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     const { section, status } = todayItemSection({ kind: item.kind, severity: effectiveSeverity });
     const coworkerName = input.coworkers[todayCoworkerKey(item.app)];
     const timestamp = item.dueAt
-      ? input.dueLabel(item.kind === 'message' ? input.formatDateTime(item.dueAt) : input.formatDate(item.dueAt))
+      ? formatDueTimestamp(
+          item.dueAt,
+          item.kind === 'message' || isTimestampedTodayTitleKey(item.title.key),
+          input.formatDate,
+          input.formatDateTime,
+          input.dueLabel,
+        )
       : input.todayLabel;
+    const formattedAmount =
+      item.amount !== undefined && !isZeroDecimalAmount(item.amount)
+        ? input.formatMoney(item.amount, item.currency)
+        : '';
+    const amountLabel = formattedAmount && !isZeroAmountLabel(formattedAmount) ? formattedAmount : undefined;
 
-    result.push({
-      id,
-      source: 'today',
-      section,
-      title: input.resolveTodayTitle(item),
-      status,
-      timestamp,
-      owner: coworkerName,
-      href: path,
-      ...(effectiveSeverity ? { severity: effectiveSeverity } : {}),
-      ...(item.count !== undefined ? { count: item.count } : {}),
-      ...(item.amount !== undefined ? { amountLabel: input.formatMoney(item.amount, item.currency) } : {}),
+    pendingToday.push({
+      item: {
+        id,
+        source: 'today',
+        section,
+        title: input.resolveTodayTitle(item),
+        status,
+        timestamp,
+        owner: coworkerName,
+        href: path,
+        ...(effectiveSeverity ? { severity: effectiveSeverity } : {}),
+        ...(item.count !== undefined ? { count: item.count } : {}),
+        ...(amountLabel ? { amountLabel } : {}),
+      },
+      titleKey: item.title.key,
+      ...(item.title.params ? { titleParams: item.title.params } : {}),
     });
   }
 
@@ -261,7 +442,7 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     if (seenIds.has(task.id) || seenTaskIds.has(task.id)) continue;
     seenIds.add(task.id);
     seenTaskIds.add(task.id);
-    result.push({
+    tail.push({
       id: task.id,
       source: 'task',
       section: taskStatusToSection(task.status),
@@ -279,7 +460,7 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     if (safe === null) continue;
     const path = todayPath(input.slug, safe);
     seenIds.add(watch.id);
-    result.push({
+    tail.push({
       id: watch.id,
       source: 'hrWatch',
       section: taskStatusToSection(watch.status),
@@ -292,7 +473,21 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     });
   }
 
-  return result;
+  const groupedToday = dedupeAndGroupTodayEntries(pendingToday, input.slug, (provider, count, fallback) => {
+    const key = channelUnansweredTitleKey(provider);
+    const synthetic: TodayItem = {
+      kind: 'message',
+      app: 'conversations',
+      id: `channel:${provider}`,
+      title: { key, params: { count } },
+      count,
+      href: '/social/inbox?status=new',
+    };
+    const resolved = input.resolveTodayTitle(synthetic);
+    return resolved && !resolved.endsWith(key) ? resolved : fallback;
+  });
+
+  return [...groupedToday, ...tail];
 }
 
 export interface MapVyActivityItemsInput {
@@ -329,7 +524,7 @@ function legacyTaskStatusForActivity(lifecycleStatus: VyActivityLifecycleStatus)
  * with validated in-app paths, coworker attribution, and Mode B drawer metadata (#13279).
  */
 export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): VyRailItem[] {
-  const out: VyRailItem[] = [];
+  const entries: PendingTodayRailEntry[] = [];
   for (const item of input.items) {
     let title = item.title;
     if (item.subjectType === 'today_signal' && item.titleKey) {
@@ -370,36 +565,51 @@ export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): Vy
                 ? 'routineRun'
                 : 'task';
 
+    const isMessageTimestamp = item.subjectType === 'today_signal' && isTimestampedTodayTitleKey(item.titleKey);
     const timestamp = item.dueAt
-      ? input.dueLabel(input.formatDate(item.dueAt))
+      ? formatDueTimestamp(item.dueAt, isMessageTimestamp, input.formatDate, input.formatDateTime, input.dueLabel)
       : item.updatedAt
         ? input.formatDateTime(item.updatedAt)
         : input.todayLabel;
 
-    out.push({
-      id: item.id,
-      source,
-      section: sectionForActivityItem(item),
-      title,
-      status: legacyTaskStatusForActivity(item.lifecycleStatus),
-      timestamp,
-      ...(item.coworkerName ? { owner: item.coworkerName } : {}),
-      coworkerKey: item.coworkerKey,
-      ...(href ? { href } : {}),
-      ...(item.severity ? { severity: item.severity } : {}),
-      ...(item.count !== undefined ? { count: item.count } : {}),
-      ...(item.amount ? { amountLabel: input.formatMoney(item.amount, item.currency ?? undefined) } : {}),
-      subjectType: item.subjectType,
-      subjectId: item.subjectId,
-      lifecycleStatus: item.lifecycleStatus,
-      hasProposal: item.hasProposal,
-      proposalId: item.proposalId ?? null,
-      taskId: item.taskId ?? null,
-      linkedThreadId: item.linkedThreadId ?? null,
-      inspectable: item.inspectable || item.subjectType === 'routine_run',
+    const formattedAmount =
+      item.amount && !isZeroDecimalAmount(item.amount)
+        ? input.formatMoney(item.amount, item.currency ?? undefined)
+        : '';
+    const amountLabel = formattedAmount && !isZeroAmountLabel(formattedAmount) ? formattedAmount : undefined;
+
+    entries.push({
+      item: {
+        id: item.id,
+        source,
+        section: sectionForActivityItem(item),
+        title,
+        status: legacyTaskStatusForActivity(item.lifecycleStatus),
+        timestamp,
+        ...(item.coworkerName ? { owner: item.coworkerName } : {}),
+        coworkerKey: item.coworkerKey,
+        ...(href ? { href } : {}),
+        ...(item.severity ? { severity: item.severity } : {}),
+        ...(item.count !== undefined ? { count: item.count } : {}),
+        ...(amountLabel ? { amountLabel } : {}),
+        subjectType: item.subjectType,
+        subjectId: item.subjectId,
+        lifecycleStatus: item.lifecycleStatus,
+        hasProposal: item.hasProposal,
+        proposalId: item.proposalId ?? null,
+        taskId: item.taskId ?? null,
+        linkedThreadId: item.linkedThreadId ?? null,
+        inspectable: item.inspectable || item.subjectType === 'routine_run',
+      },
+      ...(item.subjectType === 'today_signal' && item.titleKey ? { titleKey: item.titleKey } : {}),
+      ...(item.subjectType === 'today_signal' && item.titleParams ? { titleParams: item.titleParams } : {}),
     });
   }
-  return out;
+  return dedupeAndGroupTodayEntries(entries, input.slug, (provider, count, fallback) => {
+    const key = channelUnansweredTitleKey(provider);
+    const resolved = input.resolveTodayTitleKey(key, { count });
+    return resolved && !resolved.endsWith(key) ? resolved : fallback;
+  });
 }
 
 /** Filters and groups VyRailItems into non-empty Duet sections in canonical order. */

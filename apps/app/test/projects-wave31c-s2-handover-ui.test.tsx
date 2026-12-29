@@ -317,6 +317,9 @@ describe('Wave 31C Slice 2: Handover Pack helpers & UI (#10194)', () => {
     expect(defaultHandoverPackTitle('completion', 'Website Ludy Q4', 'vi')).toBe(
       'Gói bàn giao hoàn tất - Website Ludy Q4',
     );
+    expect(defaultHandoverPackTitle('retainer_end', 'Website Ludy Q4', 'vi')).toBe(
+      'Bàn giao chu kỳ định kỳ - Website Ludy Q4',
+    );
     expect(defaultHandoverPackTitle('retainer_end', 'Website Ludy Q4', 'en')).toBe(
       'Retainer Cycle Handover - Website Ludy Q4',
     );

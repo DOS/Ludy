@@ -172,7 +172,7 @@ export function defaultHandoverPackTitle(
       : `Client Handover Pack - ${cleanName}`;
   }
   return kind === 'retainer_end'
-    ? `Bàn giao chu kỳ Retainer - ${cleanName}`
+    ? `Bàn giao chu kỳ định kỳ - ${cleanName}`
     : `Gói bàn giao hoàn tất - ${cleanName}`;
 }
 
