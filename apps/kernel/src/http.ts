@@ -895,6 +895,7 @@ import {
   type ExternalAgentConnectorsPort,
 } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
+import { mountMessengerAttachmentRoutes } from './messenger-attachments-http.ts';
 import { mountUserAvatarRoutes } from './user-avatar-http.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { mountExternalConnectorRoutes } from './external-connectors.ts';
@@ -12474,6 +12475,20 @@ export function createHttpApp(deps: HttpDeps) {
     resolveOrg,
     assertUploadOrigin,
     admitUploadBytes: admitAvatarUploadBytes,
+    putFile,
+    readVerified,
+    problem,
+  });
+
+  mountMessengerAttachmentRoutes(app, {
+    runtime,
+    store,
+    directUploads,
+    busy,
+    readOrgHeader,
+    resolveOrg,
+    assertUploadOrigin,
+    admitUploadBytes,
     putFile,
     readVerified,
     problem,

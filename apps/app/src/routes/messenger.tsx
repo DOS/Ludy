@@ -1074,6 +1074,11 @@ export function MessengerPage() {
       onSettled: async () => {
         if (activeChannel) {
           await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
+          await queryClient.invalidateQueries({
+            queryKey: orpc.messenger.attachmentList.queryOptions({
+              input: { channelId: activeChannel.id, limit: 50 },
+            }).queryKey,
+          });
         }
         await queryClient.invalidateQueries({ queryKey: channelsQueryOptions.queryKey });
       },
@@ -1083,6 +1088,11 @@ export function MessengerPage() {
   const invalidateActiveMessages = async () => {
     if (activeChannel) {
       await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
+      await queryClient.invalidateQueries({
+        queryKey: orpc.messenger.attachmentList.queryOptions({
+          input: { channelId: activeChannel.id, limit: 50 },
+        }).queryKey,
+      });
     }
     if (activeChannel && activeThreadId) {
       await Promise.all([
@@ -1699,6 +1709,8 @@ export function MessengerPage() {
 
               <MessengerComposer
                 key={activeChannel.id}
+                channelId={activeChannel.id}
+                orgSlug={slug}
                 channelName={activeChannel.name}
                 isDm={activeChannel.kind === 'dm'}
                 gmName={gmName}
@@ -1715,12 +1727,13 @@ export function MessengerPage() {
                     ? composerPrefill
                     : null
                 }
-                onSend={(body, mentions) => {
+                onSend={(body, mentions, attachmentFileIds) => {
                   setComposerPrefill(null);
                   return sendMessage.mutateAsync({
                     channelId: activeChannel.id,
                     body,
                     ...(mentions && mentions.length > 0 ? { mentions } : {}),
+                    ...(attachmentFileIds && attachmentFileIds.length > 0 ? { attachmentFileIds } : {}),
                     clientIdempotencyKey:
                       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()

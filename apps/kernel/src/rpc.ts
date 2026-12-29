@@ -24410,6 +24410,7 @@ export function createRpcHandler(
       messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
       messageGet: os.messenger.messageGet.handler(messengerQuery('messenger.message.get')),
       messageSearch: os.messenger.messageSearch.handler(messengerQuery('messenger.message.search')),
+      attachmentList: os.messenger.attachmentList.handler(messengerQuery('messenger.attachment.list')),
       messageSend: os.messenger.messageSend.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

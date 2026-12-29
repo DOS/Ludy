@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Messenger module entry point (#9580, #11757).
+import { attachmentQueries } from './attachments.ts';
 import { channelCommands, channelQueries } from './channels.ts';
 import { messageCommands, messageQueries } from './messages.ts';
 import { webhookCommands, webhookQueries } from './webhooks.ts';
@@ -24,4 +25,4 @@ export {
   setMessengerWebhookBrokerAvailable,
 } from './webhooks.ts';
 export const messengerCommands = [...channelCommands, ...messageCommands, ...webhookCommands];
-export const messengerQueries = [...channelQueries, ...messageQueries, ...webhookQueries];
+export const messengerQueries = [...channelQueries, ...messageQueries, ...webhookQueries, ...attachmentQueries];

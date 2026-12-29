@@ -304,7 +304,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'messenger.channelList' ||
         path === 'messenger.channelGet' ||
         path === 'messenger.messageList' ||
-        path === 'messenger.messageGet'
+        path === 'messenger.messageGet' ||
+        path === 'messenger.attachmentList'
       );
   }
 }

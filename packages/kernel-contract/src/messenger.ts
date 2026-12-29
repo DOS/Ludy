@@ -8,6 +8,35 @@ import { zMessengerAppCard } from './messenger-webhooks.ts';
 import { zId, zProposalStatus } from './schemas.ts';
 
 export const MESSENGER_MAX_MENTIONS = 25;
+export const MESSENGER_MAX_ATTACHMENTS = 5;
+export const MESSENGER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const MESSENGER_DOC_MAX_BYTES = 20 * 1024 * 1024;
+export const MESSENGER_ATTACHMENT_FILENAME_MAX = 255;
+
+export const MESSENGER_INLINE_IMAGE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+] as const;
+export type MessengerInlineImageType = (typeof MESSENGER_INLINE_IMAGE_TYPES)[number];
+
+export const MESSENGER_DOCUMENT_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+] as const;
+export type MessengerDocumentType = (typeof MESSENGER_DOCUMENT_TYPES)[number];
+
+export const MESSENGER_ALLOWED_ATTACHMENT_TYPES = [
+  ...MESSENGER_INLINE_IMAGE_TYPES,
+  ...MESSENGER_DOCUMENT_TYPES,
+] as const;
+export type MessengerAllowedAttachmentType = (typeof MESSENGER_ALLOWED_ATTACHMENT_TYPES)[number];
 
 export const MESSENGER_COWORKER_KEYS = NAMED_COWORKER_KEYS;
 export type MessengerCoworkerKey = NamedCoworkerKey;
@@ -63,6 +92,7 @@ const zSlug = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const zChannelName = z.string().trim().min(1).max(120);
 const zChannelDescription = z.string().max(500);
 const zMessageBody = z.string().trim().min(1).max(10_000);
+const zMessageBodyOptionalForAttachment = z.string().trim().max(10_000);
 const zEmoji = z.string().trim().min(1).max(32);
 const zClientIdempotencyKey = z.string().min(1).max(128);
 
@@ -150,23 +180,36 @@ export type MessengerMemberRemoveInput = z.infer<typeof zMessengerMemberRemoveIn
 const zMessengerMessageSendBase = z.strictObject({
   channelId: zId,
   parentMessageId: zId.optional(),
-  body: zMessageBody,
+  body: zMessageBodyOptionalForAttachment,
   mentions: z.array(zId).max(MESSENGER_MAX_MENTIONS).optional(),
+  attachmentFileIds: z.array(zId).max(MESSENGER_MAX_ATTACHMENTS).optional(),
   objectType: zMessengerObjectType.optional(),
   objectId: zId.optional(),
   approvalId: zId.optional(),
   clientIdempotencyKey: zClientIdempotencyKey.optional(),
 });
-export const zMessengerMessageSendInput = zMessengerMessageSendBase.refine(
-  (v) => (v.objectType === undefined) === (v.objectId === undefined),
-  { message: 'objectType and objectId must be provided together' },
-);
+export const zMessengerMessageSendInput = zMessengerMessageSendBase
+  .refine((v) => (v.objectType === undefined) === (v.objectId === undefined), {
+    message: 'objectType and objectId must be provided together',
+  })
+  .refine((v) => v.body.length >= 1 || (v.attachmentFileIds?.length ?? 0) >= 1, {
+    message: 'Message body or at least one attachment is required',
+  });
 export const zMessengerMessageSendRpcInput = zMessengerMessageSendBase
   .extend({ idempotencyKey: zClientIdempotencyKey.optional() })
   .refine((v) => (v.objectType === undefined) === (v.objectId === undefined), {
     message: 'objectType and objectId must be provided together',
+  })
+  .refine((v) => v.body.length >= 1 || (v.attachmentFileIds?.length ?? 0) >= 1, {
+    message: 'Message body or at least one attachment is required',
   });
 export type MessengerMessageSendInput = z.infer<typeof zMessengerMessageSendInput>;
+
+export const zMessengerAttachmentListInput = z.strictObject({
+  channelId: zId,
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type MessengerAttachmentListInput = z.infer<typeof zMessengerAttachmentListInput>;
 
 export const zMessengerMessageEditInput = z.strictObject({
   messageId: zId,
@@ -317,6 +360,30 @@ export const zMessengerReactionSummary = z.object({
 });
 export type MessengerReactionSummary = z.infer<typeof zMessengerReactionSummary>;
 
+export const zMessengerAttachmentView = z.object({
+  fileId: zId,
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().positive(),
+  imageWidth: z.number().int().positive().nullable().optional(),
+  imageHeight: z.number().int().positive().nullable().optional(),
+});
+export type MessengerAttachmentView = z.infer<typeof zMessengerAttachmentView>;
+
+export const zMessengerChannelFileItem = zMessengerAttachmentView.extend({
+  messageId: zId,
+  parentMessageId: zId.nullable(),
+  authorUserId: zId.nullable(),
+  createdAt: z.string(),
+});
+export type MessengerChannelFileItem = z.infer<typeof zMessengerChannelFileItem>;
+
+export const zMessengerAttachmentListResult = z.object({
+  items: z.array(zMessengerChannelFileItem),
+  hasMore: z.boolean(),
+});
+export type MessengerAttachmentListResult = z.infer<typeof zMessengerAttachmentListResult>;
+
 export const zMessengerMessageView = z.object({
   id: zId,
   channelId: zId,
@@ -329,6 +396,7 @@ export const zMessengerMessageView = z.object({
   body: z.string(),
   mentions: z.array(zId),
   mentionsVy: z.boolean(),
+  attachments: z.array(zMessengerAttachmentView).optional(),
   objectType: zMessengerObjectType.nullable(),
   objectId: zId.nullable(),
   approvalId: zId.nullable(),

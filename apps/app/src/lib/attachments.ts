@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared browser attachment helpers (clipboard extraction, blob download, and project task attachment transfers).
 import {
+  MESSENGER_DOC_MAX_BYTES,
+  MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_TYPES,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  type MessengerAttachmentView,
   type ProjectCommsAttachmentItem,
   type ProjectTaskAttachment,
 } from '@ludy/kernel-contract';
@@ -164,6 +168,44 @@ export async function fetchProjectWorkOrderAttachmentBlob(
 ): Promise<Blob> {
   const response = await apiFetch(
     `/api/projects/work-orders/attachments/${encodeURIComponent(attachmentId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
+  return response.blob();
+}
+
+const MESSENGER_INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
+
+export async function uploadMessengerAttachment(
+  channelId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<MessengerAttachmentView> {
+  const isImage = MESSENGER_INLINE_IMAGE_SET.has(file.type.trim().toLowerCase());
+  const maxBytes = isImage ? MESSENGER_IMAGE_MAX_BYTES : MESSENGER_DOC_MAX_BYTES;
+  return postAttachmentFile<MessengerAttachmentView>(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments`,
+    file,
+    maxBytes,
+    orgSlug,
+    () => new ClientError('messenger.attachments.emptyFile', (t) => t('messenger.attachments.emptyFile')),
+    () =>
+      new ClientError(
+        isImage ? 'messenger.attachments.imageTooLarge' : 'messenger.attachments.fileTooLarge',
+        (t) =>
+          t(isImage ? 'messenger.attachments.imageTooLarge' : 'messenger.attachments.fileTooLarge', {
+            name: file.name || 'dinh-kem',
+          }),
+      ),
+  );
+}
+
+export async function fetchMessengerAttachmentBlob(
+  channelId: string,
+  fileId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments/${encodeURIComponent(fileId)}`,
     orgSlug === undefined ? {} : { orgSlug },
   );
   return response.blob();

@@ -10570,6 +10570,7 @@ export interface MessengerMessageTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   app_name: string | null;
   app_card: ColumnType<unknown, string | null | undefined, string | null>;
+  attachments: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_messenger.read_cursor */

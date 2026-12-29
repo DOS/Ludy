@@ -6,7 +6,12 @@ import type { MemberRole, ProposalStatus } from '@ludy/db';
 import {
   COWORKER_BY_MODULE,
   COWORKER_ROSTER,
+  MESSENGER_ALLOWED_ATTACHMENT_TYPES,
   MESSENGER_COWORKER_KEYS,
+  MESSENGER_DOC_MAX_BYTES,
+  MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_TYPES,
+  MESSENGER_MAX_ATTACHMENTS,
   MESSENGER_MAX_MENTIONS,
   tableWrite,
   zMessengerAppCard,
@@ -25,6 +30,7 @@ import {
   zMessengerVyReplyStatusInput,
   type MessengerAppCard,
   type MessengerApprovalCardView,
+  type MessengerAttachmentView,
   type MessengerChannelKind,
   type MessengerChannelMemberRole,
   type MessengerCoworkerDispatchView,
@@ -46,6 +52,7 @@ import {
   type MessengerReadCursorView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { parseMessageAttachments } from './attachments.ts';
 import {
   MESSENGER_COWORKER_ROLE_TITLES,
   detectCoworkerMentions,
@@ -223,6 +230,7 @@ interface MessageRow {
   body: string;
   mentions: unknown;
   mentions_vy: boolean;
+  attachments: unknown;
   object_type: MessengerObjectType | null;
   object_id: string | null;
   approval_id: string | null;
@@ -244,6 +252,7 @@ const MESSAGE_COLUMNS = [
   'body',
   'mentions',
   'mentions_vy',
+  'attachments',
   'object_type',
   'object_id',
   'approval_id',
@@ -283,6 +292,7 @@ function toMessageView(
     body: row.body,
     mentions: parseMentions(row.mentions),
     mentionsVy: row.mentions_vy,
+    attachments: row.deleted_at ? [] : parseMessageAttachments(row.attachments),
     objectType: row.object_type,
     objectId: row.object_id,
     approvalId: row.approval_id,
@@ -908,6 +918,7 @@ export const messengerMessageSend = defineCommand({
       'body',
       'mentions',
       'mentions_vy',
+      'attachments',
       'object_type',
       'object_id',
       'approval_id',
@@ -1008,6 +1019,52 @@ export const messengerMessageSend = defineCommand({
       throw new DomainError('VALIDATION', 422, `At most ${MESSENGER_MAX_MENTIONS} human mentions are allowed per message`);
     }
 
+    const attachmentFileIds = [...new Set((input.attachmentFileIds ?? []).map((id) => id.toLowerCase()))];
+    if (attachmentFileIds.length > MESSENGER_MAX_ATTACHMENTS) {
+      throw new DomainError('VALIDATION', 422, `At most ${MESSENGER_MAX_ATTACHMENTS} attachments are allowed per message`);
+    }
+    const attachments: MessengerAttachmentView[] = [];
+    if (attachmentFileIds.length > 0) {
+      const fileRows = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id', 'filename', 'content_type', 'size_bytes', 'source', 'created_by', 'erased_at', 'image_width', 'image_height'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', attachmentFileIds)
+        .execute();
+      if (fileRows.length !== attachmentFileIds.length) {
+        throw new DomainError('VALIDATION', 422, 'One or more attachments could not be found in this organization');
+      }
+      const fileById = new Map(fileRows.map((row) => [row.id.toLowerCase(), row]));
+      for (const fileId of attachmentFileIds) {
+        const file = fileById.get(fileId);
+        if (!file || file.source !== 'messenger_attachment' || file.erased_at !== null) {
+          throw new DomainError('VALIDATION', 422, 'One or more attachments are invalid for Messenger');
+        }
+        if (file.created_by !== userId) {
+          throw new DomainError('FORBIDDEN', 403, 'You can only attach files that you uploaded');
+        }
+        if (!(MESSENGER_ALLOWED_ATTACHMENT_TYPES as readonly string[]).includes(file.content_type)) {
+          throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'One or more attachments have an unsupported file type');
+        }
+        const sizeBytes = Number(file.size_bytes);
+        const maxBytes = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(file.content_type)
+          ? MESSENGER_IMAGE_MAX_BYTES
+          : MESSENGER_DOC_MAX_BYTES;
+        if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxBytes) {
+          throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'One or more attachments exceed the size limit');
+        }
+        attachments.push({
+          fileId: file.id,
+          filename: file.filename,
+          contentType: file.content_type,
+          sizeBytes,
+          ...(file.image_width !== null && file.image_height !== null
+            ? { imageWidth: file.image_width, imageHeight: file.image_height }
+            : {}),
+        });
+      }
+    }
+
     const mentionedHumanNames = new Set<string>();
     if (mentions.length > 0) {
       const activeOrgMembers = await ctx.trx
@@ -1078,6 +1135,7 @@ export const messengerMessageSend = defineCommand({
         body: input.body,
         mentions: JSON.stringify(mentions),
         mentions_vy: mentionsVy,
+        attachments: JSON.stringify(attachments),
         object_type: input.objectType ?? null,
         object_id: input.objectId ?? null,
         approval_id: input.approvalId ?? null,
@@ -1392,6 +1450,7 @@ export const messengerMessageDelete = defineCommand({
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'body',
       'app_card',
+      'attachments',
       'deleted_at',
       'updated_at',
     ]),
@@ -1435,6 +1494,7 @@ export const messengerMessageDelete = defineCommand({
       .set({
         body: '',
         app_card: null,
+        attachments: '[]',
         deleted_at: now,
         updated_at: now,
       })
@@ -1626,6 +1686,7 @@ export const messengerMessageSystemPost = defineCommand({
       'body',
       'mentions',
       'mentions_vy',
+      'attachments',
       'object_type',
       'object_id',
       'client_idempotency_key',

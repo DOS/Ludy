@@ -150,6 +150,7 @@ const NON_DOCUMENT_SOURCES = [
   'expense_receipt',
   'hr_evidence',
   'user_avatar',
+  'messenger_attachment',
 ] as const;
 
 const STATEMENT_SUMMARY_SQL = sql<unknown>`CASE WHEN x.method = 'unsupported' AND x.status = 'done' AND x.result ->> 'kind' = 'bank_statement' THEN x.result -> 'summary' END`;

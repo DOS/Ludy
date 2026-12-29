@@ -415,6 +415,8 @@ export function MessengerThreadPanel({
 
       <MessengerComposer
         key={parentMessage.id}
+        channelId={channelId}
+        orgSlug={slug}
         channelName={channelName}
         placeholderOverride={t('placeholder')}
         gmName={gmName}
@@ -428,13 +430,14 @@ export function MessengerThreadPanel({
         sending={sendReply.isPending}
         prefillDraft={replyPrefill && replyPrefill.parentMessageId === parentMessage.id ? replyPrefill : null}
         testIdPrefix="messenger-thread-composer"
-        onSend={(body, mentions) => {
+        onSend={(body, mentions, attachmentFileIds) => {
           setReplyPrefill(null);
           return sendReply.mutateAsync({
             channelId,
             parentMessageId: parentMessage.id,
             body,
             ...(mentions && mentions.length > 0 ? { mentions } : {}),
+            ...(attachmentFileIds && attachmentFileIds.length > 0 ? { attachmentFileIds } : {}),
             clientIdempotencyKey:
               typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                 ? crypto.randomUUID()

@@ -67,6 +67,7 @@ export const messengerManifest = defineModule({
         'body',
         'mentions',
         'mentions_vy',
+        'attachments',
         'object_type',
         'object_id',
         'approval_id',
