@@ -173,6 +173,20 @@ suite('Uy AI Ads Autopilot Slice 1 product flow on PostgreSQL (#13370)', () => {
     expect(saved.aiFields).toEqual(['name', 'variants']);
     expect(saved.issues.filter((i) => i.severity === 'error')).toEqual([]);
 
+    // A change of picture alone keeps the ad texts marked as drafted; a changed text does not (#13638).
+    const resave = (variants: NonNullable<typeof preview.plan.variants>) =>
+      rt.execute<AdsCampaignDraftView>(
+        'ads.campaign.draft_save',
+        { draftId: saved.id, adAccountId: orgA.accountId, plan: { ...preview.plan, variants } },
+        { actor, orgId: orgA.orgId },
+      );
+    const drafted = preview.plan.variants ?? [];
+    const pictureOnly = await resave(drafted.map((v) => ({ ...v, mediaFileId: null })));
+    expect(pictureOnly.plan.variants?.[0]?.mediaFileId).toBeNull();
+    expect(pictureOnly.aiFields).toEqual(['name', 'variants']);
+    const reworded = await resave(drafted.map((v, i) => (i === 0 ? { ...v, headline: 'Cà phê mộc của quán' } : v)));
+    expect(reworded.aiFields).toEqual(['name']);
+
     const requested = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',
       { command: 'ads.campaign.launch', input: { draftId: saved.id } },

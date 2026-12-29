@@ -4,7 +4,7 @@
 // (deterministic fallback builder), shows clear VND daily/total budget caps and deterministic URL/policy/budget
 // check badges, lets the member edit 3-5 ad copy variants, save via Runtime.execute(), and submit for 1-tap
 // human approval (`ads.campaign.launch` proposal). Follows DESIGN.md 1.1: autonomous coworker drafts only, no chat drawer.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -23,6 +23,7 @@ import {
   type AdsCallToAction,
   type AdsCampaignAiField,
   type AdsCampaignPlanDraft,
+  type AdsCreativeAssetView,
   type AdsObjective,
   type AdsPolicyLintCode,
 } from '@ludy/kernel-contract';
@@ -34,7 +35,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { adProviderName, isSandboxProvider, keyFor, type KeyHolder } from '../lib/ads.ts';
 import {
   budgetTextOf,
@@ -44,16 +45,21 @@ import {
   variantCounters,
   type TextCounterSpec,
 } from '../lib/ads-campaigns.ts';
+import { pictureFields, picturesForBrief, sameAdTexts } from '../lib/ads-autopilot-pictures.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { tidyMoneyInput } from '../lib/money-input.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { refreshCampaigns, type PageChoice } from './ads-campaign-builder.tsx';
+import { CreativeFilePreview } from './ads-creative-studio.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
 import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
 
 interface EditableAutopilotVariant extends AdsAutopilotVariant {
   selected: boolean;
+  pictureId: string | null;
+  // Matched to the brief by Ludy, not picked by the person.
+  pictureAuto: boolean;
 }
 
 interface SavedDraftRef {
@@ -158,10 +164,62 @@ function computeUneditedAiFields(original: AdsCampaignPlanDraft, edited: AdsCamp
   if ((original.pageConnectionId ?? null) === (edited.pageConnectionId ?? null) && edited.pageConnectionId !== undefined) {
     fields.push('pageConnectionId');
   }
-  if (JSON.stringify(original.variants ?? []) === JSON.stringify(edited.variants ?? [])) {
+  if (sameAdTexts(original.variants, edited.variants)) {
     fields.push('variants');
   }
   return fields;
+}
+
+// The picture of one ad text: a Creative Studio picture of the org, or none.
+export function AutopilotVariantPicture({
+  assets,
+  loading,
+  picture,
+  auto,
+  onPick,
+}: {
+  assets: readonly AdsCreativeAssetView[];
+  loading: boolean;
+  picture: AdsCreativeAssetView | null;
+  auto: boolean;
+  onPick: (assetId: string | null) => void;
+}) {
+  const t = useTranslations('ads');
+  return (
+    <div className="flex items-start gap-3" data-testid="autopilot-variant-picture">
+      {picture && <CreativeFilePreview fileId={picture.fileId} alt={picture.headline} compact />}
+      <Field
+        label={t('autopilotBuilder.pictureLabel')}
+        hint={
+          picture && auto
+            ? t('autopilotBuilder.pictureAuto')
+            : !loading && assets.length === 0
+              ? t('autopilotBuilder.pictureEmpty')
+              : undefined
+        }
+        className="min-w-0 flex-1"
+      >
+        {(control) => (
+          <NativeSelect
+            {...control}
+            className="w-full"
+            value={picture?.id ?? ''}
+            disabled={assets.length === 0}
+            onChange={(e) => onPick(e.target.value === '' ? null : e.target.value)}
+          >
+            <NativeSelectOption value="">{t('autopilotBuilder.pictureNone')}</NativeSelectOption>
+            {assets.map((a) => (
+              <NativeSelectOption key={a.id} value={a.id}>
+                {a.status === 'approved'
+                  ? t('autopilotBuilder.pictureOption', { title: a.headline || a.filename, ratio: a.aspectRatio })
+                  : t('autopilotBuilder.pictureOptionDraft', { title: a.headline || a.filename, ratio: a.aspectRatio })}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        )}
+      </Field>
+    </div>
+  );
 }
 
 export function AdsAutopilotDraftBuilder({
@@ -235,6 +293,13 @@ export function AdsAutopilotDraftBuilder({
   // stale budget or plan numbers until they regenerate.
   const inputsChangedSinceGenerate = result !== null && generatedSignature !== null && generatedSignature !== currentInputSignature;
 
+  // The newest 100 pictures, the most the server gives. The Creative Studio on this page refreshes every read of this list, so a picture made there shows up here too.
+  const creativeAssetsRead = orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 100 } });
+  const creativeAssets = useQuery({ ...creativeAssetsRead, enabled: rules.supportsMedia });
+  const pictures = rules.supportsMedia ? (creativeAssets.data ?? []) : [];
+  // A picture archived since it was chosen is no longer in the list: the ad text shows, and saves, no picture.
+  const pictureOf = (variant: EditableAutopilotVariant) => pictures.find((a) => a.id === variant.pictureId) ?? null;
+
   const generate = useMutation(orpc.ads.generateAutopilotDraft.mutationOptions());
   const saveDraft = useMutation(orpc.ads.saveCampaignDraft.mutationOptions());
   const requestApproval = useMutation(orpc.ads.requestChange.mutationOptions());
@@ -274,10 +339,15 @@ export function AdsAutopilotDraftBuilder({
           if (generated.plan.pageConnectionId && pageConnectionId === '') {
             setPageConnectionId(generated.plan.pageConnectionId);
           }
+          // Read now, not when the button was pressed: the list may have arrived in between.
+          const available = rules.supportsMedia ? (queryClient.getQueryData(creativeAssetsRead.queryKey) ?? []) : [];
+          const matched = picturesForBrief(brief, available, generated.variants.length);
           setVariants(
             generated.variants.map((v, idx) => ({
               ...v,
               selected: idx < ADS_PLAN_LIMITS.variantsMax,
+              pictureId: matched[idx] ?? null,
+              pictureAuto: true,
             })),
           );
         },
@@ -401,6 +471,7 @@ export function AdsAutopilotDraftBuilder({
         headline: v.headline.trim(),
         primaryText: v.primaryText.trim(),
         callToAction: rules.callsToAction.includes(v.callToAction) ? v.callToAction : rules.callsToAction[0] ?? 'learn_more',
+        ...pictureFields(pictureOf(v)),
       })),
     };
   };
@@ -794,6 +865,16 @@ export function AdsAutopilotDraftBuilder({
                       {variant.creativeBrief}
                     </p>
 
+                    {rules.supportsMedia && (
+                      <AutopilotVariantPicture
+                        assets={pictures}
+                        loading={creativeAssets.data === undefined}
+                        picture={pictureOf(variant)}
+                        auto={variant.pictureAuto}
+                        onPick={(pictureId) => updateVariant(index, { pictureId, pictureAuto: false })}
+                      />
+                    )}
+
                     <Field
                       label={t('campaigns.headline')}
                       hint={
@@ -865,6 +946,7 @@ export function AdsAutopilotDraftBuilder({
             </div>
           </div>
 
+          {creativeAssets.error && <ErrorText>{errorMessage(creativeAssets.error)}</ErrorText>}
           {hasIncompleteSelectedVariant && (
             <ErrorText>{t('autopilotBuilder.variantIncompleteError')}</ErrorText>
           )}
