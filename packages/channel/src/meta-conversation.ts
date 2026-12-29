@@ -1243,7 +1243,9 @@ export class InstagramConversations implements ConversationAdapter {
           });
           attachmentId = typeof uploaded.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds } : messengerCallError(error);
+          if (externalIds.length > 0) return { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds };
+          const mapped = messengerCallError(error);
+          return mapped.kind === 'unknown' ? { kind: 'rejected', error: 'transient', code: 'IG_MEDIA_UPLOAD_FAILED' } : mapped;
         }
         if (!attachmentId) {
           return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_UPLOAD_FAILED' };

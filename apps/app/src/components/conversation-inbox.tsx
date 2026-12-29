@@ -3431,21 +3431,27 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown') && (
                 <span className="text-muted-foreground">{isKnownSendError(m.sendErrorCode) ? t(`sendError.${m.sendErrorCode}`) : t(m.sendState === 'unknown' ? 'sendErrorUnknownGeneric' : 'sendErrorGeneric')}</span>
               )}
-              {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (
-                <>
-                  {/* An unclear send that nothing can be read back for (an email, WhatsApp) is never sent again by a button: a person looks and marks it sent. */}
-                  {!(m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind)) && (
-                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
-                      {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
-                    </Button>
-                  )}
-                  {m.sendState === 'unknown' && (
-                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
-                      {t('wasSent')}
-                    </Button>
-                  )}
-                </>
-              )}
+              {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (() => {
+                const isPartialMedia = typeof m.sendErrorCode === 'string' && m.sendErrorCode.endsWith('_PARTIAL_MEDIA');
+                const hideRetry =
+                  isPartialMedia ||
+                  (m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind));
+                return (
+                  <>
+                    {/* An unclear send that nothing can be read back for (email, WhatsApp, or partial multi-part media) is never sent again by a button. */}
+                    {!hideRetry && (
+                      <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
+                        {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
+                      </Button>
+                    )}
+                    {(m.sendState === 'unknown' || isPartialMedia) && (
+                      <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
+                        {t('wasSent')}
+                      </Button>
+                    )}
+                  </>
+                );
+              })()}
               {m.hideUncertain ? (
                 <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
               ) : m.hidden && m.autoHiddenReason === 'vn_phone' ? (
@@ -4475,6 +4481,8 @@ export function ReplyBox({
                   onSelect={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
                   onPaste={(e) => {
                     if (send.isPending) return;
+                    // Spreadsheets/rich editors put both plain text and a rendered PNG on the clipboard: keep default text paste.
+                    if (e.clipboardData?.getData('text/plain')) return;
                     const pasted = extractClipboardMediaFiles(e.clipboardData);
                     if (pasted.length === 0) return;
                     e.preventDefault();

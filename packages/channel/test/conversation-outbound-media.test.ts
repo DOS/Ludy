@@ -99,7 +99,7 @@ describe('outbound media reply adapters (#13812)', () => {
       attachments: [PNG],
       callKey: 'k-fb-partial',
     });
-    expect(res).toEqual({ kind: 'unknown', code: 'FB_PARTIAL_MEDIA' });
+    expect(res).toEqual({ kind: 'unknown', code: 'FB_PARTIAL_MEDIA', externalIds: ['mid.text'] });
   });
 
   it('InstagramConversations rejects PDF, requires pageId, and uploads image via message_attachments', async () => {
@@ -223,6 +223,7 @@ describe('outbound media reply adapters (#13812)', () => {
 
   it('ZaloConversations rejects video, uploads image/file, and sends CS attachment', async () => {
     const calls: string[] = [];
+    let zaloSendCount = 0;
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       calls.push(url);
@@ -232,7 +233,8 @@ describe('outbound media reply adapters (#13812)', () => {
       if (url.includes('oa/upload/file')) {
         return new Response(JSON.stringify({ error: 0, data: { token: 'zalo_file_tok' } }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      return new Response(JSON.stringify({ error: 0, data: { message_id: 'zalo_msg_1' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      zaloSendCount += 1;
+      return new Response(JSON.stringify({ error: 0, data: { message_id: `zalo_msg_${zaloSendCount}` } }), { status: 200, headers: { 'content-type': 'application/json' } });
     });
     const zalo = new ZaloConversations(
       { appId: '1', secretKey: 's', redirectUri: 'https://example.test/cb', hubBacked: true } as never,
@@ -263,7 +265,65 @@ describe('outbound media reply adapters (#13812)', () => {
       attachments: [PNG, PDF],
       callKey: 'k-zalo-ok',
     });
-    expect(okRes).toEqual({ kind: 'accepted', externalId: 'zalo_msg_1' });
+    expect(okRes).toEqual({ kind: 'accepted', externalId: 'zalo_msg_1', externalIds: ['zalo_msg_1', 'zalo_msg_2'] });
     expect(calls).toHaveLength(4);
+  });
+
+  it('converts media upload timeouts (no part sent yet) into retryable rejected errors', async () => {
+    const waTimeout = vi.fn(async () => {
+      throw new Error('timeout');
+    });
+    const wa = new WhatsAppConversations({ call: waTimeout } as never);
+    const waRes = await wa.reply({
+      externalAccountId: '100200300',
+      secret: JSON.stringify({ accessToken: 'a'.repeat(30), wabaId: '400500600' }),
+      kind: 'direct',
+      threadId: '84901234567',
+      postId: null,
+      contactId: '84901234567',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PNG],
+      callKey: 'k-wa-upload-timeout',
+    });
+    expect(waRes).toEqual({ kind: 'rejected', error: 'transient', code: 'WA_MEDIA_UPLOAD_FAILED' });
+
+    const igTimeout = vi.fn(async () => {
+      throw new Error('timeout');
+    });
+    const ig = new InstagramConversations({ call: igTimeout } as never);
+    const igRes = await ig.reply({
+      externalAccountId: '17841400',
+      secret: JSON.stringify({ accessToken: 'tok_ig', pageId: '123456' }),
+      kind: 'direct',
+      threadId: '98765',
+      postId: null,
+      contactId: '98765',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PNG],
+      callKey: 'k-ig-upload-timeout',
+    });
+    expect(igRes).toEqual({ kind: 'rejected', error: 'transient', code: 'IG_MEDIA_UPLOAD_FAILED' });
+
+    const zaloTimeout = vi.fn(async () => {
+      throw new Error('timeout');
+    });
+    const zalo = new ZaloConversations(
+      { appId: '1', secretKey: 's', redirectUri: 'https://example.test/cb', hubBacked: true } as never,
+      zaloTimeout as typeof fetch,
+    );
+    const zaloRes = await zalo.reply({
+      externalAccountId: 'oa_1',
+      secret: JSON.stringify({ accessToken: 'z'.repeat(20) }),
+      kind: 'direct',
+      threadId: 'u_1',
+      postId: null,
+      contactId: 'u_1',
+      text: '',
+      attachments: [PNG],
+      callKey: 'k-zalo-upload-timeout',
+    });
+    expect(zaloRes).toEqual({ kind: 'rejected', error: 'transient', code: 'ZALO_MEDIA_UPLOAD_FAILED' });
   });
 });

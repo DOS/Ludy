@@ -465,7 +465,9 @@ export class WhatsAppConversations implements ConversationAdapter {
         });
         mediaId = typeof uploaded.id === 'string' && uploaded.id ? uploaded.id : null;
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : sendError(error);
+        if (externalIds.length > 0) return { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds };
+        const mapped = sendError(error);
+        return mapped.kind === 'unknown' ? { kind: 'rejected', error: 'transient', code: 'WA_MEDIA_UPLOAD_FAILED' } : mapped;
       }
       if (!mediaId) {
         return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };

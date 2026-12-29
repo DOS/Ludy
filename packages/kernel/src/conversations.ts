@@ -372,10 +372,12 @@ interface MessageRow {
   auto_reply_kind: string | null;
   auto_hidden_reason: string | null;
   template_kind: string | null;
+  attachments: string[];
+  send_error_code: string | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind',
+  'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind', 'attachments', 'send_error_code',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -6597,8 +6599,14 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };
     }
-    // Never blindly resend a multi-part media reply where earlier parts may already have reached the customer (#13812).
-    if (typeof message.send_error_code === 'string' && message.send_error_code.endsWith('_PARTIAL_MEDIA')) {
+    // Never blindly resend a multi-part media reply where earlier parts may already have reached the customer (#13812),
+    // including when the worker died mid-send (WORKER_LOST / ADAPTER_ERROR) with attachments present.
+    if (
+      (typeof message.send_error_code === 'string' && message.send_error_code.endsWith('_PARTIAL_MEDIA')) ||
+      (message.send_state === 'unknown' &&
+        (message.send_error_code === 'WORKER_LOST' || message.send_error_code === 'ADAPTER_ERROR') &&
+        message.attachments.length > 0)
+    ) {
       throw new DomainError('SEND_UNKNOWN_NO_RESEND', 409, 'Một phần tệp đính kèm có thể đã đến khách. Hãy kiểm tra trên kênh rồi đánh dấu là đã gửi, không gửi lại bằng nút');
     }
     // An email whose send is unknown may have gone out: it is not sent again blindly (a second copy would reach the customer), a person marks it sent.
