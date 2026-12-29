@@ -489,6 +489,29 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       { kind: 'bold', children: [{ kind: 'text', text: 'a' }] },
       { kind: 'bold', children: [{ kind: 'text', text: 'b' }] },
     ]);
+    // Trailing bold inside italic and trailing italic inside bold both resolve cleanly.
+    expect(parseMessengerInlineNodes('*italic **both***')).toEqual([
+      {
+        kind: 'italic',
+        children: [
+          { kind: 'text', text: 'italic ' },
+          { kind: 'bold', children: [{ kind: 'text', text: 'both' }] },
+        ],
+      },
+    ]);
+    expect(parseMessengerInlineNodes('**bold *both***')).toEqual([
+      {
+        kind: 'bold',
+        children: [
+          { kind: 'text', text: 'bold ' },
+          { kind: 'italic', children: [{ kind: 'text', text: 'both' }] },
+        ],
+      },
+    ]);
+    // Word-boundary opener stays on the stack when a rejected candidate precedes the real closing marker.
+    expect(parseMessengerInlineNodes('**Size 2**3 cm**')).toEqual([
+      { kind: 'bold', children: [{ kind: 'text', text: 'Size 2**3 cm' }] },
+    ]);
   });
 
   it('masks cross-block inline code ranges with exact parity to stripMarkdownCodePreservingOffsets (#13718)', () => {

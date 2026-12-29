@@ -109,14 +109,14 @@ function isOuterWrapped(
       core.length >= 2 &&
       leadStars % 2 === 1 &&
       trailStars % 2 === 1 &&
-      findInlineCloseItalic(core, 1).close === core.length - 1
+      computeItalicMatches(core).get(0) === core.length - 1
     );
   }
   if (core.length < len * 2 || !core.startsWith(marker) || !core.endsWith(marker)) {
     return false;
   }
   const ch = kind === 'bold' ? '*' : '~';
-  return findInlineCloseDouble(core, len, ch) === core.length - len;
+  return computeDoubleDelimiterMatches(core, ch).get(0) === core.length - len;
 }
 
 function wrapSingleSegment(
@@ -850,9 +850,11 @@ function computeDoubleDelimiterMatches(text: string, ch: '*' | '~'): Map<number,
             closeIdx += 2;
             remainingPairs -= 1;
           } else {
-            // An intraword opener failed its closing boundary check (e.g. `foo**bar**baz`).
-            // Discard it so it never swallows later valid spans on the line.
-            stack.pop();
+            // Only discard an intraword opener that failed its closing boundary check (e.g. `foo**bar**baz`);
+            // keep word-boundary openers (e.g. `**Size 2**3 cm**`) on the stack so valid later closes match.
+            if (!hasWordBoundaryBefore(text, openIndex)) {
+              stack.pop();
+            }
             rejectedClose = true;
             break;
           }
@@ -875,47 +877,56 @@ function computeDoubleDelimiterMatches(text: string, ch: '*' | '~'): Map<number,
   return matches;
 }
 
-function findInlineCloseDouble(text: string, start: number, ch: '*' | '~'): number {
-  const openIndex = start - 2;
-  return computeDoubleDelimiterMatches(text, ch).get(openIndex) ?? -1;
-}
+/**
+ * Precomputes single-asterisk italic matches in a single O(N) pass using a stack.
+ * Even `*` runs (`**`, `****`) are skipped as bold markers; odd runs contribute one italic `*`.
+ * Guarantees strictly linear time even on repeated rejected candidates (e.g. ` *a*1`).
+ */
+function computeItalicMatches(text: string): Map<number, number> {
+  const matches = new Map<number, number>();
+  const stack: number[] = [];
+  let i = 0;
 
-function findInlineCloseItalic(
-  text: string,
-  start: number,
-): { readonly close: number; readonly noMore: boolean } {
-  const openIndex = start - 1;
-  const isIntrawordOpen = !hasWordBoundaryBefore(text, openIndex);
-  let sawClosingCandidate = false;
-  let i = start;
   while (i < text.length) {
     if (text[i] === '`') {
       i = skipInlineCodeSpan(text, i);
       continue;
     }
-    if (text[i] === '*' && text[i + 1] === '*') {
-      i += 2;
-      continue;
-    }
     if (text[i] === '*') {
-      // Stop an intraword opener before it can swallow a later valid opener (e.g. `a*b and *c*`).
-      if (isIntrawordOpen && i > start && isSpace(text[i - 1]) && i + 1 < text.length && !isSpace(text[i + 1])) {
-        return { close: -1, noMore: false };
-      }
-      if (i > start && !isSpace(text[i - 1])) {
-        sawClosingCandidate = true;
-        if (isInlineBoundaryPairAllowed(text, openIndex, i + 1)) {
-          return { close: i, noMore: false };
+      let runEnd = i + 1;
+      while (runEnd < text.length && text[runEnd] === '*') runEnd += 1;
+      const runLen = runEnd - i;
+      if (runLen % 2 === 1) {
+        const canClose = i > 0 && !isSpace(text[i - 1]);
+        const canOpen = runEnd < text.length && !isSpace(text[runEnd]);
+        let closed = false;
+        let rejectedClose = false;
+
+        if (canClose && stack.length > 0) {
+          const openIndex = stack[stack.length - 1]!;
+          if (isInlineBoundaryPairAllowed(text, openIndex, runEnd)) {
+            stack.pop();
+            matches.set(openIndex, runEnd - 1);
+            closed = true;
+          } else {
+            if (!hasWordBoundaryBefore(text, openIndex)) {
+              stack.pop();
+            }
+            rejectedClose = true;
+          }
         }
-        // Stop an intraword opener at a rejected closing candidate (e.g. `dài*rộng*cao là *quan trọng*`).
-        if (isIntrawordOpen) {
-          return { close: -1, noMore: false };
+
+        if (canOpen && !closed && !rejectedClose && canAttemptInlineOpen(text, i)) {
+          stack.push(i);
         }
       }
+      i = runEnd;
+      continue;
     }
     i += 1;
   }
-  return { close: -1, noMore: !sawClosingCandidate };
+
+  return matches;
 }
 
 interface InlineParseOptions {
@@ -936,7 +947,7 @@ function pushPlainWithMask(
   from: number,
   to: number,
   wholeMasked: string | null,
-  baseOffset: number,
+  maskBaseOffset: number,
 ): void {
   if (to <= from) return;
   if (wholeMasked === null) {
@@ -944,9 +955,9 @@ function pushPlainWithMask(
     return;
   }
   let runStart = from;
-  let runMasked = wholeMasked[baseOffset + from] !== text[from];
+  let runMasked = wholeMasked[maskBaseOffset + from] !== text[from];
   for (let k = from + 1; k < to; k += 1) {
-    const curMasked = wholeMasked[baseOffset + k] !== text[k];
+    const curMasked = wholeMasked[maskBaseOffset + k] !== text[k];
     if (curMasked !== runMasked) {
       nodes.push({
         kind: 'text',
@@ -968,7 +979,8 @@ function parseInlineWithOptions(
   text: string,
   options: InlineParseOptions,
   wholeMasked: string | null,
-  baseOffset: number,
+  maskBaseOffset: number,
+  matchBaseOffset: number,
   rootText: string,
   tables: InlineMatchTables,
 ): MessengerInlineNode[] {
@@ -976,13 +988,16 @@ function parseInlineWithOptions(
   let plainStart = 0;
   let i = 0;
   let noMoreBacktick = false;
-  let noMoreItalic = !options.allowItalic;
   let noMoreLink = !options.allowLink;
+  // Compute italic matches per slice (not rootText) so trailing `*` inside a bold/strike slice
+  // (e.g. `**bold *both***`) resolves cleanly. Bounded by MAX_NESTED_DOUBLE_DEPTH, so still O(N).
+  let localItalicMatches: Map<number, number> | null = null;
   const allowBold = options.boldDepth < MAX_NESTED_DOUBLE_DEPTH;
   const allowStrike = options.strikeDepth < MAX_NESTED_DOUBLE_DEPTH;
+  const allowItalic = options.allowItalic;
 
   const flushPlain = (to: number) => {
-    pushPlainWithMask(nodes, text, plainStart, to, wholeMasked, baseOffset);
+    pushPlainWithMask(nodes, text, plainStart, to, wholeMasked, maskBaseOffset);
   };
 
   while (i < text.length) {
@@ -1020,9 +1035,9 @@ function parseInlineWithOptions(
         if (tables.strikeMatches === null) {
           tables.strikeMatches = computeDoubleDelimiterMatches(rootText, '~');
         }
-        const absClose = tables.strikeMatches.get(baseOffset + i);
+        const absClose = tables.strikeMatches.get(matchBaseOffset + i);
         if (absClose !== undefined) {
-          const close = absClose - baseOffset;
+          const close = absClose - matchBaseOffset;
           if (close > i + 2 && close <= text.length - 2) {
             flushPlain(i);
             nodes.push({
@@ -1034,7 +1049,8 @@ function parseInlineWithOptions(
                   strikeDepth: options.strikeDepth + 1,
                 },
                 wholeMasked,
-                baseOffset + i + 2,
+                maskBaseOffset + i + 2,
+                matchBaseOffset + i + 2,
                 rootText,
                 tables,
               ),
@@ -1054,9 +1070,9 @@ function parseInlineWithOptions(
         if (tables.boldMatches === null) {
           tables.boldMatches = computeDoubleDelimiterMatches(rootText, '*');
         }
-        const absClose = tables.boldMatches.get(baseOffset + i);
+        const absClose = tables.boldMatches.get(matchBaseOffset + i);
         if (absClose !== undefined) {
-          const close = absClose - baseOffset;
+          const close = absClose - matchBaseOffset;
           if (close > i + 2 && close <= text.length - 2) {
             flushPlain(i);
             nodes.push({
@@ -1068,7 +1084,8 @@ function parseInlineWithOptions(
                   boldDepth: options.boldDepth + 1,
                 },
                 wholeMasked,
-                baseOffset + i + 2,
+                maskBaseOffset + i + 2,
+                matchBaseOffset + i + 2,
                 rootText,
                 tables,
               ),
@@ -1084,34 +1101,36 @@ function parseInlineWithOptions(
     }
 
     if (ch === '*' && text[i + 1] !== '*') {
-      if (
-        !noMoreItalic &&
-        canAttemptInlineOpen(text, i) &&
-        i + 1 < text.length &&
-        !isSpace(text[i + 1])
-      ) {
-        const result = findInlineCloseItalic(text, i + 1);
-        if (result.close !== -1) {
+      if (allowItalic && i + 1 < text.length && !isSpace(text[i + 1])) {
+        if (localItalicMatches === null) {
+          localItalicMatches = computeItalicMatches(text);
+        }
+        const close = localItalicMatches.get(i);
+        if (close !== undefined && close > i + 1 && close <= text.length - 1) {
           flushPlain(i);
+          const childText = text.slice(i + 1, close);
+          // Compute fresh match tables on the italic child slice so trailing bold inside italic
+          // (e.g. `*italic **both***`) resolves relative to the child slice without losing its close.
+          // Because italic cannot nest, child slices are disjoint and total work stays linear O(N).
           nodes.push({
             kind: 'italic',
             children: parseInlineWithOptions(
-              text.slice(i + 1, result.close),
+              childText,
               {
                 ...options,
                 allowItalic: false,
               },
               wholeMasked,
-              baseOffset + i + 1,
-              rootText,
-              tables,
+              maskBaseOffset + i + 1,
+              0,
+              childText,
+              { boldMatches: null, strikeMatches: null },
             ),
           });
-          i = result.close + 1;
+          i = close + 1;
           plainStart = i;
           continue;
         }
-        if (result.noMore) noMoreItalic = true;
       }
       i += 1;
       continue;
@@ -1164,6 +1183,7 @@ export function parseMessengerInlineNodes(text: string): MessengerInlineNode[] {
     },
     null,
     0,
+    0,
     text,
     { boldMatches: null, strikeMatches: null },
   );
@@ -1188,6 +1208,7 @@ export function parseMessengerInlineNodesWithCodeMask(
       allowLink: true,
     },
     useMask ? maskedText : null,
+    0,
     0,
     text,
     { boldMatches: null, strikeMatches: null },
