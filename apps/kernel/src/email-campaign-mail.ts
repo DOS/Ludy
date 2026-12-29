@@ -114,6 +114,8 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
       typeof input.payload.contentHash === 'string' && /^[0-9a-f]{64}$/.test(input.payload.contentHash)
         ? input.payload.contentHash
         : undefined;
+    const isExternalTest = input.payload.isExternalTest === true;
+    const testReplyTo = typeof input.payload.testReplyTo === 'string' ? input.payload.testReplyTo : undefined;
     const abVariant = input.payload.abVariant === 'A' || input.payload.abVariant === 'B' ? input.payload.abVariant : undefined;
     if (!campaignId || !testRecipientEmail) return null;
 
@@ -121,6 +123,8 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
       campaignId,
       ...(campaignRevision !== undefined ? { campaignRevision } : {}),
       ...(expectedContentHash !== undefined ? { expectedContentHash } : {}),
+      ...(isExternalTest ? { isExternalTest: true } : {}),
+      ...(testReplyTo ? { testReplyTo } : {}),
       ...(testRecipientName ? { testRecipientName } : {}),
       testRecipientEmail,
       ...(abVariant ? { abVariant } : {}),

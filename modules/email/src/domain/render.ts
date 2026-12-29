@@ -11,6 +11,7 @@ export interface RenderEmailTemplateOptions {
   readonly legalAddress?: string | null | undefined;
   readonly publicUrl?: string | null | undefined;
   readonly isTestEmail?: boolean | undefined;
+  readonly hasTestReplyTo?: boolean | undefined;
 }
 
 export interface MarketingFooterContext {
@@ -375,8 +376,12 @@ export function renderEmailTemplate(
       const legalName = cleanHeaderText(resolvedFooter.legalName, 160);
       const testNotice =
         template.locale === 'vi'
-          ? `Đây là email gửi thử từ ${legalName} (chưa phải chiến dịch gửi thật). Vui lòng phản hồi email này nếu bạn không muốn nhận thêm thư thử.`
-          : `This is a test email from ${legalName} (not a live campaign send). Reply to this email if you do not want further test sends.`;
+          ? options.hasTestReplyTo
+            ? `Đây là email gửi thử từ ${legalName} (chưa phải chiến dịch gửi thật). Vui lòng phản hồi email này nếu bạn không muốn nhận thêm thư thử.`
+            : `Đây là email gửi thử từ ${legalName} (chưa phải chiến dịch gửi thật).`
+          : options.hasTestReplyTo
+            ? `This is a test email from ${legalName} (not a live campaign send). Reply to this email if you do not want further test sends.`
+            : `This is a test email from ${legalName} (not a live campaign send).`;
       htmlParts.push(
         `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:22px;border-top:1px solid #e2e8f0;"><tr><td style="padding-top:16px;font-family:${EMAIL_FONT_STACK};font-size:12px;line-height:1.55;color:#64748b;">${escapeHtml(testNotice)}</td></tr></table>`,
       );

@@ -14,6 +14,7 @@ import {
   notifyMembers,
   outboundEmailQuotaExceededError,
   suppressedEmailHashes,
+  unsubscribedEmails,
   type SoftHardQuota,
 } from '@ludy/kernel';
 import {
@@ -2753,8 +2754,10 @@ export const emailCampaignTestSend = defineCommand({
     const externalCandidates = requestedEmails.filter((em) => !seenEmails.has(em));
     let skippedCount = 0;
     let externalSuppressedCount = 0;
+    let externalUnsubscribedCount = 0;
     let externalFreqCapSkippedCount = 0;
     const externalEmailHashes: string[] = [];
+    let sendingManagerReplyTo: string | null = null;
     if (externalCandidates.length > 0) {
       const evaluated = await computeGuardMetrics(ctx, liveSetting, ctx.now);
       if (liveSetting.guardPausedAt || evaluated.breached) {
@@ -2764,10 +2767,22 @@ export const emailCampaignTestSend = defineCommand({
           'Marketing sending is paused by the deliverability guard; resolve bounce/complaint limits before sending external test emails',
         );
       }
-      // Reuse suppressedEmailHashes('marketing') to enforce 'all', 'marketing', and soft-bounce pause at enqueue time.
+      // Reuse suppressedEmailHashes('marketing') and unsubscribedEmails() so enqueue checks match marketing opt-out rules.
       const hashByEmail = await mailAddressHashes(ctx, externalCandidates);
       const uniqueHashes = [...new Set(hashByEmail.values())];
       const suppressedHashes = await suppressedEmailHashes(ctx, uniqueHashes, ['marketing'], ctx.now);
+      const unsubscribed = await unsubscribedEmails(
+        ctx,
+        externalCandidates.map((email) => ({ email })),
+      );
+      if (!from.replyTo && ctx.actor.type === 'user') {
+        const { rows: senderRows } = await sql<{ email: string | null }>`
+          SELECT email FROM ludy_kernel.member_profiles(ARRAY[${ctx.actor.userId}::uuid])`.execute(ctx.trx);
+        const senderEmail = senderRows[0]?.email?.trim().toLowerCase() ?? '';
+        if (senderEmail && isMailAddress(senderEmail)) {
+          sendingManagerReplyTo = senderEmail;
+        }
+      }
 
       // Enforce per-address 24h marketing frequency cap across campaigns, sequences, journeys, and external test sends.
       const dayAgo = new Date(ctx.now.getTime() - 86_400_000);
@@ -2794,6 +2809,11 @@ export const emailCampaignTestSend = defineCommand({
           externalSuppressedCount += 1;
           continue;
         }
+        if (unsubscribed.emails.has(email)) {
+          skippedCount += 1;
+          externalUnsubscribedCount += 1;
+          continue;
+        }
         const priorCount = recent24hCounts.get(hash) ?? 0;
         if (priorCount >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
           skippedCount += 1;
@@ -2816,6 +2836,7 @@ export const emailCampaignTestSend = defineCommand({
         memberCount: 0,
         externalCount: 0,
         externalSuppressedCount,
+        externalUnsubscribedCount,
         externalFreqCapSkippedCount,
         ...(externalEmailHashes.length > 0 ? { externalEmailHashes } : {}),
       });
@@ -2877,6 +2898,8 @@ export const emailCampaignTestSend = defineCommand({
           contentHash: campaign.content_hash,
           recipientName: t.displayName,
           recipientEmail: t.email,
+          ...(t.kind === 'external' ? { isExternalTest: true } : {}),
+          ...(t.kind === 'external' && sendingManagerReplyTo ? { testReplyTo: sendingManagerReplyTo } : {}),
           ...(campaign.ab_enabled ? { abVariant: chosenVariant } : {}),
         },
       })),
@@ -2907,6 +2930,7 @@ export const emailCampaignTestSend = defineCommand({
       memberCount: mailedUserIds.length,
       externalCount: mailedEmails.length,
       externalSuppressedCount,
+      externalUnsubscribedCount,
       externalFreqCapSkippedCount,
       ...(externalEmailHashes.length > 0 ? { externalEmailHashes } : {}),
     });
@@ -4205,6 +4229,8 @@ export const emailCampaignRenderContext = defineQuery({
     abVariant: z.enum(EMAIL_AB_VARIANTS).optional(),
     testRecipientName: z.string().optional(),
     testRecipientEmail: z.string().optional(),
+    isExternalTest: z.boolean().optional(),
+    testReplyTo: z.string().trim().toLowerCase().max(254).refine(isMailAddress, 'Invalid reply-to address').optional(),
     brandName: z.string().default('Ludy'),
     publicUrl: z.string().trim().min(1).max(340).optional(),
     unsubscribeUrl: z.string().nullable().default(null),
@@ -4284,6 +4310,25 @@ export const emailCampaignRenderContext = defineQuery({
           feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
         };
       }
+      // Fail closed at send time if an external test recipient unsubscribed after enqueue.
+      if (input.isExternalTest) {
+        const unsub = await unsubscribedEmails(ctx, [{ email: input.testRecipientEmail }]);
+        if (unsub.emails.has(input.testRecipientEmail.trim().toLowerCase())) {
+          return {
+            sendable: false,
+            skipReason: 'unsubscribed',
+            subject: subjectTemplate,
+            html: '',
+            text: '',
+            fromName: from.name || input.brandName,
+            fromAddress: from.address,
+            replyTo: from.replyTo,
+            listId: `<${campaign.topic_id}.${from.domain}>`,
+            feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
+          };
+        }
+      }
+      const effectiveTestReplyTo = from.replyTo ?? input.testReplyTo ?? null;
       const rendered = renderEmailTemplate(
         {
           kind: 'campaign',
@@ -4309,6 +4354,7 @@ export const emailCampaignRenderContext = defineQuery({
           legalAddress: orgLocale.address,
           publicUrl: resolvedPublicUrl,
           isTestEmail: true,
+          hasTestReplyTo: Boolean(effectiveTestReplyTo),
         },
       );
       return {
@@ -4318,7 +4364,7 @@ export const emailCampaignRenderContext = defineQuery({
         text: rendered.text,
         fromName: from.name || input.brandName,
         fromAddress: from.address,
-        replyTo: from.replyTo,
+        replyTo: effectiveTestReplyTo,
         listId: `<${campaign.topic_id}.${from.domain}>`,
         feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
         senderDomainId: from.senderDomainId,
