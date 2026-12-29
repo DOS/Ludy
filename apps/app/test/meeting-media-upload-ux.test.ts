@@ -20,6 +20,8 @@ describe('computeUploadProgress (#13870)', () => {
     expect(computeUploadProgress(0, 1000)).toEqual({ loaded: 0, total: 1000, percent: 0 });
     expect(computeUploadProgress(250, 1000)).toEqual({ loaded: 250, total: 1000, percent: 25 });
     expect(computeUploadProgress(500, 1000)).toEqual({ loaded: 500, total: 1000, percent: 50 });
+    // Floors so 100% appears only once all bytes are sent.
+    expect(computeUploadProgress(995, 1000)).toEqual({ loaded: 995, total: 1000, percent: 99 });
     expect(computeUploadProgress(1000, 1000)).toEqual({ loaded: 1000, total: 1000, percent: 100 });
     expect(computeUploadProgress(1500, 1000)).toEqual({ loaded: 1000, total: 1000, percent: 100 });
     expect(computeUploadProgress(-50, 1000)).toEqual({ loaded: 0, total: 1000, percent: 0 });

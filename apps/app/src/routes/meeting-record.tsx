@@ -58,7 +58,7 @@ import { MeetingMediaDropzone } from '../components/meeting-media-dropzone.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
-import { isMediaAlreadyRecorded, isMeetingUploadAborted, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
+import { isMediaAlreadyRecorded, isMeetingUploadAborted, type MeetingMediaValidationError, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
 import { formatTime } from '../lib/format.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
@@ -1712,10 +1712,12 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [uploadProgress, setUploadProgress] = useState<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
   const [uploadCancelledKind, setUploadCancelledKind] = useState<'audio' | 'video' | null>(null);
   const [uploadFailedKind, setUploadFailedKind] = useState<'audio' | 'video' | null>(null);
+  const [audioValidationError, setAudioValidationError] = useState<MeetingMediaValidationError | null>(null);
+  const [videoValidationError, setVideoValidationError] = useState<MeetingMediaValidationError | null>(null);
   // Synchronous lock (a double click lands before React re-renders) and a sequence that retires an upload when the org changes.
   const uploadingFileRef = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
-  const abortedFileByKindRef = useRef<Partial<Record<'audio' | 'video', File>>>({});
+  const abortedFilesByKindRef = useRef<{ audio: Set<File>; video: Set<File> }>({ audio: new Set(), video: new Set() });
   const uploadProgressRef = useRef<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
   const uploadSeqRef = useRef(0);
   const slugRef = useRef(slug);
@@ -1740,7 +1742,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     uploadSeqRef.current += 1;
     uploadAbortRef.current?.abort();
     uploadAbortRef.current = null;
-    abortedFileByKindRef.current = {};
+    abortedFilesByKindRef.current = { audio: new Set(), video: new Set() };
     uploadProgressRef.current = null;
     uploadingFileRef.current = false;
     batchSeqRef.current += 1;
@@ -1753,6 +1755,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setUploadProgress(null);
     setUploadCancelledKind(null);
     setUploadFailedKind(null);
+    setAudioValidationError(null);
+    setVideoValidationError(null);
     setUploadMeetingCreated(false);
     setUploadedKinds([]);
     setUploadAudioFile(null);
@@ -2179,6 +2183,18 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       setFormError(t('record.uploadFileRequired'));
       return;
     }
+    const blockingMediaError = audioValidationError ?? (withVideo ? videoValidationError : null);
+    if (blockingMediaError !== null) {
+      const errorKind = audioValidationError !== null ? 'audio' : 'video';
+      setFormError(
+        blockingMediaError === 'empty'
+          ? t('record.mediaUpload.errors.empty')
+          : blockingMediaError === 'type'
+            ? t(errorKind === 'audio' ? 'record.mediaUpload.errors.typeAudio' : 'record.mediaUpload.errors.typeVideo')
+            : t(errorKind === 'audio' ? 'record.mediaUpload.errors.tooLargeAudio' : 'record.mediaUpload.errors.tooLargeVideo'),
+      );
+      return;
+    }
     const seq = ++uploadSeqRef.current;
     const startSlug = slug;
     // Same org and still the latest upload: may touch the shared upload state. Mounted too: may repaint or navigate.
@@ -2235,8 +2251,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           });
         } catch (err) {
           if (isMediaAlreadyRecorded(err)) {
-            const prevAborted = abortedFileByKindRef.current.audio;
-            if (prevAborted && prevAborted !== audioFile && live()) {
+            const seen = abortedFilesByKindRef.current.audio;
+            if (Array.from(seen).some((prev) => prev !== audioFile) && live()) {
               toast(t('record.mediaUpload.keptPrevious'), 'success');
             }
           } else {
@@ -2244,7 +2260,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           }
         }
         if (!current()) return;
-        delete abortedFileByKindRef.current.audio;
+        abortedFilesByKindRef.current.audio.clear();
         uploadedKindsRef.current.add('audio');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
@@ -2267,8 +2283,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           });
         } catch (err) {
           if (isMediaAlreadyRecorded(err)) {
-            const prevAborted = abortedFileByKindRef.current.video;
-            if (prevAborted && prevAborted !== videoFile && live()) {
+            const seen = abortedFilesByKindRef.current.video;
+            if (Array.from(seen).some((prev) => prev !== videoFile) && live()) {
               toast(t('record.mediaUpload.keptPrevious'), 'success');
             }
           } else {
@@ -2276,7 +2292,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           }
         }
         if (!current()) return;
-        delete abortedFileByKindRef.current.video;
+        abortedFilesByKindRef.current.video.clear();
         uploadedKindsRef.current.add('video');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
@@ -2292,7 +2308,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       if (isMeetingUploadAborted(err)) {
         if (activeKind !== null) {
           const activeFile = activeKind === 'audio' ? audioFile : videoFile;
-          if (activeFile) abortedFileByKindRef.current[activeKind] = activeFile;
+          if (activeFile) abortedFilesByKindRef.current[activeKind].add(activeFile);
           setUploadCancelledKind(activeKind);
         }
         return;
@@ -2302,7 +2318,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       }
       if (activeKind !== null) {
         const activeFile = activeKind === 'audio' ? audioFile : videoFile;
-        if (activeFile) abortedFileByKindRef.current[activeKind] = activeFile;
+        if (activeFile) abortedFilesByKindRef.current[activeKind].add(activeFile);
         setUploadFailedKind(activeKind);
       }
       setFormError(errorMessage(err));
@@ -2479,7 +2495,10 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     phase,
   });
   const startDisabled = mode === 'live' ? readinessBlocker !== null : blocker !== null || unsupported || phase !== 'idle';
-  const uploadDisabled = mode === 'upload' ? readinessBlocker !== null : blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const uploadDisabled =
+    audioValidationError !== null ||
+    (withVideo && videoValidationError !== null) ||
+    (mode === 'upload' ? readinessBlocker !== null : blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle');
   const readinessMessage =
     readinessBlocker === null || readinessBlocker === 'busy'
       ? null
@@ -2871,6 +2890,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                       setUploadFailedKind((cur) => (cur === 'audio' ? null : cur));
                       setUploadAudioFile(file);
                     }}
+                    onValidationErrorChange={setAudioValidationError}
                     disabled={uploadedKinds.includes('audio') || uploadingFile}
                     uploaded={uploadedKinds.includes('audio')}
                     progress={uploadProgress?.kind === 'audio' ? uploadProgress.progress : null}
@@ -2893,6 +2913,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                         setWithVideo(checked);
                         if (!checked && !uploadedKindsRef.current.has('video')) {
                           setUploadVideoFile(null);
+                          setVideoValidationError(null);
                           setUploadCancelledKind((cur) => (cur === 'video' ? null : cur));
                           setUploadFailedKind((cur) => (cur === 'video' ? null : cur));
                         }
@@ -2914,6 +2935,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                           setUploadFailedKind((cur) => (cur === 'video' ? null : cur));
                           setUploadVideoFile(file);
                         }}
+                        onValidationErrorChange={setVideoValidationError}
                         disabled={uploadedKinds.includes('video') || uploadingFile}
                         uploaded={uploadedKinds.includes('video')}
                         progress={uploadProgress?.kind === 'video' ? uploadProgress.progress : null}

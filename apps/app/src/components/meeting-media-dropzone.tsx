@@ -60,6 +60,7 @@ export interface MeetingMediaDropzoneProps {
   retryable?: boolean | undefined;
   onCancel?: (() => void) | undefined;
   onRetry?: (() => void) | undefined;
+  onValidationErrorChange?: ((error: MeetingMediaValidationError | null) => void) | undefined;
   describedBy?: string | undefined;
   testId?: string | undefined;
   accept?: string | undefined;
@@ -89,6 +90,7 @@ export function MeetingMediaDropzone({
   retryable = false,
   onCancel,
   onRetry,
+  onValidationErrorChange,
   describedBy,
   testId,
   accept,
@@ -103,17 +105,25 @@ export function MeetingMediaDropzone({
   const [dragging, setDragging] = useState(false);
   const [validationError, setValidationError] = useState<ValidationErrorDetail | null>(null);
 
+  const onValidationErrorChangeRef = useRef(onValidationErrorChange);
+  onValidationErrorChangeRef.current = onValidationErrorChange;
+
+  const setValidation = (next: ValidationErrorDetail | null) => {
+    setValidationError(next);
+    onValidationErrorChangeRef.current?.(next?.error ?? null);
+  };
+
   useEffect(() => {
-    setValidationError(null);
+    setValidation(null);
     dragDepthRef.current = 0;
     setDragging(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, resetKey]);
 
   useEffect(() => {
     if (disabled) {
       dragDepthRef.current = 0;
       setDragging(false);
-      setValidationError(null);
     }
   }, [disabled]);
 
@@ -135,19 +145,19 @@ export function MeetingMediaDropzone({
 
   const applyCandidate = (candidate: File | null, fromDrop = false) => {
     if (candidate === null) {
-      setValidationError(null);
+      setValidation(null);
       onFileChange(null);
       clearNativeInput();
       return;
     }
     const problem = validateMeetingMediaFile(kind, candidate);
     if (problem !== null) {
-      setValidationError({ error: problem, extractAudio: kind === 'audio' && needsAudioExtraction(candidate) });
+      setValidation({ error: problem, extractAudio: kind === 'audio' && needsAudioExtraction(candidate) });
       onFileChange(null);
       clearNativeInput();
       return;
     }
-    setValidationError(null);
+    setValidation(null);
     if (fromDrop) {
       clearNativeInput();
     }
@@ -424,10 +434,24 @@ export function MeetingMediaDropzone({
       </div>
 
       {validationError !== null && (
-        <div data-testid={`${id}-validation-error`}>
-          <ErrorText id={errorId}>
-            {t(validationMessageKey(kind, validationError.error, validationError.extractAudio))}
-          </ErrorText>
+        <div className="flex flex-wrap items-start justify-between gap-2" data-testid={`${id}-validation-error`}>
+          <div className="min-w-0 flex-1">
+            <ErrorText id={errorId}>
+              {t(validationMessageKey(kind, validationError.error, validationError.extractAudio))}
+            </ErrorText>
+          </div>
+          {file === null && !disabled && !isUploading && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0 max-md:min-h-11 max-md:min-w-11"
+              onClick={() => setValidation(null)}
+              data-testid={`${id}-dismiss-error`}
+            >
+              {t('record.mediaUpload.dismissError')}
+            </Button>
+          )}
         </div>
       )}
     </div>

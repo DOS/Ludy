@@ -22117,6 +22117,7 @@ export const en = {
         cancelAria: 'Cancel upload of {name}',
         cancelled: 'Upload cancelled. Your file is still selected so you can retry.',
         keptPrevious: 'The previously uploaded file was already saved on the server and kept.',
+        dismissError: 'Dismiss',
         retry: 'Retry',
         errors: {
           empty: 'The selected file is empty. Choose another file.',

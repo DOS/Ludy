@@ -22147,6 +22147,7 @@ export const vi = {
         cancelAria: 'Hủy tải lên tệp {name}',
         cancelled: 'Đã hủy tải lên. Tệp vẫn được giữ để bạn thử lại bất cứ lúc nào.',
         keptPrevious: 'Tệp tải lên trước đó đã được lưu trên máy chủ và được giữ nguyên.',
+        dismissError: 'Bỏ qua',
         retry: 'Thử lại',
         errors: {
           empty: 'Tệp đang trống. Hãy chọn tệp khác.',

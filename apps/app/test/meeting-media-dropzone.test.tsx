@@ -183,13 +183,15 @@ describe('MeetingMediaDropzone (#13870)', () => {
     expect(container.querySelector('[data-testid="meeting-audio-processing"]')).not.toBeNull();
   });
 
-  it('prevents default browser drop navigation when locked and shows 2 GB error for oversized MP4 in audio field', async () => {
+  it('prevents default browser drop navigation when locked, reports validation errors to parent, and supports dismiss', async () => {
     const onFileChange = vi.fn();
+    const onValidationErrorChange = vi.fn();
     const { container, renderProps } = await mount({
       id: 'meeting-audio',
       kind: 'audio',
       file: null,
       onFileChange,
+      onValidationErrorChange,
       disabled: true,
     });
 
@@ -203,8 +205,8 @@ describe('MeetingMediaDropzone (#13870)', () => {
     expect(dataTransfer.dropEffect).toBe('none');
     expect(dropzone.getAttribute('data-dragging')).toBe('false');
 
-    // Re-enable and drop an MP4 > 2 GB: error must cite 2 GB, not 300 MB.
-    await renderProps({ id: 'meeting-audio', kind: 'audio', file: null, onFileChange, disabled: false });
+    // Re-enable and drop an MP4 > 2 GB: error must cite 2 GB, not 300 MB, and notify parent.
+    await renderProps({ id: 'meeting-audio', kind: 'audio', file: null, onFileChange, onValidationErrorChange, disabled: false });
     const hugeVideo = { name: 'huge.mp4', type: 'video/mp4', size: 2 * 1024 * 1024 * 1024 + 1 } as File;
     await act(async () => {
       dispatchDrop(dropzone, hugeVideo);
@@ -212,11 +214,19 @@ describe('MeetingMediaDropzone (#13870)', () => {
     const errorText = container.querySelector('[data-testid="meeting-audio-validation-error"]')!.textContent;
     expect(errorText).toContain('2 GB');
     expect(errorText).not.toContain('300 MB');
+    expect(onValidationErrorChange).toHaveBeenLastCalledWith('tooLarge');
 
     // Visible pick button has a field-specific accessible name and references the validation error.
     const pickBtn = container.querySelector('[data-testid="meeting-audio-pick"]')!;
     expect(pickBtn.getAttribute('aria-label')).toContain('audio');
     expect(pickBtn.getAttribute('aria-invalid')).toBe('true');
     expect(pickBtn.getAttribute('aria-describedby')).toBeTruthy();
+
+    // Dismiss clears the error and notifies parent so submit can proceed.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-audio-dismiss-error"]'));
+    });
+    expect(container.querySelector('[data-testid="meeting-audio-validation-error"]')).toBeNull();
+    expect(onValidationErrorChange).toHaveBeenLastCalledWith(null);
   });
 });

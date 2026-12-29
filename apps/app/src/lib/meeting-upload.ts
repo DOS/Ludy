@@ -86,7 +86,8 @@ export function computeUploadProgress(loaded: number, total: number): MeetingUpl
   const safeTotal = typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : 0;
   const rawLoaded = typeof loaded === 'number' && Number.isFinite(loaded) && loaded > 0 ? loaded : 0;
   const clampedLoaded = safeTotal > 0 ? Math.min(safeTotal, rawLoaded) : 0;
-  const percent = safeTotal > 0 ? Math.min(100, Math.max(0, Math.round((clampedLoaded / safeTotal) * 100))) : 0;
+  // Floor so 100% appears only once every byte has been sent (avoid locking Cancel early at 99.5%).
+  const percent = safeTotal > 0 ? Math.min(100, Math.max(0, Math.floor((clampedLoaded / safeTotal) * 100))) : 0;
   return { loaded: clampedLoaded, total: safeTotal, percent };
 }
 
