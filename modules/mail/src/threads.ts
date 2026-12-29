@@ -253,6 +253,7 @@ export function toMessageView(
     to_addresses: unknown;
     cc_addresses: unknown;
     bcc_addresses: unknown;
+    reply_to_addresses: unknown;
     subject: string;
     body_text: string;
     sanitized_html_key: string | null;
@@ -287,6 +288,7 @@ export function toMessageView(
     toAddresses: parseAddressList(row.to_addresses),
     ccAddresses: parseAddressList(row.cc_addresses),
     bccAddresses: parseAddressList(row.bcc_addresses),
+    replyToAddresses: parseAddressList(row.reply_to_addresses),
     subject: row.subject,
     bodyText: row.body_text,
     hasSanitizedHtml: row.sanitized_html_key !== null,
