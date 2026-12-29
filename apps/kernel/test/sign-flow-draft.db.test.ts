@@ -1214,5 +1214,159 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     expect(inferredPayload.partyId).toBe(quotePartyId);
     expect(inferredPayload.contractValue).toBe('330000');
     expect(inferredPayload.currency).toBe('VND');
+
+    // Cross-entity security invariant: explicit sourceKind: 'standalone' must still enforce
+    // legal-entity scope and preserve resolvedEntityId from the source envelope's linked quote.
+    const fEntityB = await seedPdfFile(orgA, ownerA, 'quote-entity-b-env');
+    const quoteBId = randomUUID();
+    const { entityB, quoteEnvBId } = await admin(async (c) => {
+      const nextEntityId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+           VALUES ($1, 'Chi nhánh B #13727', 'branch', $2) RETURNING id`,
+          [orgA, ownerA],
+        )
+      ).rows[0]!.id;
+      let localDealId = dealA;
+      if (!localDealId) {
+        const stageId = (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC LIMIT 1`,
+            [orgA],
+          )
+        ).rows[0]!.id;
+        localDealId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+             VALUES ($1, $2, 'Deal 13727 B', '440000', 'VND', $3, 'z2', $4) RETURNING id`,
+            [orgA, quotePartyId, stageId, ownerA],
+          )
+        ).rows[0]!.id;
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         ) VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-13727-B', now(), 'link', $6, '400000', '40000', '440000', 'VND')`,
+        [orgA, quoteBId, localDealId, quotePartyId, ownerA, nextEntityId],
+      );
+      const envId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng chi nhánh B', 'completed', 'sequential', 'crm_quote', $2, $3, $4, $5, $6, 'passed', 'sealed', $7, now(), $8)
+           RETURNING id`,
+          [orgA, quoteBId, fEntityB.id, fEntityB.storageKey, fEntityB.generation, fEntityB.sha256, '9'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+      return { entityB: nextEntityId, quoteEnvBId: envId };
+    });
+
+    // Scoped flow on entityA must fail closed with RECORD_UNREADABLE against entityB's quote-linked source envelope.
+    const scopedCrossEntityFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Cross-entity scoped standalone #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: quoteEnvBId,
+                sourceKind: 'standalone',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: scopedCrossEntityFlow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const scopedCrossRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: scopedCrossEntityFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: quoteEnvBId, sourceKind: 'crm_quote' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(scopedCrossRes.proposalsEnqueued).toHaveLength(0);
+    expect(scopedCrossRes.reasonCode).toBe('RECORD_UNREADABLE');
+
+    // Unscoped flow must still file the proposal under entityB (not default entityA) without inferring party/price.
+    const unscopedFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Cross-entity unscoped standalone #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        steps: [
+          {
+            id: 'propose',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: quoteEnvBId,
+                sourceKind: 'standalone',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: unscopedFlow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const unscopedRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: unscopedFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: quoteEnvBId, sourceKind: 'crm_quote' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(unscopedRes.status).toBe('waiting_approval');
+    expect(unscopedRes.proposalsEnqueued).toHaveLength(1);
+    const unscopedProp = await admin(async (c) => {
+      const r = await c.query<{
+        legal_entity_id: string | null;
+        payload: {
+          sourceKind: string;
+          partyId: string | null;
+          contractValue: string | null;
+          currency: string | null;
+        };
+      }>(
+        'SELECT legal_entity_id, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+        [orgA, unscopedRes.proposalsEnqueued[0]!],
+      );
+      return r.rows[0]!;
+    });
+    expect(unscopedProp.legal_entity_id).toBe(entityB);
+    expect(unscopedProp.payload.sourceKind).toBe('standalone');
+    expect(unscopedProp.payload.partyId).toBeNull();
+    expect(unscopedProp.payload.contractValue).toBeNull();
+    expect(unscopedProp.payload.currency).toBeNull();
   });
 });

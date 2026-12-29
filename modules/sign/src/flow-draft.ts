@@ -520,6 +520,9 @@ export function buildDeterministicSignFlowDraftPayload(
         );
       }
       recipients = matched;
+    } else if (payload.templateId && facts.templateRoles && facts.templateRoles.length === 0) {
+      // Zero-role template: keep recipients empty instead of inventing positional role keys (e.g. r1).
+      recipients = [];
     } else {
       // Non-template renewal: keep stored keys, invent collision-free keys only for null keys.
       const usedKeys = new Set<string>();

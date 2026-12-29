@@ -397,6 +397,29 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
     expect(built.recipients).toEqual([]);
     expect(built.partyId).toBe('01900000-0000-7000-8000-000000000030');
     expect(built.contractValue).toBe('48000000');
+
+    const withSourceSigners = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+      },
+      templateTitle: 'Mẫu chưa cấu hình vai trò',
+      templateRoles: [],
+      sourceEnvelopeSigners: [
+        {
+          roleKey: null,
+          signerRole: 'signer',
+          roleLabel: 'Khách hàng',
+          routingOrder: 1,
+          name: 'Khách hàng cũ',
+          email: 'khach@example.test',
+          phone: null,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+      ],
+    });
+    expect(withSourceSigners.recipients).toEqual([]);
   });
 
   it('skips cc recipients and ambiguous duplicate emails when indexing signer emails (#13727)', () => {

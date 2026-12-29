@@ -1400,10 +1400,12 @@ async function prepareFlowSignDraftProposal(
         dealCurrency = deal.currency;
       }
     }
+    // Always look up the source envelope's linked CRM record when CRM is on so
+    // legal-entity scope checks and resolvedEntityId cannot be bypassed by an explicit
+    // sourceKind. Gate only party/price inference on allowSourceEnvCrmFallback.
     const allowSourceEnvCrmFallback =
       parsed.data.sourceKind === undefined && !rawQuoteId && !rawOrderId;
-    const effectiveQuoteId =
-      rawQuoteId ?? (allowSourceEnvCrmFallback && sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
+    const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
     if (effectiveQuoteId) {
       const q = await ctx.trx
         .selectFrom('ludy_crm.quote')
@@ -1414,15 +1416,16 @@ async function prepareFlowSignDraftProposal(
       if (q) {
         assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
         if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
-        if (!partyId) partyId = q.party_id;
-        quoteTotal = q.total;
-        quoteCurrency = q.currency;
+        if (rawQuoteId === effectiveQuoteId || allowSourceEnvCrmFallback) {
+          if (!partyId) partyId = q.party_id;
+          quoteTotal = q.total;
+          quoteCurrency = q.currency;
+        }
       } else if (effectiveSourceKind === 'crm_quote' && rawQuoteId === effectiveQuoteId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
       }
     }
-    const effectiveOrderId =
-      rawOrderId ?? (allowSourceEnvCrmFallback && sourceEnvKind === 'crm_order' ? sourceEnvId : null);
+    const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
     if (effectiveOrderId) {
       const so = await ctx.trx
         .selectFrom('ludy_crm.sales_order')
@@ -1433,7 +1436,9 @@ async function prepareFlowSignDraftProposal(
       if (so) {
         assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
         if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
-        if (!partyId) partyId = so.party_id;
+        if (rawOrderId === effectiveOrderId || allowSourceEnvCrmFallback) {
+          if (!partyId) partyId = so.party_id;
+        }
       } else if (effectiveSourceKind === 'crm_order' && rawOrderId === effectiveOrderId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
       }
