@@ -185,6 +185,8 @@ export function MessengerPage() {
   );
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [jumpTarget, setJumpTarget] = useState<{ channelId: string; messageId: string; seq: number } | null>(null);
+  const [jumpSeq, setJumpSeq] = useState(0);
+  const jumpSeqRef = useRef(0);
   const [highlightState, setHighlightState] = useState<{ messageId: string | null; seq: number }>({
     messageId: null,
     seq: 0,
@@ -694,10 +696,17 @@ export function MessengerPage() {
   const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
   useEffect(() => {
     if (!activeJumpMessageId || search.thread || !activeChannel) return;
-    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage) return;
+    if (
+      messagesQuery.isPending ||
+      messagesQuery.isFetching ||
+      messagesQuery.isFetchingNextPage ||
+      messagesQuery.isError
+    ) {
+      return;
+    }
     if (messages.some((m) => m.id === activeJumpMessageId)) return;
     const fetchKey = `${activeChannel.id}:${activeJumpMessageId}`;
-    const jumpKey = `${activeChannel.id}:${activeJumpMessageId}`;
+    const jumpKey = `${activeChannel.id}:${activeJumpMessageId}:${jumpSeq}`;
     if (handledJumpKeyRef.current === jumpKey) return;
     if (autoFetchTargetRef.current.key !== fetchKey) {
       autoFetchTargetRef.current = { key: fetchKey, pages: 0 };
@@ -715,11 +724,14 @@ export function MessengerPage() {
   }, [
     activeJumpMessageId,
     jumpTarget,
+    jumpSeq,
     search.thread,
     activeChannel,
     messages,
     messagesQuery.isPending,
+    messagesQuery.isFetching,
     messagesQuery.isFetchingNextPage,
+    messagesQuery.isError,
     messagesQuery.hasNextPage,
     messagesQuery.fetchNextPage,
     t,
@@ -727,7 +739,11 @@ export function MessengerPage() {
 
   // Trigger thread-reply highlight for URL deep links (?thread=...&message=...) such as Cmd+K hits and copied permalinks.
   useEffect(() => {
-    if (!activeChannel || !search.thread || !search.message) return;
+    if (!search.thread || !search.message) {
+      handledThreadJumpKeyRef.current = null;
+      return;
+    }
+    if (!activeChannel) return;
     if (search.channel && search.channel !== activeChannel.id) return;
     if (!/^[a-zA-Z0-9_-]+$/.test(search.message)) return;
     const threadJumpKey = `${activeChannel.id}:${search.thread}:${search.message}`;
@@ -738,10 +754,14 @@ export function MessengerPage() {
 
   // Scroll deep-linked ?message=<id> or in-channel search jump target into view once rendered (exactly once per jump key).
   useEffect(() => {
-    if (!activeJumpMessageId || !activeChannel || typeof document === 'undefined' || !/^[a-zA-Z0-9_-]+$/.test(activeJumpMessageId)) {
+    if (!activeJumpMessageId) {
+      handledJumpKeyRef.current = null;
       return;
     }
-    const jumpKey = `${activeChannel.id}:${activeJumpMessageId}`;
+    if (!activeChannel || typeof document === 'undefined' || !/^[a-zA-Z0-9_-]+$/.test(activeJumpMessageId)) {
+      return;
+    }
+    const jumpKey = `${activeChannel.id}:${activeJumpMessageId}:${jumpSeq}`;
     if (handledJumpKeyRef.current === jumpKey) return;
     const container = timelineRef.current;
     const target = container?.querySelector(`[data-testid="messenger-message-${activeJumpMessageId}"]`);
@@ -754,7 +774,7 @@ export function MessengerPage() {
       target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
       triggerHighlight(activeJumpMessageId);
     }
-  }, [activeJumpMessageId, activeChannel, messages, triggerHighlight]);
+  }, [activeJumpMessageId, jumpSeq, activeChannel, messages, triggerHighlight]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -1120,12 +1140,11 @@ export function MessengerPage() {
       setRightPanelMode(null);
     }
     setMobilePane('chat');
-    handledJumpKeyRef.current = null;
+    jumpSeqRef.current += 1;
+    const nextSeq = jumpSeqRef.current;
+    setJumpSeq(nextSeq);
     prevSearchMessageRef.current = hit.messageId;
-    setJumpTarget((prev) => {
-      const nextSeq = (prev?.seq ?? 0) + 1;
-      return { channelId: hit.channelId, messageId: hit.messageId, seq: nextSeq };
-    });
+    setJumpTarget({ channelId: hit.channelId, messageId: hit.messageId, seq: nextSeq });
     triggerHighlight(hit.messageId);
     void navigate({
       to: '/$slug/messenger',

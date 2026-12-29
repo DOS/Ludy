@@ -37,6 +37,21 @@ const state = vi.hoisted(() => ({
   messagesList: [] as MessengerMessageView[],
   messagesByChannel: new Map<string, MessengerMessageView[]>(),
   threadReplies: [] as MessengerMessageView[],
+  searchHits: [] as Array<{
+    messageId: string;
+    channelId: string;
+    channelName: string;
+    channelKind: 'public' | 'private' | 'dm';
+    parentMessageId: string | null;
+    senderKind: 'user' | 'vy' | 'system' | 'app';
+    authorUserId: string | null;
+    excerpt: string;
+    createdAt: string;
+  }>,
+  pendingMessageList: null as {
+    promise: Promise<{ items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }>;
+    resolve: (v: { items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }) => void;
+  } | null,
   scrolledTestIds: [] as string[],
   readMarkCalls: [] as unknown[],
   toastCalls: [] as Array<{ text: string; tone: string; hasAction: boolean }>,
@@ -191,6 +206,11 @@ vi.mock('../src/lib/api.ts', async () => {
       if (payload?.parentMessageId) {
         return { items: state.threadReplies, nextCursor: null, hasMore: false };
       }
+      if (state.pendingMessageList) {
+        const pending = state.pendingMessageList;
+        state.pendingMessageList = null;
+        return pending.promise;
+      }
       const items =
         (payload?.channelId ? state.messagesByChannel.get(payload.channelId) : undefined) ??
         state.messagesList;
@@ -205,7 +225,7 @@ vi.mock('../src/lib/api.ts', async () => {
       return { ok: true };
     }
     if (joined === 'messenger.messageSearch') {
-      return { hits: [] };
+      return { hits: state.searchHits };
     }
     return {};
   };
@@ -406,6 +426,8 @@ beforeEach(() => {
   state.messagesList = [];
   state.messagesByChannel = new Map<string, MessengerMessageView[]>();
   state.threadReplies = [];
+  state.searchHits = [];
+  state.pendingMessageList = null;
   state.scrolledTestIds = [];
   state.readMarkCalls = [];
   state.toastCalls = [];
@@ -838,5 +860,161 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     );
     expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
     expect(timeline?.scrollTop).toBe(1200);
+  });
+
+  it('re-scrolls when clicking the same root search hit twice and does not snap back on a new message', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Alpha hit target', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Later message', createdAt: '2026-12-29T10:05:00.000Z' });
+    const m3 = makeMessage({ id: MSG_3, body: 'Brand new incoming message', createdAt: '2026-12-29T10:10:00.000Z' });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [m2, m1];
+    state.searchHits = [
+      {
+        messageId: MSG_1,
+        channelId: CHANNEL_ID,
+        channelName: 'BD',
+        channelKind: 'public',
+        parentMessageId: null,
+        senderKind: 'user',
+        authorUserId: USER_OTHER,
+        excerpt: 'Alpha hit target',
+        createdAt: m1.createdAt,
+      },
+    ];
+
+    const body = domHarness.installScopedDom();
+    const prevMatchMedia = (globalThis.window as { matchMedia?: unknown } | undefined)?.matchMedia;
+    if (globalThis.window) {
+      (globalThis.window as unknown as { matchMedia: (q: string) => unknown }).matchMedia = (q: string) => ({
+        matches: q.includes('1440px'),
+        media: q,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+    }
+    try {
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    const searchBtn = container.querySelector('[data-testid="messenger-header-search-btn"]');
+    await act(async () => {
+      searchBtn?.click();
+      await flushAsync();
+    });
+
+    const input = container.querySelector('[data-testid="messenger-search-input"]');
+    expect(input).not.toBeNull();
+    await act(async () => {
+      if (input) {
+        input.value = 'Alpha';
+        input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`) !== null,
+      'search hit rendered',
+    );
+    const hitBtn = container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`);
+    expect(hitBtn).not.toBeNull();
+
+    // First click
+    await act(async () => {
+      hitBtn?.click();
+      await flushAsync();
+    });
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
+
+    // Second click on the same hit (panel stays open on >= 1440px wide desktop) must scroll again immediately.
+    const hitBtnAgain = container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`);
+    expect(hitBtnAgain).not.toBeNull();
+    await act(async () => {
+      hitBtnAgain?.click();
+      await flushAsync();
+    });
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(2);
+
+    // Delivering a new message afterwards must NOT snap back to MSG_1.
+    state.messagesList = [m3, m2, m1];
+    await act(async () => {
+      await state.queryClient.invalidateQueries({
+        predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.messageList',
+      });
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_3}"]`) !== null,
+      'new incoming message rendered',
+    );
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(2);
+    } finally {
+      if (globalThis.window) {
+        if (prevMatchMedia === undefined) {
+          delete (globalThis.window as unknown as { matchMedia?: unknown }).matchMedia;
+        } else {
+          (globalThis.window as unknown as { matchMedia?: unknown }).matchMedia = prevMatchMedia;
+        }
+      }
+    }
+  });
+
+  it('waits for stale-cache refetch before jumping or raising messageTooOld', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Cached old message', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Fresh message from refetch', createdAt: '2026-12-29T10:05:00.000Z' });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [m1];
+    state.search = { channel: CHANNEL_ID, message: MSG_2 };
+
+    // Pre-seed stale cache missing MSG_2.
+    state.queryClient.setQueryData(
+      [['messenger', 'messageList'], { type: 'infinite', input: { channelId: CHANNEL_ID, limit: 50 } }],
+      {
+        pages: [{ items: [m1], nextCursor: null, hasMore: false }],
+        pageParams: [undefined],
+      },
+    );
+
+    let resolveRefetch!: (v: { items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }) => void;
+    state.pendingMessageList = {
+      promise: new Promise((resolve) => {
+        resolveRefetch = resolve;
+      }),
+      resolve: (v) => resolveRefetch(v),
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    // While refetch is still in flight, NO false messageTooOld error toast may fire.
+    expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
+
+    // Now the refetch completes with MSG_2 -> jumps and highlights cleanly!
+    state.messagesList = [m2, m1];
+    await act(async () => {
+      resolveRefetch({ items: [m2, m1], nextCursor: null, hasMore: false });
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_2}"]`)?.getAttribute('data-highlighted') === 'true',
+      'refetched deep-link target highlighted',
+    );
+    expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
+    expect(state.scrolledTestIds).toContain(`messenger-message-${MSG_2}`);
   });
 });
