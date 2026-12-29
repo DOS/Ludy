@@ -740,6 +740,13 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
                   ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
           [org.orgId, entryOct, entityId],
         );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta
+             (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '111', '2026-10-01'::date, '500', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '511', '2026-10-01'::date, '0', '500', 1, $3::uuid)`,
+          [org.orgId, entryOct, entityId],
+        );
         // Seed non-zero November revenue (300) and expense (100) so the incomplete-month guard is meaningfully exercised.
         const entryNov = randomUUID();
         await c.query(
@@ -754,6 +761,14 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
            VALUES ($1::uuid, $2::uuid, 1, '111', '200', '0', 'Cash Nov 15', $3::uuid),
                   ($1::uuid, $2::uuid, 2, '642', '100', '0', 'Expense Nov 15', $3::uuid),
                   ($1::uuid, $2::uuid, 3, '511', '0', '300', 'Revenue Nov 15', $3::uuid)`,
+          [org.orgId, entryNov, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta
+             (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '111', '2026-11-01'::date, '200', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '642', '2026-11-01'::date, '100', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '511', '2026-11-01'::date, '0', '300', 1, $3::uuid)`,
           [org.orgId, entryNov, entityId],
         );
         await c.query('COMMIT');
