@@ -2762,9 +2762,10 @@ async function executeRoutineDomainReadSql(
             ${finEntitySql('sp')}
           GROUP BY sp.legal_entity_id`.execute(trx),
         sql<{ neg_days: string }>`
-          WITH daily AS (
+          WITH acct_daily AS (
             SELECT
               jl.legal_entity_id,
+              jl.account_code,
               je.entry_date,
               pg_catalog.sum(jl.debit - jl.credit) AS daily_net
             FROM ludy_finance.journal_line jl
@@ -2774,19 +2775,38 @@ async function executeRoutineDomainReadSql(
               AND je.entry_date <= ${today}::date
               AND (jl.account_code LIKE '111%' OR jl.account_code = '1000')
               ${finEntitySql('jl')}
-            GROUP BY jl.legal_entity_id, je.entry_date
+            GROUP BY jl.legal_entity_id, jl.account_code, je.entry_date
           ),
           running AS (
             SELECT
+              legal_entity_id,
+              account_code,
               entry_date,
-              pg_catalog.sum(daily_net) OVER (PARTITION BY legal_entity_id ORDER BY entry_date ASC) AS cum_bal
-            FROM daily
+              pg_catalog.sum(daily_net) OVER (
+                PARTITION BY legal_entity_id, account_code
+                ORDER BY entry_date ASC
+              ) AS cum_bal
+            FROM acct_daily
+          ),
+          accounts AS (
+            SELECT DISTINCT legal_entity_id, account_code FROM running
+          ),
+          days AS (
+            SELECT pg_catalog.generate_series(${monthFrom}::date, ${today}::date, interval '1 day')::date AS day
           )
-          SELECT pg_catalog.count(*)::text AS neg_days
-          FROM running
-          WHERE entry_date >= ${monthFrom}::date
-            AND entry_date <= ${today}::date
-            AND cum_bal < 0`.execute(trx),
+          SELECT pg_catalog.count(DISTINCT d.day)::text AS neg_days
+          FROM days d
+          CROSS JOIN accounts a
+          LEFT JOIN LATERAL (
+            SELECT r.cum_bal
+            FROM running r
+            WHERE r.legal_entity_id = a.legal_entity_id
+              AND r.account_code = a.account_code
+              AND r.entry_date <= d.day
+            ORDER BY r.entry_date DESC
+            LIMIT 1
+          ) bal ON true
+          WHERE COALESCE(bal.cum_bal, 0) < 0`.execute(trx),
         sql<{ unbooked: string }>`
           SELECT pg_catalog.count(*)::text AS unbooked
           FROM ludy_finance.bank_line bl

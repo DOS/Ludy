@@ -103,6 +103,7 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
 
 function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string> {
   const allowed = new Set<string>();
+  const blockedMagnitudes = new Set<string>();
   const addFromString = (text: string) => {
     for (const match of text.matchAll(DIGIT_TOKEN_RE)) {
       const tok = match[0];
@@ -113,16 +114,36 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
       }
     }
   };
+  const recordBlockedMagnitude = (absStr: string) => {
+    for (const match of absStr.matchAll(DIGIT_TOKEN_RE)) {
+      const tok = match[0];
+      blockedMagnitudes.add(tok);
+      if (/^\d+$/.test(tok)) {
+        blockedMagnitudes.add(String(Number(tok)));
+      }
+    }
+    const numeric = Number(absStr);
+    if (Number.isFinite(numeric)) {
+      blockedMagnitudes.add(String(numeric));
+      blockedMagnitudes.add(new Intl.NumberFormat('vi-VN').format(numeric));
+      blockedMagnitudes.add(new Intl.NumberFormat('en-US').format(numeric));
+    }
+  };
   addFromString(input.scheduledOn);
   for (const value of Object.values(input.deterministicCounts)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
+      if (value < 0) {
+        recordBlockedMagnitude(String(Math.abs(value)));
+        continue;
+      }
       allowed.add(String(value));
       allowed.add(new Intl.NumberFormat('vi-VN').format(value));
       allowed.add(new Intl.NumberFormat('en-US').format(value));
     } else if (typeof value === 'string' && value.length > 0) {
-      // Never allow-list the bare magnitude of a negative numeric string (e.g. '-2000000'), because
-      // validateVyRoutineSummary rejects minus signs and could otherwise pass a shortfall as positive.
+      // Never allow-list the bare magnitude of a negative numeric string (e.g. '-2000000'), even when
+      // another field happens to share the same positive magnitude (e.g. approved AP = '2000000').
       if (/^-\d+(?:\.\d+)?$/.test(value)) {
+        recordBlockedMagnitude(value.slice(1));
         continue;
       }
       addFromString(value);
@@ -137,6 +158,9 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
   }
   for (const step of input.steps) {
     allowed.add(String(step.recordsReadCount));
+  }
+  for (const blocked of blockedMagnitudes) {
+    allowed.delete(blocked);
   }
   return allowed;
 }

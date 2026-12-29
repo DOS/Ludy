@@ -992,5 +992,55 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(orgWideCashRisk.counts.cash_risk_has_data).toBe(true);
     expect(orgWideCashRisk.counts.cash_risk_band).toBe('high_risk');
     expect(orgWideCashRisk.counts.cash_risk_low_point_amount).toBe('-2000000');
+
+    // Prior-month negative 1111 cash balance with larger positive 1121 and NO 1111 postings this month
+    // must still carry forward into negativeCashDays > 0 and flag high_risk.
+    const carryOrg = await createOrg(appRt, asUser(ownerId), `CarryW37 ${randomUUID().slice(0, 6)}`);
+    const carryEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [carryOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const e1 = randomUUID();
+    const e2 = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (pg_catalog.date_trunc('month', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '5 days')::date, 'Prior neg 1111', 'finance.manual', $3, $4)`,
+        [carryOrg.orgId, e1, randomUUID(), carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 5000000::numeric, 0, $3),
+                ($1, $2, 2, '1111', 0, 5000000::numeric, $3)`,
+        [carryOrg.orgId, e1, carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (pg_catalog.date_trunc('month', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '3 days')::date, 'Larger pos 1121', 'finance.manual', $3, $4)`,
+        [carryOrg.orgId, e2, randomUUID(), carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1121', 10000000::numeric, 0, $3),
+                ($1, $2, 2, '4111', 0, 10000000::numeric, $3)`,
+        [carryOrg.orgId, e2, carryEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const carryCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: carryEntity },
+      { actor: asUser(ownerId), orgId: carryOrg.orgId },
+    );
+    expect(carryCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(Number(carryCashRisk.counts.cash_risk_negative_cash_days)).toBeGreaterThanOrEqual(1);
+    expect(carryCashRisk.counts.cash_risk_band).toBe('high_risk');
   });
 });
