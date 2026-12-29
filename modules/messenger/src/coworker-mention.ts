@@ -336,6 +336,10 @@ const EXTRA_ACTION_VERB_RE =
   /^(?:hay\s+)?(?:soan|tao|lap|chuan bi|theo doi|cap nhat|ghi nhan|luu(?!\s+y\b)|nhac|gui|viet|len|sua|xoa|huy|chot|prepare|create|update|track|follow up|note(?!\s*:)|save|remind|write|edit|cancel|delete|confirm|schedule|book)\b/;
 const RAW_NON_ACTION_PREFIX_RE = /^(?:đợi|chờ|lưu ý|ghi chú|chú ý|chỉ(?:\s|$))/iu;
 const RAW_EXTRA_CHANGE_RE = /^(?:hãy\s+)?đổi\b/iu;
+const BARE_READ_VERB_RE =
+  /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)$/i;
+const NOUN_OBJECT_LEAD_RE =
+  /^(?:cac|nhung|moi|tat ca|toan bo|so|danh sach|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -762,14 +766,34 @@ export function extractCoworkerSegment(
         if (commaIndices.length >= 1) thanksCommaIdx = commaIndices[commaIndices.length - 1]!;
       }
 
+      const condAfterMarker = gLeading.split(/\b(?:thì|thi|then)\b|,/i).slice(1).join(' ').trim();
+      const hasCondOwnedAction =
+        detectR2R3ActionIntent(gLeading) !== null ||
+        (condAfterMarker.length > 0 && isTrailingSplitAction(condAfterMarker));
       if (
         gStart === 0 &&
         gHasUnclaimedLeading &&
         lastActiveKeys.size > 0 &&
         isConditionalPrefix(gLeading) &&
-        detectR2R3ActionIntent(gLeading) === null &&
+        !hasCondOwnedAction &&
         !isIndependentActionClause(gTrailing)
       ) {
+        if (gNext) {
+          // A later coworker group in this same conditional clause owns its action (e.g.
+          // "@Dy tóm tắt hội thoại\nnếu @Vy duyệt thì @Ly chuyển khoản 5 triệu"): defer the condition
+          // prefix to that later group without bleeding into the previously active coworker.
+          deferredTrailing = cleanSegmentText(nfc.slice(clause.start, gNext.start));
+          resolvePendingMentionsOnClaim(null);
+          for (const k of groupKeys) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, gTrailing);
+            }
+          }
+          lastLeadingOnlyText = null;
+          prevHasTrailing = gHasTrailing;
+          gStart = gEnd + 1;
+          continue;
+        }
         // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
         // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi @Vy duyệt", "; sau khi có xác nhận của @Vy",
         // or "\nnếu @Vy đồng ý").
@@ -850,12 +874,17 @@ export function extractCoworkerSegment(
         const semiJoined = joinCoworkerSegments(semiParts);
         let chosen = semiJoined;
         // Space-join only the two halves surrounding inline mentions (keeping pending lines separated by '; ')
-        // and prefer it whenever it surfaces a strictly higher-risk R2/R3 intent (R3 money > R3 spend > R2 > null).
+        // when it either surfaces a strictly higher-risk R2/R3 intent (R3 money > R3 spend > R2 > null) OR
+        // restores a bare read-only verb + noun-object phrase (e.g. "Tóm tắt @Vy @Ly các giao dịch chuyển khoản").
         if (gHasUnclaimedLeading && gHasTrailing) {
           const inlineJoined = joinCoworkerSegments([...consumedPending, `${gLeading} ${gTrailing}`]);
+          const isSplitReadVerbObject =
+            BARE_READ_VERB_RE.test(stripDiacritics(gLeading).trim()) &&
+            NOUN_OBJECT_LEAD_RE.test(stripDiacritics(gTrailing).trim());
           if (
+            isSplitReadVerbObject ||
             actionIntentRank(detectR2R3ActionIntent(inlineJoined)) >
-            actionIntentRank(detectR2R3ActionIntent(semiJoined))
+              actionIntentRank(detectR2R3ActionIntent(semiJoined))
           ) {
             chosen = inlineJoined;
           }

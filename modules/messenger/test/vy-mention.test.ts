@@ -1070,5 +1070,37 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
     }
+
+    // Conditional clause introducing a later coworker's action keeps the condition on that later coworker only.
+    for (const sep of ['\n', '; ']) {
+      const condForLaterGroupMsg = `@Dy tóm tắt hội thoại${sep}nếu @Vy duyệt thì @Ly chuyển khoản 5 triệu`;
+      expect(extractCoworkerSegment(condForLaterGroupMsg, 'sales')).toBe('tóm tắt hội thoại');
+      expect(extractCoworkerSegment(condForLaterGroupMsg, 'finance')).toBe(
+        'nếu @Vy duyệt thì; chuyển khoản 5 triệu',
+      );
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condForLaterGroupMsg, 'sales'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condForLaterGroupMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condForLaterGroupMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Conditional clause whose own action is read-only stays with the mentioned coworker, not the previous one.
+    const condReadTaskMsg = '@Ly chuyển khoản 5 triệu\nKhi xong thì tóm tắt doanh thu @Vy';
+    expect(extractCoworkerSegment(condReadTaskMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(condReadTaskMsg, 'gm')).toBe('Khi xong thì tóm tắt doanh thu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condReadTaskMsg, 'gm'))).toBeNull();
+
+    // Bare read verb split by inline mentions before a noun object stays exempted from R3 money gating.
+    const readVerbSplitObjectMsg = 'Tóm tắt @Vy @Ly các giao dịch chuyển khoản tháng này';
+    expect(extractCoworkerSegment(readVerbSplitObjectMsg, 'gm')).toBe(
+      'Tóm tắt các giao dịch chuyển khoản tháng này',
+    );
+    expect(extractCoworkerSegment(readVerbSplitObjectMsg, 'finance')).toBe(
+      'Tóm tắt các giao dịch chuyển khoản tháng này',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readVerbSplitObjectMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readVerbSplitObjectMsg, 'finance'))).toBeNull();
   });
 });
