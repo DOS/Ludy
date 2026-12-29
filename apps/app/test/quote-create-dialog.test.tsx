@@ -103,6 +103,12 @@ const state = vi.hoisted(() => ({
   dealCreateCalls: [] as Array<Record<string, unknown>>,
   quoteSaveCalls: [] as Array<Record<string, unknown>>,
   quoteSaveFailuresRemaining: 0,
+  quoteSaveDeferred: null as {
+    promise: Promise<Quote>;
+    resolve: (quote: Quote) => void;
+    reject: (err: unknown) => void;
+  } | null,
+  quoteSaveErrorToThrow: null as unknown,
   refreshDealsCalls: 0,
   refreshQuotesCalls: 0,
 }));
@@ -184,19 +190,25 @@ vi.mock('../src/components/deal-form.tsx', () => ({
   },
   PartyPicker: ({
     value,
+    locked,
     onPick,
   }: {
     value: PartyChoice | null;
+    locked: boolean;
     onPick: (party: PartyChoice | null) => void;
   }) => (
-    <div data-testid="stub-party-picker">
+    <div data-testid="stub-party-picker" data-locked={String(locked)}>
       <span data-testid="stub-party-value">{value?.name ?? 'none'}</span>
-      <button type="button" data-testid="pick-party-with-deal" onClick={() => onPick(PARTY_WITH_DEAL)}>
-        pick-with-deal
-      </button>
-      <button type="button" data-testid="pick-party-no-deal" onClick={() => onPick(PARTY_NO_DEAL)}>
-        pick-no-deal
-      </button>
+      {!locked && (
+        <>
+          <button type="button" data-testid="pick-party-with-deal" onClick={() => onPick(PARTY_WITH_DEAL)}>
+            pick-with-deal
+          </button>
+          <button type="button" data-testid="pick-party-no-deal" onClick={() => onPick(PARTY_NO_DEAL)}>
+            pick-no-deal
+          </button>
+        </>
+      )}
     </div>
   ),
 }));
@@ -228,9 +240,16 @@ vi.mock('../src/lib/api.ts', async () => {
         }
         if (route === 'crm.quotes.save') {
           state.quoteSaveCalls.push(input);
+          if (state.quoteSaveDeferred) {
+            const { promise } = state.quoteSaveDeferred;
+            state.quoteSaveDeferred = null;
+            return promise;
+          }
           if (state.quoteSaveFailuresRemaining > 0) {
             state.quoteSaveFailuresRemaining -= 1;
-            return Promise.reject(new Error('QUOTE_SAVE_FAILED'));
+            const err = state.quoteSaveErrorToThrow ?? Object.assign(new Error('QUOTE_SAVE_FAILED'), { code: 'MFA_REQUIRED', status: 403 });
+            state.quoteSaveErrorToThrow = null;
+            return Promise.reject(err);
           }
           return Promise.resolve(
             makeDraftQuote(String(input.dealId), PARTY_NO_DEAL.id, String(input.currency ?? 'USD')),
@@ -331,6 +350,8 @@ describe('QuoteCreateDialog (#13863)', () => {
     state.dealCreateCalls = [];
     state.quoteSaveCalls = [];
     state.quoteSaveFailuresRemaining = 0;
+    state.quoteSaveDeferred = null;
+    state.quoteSaveErrorToThrow = null;
     state.refreshDealsCalls = 0;
     state.refreshQuotesCalls = 0;
   });
@@ -404,80 +425,93 @@ describe('QuoteCreateDialog (#13863)', () => {
     const onOpenChange = vi.fn();
     const onCreated = vi.fn();
     state.quoteSaveFailuresRemaining = 1;
+    // Capture the error delivered to MutationCache to confirm code/status are preserved on partial failure.
+    const mutationErrors: unknown[] = [];
+    const origOnError = state.queryClient.getMutationCache().config.onError;
+    state.queryClient.getMutationCache().config.onError = (err) => {
+      mutationErrors.push(err);
+    };
     const { container, root } = mount(domHarness);
 
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={state.queryClient}>
-          <I18nProvider>
-            <QuoteCreateDialog
-              open
-              onOpenChange={onOpenChange}
-              slug="acme"
-              orgBaseCurrency="EUR"
-              onCreated={onCreated}
-            />
-          </I18nProvider>
-        </QueryClientProvider>,
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.queryClient}>
+            <I18nProvider>
+              <QuoteCreateDialog
+                open
+                onOpenChange={onOpenChange}
+                slug="acme"
+                orgBaseCurrency="EUR"
+                onCreated={onCreated}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="pick-party-no-deal"]')!);
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="quote-create-new-deal-fields"]') !== null,
+        'new deal fields auto-shown when customer has no open deals',
       );
-    });
 
-    await act(async () => {
-      clickNode(container.querySelector('[data-testid="pick-party-no-deal"]')!);
-    });
-    await waitUntil(
-      () => container.querySelector('[data-testid="quote-create-new-deal-fields"]') !== null,
-      'new deal fields auto-shown when customer has no open deals',
-    );
+      // Submitting without checking the explicit confirmation box must NOT create a deal.
+      await act(async () => {
+        submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
+      });
+      expect(state.dealCreateCalls).toHaveLength(0);
+      expect(state.quoteSaveCalls).toHaveLength(0);
+      expect(container.querySelector('#quote-create-confirm-deal-error')).not.toBeNull();
 
-    // Submitting without checking the explicit confirmation box must NOT create a deal.
-    await act(async () => {
-      submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
-    });
-    expect(state.dealCreateCalls).toHaveLength(0);
-    expect(state.quoteSaveCalls).toHaveLength(0);
-    expect(container.querySelector('#quote-create-confirm-deal-error')).not.toBeNull();
+      // Check confirmation box and submit: deal succeeds, first quote save fails.
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="quote-create-confirm-new-deal"]')!);
+      });
+      await act(async () => {
+        submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="quote-create-partial-deal-notice"]') !== null,
+        'partial deal created notice shown',
+      );
+      expect(state.dealCreateCalls).toEqual([
+        {
+          partyId: PARTY_NO_DEAL.id,
+          title: 'Quote for Solstice Cafe',
+          amount: '0',
+          currency: 'EUR',
+          expectedClose: null,
+        },
+      ]);
+      expect(state.quoteSaveCalls).toHaveLength(1);
+      expect(state.refreshDealsCalls).toBe(1);
+      expect(mutationErrors).toHaveLength(1);
+      expect((mutationErrors[0] as { code?: string; status?: number }).code).toBe('MFA_REQUIRED');
+      expect((mutationErrors[0] as { code?: string; status?: number }).status).toBe(403);
+      expect(container.innerHTML).toContain(`/acme/deals/${CREATED_DEAL.id}?tab=quotes`);
+      expect((container.querySelector('[data-testid="quote-create-mode-new"]') as FakeDomNode).disabled).toBe(true);
+      expect(container.querySelector('[data-testid="quote-create-submit"]')!.textContent).toBe('Retry draft quote');
 
-    // Check confirmation box and submit: deal succeeds, first quote save fails.
-    await act(async () => {
-      clickNode(container.querySelector('[data-testid="quote-create-confirm-new-deal"]')!);
-    });
-    await act(async () => {
-      submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
-    });
-    await waitUntil(
-      () => container.querySelector('[data-testid="quote-create-partial-deal-notice"]') !== null,
-      'partial deal created notice shown',
-    );
-    expect(state.dealCreateCalls).toEqual([
-      {
-        partyId: PARTY_NO_DEAL.id,
-        title: 'Quote for Solstice Cafe',
-        amount: '0',
+      // Retrying attaches the draft quote to the already-created deal without calling crm.deals.create again.
+      await act(async () => {
+        submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
+      });
+      await waitUntil(() => onCreated.mock.calls.length === 1, 'onCreated after retry');
+      expect(state.dealCreateCalls).toHaveLength(1);
+      expect(state.quoteSaveCalls).toHaveLength(2);
+      expect(state.quoteSaveCalls[1]).toEqual({
+        dealId: CREATED_DEAL.id,
         currency: 'EUR',
-        expectedClose: null,
-      },
-    ]);
-    expect(state.quoteSaveCalls).toHaveLength(1);
-    expect(state.refreshDealsCalls).toBe(1);
-    expect(container.innerHTML).toContain(`/acme/deals/${CREATED_DEAL.id}?tab=quotes`);
-    expect((container.querySelector('[data-testid="quote-create-mode-new"]') as FakeDomNode).disabled).toBe(true);
-    expect(container.querySelector('[data-testid="quote-create-submit"]')!.textContent).toBe('Retry draft quote');
-
-    // Retrying attaches the draft quote to the already-created deal without calling crm.deals.create again.
-    await act(async () => {
-      submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
-    });
-    await waitUntil(() => onCreated.mock.calls.length === 1, 'onCreated after retry');
-    expect(state.dealCreateCalls).toHaveLength(1);
-    expect(state.quoteSaveCalls).toHaveLength(2);
-    expect(state.quoteSaveCalls[1]).toEqual({
-      dealId: CREATED_DEAL.id,
-      currency: 'EUR',
-      lines: [],
-    });
-    expect(state.refreshQuotesCalls).toBe(1);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+        lines: [],
+      });
+      expect(state.refreshQuotesCalls).toBe(1);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      state.queryClient.getMutationCache().config.onError = origOnError;
+    }
   });
 
   it('blocks new-deal submit when customer deals fail to load until retry succeeds', async () => {
@@ -526,5 +560,54 @@ describe('QuoteCreateDialog (#13863)', () => {
       'existing deal select loaded after retry',
     );
     expect((container.querySelector('[data-testid="quote-create-submit"]') as FakeDomNode).disabled).toBe(false);
+  });
+
+  it('locks PartyPicker while quote creation is pending so the customer cannot change mid-request', async () => {
+    let resolveSave!: (quote: Quote) => void;
+    const promise = new Promise<Quote>((resolve) => {
+      resolveSave = resolve;
+    });
+    state.quoteSaveDeferred = { promise, resolve: resolveSave, reject: () => undefined };
+    const onCreated = vi.fn();
+    const { container, root } = mount(domHarness);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.queryClient}>
+          <I18nProvider>
+            <QuoteCreateDialog
+              open
+              onOpenChange={vi.fn()}
+              slug="acme"
+              orgBaseCurrency="EUR"
+              onCreated={onCreated}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="pick-party-with-deal"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="quote-create-deal-select"]') !== null,
+      'existing deal select visible',
+    );
+    expect(container.querySelector('[data-testid="stub-party-picker"]')!.getAttribute('data-locked')).toBe('false');
+
+    await act(async () => {
+      submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="stub-party-picker"]')!.getAttribute('data-locked') === 'true',
+      'party picker locked while request is in flight',
+    );
+    expect(container.querySelector('[data-testid="pick-party-no-deal"]')).toBeNull();
+
+    await act(async () => {
+      resolveSave(makeDraftQuote(OPEN_DEAL.id, PARTY_WITH_DEAL.id, 'USD'));
+    });
+    await waitUntil(() => onCreated.mock.calls.length === 1, 'onCreated after deferred save resolves');
   });
 });

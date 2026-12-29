@@ -50,18 +50,6 @@ export interface QuoteCreateDialogProps {
   onCreated: (quote: Quote) => void;
 }
 
-class QuoteAfterDealError extends Error {
-  readonly deal: Deal;
-  readonly causeError: unknown;
-
-  constructor(deal: Deal, causeError: unknown) {
-    super(errorMessage(causeError));
-    this.name = 'QuoteAfterDealError';
-    this.deal = deal;
-    this.causeError = causeError;
-  }
-}
-
 function QuoteCreateDialogBody({
   slug,
   orgBaseCurrency,
@@ -211,7 +199,13 @@ function QuoteCreateDialogBody({
         });
         return { quote, createdDeal: true };
       } catch (err) {
-        throw new QuoteAfterDealError(deal, err);
+        // Switch immediately to the newly created deal so retrying calls only crm.quotes.save,
+        // and rethrow the original error so global MutationCache handlers keep code/status intact.
+        setPartialDeal(deal);
+        setPickedMode('existing');
+        setPickedDealId(deal.id);
+        setConfirmNewDeal(false);
+        throw err;
       }
     },
     onMutate: () => {
@@ -225,18 +219,10 @@ function QuoteCreateDialogBody({
       onClose();
       onCreated(quote);
     },
-    onError: (err) => {
-      if (err instanceof QuoteAfterDealError) {
-        // Switch immediately to the newly created deal so retrying calls only crm.quotes.save.
-        setPartialDeal(err.deal);
-        setPickedMode('existing');
-        setPickedDealId(err.deal.id);
-        setConfirmNewDeal(false);
-      }
-    },
   });
 
   const handlePickParty = (next: PartyChoice | null) => {
+    if (createMutation.isPending) return;
     setParty(next);
     setPickedMode(null);
     setPickedDealId(null);
@@ -279,10 +265,7 @@ function QuoteCreateDialogBody({
     });
   };
 
-  const displayError =
-    createMutation.error instanceof QuoteAfterDealError
-      ? createMutation.error.causeError
-      : createMutation.error;
+  const displayError = createMutation.error;
 
   const dealCurrencyMismatch =
     effectiveMode === 'existing' &&
@@ -315,7 +298,7 @@ function QuoteCreateDialogBody({
         {(c) => (
           <PartyPicker
             value={party}
-            locked={false}
+            locked={createMutation.isPending}
             allowClear
             invalid={Boolean(fields.of('party'))}
             describedBy={c['aria-describedby']}
