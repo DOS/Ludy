@@ -295,6 +295,7 @@ export * from './hr-branch-ops.ts';
 export * from './hr-team.ts';
 export * from './hr-onboarding.ts';
 export * from './hr-journey.ts';
+export * from './hr-mcp.ts';
 export * from './hr-overtime.ts';
 export * from './hr-self-coworker.ts';
 export * from './hr-payroll.ts';

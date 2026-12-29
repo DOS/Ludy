@@ -1481,21 +1481,32 @@ export function InboxScreen({
     !facets.isPlaceholderData &&
     facets.data !== undefined;
   const paneClass = 'min-h-0 min-w-0';
+  const crmToggleLabel = crmDrawerOpen ? ti('crmDrawer.hide') : ti('crmDrawer.show');
   const crmToggleButton = (
-    <Button
-      type="button"
-      variant={crmDrawerOpen ? 'secondary' : 'outline'}
-      size="sm"
-      aria-expanded={crmDrawerOpen}
-      aria-controls={crmDrawerId}
-      aria-label={crmDrawerOpen ? ti('crmDrawer.hide') : ti('crmDrawer.show')}
-      data-testid="inbox-crm-drawer-toggle"
-      className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', TOUCH_BUTTON)}
-      onClick={toggleCrmDrawer}
-    >
-      <NavIcon name="appCrm" className="size-3.5" />
-      <span>{ti('crmDrawer.toggle')}</span>
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant={crmDrawerOpen ? 'secondary' : 'outline'}
+            size="sm"
+            aria-expanded={crmDrawerOpen}
+            aria-controls={crmDrawerId}
+            aria-label={crmToggleLabel}
+            data-testid="inbox-crm-drawer-toggle"
+            className={cn(
+              'ludy-thread-crm-toggle h-7 gap-1.5 rounded-lg px-2.5 text-xs pointer-coarse:min-w-11',
+              TOUCH_BUTTON,
+            )}
+            onClick={toggleCrmDrawer}
+          />
+        }
+      >
+        <NavIcon name="appCrm" className="size-3.5" />
+        <span className="ludy-thread-crm-toggle-label">{ti('crmDrawer.toggle')}</span>
+      </TooltipTrigger>
+      <TooltipContent>{crmToggleLabel}</TooltipContent>
+    </Tooltip>
   );
   const moreFiltersPopover = (
     <Popover>
@@ -1643,7 +1654,7 @@ export function InboxScreen({
         >
           {split && (
             <div
-              className="flex min-h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border/70 px-3 xl:h-12"
+              className="inbox-list-header flex min-h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border/70 px-3 xl:h-12"
               data-testid="inbox-list-header"
             >
               <InboxFilterPopover
