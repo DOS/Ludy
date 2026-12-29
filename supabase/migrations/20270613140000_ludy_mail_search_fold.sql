@@ -24,10 +24,11 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
       || pg_catalog.setweight(
            pg_catalog.to_tsvector('pg_catalog.simple'::pg_catalog.regconfig, s.body) || ludy_kernel.search_vector(s.body), 'C')
     FROM (
-      SELECT COALESCE(p_subject, '') AS subject,
-             COALESCE(p_from_address, '') || ' ' || COALESCE(p_from_name, '') || ' '
-               || pg_catalog.left(COALESCE(r.recipients, ''), 32768) AS people,
-             pg_catalog.left(COALESCE(p_body_text, ''), 65536) AS body
+      SELECT pg_catalog.normalize(COALESCE(p_subject, ''), 'NFC') AS subject,
+             pg_catalog.normalize(
+               COALESCE(p_from_address, '') || ' ' || COALESCE(p_from_name, '') || ' '
+                 || pg_catalog.left(COALESCE(r.recipients, ''), 32768), 'NFC') AS people,
+             pg_catalog.normalize(pg_catalog.left(COALESCE(p_body_text, ''), 65536), 'NFC') AS body
         FROM (
           -- An entry is {"email", "name"}, or a bare address in older rows.
           SELECT pg_catalog.string_agg(

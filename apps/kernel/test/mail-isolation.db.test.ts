@@ -680,7 +680,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
             bccAddresses: [{ email: 'giamdoc@kinmat.test', name: null }],
           }),
           mail('chinese', { subject: '报价单 invoice' }),
-          mail('german', { subject: 'Rechnung für Februar' }),
+          mail('german', { subject: 'Rechnung fu\u0308r Februar' }),
           mail('long', { subject: 'mot hai ba bon nam sau bay tam chin' }),
         ],
       },
