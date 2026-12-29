@@ -23,6 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { CashForecastImportDialog } from './cash-forecast-import-dialog.tsx';
 import { ErrorText, Field, MoneyText, focusFirstInvalid } from './ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
@@ -279,11 +280,13 @@ export function CashForecastItems({
   const [scopedUiState, setScopedUiState] = useState<{
     scopeKey: string;
     editing: CashForecastItemView | 'new' | null;
+    importing: boolean;
     removing: CashForecastItemView | null;
     directionFilter: CashForecastItemFilterDirection;
   }>(() => ({
     scopeKey: itemsScopeKey,
     editing: null,
+    importing: false,
     removing: null,
     directionFilter: 'all',
   }));
@@ -291,17 +294,29 @@ export function CashForecastItems({
     setScopedUiState({
       scopeKey: itemsScopeKey,
       editing: null,
+      importing: false,
       removing: null,
       directionFilter: 'all',
     });
   }
   const editing = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.editing : null;
+  const importing = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.importing : false;
   const removing = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.removing : null;
   const directionFilter = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.directionFilter : 'all';
   const setEditing = (next: CashForecastItemView | 'new' | null): void => {
     setScopedUiState((prev) => ({
       scopeKey: itemsScopeKey,
       editing: next,
+      importing: prev.scopeKey === itemsScopeKey ? prev.importing : false,
+      removing: prev.scopeKey === itemsScopeKey ? prev.removing : null,
+      directionFilter: prev.scopeKey === itemsScopeKey ? prev.directionFilter : 'all',
+    }));
+  };
+  const setImporting = (next: boolean): void => {
+    setScopedUiState((prev) => ({
+      scopeKey: itemsScopeKey,
+      editing: prev.scopeKey === itemsScopeKey ? prev.editing : null,
+      importing: next,
       removing: prev.scopeKey === itemsScopeKey ? prev.removing : null,
       directionFilter: prev.scopeKey === itemsScopeKey ? prev.directionFilter : 'all',
     }));
@@ -310,6 +325,7 @@ export function CashForecastItems({
     setScopedUiState((prev) => ({
       scopeKey: itemsScopeKey,
       editing: prev.scopeKey === itemsScopeKey ? prev.editing : null,
+      importing: prev.scopeKey === itemsScopeKey ? prev.importing : false,
       removing: next,
       directionFilter: prev.scopeKey === itemsScopeKey ? prev.directionFilter : 'all',
     }));
@@ -318,6 +334,7 @@ export function CashForecastItems({
     setScopedUiState((prev) => ({
       scopeKey: itemsScopeKey,
       editing: prev.scopeKey === itemsScopeKey ? prev.editing : null,
+      importing: prev.scopeKey === itemsScopeKey ? prev.importing : false,
       removing: prev.scopeKey === itemsScopeKey ? prev.removing : null,
       directionFilter: next,
     }));
@@ -355,9 +372,14 @@ export function CashForecastItems({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{t('title')}</h3>
         {canManage && (
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing('new')} data-testid="cash-forecast-item-add">
-            {t('add')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setImporting(true)} data-testid="cash-forecast-item-import">
+              {t('importCsv')}
+            </Button>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing('new')} data-testid="cash-forecast-item-add">
+              {t('add')}
+            </Button>
+          </div>
         )}
       </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('hint')}</p>
@@ -512,6 +534,15 @@ export function CashForecastItems({
           currency={bookCurrency}
           isGlobalOrg={isGlobalOrg}
           onClose={() => setEditing(null)}
+        />
+      )}
+      {canManage && importing && (
+        <CashForecastImportDialog
+          legalEntityId={legalEntityId}
+          currency={bookCurrency}
+          currentItemCount={items.length}
+          limit={list.data?.limit}
+          onClose={() => setImporting(false)}
         />
       )}
       <ConfirmDialog

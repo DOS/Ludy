@@ -304,6 +304,27 @@ describe('CashForecastView', () => {
     expect(en.financeCashForecast.taxEstimates.lyNote).toContain('FCT');
   });
 
+  it('renders pit_withholding estimates cleanly in VI and EN alongside VAT/CIT/FCT (#13683)', () => {
+    const withPit: CashForecast = {
+      ...FORECAST,
+      taxEstimates: [
+        { kind: 'pit_withholding', obligation: 'pit_withholding', period: '2026-11', dueDate: '2026-12-21', amount: '4500000', source: 'derived_tax' },
+      ],
+      includeTaxEstimates: true,
+    };
+    const htmlVi = card(withPit, null, 'vi');
+    expect(htmlVi).toContain('Thuế TNCN khấu trừ (TK 3335) kỳ 2026-11');
+    expect(htmlVi).toMatch(/4[.,]500[.,]000/);
+
+    const htmlEn = card(withPit, null, 'en');
+    expect(htmlEn).toContain('PIT withholding (TK 3335) for 2026-11');
+    expect(htmlEn).toContain('4,500,000');
+
+    expect(viMessages.financeCashForecast.taxEstimates.pitWithholding).toContain('3335');
+    expect(en.financeCashForecast.taxEstimates.pitWithholding).toContain('3335');
+    expect(Object.keys(viMessages.financeCashForecast.import).sort()).toEqual(Object.keys(en.financeCashForecast.import).sort());
+  });
+
   it('renders itemized auto-projected recurring fixed expenses with wrapping badges, decimal totals, and zero UUID/raw-enum leakage (#10611)', () => {
     const templateIdA = '0195a1b2-c3d4-7000-8000-000000000101';
     const templateIdB = '0195a1b2-c3d4-7000-8000-000000000102';

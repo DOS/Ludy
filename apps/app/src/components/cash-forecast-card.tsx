@@ -1064,7 +1064,9 @@ export function CashForecastView({
           ? t('taxEstimates.vatPayable', { period })
           : kind === 'fct_payable'
             ? t('taxEstimates.fctPayable', { period })
-            : t('taxEstimates.citProvisional', { period }),
+            : kind === 'pit_withholding'
+              ? t('taxEstimates.pitWithholding', { period })
+              : t('taxEstimates.citProvisional', { period }),
       taxObligationLabel: (obligation) => (isObligation(obligation) ? obligations(obligation) : obligation),
       enteredCategoryLabel: (category) => tItems(`category.${category}`),
       enteredDirectionLabel: (direction) => tItems(`direction.${direction}`),
@@ -1252,7 +1254,9 @@ export function CashForecastView({
                               ? t('taxEstimates.vatPayable', { period: est.period })
                               : est.kind === 'fct_payable'
                                 ? t('taxEstimates.fctPayable', { period: est.period })
-                                : t('taxEstimates.citProvisional', { period: est.period })}
+                                : est.kind === 'pit_withholding'
+                                  ? t('taxEstimates.pitWithholding', { period: est.period })
+                                  : t('taxEstimates.citProvisional', { period: est.period })}
                           </span>
                           <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-tax-estimate-badge">
                             {t('taxEstimates.badge')}

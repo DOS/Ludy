@@ -384,6 +384,7 @@ function createStubRuntime() {
       usage: zeroUsage,
     }),
     marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'orderNo' }] }, usage: zeroUsage }),
+    cashForecastColumns: async () => ({ output: { columns: [{ column: 0, field: 'label' }, { column: 1, field: 'amount' }] }, usage: zeroUsage }),
     companyRank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     quoteLines: async () => ({
       output: { lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
