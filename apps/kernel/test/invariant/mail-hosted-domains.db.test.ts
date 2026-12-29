@@ -164,7 +164,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal_get(uuid, uuid)', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal(uuid, uuid, text, text, text, bytea)', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid)', 'EXECUTE')
-            OR has_function_privilege(r, 'ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text)', 'EXECUTE')`,
+            OR has_function_privilege(r, 'ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text, uuid)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
