@@ -111,6 +111,7 @@ const KIND_KEYS = [
   "ads_conversion_action",
   "finance_einvoice_draft_create",
   "finance_payment_reminder_send",
+  "sign_envelope_draft_create",
 ] as const;
 const FIELD_KEYS = [
   "body",

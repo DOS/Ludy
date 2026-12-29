@@ -206,6 +206,8 @@ export async function engageAboutOf(
       return financeEInvoiceDraftAbout(trx, orgId, p);
     case 'finance.payment_reminder.send_approved':
       return financePaymentReminderAbout(trx, orgId, p);
+    case 'sign.envelope_draft.create_approved':
+      return signEnvelopeDraftAbout(trx, orgId, p);
     default:
       return [];
   }
@@ -2037,6 +2039,70 @@ async function financePaymentReminderAbout(
   push(out, 'partyEmail', liveEmail ?? pinnedEmail);
   if (pinnedEmail !== null && (liveEmail === null || liveEmail.toLowerCase() !== pinnedEmail)) {
     push(out, 'recipientMismatch', 'yes');
+  }
+  return out;
+}
+
+async function signEnvelopeDraftAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const out: About = [];
+  if (typeof p.title === 'string') push(out, 'title', p.title, 200);
+  const templateId = idOf(p.templateId);
+  if (templateId) {
+    const tpl = await trx
+      .selectFrom('ludy_sign.template')
+      .select('title')
+      .where('org_id', '=', orgId)
+      .where('id', '=', templateId)
+      .executeTakeFirst();
+    if (tpl) push(out, 'template', tpl.title, 200);
+  }
+  const sourceEnvelopeId = idOf(p.sourceEnvelopeId);
+  if (sourceEnvelopeId) {
+    const env = await trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['source_kind', 'retained_org_visible'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', sourceEnvelopeId)
+      .executeTakeFirst();
+    // Never surface titles from confidential hr_contract, meeting_minutes, or private retained envelopes.
+    if (
+      env &&
+      env.source_kind !== 'hr_contract' &&
+      env.source_kind !== 'meeting_minutes' &&
+      env.retained_org_visible !== false
+    ) {
+      const envSafe = await trx
+        .selectFrom('ludy_sign.envelope')
+        .select('title')
+        .where('org_id', '=', orgId)
+        .where('id', '=', sourceEnvelopeId)
+        .executeTakeFirst();
+      if (envSafe) push(out, 'sourceEnvelope', envSafe.title, 200);
+    }
+  }
+  const partyId = idOf(p.partyId);
+  if (partyId) {
+    const party = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['name', 'email'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (party) {
+      push(out, 'party', party.name);
+      push(out, 'partyEmail', party.email);
+    }
+  }
+  if (typeof p.contractValue === 'string' && p.contractValue.trim().length > 0) {
+    const currency = typeof p.currency === 'string' && p.currency.trim().length > 0 ? p.currency.trim().toUpperCase() : 'VND';
+    push(out, 'amount', `${p.contractValue.trim()} ${currency}`, 64);
+  }
+  if (typeof p.renewalBrief === 'string' && p.renewalBrief.trim().length > 0) {
+    push(out, 'renewalBrief', p.renewalBrief, 600);
   }
   return out;
 }

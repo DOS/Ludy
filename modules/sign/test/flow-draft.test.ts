@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Ludy Flows x eSign draft proposal helpers (#13686):
+// deterministic template merge prefill (100% AI-off), decimal money handling,
+// renewal brief sanitization, and strict confidentiality refusals on hr_contract / meeting_minutes.
+import { describe, expect, it } from 'vitest';
+import {
+  FLOW_PROPOSAL_ACTIONS,
+  SIGN_FLOW_DRAFT_COMMAND,
+  zSignEnvelopeDraftCreateApprovedPayload,
+} from '@ludy/kernel-contract';
+import {
+  assertAllowedFlowSourceKind,
+  buildDeterministicSignFlowDraftPayload,
+  sanitizeRenewalBrief,
+} from '../src/flow-draft.ts';
+
+describe('eSign flow draft proposal helpers (#13686)', () => {
+  it('registers sign.envelope_draft.create_approved in FLOW_PROPOSAL_ACTIONS', () => {
+    expect((FLOW_PROPOSAL_ACTIONS as readonly string[]).includes(SIGN_FLOW_DRAFT_COMMAND)).toBe(true);
+  });
+
+  it('refuses confidential hr_contract and meeting_minutes source kinds', () => {
+    expect(() => assertAllowedFlowSourceKind('hr_contract')).toThrow(/Confidential/);
+    expect(() => assertAllowedFlowSourceKind('meeting_minutes')).toThrow(/Confidential/);
+    expect(() => assertAllowedFlowSourceKind('external_archived')).toThrow(/not supported/);
+    expect(assertAllowedFlowSourceKind('standalone')).toBe('standalone');
+    expect(assertAllowedFlowSourceKind('crm_quote')).toBe('crm_quote');
+    expect(assertAllowedFlowSourceKind('crm_order')).toBe('crm_order');
+    expect(assertAllowedFlowSourceKind('project_acceptance')).toBe('project_acceptance');
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: '01900000-0000-7000-8000-000000000001', sourceKind: 'hr_contract' },
+      }),
+    ).toThrow(/Confidential/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: '01900000-0000-7000-8000-000000000001' },
+        sourceEnvelopeSourceKind: 'meeting_minutes',
+      }),
+    ).toThrow(/Confidential/);
+  });
+
+  it('sanitizes renewal brief by stripping HTML, URLs, and control characters', () => {
+    expect(
+      sanitizeRenewalBrief('  <b>Gia hạn</b>\u200b hợp đồng https://evil.test/x   2027  '),
+    ).toBe('Gia hạn hợp đồng 2027');
+    expect(sanitizeRenewalBrief('   \u202e   ')).toBeNull();
+    expect(sanitizeRenewalBrief('a'.repeat(800))?.length).toBe(600);
+  });
+
+  it('deterministically prefills merge variables and money strings with AI off', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        dealId: '01900000-0000-7000-8000-000000000020',
+        mergeValues: { custom_clause: 'Thanh toán 30 ngày' },
+        renewalBrief: 'Gia hạn dịch vụ 12 tháng https://phish.example',
+      },
+      templateTitle: 'Hợp đồng dịch vụ',
+      templateMergeVariables: ['party_name', 'tax_code', 'contract_value', 'currency', 'renewal_brief'],
+      party: {
+        id: '01900000-0000-7000-8000-000000000030',
+        name: 'Công ty TNHH Ánh Dương',
+        taxCode: '0101234567',
+        address: '123 Nguyễn Huệ, TP.HCM',
+        email: 'ky@anhduong.example.test',
+        phone: null,
+      },
+      dealAmount: '125000000.50',
+      dealCurrency: 'vnd',
+    });
+
+    expect(built.title).toBe('Hợp đồng dịch vụ - Công ty TNHH Ánh Dương');
+    expect(built.sourceKind).toBe('standalone');
+    expect(built.contractValue).toBe('125000000.5');
+    expect(built.currency).toBe('VND');
+    expect(built.renewalBrief).toBe('Gia hạn dịch vụ 12 tháng');
+    expect(built.mergeValues).toEqual({
+      party_name: 'Công ty TNHH Ánh Dương',
+      tax_code: '0101234567',
+      contract_value: '125000000.5',
+      currency: 'VND',
+      renewal_brief: 'Gia hạn dịch vụ 12 tháng',
+      custom_clause: 'Thanh toán 30 ngày',
+    });
+    expect(built.recipients).toHaveLength(1);
+    expect(built.recipients[0]?.email).toBe('ky@anhduong.example.test');
+    expect(built.recipients[0]?.deliveryMode).toBe('email');
+    expect(zSignEnvelopeDraftCreateApprovedPayload.safeParse(built).success).toBe(true);
+    // Schema must strictly reject any attempt to sneak in autoSend.
+    expect(
+      zSignEnvelopeDraftCreateApprovedPayload.safeParse({ ...built, autoSend: true }).success,
+    ).toBe(false);
+  });
+});

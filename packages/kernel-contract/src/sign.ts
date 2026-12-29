@@ -10461,3 +10461,83 @@ export const zSignCounterpartyMstLookupResult: z.ZodType<
   externalLookupNote: zSignCounterpartyMstExternalNote.nullable(),
   fetchedAt: z.string().nullable(),
 });
+
+// --- Ludy Flows x eSign proposal-only draft contract (#13686) ---
+export const SIGN_FLOW_DRAFT_PROPOSAL_KIND = 'sign.envelope_draft_create' as const;
+export const SIGN_FLOW_DRAFT_COMMAND = 'sign.envelope_draft.create_approved' as const;
+export const SIGN_FLOW_PROPOSE_DRAFT_COMMAND = 'sign.flow.propose_draft' as const;
+export const SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
+export const SIGN_FLOW_ALLOWED_SOURCE_KINDS = [
+  'standalone',
+  'crm_quote',
+  'crm_order',
+  'project_acceptance',
+] as const;
+export const zSignFlowAllowedSourceKind = z.enum(SIGN_FLOW_ALLOWED_SOURCE_KINDS);
+export type SignFlowAllowedSourceKind = z.infer<typeof zSignFlowAllowedSourceKind>;
+
+export const zSignFlowDraftRecipient = z.strictObject({
+  roleKey: zSignTemplateRoleKey,
+  signerRole: zSignSignerRole.default('signer'),
+  roleLabel: z.string().trim().min(1).max(120).optional(),
+  routingOrder: z.number().int().min(1).max(SIGN_MAX_SIGNERS).optional(),
+  name: z.string().trim().min(1).max(200),
+  email: z.email().max(254).nullable().optional(),
+  phone: z.string().trim().min(6).max(32).nullable().optional(),
+  deliveryMode: zSignDeliveryMode.default('email'),
+  requireEmailOtp: z.boolean().default(false),
+});
+export type SignFlowDraftRecipient = z.infer<typeof zSignFlowDraftRecipient>;
+
+export const zSignFlowProposeDraftPayload = z.strictObject({
+  templateId: zId.nullable().optional(),
+  sourceEnvelopeId: zId.nullable().optional(),
+  sourceFileId: zId.nullable().optional(),
+  sourceKind: zSignSourceKind.optional(),
+  sourceId: zId.nullable().optional(),
+  dealId: zId.nullable().optional(),
+  quoteId: zId.nullable().optional(),
+  salesOrderId: zId.nullable().optional(),
+  partyId: zId.nullable().optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  subject: z.string().trim().max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  renewalBrief: z.string().trim().max(600).nullable().optional(),
+  relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS).nullable().optional(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  recipients: z.array(zSignFlowDraftRecipient).max(SIGN_MAX_SIGNERS).optional(),
+  mergeValues: zSignDocxMergeValues.optional(),
+});
+export type SignFlowProposeDraftPayload = z.infer<typeof zSignFlowProposeDraftPayload>;
+
+export const zSignEnvelopeDraftCreateApprovedPayload = z.strictObject({
+  templateId: zId.nullable().optional(),
+  sourceEnvelopeId: zId.nullable().optional(),
+  sourceFileId: zId.nullable().optional(),
+  sourceKind: zSignFlowAllowedSourceKind.default('standalone'),
+  sourceId: zId.nullable().optional(),
+  title: z.string().trim().min(1).max(300),
+  subject: z.string().trim().max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  renewalBrief: z.string().trim().max(600).nullable().optional(),
+  relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS).nullable().optional(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  routingMode: z.enum(['sequential', 'parallel']).default('sequential'),
+  allowDelegation: z.boolean().default(false),
+  recipients: z.array(zSignFlowDraftRecipient).max(SIGN_MAX_SIGNERS).default([]),
+  mergeValues: zSignDocxMergeValues.optional(),
+  partyId: zId.nullable().optional(),
+  dealId: zId.nullable().optional(),
+  contractValue: z.string().regex(/^\d{1,16}(\.\d{1,6})?$/).nullable().optional(),
+  currency: z.string().trim().regex(/^[A-Z]{3}$/).nullable().optional(),
+});
+export type SignEnvelopeDraftCreateApprovedPayload = z.infer<
+  typeof zSignEnvelopeDraftCreateApprovedPayload
+>;
+
+export const zSignFlowProposeDraftInput = z.strictObject({
+  actingUserId: zId,
+  payload: zSignFlowProposeDraftPayload,
+  title: z.string().trim().min(1).max(300).optional(),
+});
+export type SignFlowProposeDraftInput = z.infer<typeof zSignFlowProposeDraftInput>;

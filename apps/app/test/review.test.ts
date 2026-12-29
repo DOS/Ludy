@@ -36,6 +36,9 @@ describe('bulk approval', () => {
     expect(bulkExclusion({ ...row, kind: 'finance.payment_reminder_send' }, REVERSAL)).toBeNull();
     expect(bulkSelectable({ ...row, kind: 'finance.einvoice_draft_create' }, REVERSAL)).toBe(true);
     expect(bulkSelectable({ ...row, kind: 'finance.payment_reminder_send' }, REVERSAL)).toBe(true);
+    // Flow eSign draft contract proposal (#13686) is strictly single-card approval only (never bulk-approved).
+    expect(bulkExclusion({ ...row, kind: 'sign.envelope_draft_create' }, REVERSAL)).toBe('own_page');
+    expect(bulkSelectable({ ...row, kind: 'sign.envelope_draft_create' }, REVERSAL)).toBe(false);
   });
 
   // #2091: a line no rule matched has no account to approve, so its proposal is reviewed on its own page.

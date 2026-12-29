@@ -374,6 +374,19 @@ export function validateStepConfig(
       const p = readProposalPayload(cfg);
       return uuidOnlyStr(p.campaignId ?? p.id);
     }
+    case 'sign.envelope_draft.create_approved': {
+      const p = readProposalPayload(cfg);
+      if (!allInlineTokensValid(p.renewalBrief, triggerEvent, priorStepIds)) return false;
+      const tplId = nonEmptyStr(p.templateId) ? p.templateId : null;
+      const srcEnvId = nonEmptyStr(p.sourceEnvelopeId) ? p.sourceEnvelopeId : null;
+      const srcFileId = nonEmptyStr(p.sourceFileId) ? p.sourceFileId : null;
+      if (!tplId && !srcEnvId && !srcFileId) return false;
+      if (tplId && !uuidOrCompatibleToken(tplId, triggerEvent, priorStepIds)) return false;
+      if (srcEnvId && !uuidOrCompatibleToken(srcEnvId, triggerEvent, priorStepIds)) return false;
+      if (srcFileId && !uuidOrCompatibleToken(srcFileId, triggerEvent, priorStepIds)) return false;
+      if (nonEmptyStr(p.dealId) && !uuidOrCompatibleToken(p.dealId, triggerEvent, priorStepIds)) return false;
+      return true;
+    }
     default:
       return true;
   }
@@ -401,6 +414,10 @@ const PAYLOAD_ID_KEYS = [
   'orderId',
   'campaignId',
   'draftId',
+  'templateId',
+  'sourceEnvelopeId',
+  'sourceFileId',
+  'dealId',
 ] as const;
 
 export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] {
@@ -982,6 +999,87 @@ export function StepConfigFields({
               />
             )}
           </Field>
+        </div>
+      );
+    }
+
+    case 'sign.envelope_draft.create_approved': {
+      const payload = readProposalPayload(step.config);
+      const templateId = typeof payload.templateId === 'string' ? payload.templateId : '';
+      const sourceEnvelopeId = typeof payload.sourceEnvelopeId === 'string' ? payload.sourceEnvelopeId : '';
+      const dealId = typeof payload.dealId === 'string' ? payload.dealId : '';
+      const renewalBrief = typeof payload.renewalBrief === 'string' ? payload.renewalBrief : '';
+      const updateSignPayload = (patch: Record<string, unknown>, nextTitle?: string) => {
+        const cleaned: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(patch)) {
+          cleaned[k] = typeof v === 'string' && v.trim().length === 0 ? undefined : v;
+        }
+        onConfigChange(buildProposalConfig(step.config, cleaned, nextTitle));
+      };
+      return (
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field id={`step-${index}-signTemplateId`} label={t('builder.fields.signTemplateId')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  className="min-h-11"
+                  value={templateId}
+                  placeholder={t('builder.fields.uuidPlaceholder')}
+                  onChange={(e) => updateSignPayload({ templateId: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field id={`step-${index}-signSourceEnvelopeId`} label={t('builder.fields.signSourceEnvelopeId')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  className="min-h-11"
+                  value={sourceEnvelopeId}
+                  placeholder="{{trigger.envelope.id}}"
+                  onChange={(e) => updateSignPayload({ sourceEnvelopeId: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field id={`step-${index}-signDealId`} label={t('builder.fields.signDealId')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  className="min-h-11"
+                  value={dealId}
+                  placeholder="{{trigger.deal.id}}"
+                  onChange={(e) => updateSignPayload({ dealId: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  className="min-h-11"
+                  value={readStr('title')}
+                  placeholder={t('builder.fields.signDraftTitlePlaceholder')}
+                  onChange={(e) => updateSignPayload({}, e.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+          <Field id={`step-${index}-signRenewalBrief`} label={t('builder.fields.signRenewalBrief')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                className="min-h-11"
+                value={renewalBrief}
+                placeholder={t('builder.fields.signRenewalBriefPlaceholder')}
+                onChange={(e) => updateSignPayload({ renewalBrief: e.target.value })}
+              />
+            )}
+          </Field>
+          <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            {t('builder.fields.signDraftOnlyHint')}
+          </p>
         </div>
       );
     }

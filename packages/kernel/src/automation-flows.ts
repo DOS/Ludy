@@ -18,6 +18,9 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  SIGN_FLOW_DRAFT_COMMAND,
+  SIGN_FLOW_DRAFT_PROPOSAL_KIND,
+  SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
   VOUCHER_KIND,
   hasNamePlaceholder,
   pgJsonbByteLength,
@@ -39,6 +42,7 @@ import {
   zFlowUpdateInput,
   zId,
   zPaymentReminderSend,
+  zSignFlowProposeDraftPayload,
   type CoworkerKey,
   type FlowAiAction,
   type FlowAiUnavailableMode,
@@ -184,6 +188,12 @@ export const FLOW_ACTION_REGISTRY: Readonly<Record<FlowAllowedAction, FlowAction
     risk: 'R2',
     mode: 'proposal',
     proposalKind: 'email.campaign_schedule',
+  },
+  [SIGN_FLOW_DRAFT_COMMAND]: {
+    module: 'sign',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   },
 
   // Metered zero-tool AI steps (Slice 2 worker; deterministic fallback in Slice 1b)
@@ -1175,6 +1185,43 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       kind: EINVOICE_ISSUE_KIND,
       title: input.title ?? 'Flow: Issue sales e-invoice',
       payload: parsed.data as Record<string, unknown>,
+      legalEntityId,
+    };
+  },
+
+  [SIGN_FLOW_DRAFT_COMMAND]: async (ctx, input, actorCtx) => {
+    const parsed = zSignFlowProposeDraftPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
+    }
+    if (
+      parsed.data.sourceKind === 'hr_contract' ||
+      parsed.data.sourceKind === 'meeting_minutes'
+    ) {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+        403,
+        'Confidential hr_contract and meeting_minutes envelopes cannot be used in Ludy Flows draft proposals',
+      );
+    }
+    if (!ctx.command(SIGN_FLOW_PROPOSE_DRAFT_COMMAND)) {
+      throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    const prepared = await ctx.run<{
+      kind: string;
+      command: string;
+      title: string;
+      payload: Record<string, unknown>;
+    }>(SIGN_FLOW_PROPOSE_DRAFT_COMMAND, {
+      actingUserId: input.actingUserId,
+      payload: parsed.data,
+      ...(input.title ? { title: input.title } : {}),
+    });
+    return {
+      kind: prepared.kind,
+      title: input.title ?? prepared.title,
+      payload: prepared.payload,
       legalEntityId,
     };
   },
@@ -6006,6 +6053,23 @@ async function collectTriggerAiContext(
     sourceText = `Deal stale ${String(hydratedValues['deal.staleDays'] ?? 0)} days, amount ${String(hydratedValues['deal.amount'] ?? '0')} ${String(hydratedValues['deal.currency'] ?? 'VND')}.`;
   } else if (triggerEvent === 'projects.budget.threshold_crossed') {
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
+  } else if (
+    (triggerEvent === 'sign.envelope.completed' || triggerEvent === 'sign.envelope.expiring_soon') &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Only non-confidential contract metadata is surfaced to Vy's renewal brief (never hr_contract/meeting_minutes).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const daysLeft = hydratedValues['envelope.daysUntilExpiry'];
+    facts['envelope.sourceKind'] = sourceKind;
+    if (typeof daysLeft === 'number' && Number.isFinite(daysLeft)) {
+      facts['envelope.daysUntilExpiry'] = daysLeft;
+    }
+    sourceText =
+      triggerEvent === 'sign.envelope.expiring_soon'
+        ? `Contract envelope (${sourceKind}) expiring in ${String(daysLeft ?? 0)} days.`
+        : `Contract envelope (${sourceKind}) completed signing.`;
   }
 
   return { sourceText, facts, sourceMessageSeq };
