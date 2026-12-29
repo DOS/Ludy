@@ -636,6 +636,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       threads: SAMPLE_THREADS,
       selectedThreadId: 'th-1',
       activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
       onArchiveThreads,
       onTrashThreads,
       onToggleStar,
@@ -703,6 +704,42 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(onArchiveThreads).toHaveBeenCalledTimes(1);
     expect(onTrashThreads).toHaveBeenCalledTimes(2);
     expect(onToggleStar).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
+    const onArchiveThreads = vi.fn();
+    const onTrashThreads = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      onArchiveThreads,
+      onTrashThreads,
+    };
+    // Narrow screen on the list pane: the first thread is preselected but the user has not opened it.
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+
+    // Reader open, but the thread has left the list (already archived).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]') ??
+        container.querySelector('[data-testid="mail-thread-item-th-1"]')!);
+    });
+    await rerender(<MailWorkspace {...props} threads={SAMPLE_THREADS.slice(1)} />);
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
   });
 
   it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {

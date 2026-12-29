@@ -680,12 +680,20 @@ export function MailWorkspace({
         return;
       }
 
+      // Move and star keys act only on a thread the user can see: open in the reader (hidden behind the list on a
+      // narrow screen) and still listed (an archived thread can stay open after its row has gone).
+      const readerVisible =
+        mobilePane === 'reader' ||
+        (typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches);
+      const openThread =
+        (readerVisible ? filteredThreads.find((t) => t.id === selectedThreadSummary?.id) : undefined) ?? null;
+
       if ((event.key === 'e' || event.key === '#') && canSend && !activeDraft) {
         const targetIds =
           visibleSelectedBulkIds.length > 0
             ? visibleSelectedBulkIds
-            : selectedThreadSummary
-              ? [selectedThreadSummary.id]
+            : openThread
+              ? [openThread.id]
               : [];
         if (targetIds.length === 0) return;
         event.preventDefault();
@@ -696,11 +704,11 @@ export function MailWorkspace({
         return;
       }
 
-      if (event.key === 's' && selectedThreadSummary && canSend && onToggleStar && !activeDraft) {
+      if (event.key === 's' && openThread && canSend && onToggleStar && !activeDraft) {
         event.preventDefault();
         if (event.repeat) return;
-        const nextFlagged = !selectedThreadSummary.isFlagged;
-        onToggleStar(selectedThreadSummary.id, nextFlagged);
+        const nextFlagged = !openThread.isFlagged;
+        onToggleStar(openThread.id, nextFlagged);
         setAnnouncement(nextFlagged ? 'Đã gắn sao hội thoại.' : 'Đã bỏ gắn sao hội thoại.');
         return;
       }
