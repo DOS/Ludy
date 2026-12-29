@@ -282,6 +282,7 @@ describe('CRM duplicate detection and merge (#13855)', () => {
     expect(state.queryInputs.some((q) => q.path === 'parties.pick' && q.enabled)).toBe(true);
 
     state.queryInputs.length = 0;
+    state.asked.length = 0;
     state.modules = ['crm'];
     const crmOnlyHtml = render(
       <CrmPartyDuplicatesList partyId={KEEP_ID} partyName="Acme Corp" canManage enabled />,
@@ -289,24 +290,11 @@ describe('CRM duplicate detection and merge (#13855)', () => {
     expect(crmOnlyHtml).toBe('');
     expect(state.queryInputs.some((q) => q.path === 'parties.pick' && q.enabled)).toBe(false);
 
+    // Without Finance, CRM merge actions are hidden so users are never offered a merge without a UI path to separate it.
     const current = mkContact({ id: KEEP_ID, kind: 'organization', name: 'Acme Corp' });
-    state.data['crm.contacts.list'] = {
-      items: [
-        current,
-        mkContact({ id: DUP_ID, kind: 'organization', name: 'Acme Duplicate' }),
-        mkContact({ id: OTHER_ID, kind: 'organization', name: 'Erased Org', erasedAt: '2026-02-01T00:00:00Z' }),
-      ],
-      next: null,
-    };
-    const mergeSectionHtml = render(<CrmMergePartySection contact={current} enabled />);
-    expect(mergeSectionHtml).toContain('data-testid="crm-merge-party-section"');
-    expect(mergeSectionHtml).toContain('Acme Duplicate');
-    expect(mergeSectionHtml).not.toContain('Erased Org');
-    const listQuery = state.queryInputs.find((q) => q.path === 'crm.contacts.list');
-    expect(listQuery?.input).toEqual({
-      filters: { v: 1, all: [{ field: 'kind', op: 'is', value: 'organization' }] },
-      limit: 100,
-    });
+    const crmOnlyMergeHtml = render(<CrmMergePartySection contact={current} enabled />);
+    expect(crmOnlyMergeHtml).toBe('');
+    expect(state.queryInputs.some((q) => q.path === 'crm.contacts.list' && q.enabled)).toBe(false);
 
     state.data['parties.duplicateHints'] = [
       {
@@ -315,8 +303,37 @@ describe('CRM duplicate detection and merge (#13855)', () => {
         reasons: ['name'],
       },
     ];
+    const crmOnlyHintsHtml = render(<CrmPartyDuplicateHints partyId={KEEP_ID} canManage enabled />);
+    expect(crmOnlyHintsHtml).toContain('Acme Duplicate');
+    expect(state.asked).toHaveLength(0);
+
+    state.modules = ['crm', 'finance'];
+    state.queryInputs.length = 0;
+    delete state.data['parties.pick'];
+    state.data['crm.contacts.list'] = {
+      items: [
+        current,
+        mkContact({ id: DUP_ID, kind: 'organization', name: 'Acme Duplicate' }),
+        mkContact({ id: OTHER_ID, kind: 'organization', name: 'Erased Org', erasedAt: '2026-02-01T00:00:00Z' }),
+      ],
+      next: 'cursor-page-2',
+    };
+    const mergeSectionHtml = render(<CrmMergePartySection contact={current} enabled />);
+    expect(mergeSectionHtml).toContain('data-testid="crm-merge-party-section"');
+    expect(mergeSectionHtml).toContain('data-testid="crm-merge-search-input"');
+    expect(mergeSectionHtml).toContain('data-testid="crm-merge-search-truncated"');
+    expect(mergeSectionHtml).toContain(enMessages.contacts.mergeSearchTruncated);
+    expect(mergeSectionHtml).toContain('Acme Duplicate');
+    expect(mergeSectionHtml).not.toContain('Erased Org');
+    const listQuery = state.queryInputs.find((q) => q.path === 'crm.contacts.list');
+    expect(listQuery?.input).toEqual({
+      filters: { v: 1, all: [{ field: 'kind', op: 'is', value: 'organization' }] },
+      limit: 100,
+    });
+
     const detailHintsHtml = render(<CrmPartyDuplicateHints partyId={KEEP_ID} canManage enabled />);
     expect(detailHintsHtml).toContain('Acme Duplicate');
+    expect(state.asked).toHaveLength(1);
   });
 
   it('wires DuplicateHints and CRM duplicate helpers cleanly across contacts, contact-detail, company-detail, and vendors with no title= tooltips', () => {
@@ -348,6 +365,9 @@ describe('CRM duplicate detection and merge (#13855)', () => {
     const keys = [
       'mergeInto',
       'mergeChoose',
+      'mergeSearchLabel',
+      'mergeSearchPlaceholder',
+      'mergeSearchTruncated',
       'merge',
       'mergeConfirmTitle',
       'mergeConfirmDescription',
