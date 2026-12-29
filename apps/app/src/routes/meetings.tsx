@@ -59,6 +59,7 @@ import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
 import { MeetingsHubQuickActionsBar } from '../components/meetings-hub-actions.tsx';
+import { MeetingsHubTodayPanel } from '../components/meetings-hub-today.tsx';
 import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
@@ -1523,12 +1524,13 @@ export function MeetingsPage() {
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
 
-      {/* Meetings Hub quick actions (Slice 2, #13501): Start instant meeting, Schedule meeting, Join by link. */}
+      {/* Meetings home (Epic #13354): the quick-action grid (start, join, schedule, AI Minutes) beside the meetings left today. */}
       <MeetingsHubQuickActionsBar
         slug={slug}
         orgRole={orgRole}
         currentUserId={currentUserId}
         members={orgQuery.data?.members}
+        aside={(openSchedule) => <MeetingsHubTodayPanel slug={slug} onSchedule={openSchedule} />}
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs">
