@@ -604,6 +604,7 @@ export const vi = {
     vyDrawer: {
       trigger: 'Hỏi {name}',
       title: 'Đồng nghiệp AI {name}',
+      openFullPage: 'Mở toàn trang',
       aiOff: 'AI đang tắt trên máy chủ này. Duyệt việc, công việc và các quy trình cốt lõi vẫn hoạt động bình thường.',
       noPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {name}. Các lối tắt bên dưới vẫn mở bình thường.',
       budgetStop: '{name} đã dùng hết ngân sách AI tháng này. Các quy trình chính vẫn chạy bình thường.',
