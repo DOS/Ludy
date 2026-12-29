@@ -1294,6 +1294,8 @@ export const vi = {
       meetings_minutes_published: 'Xuất bản biên bản cuộc họp',
       hr_leave_approved: 'Đơn nghỉ phép được duyệt',
       hr_payslip_published: 'Phát hành phiếu lương',
+      hr_probation_ending_soon: 'Nhân sự sắp hết hạn thử việc (định kỳ)',
+      hr_contract_expiring_soon: 'Hợp đồng lao động sắp hết hạn (định kỳ)',
       kernel_conversation_inbound_recorded: 'Nhận tin nhắn mới từ khách hàng',
       social_variant_outperforming: 'Bài đăng có tương tác vượt trội',
       schedule_cron: 'Chạy theo lịch định kỳ',

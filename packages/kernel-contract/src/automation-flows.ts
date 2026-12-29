@@ -72,6 +72,8 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'crm.deal.stale',
   'sign.envelope.expiring_soon',
   'finance.invoice.overdue',
+  'hr.probation.ending_soon',
+  'hr.contract.expiring_soon',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -592,6 +594,46 @@ export const zFlowDryRunResult = z.object({
   ),
 });
 export type FlowDryRunResult = z.infer<typeof zFlowDryRunResult>;
+
+export const HR_FLOW_LIFECYCLE_KINDS = ['probation', 'contract'] as const;
+export type HrFlowLifecycleKind = (typeof HR_FLOW_LIFECYCLE_KINDS)[number];
+
+export const HR_PROBATION_DAYS_LEFT_BUCKETS = ['overdue', 'd7', 'd14', 'd30', 'd60'] as const;
+export type HrProbationDaysLeftBucket = (typeof HR_PROBATION_DAYS_LEFT_BUCKETS)[number];
+
+export const HR_CONTRACT_DAYS_LEFT_BUCKETS = ['overdue', 'd7', 'd15', 'd30'] as const;
+export type HrContractDaysLeftBucket = (typeof HR_CONTRACT_DAYS_LEFT_BUCKETS)[number];
+
+export const zHrFlowLifecycleCandidatesInput = z.strictObject({
+  kind: z.enum(HR_FLOW_LIFECYCLE_KINDS),
+  legalEntityId: zId.nullable().optional(),
+  horizonDays: z.number().int().min(0).max(180).optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+export type HrFlowLifecycleCandidatesInput = z.input<typeof zHrFlowLifecycleCandidatesInput>;
+
+// Strictly non-PII candidate projection for Ludy Flows HR lifecycle triggers (#13754).
+// Contains IDs, legal_entity_id, dates, days-left bucket, and Art. 20(2) term sequence ONLY
+// (zero names, zero salary, zero CCCD, zero BHXH, zero bank account numbers).
+export const zHrFlowLifecycleCandidate = z.strictObject({
+  employeeId: zId,
+  employmentId: zId,
+  legalEntityId: zId,
+  effectiveFrom: z.string(),
+  dueDate: z.string(),
+  daysLeft: z.number().int(),
+  daysLeftBucket: z.union([
+    z.enum(HR_PROBATION_DAYS_LEFT_BUCKETS),
+    z.enum(HR_CONTRACT_DAYS_LEFT_BUCKETS),
+  ]),
+  contractType: z.enum(['indefinite', 'fixed_term', 'none']),
+  termMonths: z.number().int().nullable(),
+  fixedTermSequence: z.number().int().nullable(),
+  consecutiveFixedTermCount: z.number().int(),
+  latestProbationDecision: z.enum(['pass', 'extend', 'terminate']).nullable(),
+  art20CapReached: z.boolean(),
+});
+export type HrFlowLifecycleCandidate = z.infer<typeof zHrFlowLifecycleCandidate>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 

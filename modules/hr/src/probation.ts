@@ -16,7 +16,12 @@ import {
   zHrProbationList,
   zHrProbationPreviewAsk,
   zHrProbationRemindersSend,
+  zHrFlowLifecycleCandidate,
+  zHrFlowLifecycleCandidatesInput,
+  type HrContractDaysLeftBucket,
+  type HrFlowLifecycleCandidate,
   type HrProbationAttendanceSummary,
+  type HrProbationDaysLeftBucket,
   type HrProbationDecideResult,
   type HrProbationDecision,
   type HrProbationDueQueueItem,
@@ -30,7 +35,14 @@ import {
   type HrSummaryMetaResult,
   type ProjectMemberCompletedTasksResult,
 } from '@ludy/kernel-contract';
-import { addCalendarDaysIso, diffCalendarDays, money, parseIsoCalendarDate } from '@ludy/l10n-vn';
+import {
+  addCalendarDaysIso,
+  analyzeContractRenewalHistory,
+  deriveFixedTermEndDateIso,
+  diffCalendarDays,
+  money,
+  parseIsoCalendarDate,
+} from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { defaultEmployeeCode } from './contract-pdf.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, lockEmployeeErasure, userOf } from './employees.ts';
@@ -1085,5 +1097,232 @@ export const probationRemindersSend = defineCommand({
   },
 });
 
+export function probationDaysLeftBucket(daysLeft: number): HrProbationDaysLeftBucket {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 14) return 'd14';
+  if (daysLeft <= 30) return 'd30';
+  return 'd60';
+}
+
+export function contractDaysLeftBucket(daysLeft: number): HrContractDaysLeftBucket {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 15) return 'd15';
+  return 'd30';
+}
+
+// Read-only, strictly non-PII query backing Ludy Flows HR lifecycle triggers (#13754).
+// Returns IDs, legal_entity_id, dates, days-left bucket, and Art. 20(2) term sequence ONLY
+// (zero names, zero salary, zero CCCD, zero BHXH, zero bank account numbers).
+export const flowLifecycleCandidates = defineQuery({
+  name: 'hr.flow.lifecycle_candidates',
+  input: zHrFlowLifecycleCandidatesInput,
+  access: MANAGERS,
+  target: (input) =>
+    input.legalEntityId !== undefined && input.legalEntityId !== null
+      ? { type: 'kernel.legal_entity', id: input.legalEntityId }
+      : null,
+  auditDetail: (input) => ({
+    kind: input.kind,
+    horizon_days: `days_${input.horizonDays ?? (input.kind === 'probation' ? 60 : 30)}`,
+  }),
+  handler: async (ctx, input): Promise<HrFlowLifecycleCandidate[]> => {
+    userOf(ctx.actor);
+    const parsed = zHrFlowLifecycleCandidatesInput.parse(input);
+    if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
+      const entity = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.legalEntityId)
+        .executeTakeFirst();
+      if (!entity) {
+        throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
+      }
+      await assertLegalEntityAllowed(ctx, entity.id);
+    }
+
+    const todayIso = vietnamToday();
+    const todayCal = parseIsoCalendarDate(todayIso);
+    if (!todayCal) {
+      throw new DomainError('INTERNAL', 500, 'Lỗi xử lý ngày hệ thống');
+    }
+    const horizonDays = parsed.horizonDays ?? (parsed.kind === 'probation' ? 60 : 30);
+    const horizonEndIso = addCalendarDaysIso(todayIso, horizonDays);
+    if (!horizonEndIso) {
+      throw new DomainError('INTERNAL', 500, 'Lỗi xử lý ngày hệ thống');
+    }
+
+    let empQuery = ctx.trx
+      .selectFrom('ludy_hr.payroll_employee as e')
+      .select(['e.id', 'e.legal_entity_id'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.status', '=', 'active')
+      .where('e.erased_at', 'is', null)
+      .where(legalEntityScopeSql('e.legal_entity_id'));
+    if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
+      empQuery = empQuery.where('e.legal_entity_id', '=', parsed.legalEntityId);
+    }
+    const employees = await empQuery.execute();
+    if (employees.length === 0) return [];
+
+    const employeeIds = employees.map((e) => e.id);
+    const [employmentRows, reviewRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select([
+          'id',
+          'employee_id',
+          'effective_from',
+          'contract_type',
+          'contract_form',
+          'term_months',
+          'contract_end_on',
+          'fixed_term_sequence',
+          'probation_end_on',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', 'in', employeeIds)
+        .orderBy('effective_from', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      parsed.kind === 'probation'
+        ? ctx.trx
+            .selectFrom('ludy_hr.probation_review')
+            .distinctOn('employee_id')
+            .select(['employee_id', 'decision', 'extended_until'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', employeeIds)
+            .orderBy('employee_id', 'asc')
+            .orderBy('decided_at', 'desc')
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : Promise.resolve([]),
+    ]);
+
+    const rowsByEmp = new Map<string, typeof employmentRows>();
+    for (const row of employmentRows) {
+      const bucket = rowsByEmp.get(row.employee_id) ?? [];
+      bucket.push(row);
+      rowsByEmp.set(row.employee_id, bucket);
+    }
+    const reviewByEmp = new Map(reviewRows.map((r) => [r.employee_id, r]));
+
+    const out: HrFlowLifecycleCandidate[] = [];
+    for (const emp of employees) {
+      const empTerms = rowsByEmp.get(emp.id) ?? [];
+      const activeTerms = empTerms.filter((t) => iso(t.effective_from) <= todayIso);
+      const futureTerms = empTerms.filter((t) => iso(t.effective_from) > todayIso);
+      const latest = activeTerms[activeTerms.length - 1];
+      if (!latest) continue;
+
+      const effectiveFrom = iso(latest.effective_from);
+      if (parsed.kind === 'probation') {
+        if (latest.probation_end_on === null) continue;
+        const latestReview = reviewByEmp.get(emp.id);
+        if (latestReview && (latestReview.decision === 'pass' || latestReview.decision === 'terminate')) {
+          continue;
+        }
+        const dueDate =
+          latestReview?.decision === 'extend' && latestReview.extended_until
+            ? iso(latestReview.extended_until)
+            : iso(latest.probation_end_on);
+        if (dueDate > horizonEndIso) continue;
+        const convertedFuture = futureTerms.some(
+          (fut) => fut.probation_end_on === null && iso(fut.effective_from) > dueDate,
+        );
+        if (convertedFuture) continue;
+        const dueCal = parseIsoCalendarDate(dueDate);
+        if (!dueCal) continue;
+        const daysLeft = diffCalendarDays(todayCal, dueCal);
+        out.push(
+          zHrFlowLifecycleCandidate.parse({
+            employeeId: emp.id,
+            employmentId: latest.id,
+            legalEntityId: emp.legal_entity_id,
+            effectiveFrom,
+            dueDate,
+            daysLeft,
+            daysLeftBucket: probationDaysLeftBucket(daysLeft),
+            contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
+            termMonths: latest.term_months,
+            fixedTermSequence: latest.fixed_term_sequence,
+            consecutiveFixedTermCount: 0,
+            latestProbationDecision: (latestReview?.decision as 'pass' | 'extend' | 'terminate' | undefined) ?? null,
+            art20CapReached: false,
+          }),
+        );
+      } else {
+        if (latest.contract_type !== 'fixed_term') continue;
+        const rawEnd = latest.contract_end_on ? iso(latest.contract_end_on) : null;
+        const dueDate =
+          rawEnd ??
+          (latest.term_months !== null
+            ? deriveFixedTermEndDateIso(effectiveFrom, latest.term_months)
+            : null);
+        if (!dueDate || dueDate > horizonEndIso) continue;
+        const renewedFuture = futureTerms.some((fut) => {
+          const futEnd = fut.contract_end_on ? iso(fut.contract_end_on) : null;
+          return (
+            fut.contract_type === 'indefinite' ||
+            futEnd !== rawEnd ||
+            iso(fut.effective_from) > dueDate
+          );
+        });
+        if (renewedFuture) continue;
+        const dueCal = parseIsoCalendarDate(dueDate);
+        if (!dueCal) continue;
+        const daysLeft = diffCalendarDays(todayCal, dueCal);
+        const art20 = analyzeContractRenewalHistory(
+          activeTerms.map((t) => ({
+            effectiveFrom: iso(t.effective_from),
+            contractType: t.contract_type as 'indefinite' | 'fixed_term' | 'none',
+            contractForm: (t.contract_form as 'written' | 'electronic' | 'oral' | null) ?? null,
+            termMonths: t.term_months,
+            contractEndOn: t.contract_end_on ? iso(t.contract_end_on) : null,
+            fixedTermSequence: t.fixed_term_sequence,
+            probationEndOn: t.probation_end_on ? iso(t.probation_end_on) : null,
+          })),
+        );
+        out.push(
+          zHrFlowLifecycleCandidate.parse({
+            employeeId: emp.id,
+            employmentId: latest.id,
+            legalEntityId: emp.legal_entity_id,
+            effectiveFrom,
+            dueDate,
+            daysLeft,
+            daysLeftBucket: contractDaysLeftBucket(daysLeft),
+            contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
+            termMonths: latest.term_months,
+            fixedTermSequence: latest.fixed_term_sequence ?? (art20.consecutiveFixedTermCount || 1),
+            consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+            latestProbationDecision: null,
+            art20CapReached: art20.mustConvertToIndefinite,
+          }),
+        );
+      }
+    }
+
+    out.sort((a, b) => {
+      const dueCmp = a.dueDate.localeCompare(b.dueDate);
+      if (dueCmp !== 0) return dueCmp;
+      return a.employeeId.localeCompare(b.employeeId);
+    });
+    return out.slice(0, parsed.limit);
+  },
+});
+
 export const hrProbationCommands = [probationBriefAudit, probationDecide, probationRemindersSend];
-export const hrProbationQueries = [probationPreview, probationBriefRead, probationAiStatus, probationList, probationDueQueue];
+export const hrProbationQueries = [
+  probationPreview,
+  probationBriefRead,
+  probationAiStatus,
+  probationList,
+  probationDueQueue,
+  flowLifecycleCandidates,
+];

@@ -1264,6 +1264,8 @@ export const en = {
       meetings_minutes_published: 'Meeting minutes published',
       hr_leave_approved: 'HR leave approved',
       hr_payslip_published: 'Payslips published',
+      hr_probation_ending_soon: 'Probation ending soon (scheduled)',
+      hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       social_variant_outperforming: 'Social post outperforming',
       schedule_cron: 'Recurring schedule',

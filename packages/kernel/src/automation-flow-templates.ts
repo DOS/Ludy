@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (12 one-click templates)
-// for Ludy Flows (#13534, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (14 one-click templates)
+// for Ludy Flows (#13534, #13754, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -635,6 +635,114 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             postId: '{{trigger.variant.postId}}',
             variantId: '{{trigger.variant.id}}',
           },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_probation_ending_review',
+    titleVi: 'Thử việc sắp hết hạn (60 ngày) -> Tóm tắt & tạo việc đánh giá',
+    titleEn: 'Probation ending soon (60 days) -> Summary & review task',
+    descriptionVi:
+      'Quét nhân sự sắp hết hạn thử việc (Điều 25 BLLĐ 2019), tóm tắt không chứa lương/PII (có mẫu dự phòng khi tắt AI), tạo việc đánh giá và gửi thông báo chỉ kèm liên kết. Quyết định chính thức do quản lý thực hiện trong Ludy.',
+    descriptionEn:
+      'Scan employees approaching probation end (Labor Code 2019 Art. 25), create a zero-PII/zero-salary summary with deterministic Vietnamese fallback when AI is off, open a review task, and send a link-only notice. Humans decide in Ludy.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.probation.ending_soon',
+    triggerConfig: { horizonDays: 60 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'probation.daysLeft', op: 'lte', value: 60 }],
+    },
+    requiredModules: ['hr'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_probation',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch đánh giá thử việc theo Điều 25 BLLĐ 2019 dựa trên mã hồ sơ và số ngày còn lại. Tuyệt đối không nêu tên, lương, CCCD, BHXH hoặc tự quyết định.',
+          fallbackText:
+            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): hồ sơ {{trigger.probation.employeeId}} còn {{trigger.probation.daysLeft}} ngày (mốc {{trigger.probation.daysLeftBucket}}, hạn {{trigger.probation.dueDate}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
+        },
+      },
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Đánh giá thử việc ({{trigger.probation.daysLeftBucket}}): {{trigger.probation.employeeId}}',
+          description:
+            '{{steps.summarize_probation.summary}}\nMở Ludy Nhân sự để thực hiện đánh giá thử việc (hr.probation.decide). Hệ thống không tự động duyệt hoặc chấm dứt.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_hr',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_contract_expiring_renewal',
+    titleVi: 'Hợp đồng sắp hết hạn (30 ngày) -> Tóm tắt & tạo việc gia hạn',
+    titleEn: 'Fixed-term contract expiring soon (30 days) -> Summary & renewal task',
+    descriptionVi:
+      'Quét hợp đồng xác định thời hạn sắp hết hạn (thông báo trước 30 ngày & trần 2 lần theo Điều 20(2) BLLĐ 2019), tóm tắt không chứa lương/PII (có mẫu dự phòng khi tắt AI), tạo việc rà soát và gửi thông báo chỉ kèm liên kết. Gia hạn do quản lý thực hiện trong Ludy.',
+    descriptionEn:
+      'Scan fixed-term contracts approaching expiry (30-day notice & Art. 20(2) 2-term cap), create a zero-PII/zero-salary summary with deterministic Vietnamese fallback when AI is off, open a renewal task, and send a link-only notice. Humans renew in Ludy.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.contract.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'contract.daysLeft', op: 'lte', value: 30 }],
+    },
+    requiredModules: ['hr'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_renewal',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch rà soát gia hạn hợp đồng lao động theo Điều 20(2) BLLĐ 2019 dựa trên mã hồ sơ, số ngày còn lại và thứ tự hợp đồng. Tuyệt đối không nêu tên, lương, CCCD, BHXH hoặc tự gia hạn.',
+          fallbackText:
+            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): hồ sơ {{trigger.contract.employeeId}} còn {{trigger.contract.daysLeft}} ngày (mốc {{trigger.contract.daysLeftBucket}}, hạn {{trigger.contract.dueDate}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
+        },
+      },
+      {
+        id: 'create_renewal_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát gia hạn HĐLĐ ({{trigger.contract.daysLeftBucket}}): {{trigger.contract.employeeId}}',
+          description:
+            '{{steps.summarize_renewal.summary}}\nMở Ludy Nhân sự để thực hiện gia hạn hợp đồng (hr.contract.renew). Hệ thống không tự động gia hạn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_hr',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
         },
       },
     ],
