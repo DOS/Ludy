@@ -353,25 +353,28 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
     await root.end();
   });
 
-  it('pins all 4 ludy_hr definer functions to SECURITY DEFINER with safe search_path and ludy_tenant-only EXECUTE', async () => {
+  it('pins all 4 ludy_hr definer functions to SECURITY DEFINER with safe search_path and ludy_tenant-only direct EXECUTE', async () => {
     const rows = await admin((c) =>
       c.query<{
         sig: string;
         prosecdef: boolean;
         proconfig: string[] | null;
         tenant_exec: boolean;
-        app_exec: boolean;
-        worker_exec: boolean;
         pub_exec: boolean;
+        direct_grantees: string[];
       }>(
         `SELECT
            p.oid::pg_catalog.regprocedure::text AS sig,
            p.prosecdef,
            p.proconfig,
            pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec,
-           pg_catalog.has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app_exec,
-           pg_catalog.has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker_exec,
-           pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec
+           pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
+           ARRAY(
+             SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::text END
+             FROM pg_catalog.aclexplode(p.proacl) a
+             WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
+             ORDER BY 1 ASC
+           ) AS direct_grantees
          FROM pg_catalog.pg_proc p
          WHERE p.oid = ANY($1::regprocedure[])
          ORDER BY sig ASC`,
@@ -383,9 +386,10 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       expect(r.prosecdef, r.sig).toBe(true);
       expect(r.proconfig, r.sig).toEqual(['search_path=pg_catalog, pg_temp']);
       expect(r.tenant_exec, r.sig).toBe(true);
-      expect(r.app_exec, r.sig).toBe(false);
-      expect(r.worker_exec, r.sig).toBe(false);
       expect(r.pub_exec, r.sig).toBe(false);
+      // Direct EXECUTE is granted strictly to ludy_tenant (ludy_app/ludy_worker inherit ludy_tenant;
+      // org-app-public-definers.db.test.ts pins the catalog registration for ludy_app).
+      expect(r.direct_grantees, r.sig).toEqual(['ludy_tenant']);
     }
   });
 

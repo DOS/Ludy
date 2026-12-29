@@ -1020,6 +1020,7 @@ export const vyRoutineRunNow = defineCommand({
     }
 
     const triggerKind: VyRoutineRunTriggerKind = input.dryRun ? 'manual_test' : 'manual_run';
+    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
     let inserted: RawRoutineRunRow;
     try {
       inserted = await ctx.trx
@@ -1033,8 +1034,8 @@ export const vyRoutineRunNow = defineCommand({
           scheduled_for: ctx.now,
           execution_mode: 'open_core_deterministic',
           execution_owner: 'worker',
-          source_scope: 'org',
-          private_read: false,
+          source_scope: hrPrivate ? 'member_private' : 'org',
+          private_read: hrPrivate,
           status: 'queued',
         })
         .returningAll()
@@ -1145,6 +1146,7 @@ export const vyRoutineClaimTick = defineCommand({
     );
 
     const modeB = runtimeContext.modeBGrantId !== null;
+    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
     await sql`SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
     let run: RawRoutineRunRow;
     try {
@@ -1160,8 +1162,8 @@ export const vyRoutineClaimTick = defineCommand({
           execution_mode: modeB ? 'dos_claw_wake' : 'open_core_deterministic',
           execution_owner: modeB ? 'external_mcp' : 'worker',
           external_grant_id: modeB ? runtimeContext.modeBGrantId : null,
-          source_scope: 'org',
-          private_read: false,
+          source_scope: hrPrivate ? 'member_private' : 'org',
+          private_read: hrPrivate,
           status: 'running',
           attempt_count: 1,
           started_at: ctx.now,
