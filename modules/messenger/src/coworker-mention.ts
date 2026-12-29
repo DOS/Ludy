@@ -313,8 +313,10 @@ const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
   /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
+const GREETING_OPENING_NFC_RE =
+  /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear)(?!\p{L})/iu;
 const NON_DEFERRABLE_TAIL_RE =
-  /^(?:bao cao|cam on|thanks|thank you|xin y kien|tham khao|gui tham khao|fyi|cc|bcc)\s*[.!,\s]*$/i;
+  /^(?:(?:bao|bao cao|thong bao|nhan|gui)(?:\s+(?:lai|cho|voi)){0,2}|cam on|thanks|thank you|xin y kien|tham khao|gui tham khao|fyi|cc|bcc)\s*[.!,\s]*$/i;
 const POLITE_TAIL_NFC_TOKEN_SET = new Set([
   'nhé',
   'nhe',
@@ -397,7 +399,11 @@ function isLeadingInstruction(text: string): boolean {
 
 function isGreetingOrBareVerb(text: string): boolean {
   const stripped = stripGreetingPrefix(text);
-  return stripped.length === 0 || BARE_READ_VERB_RE.test(stripped);
+  if (stripped.length === 0 || BARE_READ_VERB_RE.test(stripped)) return true;
+  // Treat single-clause greetings like "Chào buổi sáng", "Chào cả nhà", "Chào chị Lan", or "Good morning" as pure greetings.
+  const trimmed = text.trim();
+  const singleClause = !/[,;:.!?\n]\s*\S/.test(trimmed);
+  return singleClause && GREETING_OPENING_NFC_RE.test(trimmed) && !isLeadingInstruction(trimmed);
 }
 
 const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;

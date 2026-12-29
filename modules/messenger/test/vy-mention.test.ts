@@ -538,7 +538,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
 
     // Reporting/thank-you endings after a transfer must NOT defer the transfer to the informed coworker.
     for (const sep of [', ', '\n']) {
-      for (const tail of ['rồi báo cáo @Vy', ', cảm ơn @Vy']) {
+      for (const tail of ['rồi báo cáo @Vy', 'rồi báo lại @Vy', 'rồi báo cáo lại @Vy', ', cảm ơn @Vy']) {
         const informTransferMsg = `Kiểm tra số dư @Ly${sep}chuyển khoản 5 triệu cho ABC ${tail}`;
         expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'finance'))).toMatchObject({
           risk: 'R3',
@@ -546,6 +546,13 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         });
         expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'gm'))).toBeNull();
       }
+    }
+
+    // Single-clause greetings followed by mentions on separate lines keep the shared request for every coworker.
+    for (const greeting of ['Chào buổi sáng', 'Chào cả nhà', 'Good morning']) {
+      const greetingMsg = `${greeting}\n@Vy\n@Ly\ntóm tắt doanh thu`;
+      expect(extractCoworkerSegment(greetingMsg, 'gm')).toBe(`${greeting}; tóm tắt doanh thu`);
+      expect(extractCoworkerSegment(greetingMsg, 'finance')).toBe(`${greeting}; tóm tắt doanh thu`);
     }
 
     // Trailing continuation words ("ngay") at end-of-message or mid-chain still route suffix chains accurately.
