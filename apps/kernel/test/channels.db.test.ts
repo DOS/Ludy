@@ -690,49 +690,51 @@ suite('channel connections through the API (ADR-0025)', () => {
     }
   });
 
+  const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
+
+  async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
+    const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
+    expect(res.status).toBe(200);
+    return { orgId: String(res.body?.orgId), slug: String(res.body?.slug) };
+  }
+
+  async function connectChannel(
+    targetOrgId: string,
+    actor: Account,
+    params: {
+      provider: string;
+      externalAccountId: string;
+      displayName: string;
+      scopes?: string[];
+      oauthHub: { slug: string; connectionId: string } | null;
+    },
+  ): Promise<{ connectionId: string; reconnected: boolean }> {
+    const payload = params.oauthHub
+      ? JSON.stringify({
+          kind: 'oauth_hub_ref',
+          version: 1,
+          hubSlug: params.oauthHub.slug,
+          hubConnectionId: params.oauthHub.connectionId,
+          externalAccountId: params.externalAccountId,
+        })
+      : JSON.stringify({ accessToken: `direct-${params.externalAccountId}` });
+    const sealed = vault.seal(payload, { orgId: targetOrgId, provider: params.provider, externalAccountId: params.externalAccountId });
+    const command: ChannelConnectInput = {
+      provider: params.provider,
+      externalAccountId: params.externalAccountId,
+      displayName: params.displayName,
+      scopes: params.scopes ?? ['manage_posts'],
+      expiresAt: null,
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      oauthHub: params.oauthHub,
+    };
+    return runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, {
+      actor: asUser(actor),
+      orgId: targetOrgId,
+    });
+  }
+
   describe('external OAuth hub grant tracking & revocation (#9255)', () => {
-    const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
-
-    async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
-      const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
-      expect(res.status).toBe(200);
-      return { orgId: String(res.body?.orgId), slug: String(res.body?.slug) };
-    }
-
-    async function connectChannel(
-      targetOrgId: string,
-      actor: Account,
-      params: {
-        provider: string;
-        externalAccountId: string;
-        displayName: string;
-        oauthHub: { slug: string; connectionId: string } | null;
-      },
-    ): Promise<{ connectionId: string; reconnected: boolean }> {
-      const payload = params.oauthHub
-        ? JSON.stringify({
-            kind: 'oauth_hub_ref',
-            version: 1,
-            hubSlug: params.oauthHub.slug,
-            hubConnectionId: params.oauthHub.connectionId,
-            externalAccountId: params.externalAccountId,
-          })
-        : JSON.stringify({ accessToken: `direct-${params.externalAccountId}` });
-      const sealed = vault.seal(payload, { orgId: targetOrgId, provider: params.provider, externalAccountId: params.externalAccountId });
-      const command: ChannelConnectInput = {
-        provider: params.provider,
-        externalAccountId: params.externalAccountId,
-        displayName: params.displayName,
-        scopes: ['manage_posts'],
-        expiresAt: null,
-        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-        oauthHub: params.oauthHub,
-      };
-      return runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, {
-        actor: asUser(actor),
-        orgId: targetOrgId,
-      });
-    }
 
     async function hubRowsFor(targetOrgId: string, externalAccountId: string) {
       const { rows } = await admin((c) =>
@@ -1372,37 +1374,34 @@ suite('channel connections through the API (ADR-0025)', () => {
         { actor: { type: 'system', component: 'test' }, orgId: orgA.orgId },
       );
 
-      // Give member and viewer roles in orgA.
+      // Invite member and viewer roles into orgA using the real invite flow.
       for (const [acct, role] of [
         [memberUser, 'member'],
         [viewer, 'viewer'],
       ] as const) {
-        await worker.execute(
-          'kernel.member.add',
-          { userId: acct.userId, role },
-          { actor: { type: 'system', component: 'test' }, orgId: orgA.orgId },
+        const invited = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: acct.email, role }, { slug: orgA.slug });
+        expect(invited.status).toBe(200);
+        const accepted = await rpc(
+          'invites/accept',
+          await tokenFor(acct),
+          { token: String(invited.body?.acceptPath).split('#')[1] },
+          { slug: null },
         );
+        expect(accepted.status).toBe(200);
       }
 
       const ownerTok = await tokenFor(owner);
       const memberTok = await tokenFor(memberUser);
       const viewerTok = await tokenFor(viewer);
 
-      // 1. Discover pages on orgA: returns connected / expired / not_connected with ZERO secrets or hubId leaked.
+      // 1. Discover pages on orgA: sorted by vi localeCompare, deduplicated on active connActive sourceConnectionId,
+      // and ZERO secrets or hubId leaked.
       const listed = await rpc('channels/facebookHubPages', ownerTok, {}, { app: 'fbHub', slug: orgA.slug });
       expect(listed.status).toBe(200);
       expect(listed.body).toEqual({
         available: true,
         reason: 'ok',
         pages: [
-          {
-            externalAccountId: '20003',
-            displayName: 'Page Available',
-            status: 'not_connected',
-            connectionId: null,
-            sourceConnectionId: connActive.connectionId,
-            hasCommentsScope: true,
-          },
           {
             externalAccountId: '20001',
             displayName: 'Page Active',
@@ -1412,11 +1411,19 @@ suite('channel connections through the API (ADR-0025)', () => {
             hasCommentsScope: true,
           },
           {
+            externalAccountId: '20003',
+            displayName: 'Page Available',
+            status: 'not_connected',
+            connectionId: null,
+            sourceConnectionId: connActive.connectionId,
+            hasCommentsScope: true,
+          },
+          {
             externalAccountId: '20002',
             displayName: 'Page Expired',
             status: 'expired',
             connectionId: connExpired.connectionId,
-            sourceConnectionId: connExpired.connectionId,
+            sourceConnectionId: connActive.connectionId,
             hasCommentsScope: true,
           },
         ],
@@ -1546,8 +1553,8 @@ suite('channel connections through the API (ADR-0025)', () => {
 
       // 9. Kernel query refuses MCP, extension, system, and non-admin actors directly.
       for (const badActor of [
-        { type: 'user' as const, userId: owner.userId, mcp: { kind: 'company' as const, grantId: randomUUID(), scopes: ['ludy.read'] } },
-        { type: 'user' as const, userId: owner.userId, extension: { tokenId: randomUUID() } },
+        { type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, mcp: { kind: 'company' as const, grantId: randomUUID(), scopes: ['ludy.read'] } },
+        { type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, extension: { tokenId: randomUUID() } },
         { type: 'system' as const, component: 'agent.test' },
       ]) {
         await expect(
@@ -1555,8 +1562,50 @@ suite('channel connections through the API (ADR-0025)', () => {
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       }
       await expect(
-        runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: { type: 'user', userId: memberUser.userId }, orgId: orgA.orgId }),
+        runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(memberUser), orgId: orgA.orgId }),
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      // 10. A grant whose connected_by is no longer an active owner/admin cannot be reused, and
+      // kernel.channel.connect with requireActiveHubGrant refuses a revoked/pending-revoke grant.
+      const orgC = await createTestOrg(owner, 'FB Hub Org C');
+      const hubIdC = randomUUID();
+      const invAdmin = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgC.slug });
+      expect(invAdmin.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdmin.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      await connectChannel(orgC.orgId, adminMember, {
+        provider: 'facebook_page',
+        externalAccountId: '30001',
+        displayName: 'Demoted Admin Page',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdC },
+      });
+      await admin((c) =>
+        c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgC.orgId, adminMember.userId]),
+      );
+      const demotedGrants = await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgC.orgId });
+      expect(demotedGrants).toEqual([]);
+      const sealedC = vault.seal(
+        JSON.stringify({ kind: 'oauth_hub_ref', version: 1, hubSlug: 'facebook-page', hubConnectionId: hubIdC, externalAccountId: '30002' }),
+        { orgId: orgC.orgId, provider: 'facebook_page', externalAccountId: '30002' },
+      );
+      await expect(
+        runtime.execute(
+          'kernel.channel.connect',
+          {
+            provider: 'facebook_page',
+            externalAccountId: '30002',
+            displayName: 'Stale Grant Page',
+            scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+            expiresAt: null,
+            credential: { keyId: sealedC.keyId, envelope: sealedC.envelope.toString('base64') },
+            oauthHub: { slug: 'facebook-page', connectionId: hubIdC },
+            requireActiveHubGrant: true,
+          },
+          { actor: asUser(owner), orgId: orgC.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
     });
   });
 });

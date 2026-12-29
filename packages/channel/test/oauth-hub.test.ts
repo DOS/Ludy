@@ -5,6 +5,7 @@ import {
   ConnectorError,
   FacebookPagePublisher,
   Graph,
+  GraphError,
   INSTAGRAM_SCOPES,
   InstagramPublisher,
   OAuthHubClient,
@@ -1194,9 +1195,95 @@ describe('Facebook OAuth Hub discovery & 1-click reconnect helpers (#13678)', ()
       secret: refSecret,
     });
     expect(statusFailed).toBe('failed');
+
+    // When resolveMetaPageAccessToken succeeds and POST /{pageId}/subscribed_apps itself fails, status must be 'failed'.
+    const { fetch: subFailFetch } = mockFetch((url, init) => {
+      if (url.hostname === 'oauth-hub.example.test') {
+        return {
+          body: {
+            connectionId: CONN_ID,
+            provider: 'facebook-page',
+            access_token: 'RAW-USER-TOKEN',
+            scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata'],
+            metadata: { accounts: [{ id: '10001', name: 'Shop One', access_token: 'RAW-PAGE-1', tasks: ['CREATE_CONTENT'] }] },
+          },
+        };
+      }
+      if (url.pathname.endsWith('/10001/subscribed_apps') && init?.method === 'POST') {
+        return { status: 403, body: { error: { code: 200, message: 'permission denied' } } };
+      }
+      return { status: 500, body: { error: { code: 2, message: 'boom' } } };
+    });
+    const subFailConnector = new SocialOAuthHubConnector(
+      'facebook_page',
+      new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: subFailFetch }),
+      { fetch: subFailFetch },
+    );
+    const statusPostFailed = await subFailConnector.subscribeFacebookPage({
+      provider: 'facebook_page',
+      externalAccountId: '10001',
+      displayName: 'Shop One',
+      scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata'],
+      expiresAt: null,
+      secret: refSecret,
+    });
+    expect(statusPostFailed).toBe('failed');
+  });
+
+  it('rejects expired Hub grant even when metadata.accounts is cached and strips inbox scopes when comments=false', async () => {
+    const { fetch } = mockFetch((url) => {
+      if (url.hostname === 'oauth-hub.example.test') {
+        return {
+          body: {
+            connectionId: CONN_ID,
+            provider: 'facebook-page',
+            access_token: 'RAW-USER-TOKEN',
+            expires_at: '2026-12-01T00:00:00.000Z',
+            scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+            metadata: { accounts: [{ id: '10001', name: 'Shop One', access_token: 'RAW-PAGE-1', tasks: ['CREATE_CONTENT'] }] },
+          },
+        };
+      }
+      return { status: 404, body: {} };
+    });
+    const expiredConnector = new SocialOAuthHubConnector(
+      'facebook_page',
+      new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch }),
+      { fetch, now: () => NOW },
+    );
+    await expect(expiredConnector.discoverFacebookGrant(CONN_ID)).rejects.toMatchObject({ kind: 'invalid_grant', code: 'TOKEN_EXPIRED' });
+
+    const { fetch: liveFetch } = mockFetch((url) => {
+      if (url.hostname === 'oauth-hub.example.test') {
+        return {
+          body: {
+            connectionId: CONN_ID,
+            provider: 'facebook-page',
+            access_token: 'RAW-USER-TOKEN',
+            expires_at: '2027-03-01T00:00:00.000Z',
+            scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+            metadata: { accounts: [{ id: '10001', name: 'Shop One', access_token: 'RAW-PAGE-1', tasks: ['CREATE_CONTENT'] }] },
+          },
+        };
+      }
+      return { status: 404, body: {} };
+    });
+    const liveConnector = new SocialOAuthHubConnector(
+      'facebook_page',
+      new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: liveFetch }),
+      { fetch: liveFetch, now: () => NOW },
+    );
+    const publishOnly = await liveConnector.discoverFacebookGrant(CONN_ID, { comments: false });
+    expect(publishOnly.scopes).toEqual(['pages_show_list', 'pages_manage_posts', 'pages_read_engagement']);
+    expect(await publishOnly.subscribe(publishOnly.accounts[0]!)).toBe('not_needed');
+    const sessionSub = liveConnector.subscribeSession();
+    expect(await sessionSub(publishOnly.accounts[0]!)).toBeUndefined();
   });
 
   it('classifies Hub and Meta token expiry/revocation errors as reauth required and checks inbox scopes', () => {
+    expect(isHubFacebookReauthError(new GraphError(400, { code: 190, message: 'expired' }))).toBe(true);
+    expect(isHubFacebookReauthError(new GraphError(401, { message: 'unauthorized' }))).toBe(true);
+    expect(isHubFacebookReauthError(new GraphError(500, { code: 2, message: 'temp' }))).toBe(false);
     expect(isHubFacebookReauthError(new ConnectorError('invalid_grant', 'expired'))).toBe(true);
     expect(isHubFacebookReauthError(new ConnectorError('denied', 'missing'))).toBe(true);
     expect(isHubFacebookReauthError(new ConnectorError('provider', 'meta 190', '190'))).toBe(true);

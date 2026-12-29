@@ -555,10 +555,8 @@ export function SocialChannelsPage() {
   const [bulkResult, setBulkResult] = useState<BulkDisconnectResult | null>(null);
   const [fbHubNotice, setFbHubNotice] = useState<{ message: string; comments: boolean } | null>(null);
   const [fbHubActiveId, setFbHubActiveId] = useState<string | null>(null);
-  useEffect(() => {
-    setFbHubNotice(null);
-    setFbHubActiveId(null);
-  }, [slug]);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
 
   const channelCfg = getConfig().channels;
   // Ad platforms (meta_ads) are connected from the Ads screen, never here.
@@ -591,6 +589,12 @@ export function SocialChannelsPage() {
   const avatarRows = useQuery(orpc.social.channels.avatars.queryOptions({ input: {} }));
   const avatars = new Map((avatarRows.data ?? []).map((a) => [a.connectionId, a.avatarDataUrl]));
   const hasFacebookPage = (channels.data ?? []).some((c) => c.provider === 'facebook_page');
+  const anyFacebookPageHasComments = (channels.data ?? []).some(
+    (c) =>
+      c.provider === 'facebook_page' &&
+      (c.scopes.includes('pages_read_user_content') || c.scopes.includes('pages_messaging')) &&
+      c.scopes.includes('pages_manage_metadata'),
+  );
   const hasAvatarChannels = (channels.data ?? []).some((c) => c.provider === 'facebook_page' || c.provider === 'instagram');
   const fbHubPages = useQuery({
     ...orpc.channels.facebookHubPages.queryOptions({ input: {} }),
@@ -601,6 +605,7 @@ export function SocialChannelsPage() {
   const fbHubAddablePages = (fbHubPages.data?.available ? fbHubPages.data.pages : []).filter((p) => p.status === 'not_connected');
   const fbHubConnect = useMutation({
     mutationFn: (input: {
+      slug: string;
       externalAccountId: string;
       sourceConnectionId?: string | undefined;
       requireComments?: boolean | undefined;
@@ -611,10 +616,11 @@ export function SocialChannelsPage() {
       return client.channels.facebookHubConnect({
         externalAccountId: input.externalAccountId,
         ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
-        ...(input.requireComments ? { requireComments: true } : {}),
+        ...(input.requireComments !== undefined ? { requireComments: input.requireComments } : {}),
       });
     },
     onSuccess: (res, vars) => {
+      if (vars.slug !== activeSlugRef.current) return;
       if (res.status === 'connected') {
         setConnectOpen(false);
         setFbHubNotice(null);
@@ -624,7 +630,7 @@ export function SocialChannelsPage() {
             : res.reconnected
               ? 'fbHub.reconnectedToast'
               : 'fbHub.connectedToast';
-        toast(t(msgKey, { name: res.displayName }));
+        toast(t(msgKey, { name: res.displayName }), res.webhookStatus === 'failed' ? 'error' : 'success');
         void queryClient.invalidateQueries({ queryKey: orpc.channels.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.channels.facebookHubPages.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.social.channels.key() });
@@ -648,10 +654,17 @@ export function SocialChannelsPage() {
       setFbHubNotice({ message: t(messageKey), comments: Boolean(vars.requireComments) });
       void queryClient.invalidateQueries({ queryKey: orpc.channels.facebookHubPages.key() });
     },
-    onSettled: () => {
+    onSettled: (_data, _err, vars) => {
+      if (vars.slug !== activeSlugRef.current) return;
       setFbHubActiveId(null);
     },
   });
+  const resetFbHubConnect = fbHubConnect.reset;
+  useEffect(() => {
+    setFbHubNotice(null);
+    setFbHubActiveId(null);
+    resetFbHubConnect();
+  }, [slug, resetFbHubConnect]);
   const [avatarSyncNotice, setAvatarSyncNotice] = useState<'queued' | 'none' | null>(null);
   const avatarSyncTimer = useRef<number | null>(null);
   useEffect(
@@ -741,9 +754,10 @@ export function SocialChannelsPage() {
           return;
         }
         fbHubConnect.mutate({
+          slug,
           externalAccountId: c.externalAccountId,
           sourceConnectionId: c.id,
-          requireComments: comments,
+          requireComments: comments ? true : undefined,
           redirectOnNoHub: true,
         });
         return;
@@ -816,7 +830,12 @@ export function SocialChannelsPage() {
                 size="sm"
                 className="shrink-0 max-md:min-h-11"
                 disabled={start.isPending || fbHubConnect.isPending}
-                onClick={() => start.mutate({ provider: 'facebook_page', ...(fbHubNotice?.comments ? { comments: true } : {}) })}
+                onClick={() =>
+                  start.mutate({
+                    provider: 'facebook_page',
+                    ...(fbHubNotice?.comments ?? anyFacebookPageHasComments ? { comments: true } : {}),
+                  })
+                }
                 data-testid="fb-hub-reauth-button"
               >
                 {t('fbHub.reauthAction')}
@@ -956,7 +975,7 @@ export function SocialChannelsPage() {
                         </Button>
                       )}
                       {c.provider === 'facebook_page' && c.status === 'active' && !fbHasComments && canReconnect(c) && (
-                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => start.mutate({ provider: 'facebook_page', comments: true })}>
+                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending || fbHubConnect.isPending} onClick={() => start.mutate({ provider: 'facebook_page', comments: true })}>
                           {t('enableFacebookComments')}
                         </Button>
                       )}
@@ -1029,9 +1048,10 @@ export function SocialChannelsPage() {
                                 disabled={fbHubConnect.isPending || start.isPending}
                                 onClick={() =>
                                   fbHubConnect.mutate({
+                                    slug,
                                     externalAccountId: page.externalAccountId,
                                     sourceConnectionId: page.sourceConnectionId,
-                                    requireComments: false,
+                                    requireComments: undefined,
                                     redirectOnNoHub: true,
                                   })
                                 }
@@ -1208,7 +1228,10 @@ export function SocialChannelsPage() {
 
       <SocialConnectDialog
         open={connectOpen}
-        onOpenChange={setConnectOpen}
+        onOpenChange={(nextOpen) => {
+          setConnectOpen(nextOpen);
+          if (!nextOpen) setFbHubNotice(null);
+        }}
         initialPlatform={connectPlatform}
         prefill={connectPrefill}
         enabled={enabled}
@@ -1218,20 +1241,17 @@ export function SocialChannelsPage() {
         fbHubPages={fbHubPages.data}
         fbHubPending={fbHubConnect.isPending}
         fbHubActiveId={fbHubActiveId}
-        onFbHubConnect={(page, requireComments) => {
-          const existing = page.connectionId ? (channels.data ?? []).find((c) => c.id === page.connectionId) : undefined;
-          const existingHasComments =
-            existing !== undefined &&
-            existing.provider === 'facebook_page' &&
-            (existing.scopes.includes('pages_read_user_content') || existing.scopes.includes('pages_messaging')) &&
-            existing.scopes.includes('pages_manage_metadata');
+        fbHubNotice={fbHubNotice}
+        fbHubError={fbHubConnect.error}
+        onFbHubConnect={(page, requireComments) =>
           fbHubConnect.mutate({
+            slug,
             externalAccountId: page.externalAccountId,
             sourceConnectionId: page.sourceConnectionId,
-            requireComments: existingHasComments || requireComments,
+            requireComments,
             redirectOnNoHub: true,
-          });
-        }}
+          })
+        }
       />
 
       <ChannelBulkDisconnectDialog

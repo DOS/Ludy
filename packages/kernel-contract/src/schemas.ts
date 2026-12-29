@@ -762,6 +762,8 @@ export const zFacebookHubConnectInput = z.strictObject({
   externalAccountId: z.string().regex(/^\d{1,32}$/),
   sourceConnectionId: zId.optional(),
   hubConnectionId: zId.optional(),
+  // true: require inbox scopes (fallback missing_scopes if missing); false: publish-only (strip inbox scopes);
+  // undefined: keep scopes granted on the existing Hub connection.
   requireComments: z.boolean().optional(),
 });
 

@@ -18,8 +18,10 @@ import {
   discoverLinkedInPages,
 } from './linkedin.ts';
 import {
+  FACEBOOK_PAGE_INBOX_SCOPES,
   FACEBOOK_PAGE_SCOPES,
   Graph,
+  GraphError,
   META_DEFAULT_GRAPH_VERSION,
   discoverFacebookPages,
   facebookPagePictureUrl,
@@ -157,23 +159,30 @@ interface DiscoveredSocialEntry {
 }
 
 function metaFacebookNeedsSubscribe(scopes: readonly string[]): boolean {
+  const granted = new Set(scopes.map((s) => s.toLowerCase()));
   return (
-    scopes.includes('pages_manage_metadata') &&
-    (scopes.includes('pages_read_user_content') || scopes.includes('pages_messaging') || scopes.includes('leads_retrieval'))
+    granted.has('pages_manage_metadata') &&
+    (granted.has('pages_read_user_content') || granted.has('pages_messaging') || granted.has('leads_retrieval'))
   );
 }
 
 function metaInstagramNeedsSubscribe(scopes: readonly string[]): boolean {
+  const granted = new Set(scopes.map((s) => s.toLowerCase()));
   return (
-    scopes.includes('pages_manage_metadata') &&
-    (scopes.includes('instagram_manage_comments') || scopes.includes('instagram_manage_messages'))
+    granted.has('pages_manage_metadata') &&
+    (granted.has('instagram_manage_comments') || granted.has('instagram_manage_messages'))
   );
 }
 
 const META_TOKEN_ERROR_CODES = new Set(['102', '190', '463', '467', '401']);
+const FACEBOOK_INBOX_SCOPE_SET = new Set<string>(FACEBOOK_PAGE_INBOX_SCOPES.map((s) => s.toLowerCase()));
 
 /** Returns true when a Hub-backed Facebook discovery/subscribe error requires fresh Facebook OAuth consent. */
 export function isHubFacebookReauthError(error: unknown): boolean {
+  if (error instanceof GraphError) {
+    if (error.status === 401) return true;
+    return error.code !== undefined && META_TOKEN_ERROR_CODES.has(String(error.code));
+  }
   if (error instanceof ConnectorError) {
     if (error.kind === 'invalid_grant' || error.kind === 'denied') return true;
     return error.code !== undefined && META_TOKEN_ERROR_CODES.has(error.code);
@@ -186,14 +195,13 @@ export function isHubFacebookReauthError(error: unknown): boolean {
   return false;
 }
 
-/** Returns true when granted Facebook Page scopes cover reading and replying to comments and messages. */
-export function hasFacebookInboxScopes(scopes: readonly string[]): boolean {
+/** Returns true when granted Facebook Page scopes cover the required comment/message scopes (all 3 by default). */
+export function hasFacebookInboxScopes(
+  scopes: readonly string[],
+  required: readonly string[] = ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+): boolean {
   const granted = new Set(scopes.map((s) => s.toLowerCase()));
-  return (
-    granted.has('pages_read_user_content') &&
-    granted.has('pages_manage_metadata') &&
-    granted.has('pages_messaging')
-  );
+  return required.every((s) => granted.has(s.toLowerCase()));
 }
 
 export interface HubFacebookDiscoveryResult {
@@ -201,6 +209,8 @@ export interface HubFacebookDiscoveryResult {
   readonly expiresAt: Date | null;
   readonly grantedByHash?: string;
   readonly accounts: ConnectedAccount[];
+  /** Subscribes a discovered Page using the credential already resolved for this discovery call. */
+  readonly subscribe: (account: ConnectedAccount) => Promise<HubWebhookSubscribeStatus>;
 }
 
 export type HubWebhookSubscribeStatus = 'subscribed' | 'not_needed' | 'failed';
@@ -209,6 +219,7 @@ export interface SocialOAuthHubConnectorOptions {
   graphVersion?: string | undefined;
   linkedinVersion?: string | undefined;
   fetch?: Fetch | undefined;
+  now?: (() => Date) | undefined;
 }
 
 /** OAuthConnector delegating Social provider authorization to a vendor-neutral external OAuth hub (#9255). */
@@ -220,6 +231,7 @@ export class SocialOAuthHubConnector implements OAuthConnector {
   private readonly graph: Graph;
   private readonly linkedinVersion: string;
   private readonly fetchImpl: Fetch | undefined;
+  private readonly now: () => Date;
 
   constructor(provider: OAuthHubSocialProviderId, client: OAuthHubClient, options: SocialOAuthHubConnectorOptions = {}) {
     if (!isOAuthHubSocialProvider(provider)) {
@@ -231,6 +243,7 @@ export class SocialOAuthHubConnector implements OAuthConnector {
     this.graph = new Graph('', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, options.fetch);
     this.linkedinVersion = options.linkedinVersion ?? LINKEDIN_VERSION;
     this.fetchImpl = options.fetch;
+    this.now = options.now ?? (() => new Date());
   }
 
   authorizeUrl(input: AuthorizeInput): string {
@@ -259,7 +272,9 @@ export class SocialOAuthHubConnector implements OAuthConnector {
       }
       return pending;
     };
-    return (account) => this.subscribeAccount(account, resolveCred);
+    return async (account) => {
+      await this.subscribeAccount(account, resolveCred);
+    };
   }
 
   async subscribe(account: ConnectedAccount): Promise<void> {
@@ -310,8 +325,7 @@ export class SocialOAuthHubConnector implements OAuthConnector {
       if (!NUMERIC_ID.test(account.externalAccountId)) return false;
       const pageToken = await resolveMetaPageAccessToken(this.graph, account.externalAccountId, cred.access_token, cred.metadata).catch(() => null);
       if (!pageToken) return false;
-      await subscribeFacebookPageWebhooks(this.graph, account.externalAccountId, pageToken, account.scopes);
-      return true;
+      return subscribeFacebookPageWebhooks(this.graph, account.externalAccountId, pageToken, account.scopes);
     }
 
     let pageId = ref.metadata?.pageId && NUMERIC_ID.test(ref.metadata.pageId) ? ref.metadata.pageId : undefined;
@@ -392,19 +406,47 @@ export class SocialOAuthHubConnector implements OAuthConnector {
     }
     const expiresAtRaw = cred.expires_at ? new Date(cred.expires_at) : null;
     const expiresAt = expiresAtRaw && Number.isFinite(expiresAtRaw.getTime()) ? expiresAtRaw : null;
+    if (expiresAt !== null && expiresAt.getTime() <= this.now().getTime()) {
+      throw new ConnectorError('invalid_grant', 'OAuth hub grant expired', 'TOKEN_EXPIRED');
+    }
     const rootGrantedByHash = firstNonEmptyString(cred.metadata.grantedByHash, cred.metadata.granted_by_hash);
     const validRootHash = rootGrantedByHash && HEX_SHA256.test(rootGrantedByHash) ? rootGrantedByHash : undefined;
 
-    const scopes = await this.resolveScopes(cred, options?.comments === true);
+    const resolvedScopes = await this.resolveScopes(cred, options?.comments === true);
+    // When caller explicitly opts out of inbox (comments: false), strip inbox scopes so saved connections
+    // and webhook subscriptions respect the user's choice.
+    const scopes =
+      options?.comments === false
+        ? resolvedScopes.filter((s) => !FACEBOOK_INBOX_SCOPE_SET.has(s.toLowerCase()))
+        : resolvedScopes;
     const discovered = await this.discoverFacebook(cred);
     const accounts = discovered
       .slice(0, MAX_ACCOUNTS)
       .map((entry) => this.buildConnectedAccount(entry, cred, scopes, validRootHash));
+    const entryById = new Map(discovered.map((entry) => [entry.id, entry]));
+    const subscribe = async (account: ConnectedAccount): Promise<HubWebhookSubscribeStatus> => {
+      if (account.provider !== 'facebook_page' || !metaFacebookNeedsSubscribe(account.scopes)) {
+        return 'not_needed';
+      }
+      const entry = entryById.get(account.externalAccountId);
+      if (!entry || !NUMERIC_ID.test(entry.id)) return 'failed';
+      try {
+        const pageToken =
+          entry.pageAccessToken ??
+          (await resolveMetaPageAccessToken(this.graph, entry.id, cred.access_token, cred.metadata).catch(() => null));
+        if (!pageToken) return 'failed';
+        const ok = await subscribeFacebookPageWebhooks(this.graph, entry.id, pageToken, account.scopes);
+        return ok ? 'subscribed' : 'failed';
+      } catch {
+        return 'failed';
+      }
+    };
     return {
       scopes,
       expiresAt,
       ...(validRootHash ? { grantedByHash: validRootHash } : {}),
       accounts,
+      subscribe,
     };
   }
 

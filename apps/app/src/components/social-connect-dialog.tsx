@@ -233,6 +233,8 @@ export function SocialConnectDialog({
   fbHubPages,
   fbHubPending,
   fbHubActiveId,
+  fbHubNotice,
+  fbHubError,
   onFbHubConnect,
 }: {
   open: boolean;
@@ -246,6 +248,8 @@ export function SocialConnectDialog({
   fbHubPages?: FacebookHubPagesResult | undefined;
   fbHubPending?: boolean | undefined;
   fbHubActiveId?: string | null | undefined;
+  fbHubNotice?: { message: string; comments: boolean } | null | undefined;
+  fbHubError?: unknown;
   onFbHubConnect?: ((page: FacebookHubPageCandidate, requireComments: boolean) => void) | undefined;
 }) {
   const t = useTranslations('social');
@@ -506,7 +510,7 @@ export function SocialConnectDialog({
                                 size="sm"
                                 className="shrink-0 max-md:min-h-11"
                                 disabled={Boolean(fbHubPending) || oauthPending}
-                                onClick={() => onFbHubConnect(page, inboxOptIn && page.hasCommentsScope)}
+                                onClick={() => onFbHubConnect(page, inboxOptIn)}
                                 data-testid={`connect-dialog-fb-hub-btn-${page.externalAccountId}`}
                               >
                                 {isThisPending ? t('fbHub.connecting') : t(isReconnect ? 'fbHub.reconnect' : 'fbHub.connect')}
@@ -518,6 +522,12 @@ export function SocialConnectDialog({
                     </div>
                   );
                 })()}
+                {selected === 'facebook_page' && fbHubNotice && (
+                  <p className="rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-foreground" role="status" data-testid="connect-dialog-fb-hub-notice">
+                    {fbHubNotice.message}
+                  </p>
+                )}
+                {selected === 'facebook_page' && fbHubError ? <ErrorText>{errorMessage(fbHubError)}</ErrorText> : null}
                 <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground">
                   <Checkbox checked={inboxOptIn} onCheckedChange={(v) => setInboxOptIn(v === true)} />
                   <span>{t('connect.inboxOptIn')}</span>

@@ -11111,7 +11111,6 @@ export function createRpcHandler(
             }
           >();
           let sawReauthError = false;
-          let sawProviderError = false;
           let succeededAny = false;
           for (const grant of grants) {
             try {
@@ -11149,8 +11148,6 @@ export function createRpcHandler(
             } catch (error) {
               if (isHubFacebookReauthError(error)) {
                 sawReauthError = true;
-              } else {
-                sawProviderError = true;
               }
             }
           }
@@ -11192,14 +11189,23 @@ export function createRpcHandler(
           const connector = channels.connectors.facebook_page;
           const hasExplicitRef = input.hubConnectionId !== undefined || input.sourceConnectionId !== undefined;
           let preferredSourceConnectionId = input.sourceConnectionId;
+          const existingRows = await runtime.query<ChannelConnectionView[]>(
+            'kernel.channel.list',
+            { provider: 'facebook_page' },
+            { actor, orgId },
+          );
+          const existingTarget = existingRows.find((c) => c.externalAccountId === input.externalAccountId);
           if (!input.hubConnectionId && !preferredSourceConnectionId) {
-            const existing = await runtime.query<ChannelConnectionView[]>(
-              'kernel.channel.list',
-              { provider: 'facebook_page' },
-              { actor, orgId },
-            );
-            preferredSourceConnectionId = existing.find((c) => c.externalAccountId === input.externalAccountId)?.id;
+            preferredSourceConnectionId = existingTarget?.id;
           }
+          const requiredInboxScopes =
+            input.requireComments === true
+              ? existingTarget
+                ? existingTarget.scopes.filter((s) =>
+                    ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'].includes(s.toLowerCase()),
+                  )
+                : ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging']
+              : null;
           if (!hasExplicitRef && !(connector instanceof SocialOAuthHubConnector)) {
             return { status: 'fallback_oauth' as const, reason: 'hub_not_configured' as const };
           }
@@ -11226,7 +11232,7 @@ export function createRpcHandler(
             let discovery: Awaited<ReturnType<SocialOAuthHubConnector['discoverFacebookGrant']>>;
             try {
               discovery = await connector.discoverFacebookGrant(grant.hubConnectionId, {
-                ...(input.requireComments ? { comments: true } : {}),
+                comments: input.requireComments,
               });
             } catch (error) {
               if (isHubFacebookReauthError(error)) sawReauthError = true;
@@ -11235,17 +11241,29 @@ export function createRpcHandler(
             }
             const account = discovery.accounts.find((a) => a.externalAccountId === input.externalAccountId);
             if (!account) continue;
-            if (input.requireComments && !hasFacebookInboxScopes(discovery.scopes)) {
+            if (requiredInboxScopes !== null && !hasFacebookInboxScopes(discovery.scopes, requiredInboxScopes.length > 0 ? requiredInboxScopes : undefined)) {
               sawMissingScopes = true;
               continue;
             }
-            const command = pendingChannelConnectInput(sealPendingAccount(channels.broker, orgId, account));
-            const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
-              'kernel.channel.connect',
-              command,
-              { actor, orgId },
-            );
-            const webhookStatus = await connector.subscribeFacebookPage(account);
+            const command: ChannelConnectInput = {
+              ...pendingChannelConnectInput(sealPendingAccount(channels.broker, orgId, account)),
+              requireActiveHubGrant: true,
+            };
+            let done: { connectionId: string; reconnected: boolean };
+            try {
+              done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+                'kernel.channel.connect',
+                command,
+                { actor, orgId },
+              );
+            } catch (error) {
+              if (error instanceof DomainError && error.code === 'CHANNEL_HUB_GRANT_NOT_FOUND') {
+                sawReauthError = true;
+                continue;
+              }
+              throw error;
+            }
+            const webhookStatus = await discovery.subscribe(account);
             if (social && account.avatarUrl) {
               try {
                 const avatarDataUrl = await (channels.fetchChannelAvatar ?? fetchChannelAvatarDataUrl)(account.avatarUrl);
