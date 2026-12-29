@@ -297,8 +297,8 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
 
     // The server reads the brand color alone, of the org it works for (#13858); no person can call that query.
     const system = { type: 'system' as const, component: 'ads' };
-    expect(await runtime.query('sign.branding.accent_color', {}, { actor: system, orgId: orgA })).toEqual({ accentColor: '#0f766e' });
-    expect(await runtime.query('sign.branding.accent_color', {}, { actor: system, orgId: orgB })).toEqual({ accentColor: null });
+    expect(await workerRuntime.query('sign.branding.accent_color', {}, { actor: system, orgId: orgA })).toEqual({ accentColor: '#0f766e' });
+    expect(await workerRuntime.query('sign.branding.accent_color', {}, { actor: system, orgId: orgB })).toEqual({ accentColor: null });
     await expect(runtime.query('sign.branding.accent_color', {}, { actor: asUser(ownerA), orgId: orgA })).rejects.toMatchObject({ status: 403 });
 
     // Viewer & member can read via sign.branding.get; Org B cannot.

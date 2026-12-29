@@ -21,7 +21,7 @@ import {
   type AiMeter,
 } from '@ludy/agent';
 import type { AdsCreativeRequestSource } from '@ludy/kernel-contract';
-import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { photoType, storePhoto } from './image-ingest.ts';
 
@@ -52,7 +52,10 @@ async function brandColorOf(runtime: Runtime, orgId: string): Promise<string | n
     const { accentColor } = await runtime.query<{ accentColor: string | null }>('sign.branding.accent_color', {}, { actor: SYSTEM, orgId });
     return accentColor;
   } catch (error) {
-    console.error('[ads-creative] brand color not read', { error: safeErrorTag(error) });
+    // An org may have switched eSign off: expected, so not logged.
+    if (!(error instanceof DomainError && error.code === 'MODULE_OFF')) {
+      console.error('[ads-creative] brand color not read', { error: safeErrorTag(error) });
+    }
     return null;
   }
 }
