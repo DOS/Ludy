@@ -4459,7 +4459,14 @@ export const flowDispatch = defineCommand({
     let flow = initialFlow;
     let actingUserId: string = initialFlow.enabled_by;
 
-    const idempotencyKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
+    const normalizedForKey =
+      input.triggerEventType === 'hr.payslip.published'
+        ? normalizeTriggerEvent(input.triggerEventType, input.rawPayload)
+        : null;
+    const payslipRunId = normalizedForKey?.ids.runId ?? normalizedForKey?.recordId ?? null;
+    const idempotencyKey =
+      input.idempotencyKey ??
+      (payslipRunId ? `hr.payslip.published:${payslipRunId}` : `event:${input.triggerEventId}`);
     const leaseExpiresAt = new Date(ctx.now.getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000);
 
     // Crash-safe deduplication and lease claim/reclaim (FOR UPDATE SKIP LOCKED).

@@ -203,15 +203,18 @@ suite('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published Flows (#13
     expect(apprFlow.status).toBe('enabled');
     expect(slipFlow.status).toBe('enabled');
 
-    // 1. Dispatch hr.approval.waiting with extra injected PII keys; verify content-free task & redacted trace.
+    // 1. Dispatch hr.approval.waiting with triggerActorUserId + extra injected PII keys; verify content-free task,
+    // redacted triggerActorUserId in kernel.task.get/list (while preserved in DB for SoD), and redacted trace.
     const secretRequestId = randomUUID();
     const secretManagerId = randomUUID();
+    const secretRequesterId = randomUUID();
     const apprRes = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: apprFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'hr.approval.waiting',
+        triggerActorUserId: secretRequesterId,
         rawPayload: {
           requestKind: 'salary_advance',
           requestId: secretRequestId,
@@ -228,7 +231,7 @@ suite('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published Flows (#13
     );
     expect(apprRes.status).toBe('succeeded');
 
-    // 2. Dispatch hr.payslip.published for entityA1; verify BHXH/PIT checklist task & redacted trace.
+    // 2. Dispatch hr.payslip.published twice (different event IDs, same runId); verify exactly one BHXH/PIT checklist task.
     const slipRes = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
@@ -245,6 +248,21 @@ suite('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published Flows (#13
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
     expect(slipRes.status).toBe('succeeded');
+
+    const slipDup = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: slipFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.payslip.published',
+        rawPayload: {
+          runId: payrollRunA1,
+          legalEntityId: entityA1,
+        },
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(slipDup.deduplicated).toBe(true);
 
     // 3. Cross-entity & cross-tenant isolation checks.
     const apprWrongEntity = await worker.execute<FlowDispatchResult>(
@@ -307,19 +325,24 @@ suite('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published Flows (#13
     );
     expect(slipOtherTenant).toMatchObject({ status: 'blocked', reasonCode: 'RECORD_UNREADABLE' });
 
+    let apprTaskId = '';
     await admin(async (c) => {
-      const { rows: tasks } = await c.query<{ title: string; description: string }>(
-        'SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at ASC',
+      const { rows: tasks } = await c.query<{ id: string; title: string; description: string; source_ref: Record<string, unknown> }>(
+        'SELECT id, title, description, source_ref FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at ASC',
         [orgA],
       );
       expect(tasks).toHaveLength(2);
-      const taskText = JSON.stringify(tasks);
+      const apprTaskRow = tasks.find((t) => t.source_ref?.flowId === apprFlow.id)!;
+      expect(apprTaskRow.source_ref.triggerActorUserId).toBe(secretRequesterId);
+      apprTaskId = apprTaskRow.id;
+      const taskText = JSON.stringify(tasks.map((t) => ({ title: t.title, description: t.description })));
       expect(taskText).toContain('BHXH');
       expect(taskText).toContain('TNCN');
       expect(taskText).not.toMatch(UUID_RE);
       for (const secret of [
         secretRequestId,
         secretManagerId,
+        secretRequesterId,
         payrollRunA1,
         'Secret Employee Name',
         '42000000',
@@ -350,6 +373,24 @@ suite('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published Flows (#13
       );
       expect(orgBTasks[0]!.n).toBe('0');
     });
+
+    // Verify kernel.task.list and kernel.task.get omit triggerActorUserId from sourceRef.
+    const listed = await app.query<{ tasks: Array<{ id: string; sourceRef: Record<string, unknown> | null }> }>(
+      'kernel.task.list',
+      {},
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const listedAppr = listed.tasks.find((t) => t.id === apprTaskId)!;
+    expect(listedAppr.sourceRef).not.toHaveProperty('triggerActorUserId');
+    expect(JSON.stringify(listedAppr)).not.toContain(secretRequesterId);
+
+    const fetched = await app.query<{ task: { id: string; sourceRef: Record<string, unknown> | null } }>(
+      'kernel.task.get',
+      { id: apprTaskId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(fetched.task.sourceRef).not.toHaveProperty('triggerActorUserId');
+    expect(JSON.stringify(fetched.task)).not.toContain(secretRequesterId);
 
     // 4. Filter by requestKind.
     const filteredFlow = await app.execute<FlowView>(
