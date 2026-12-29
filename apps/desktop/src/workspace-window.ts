@@ -550,8 +550,9 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
     win.webContents.on('did-finish-load', syncNotetakerOnNav);
     win.webContents.on('did-navigate', () => {
-      // Cross-document navigation unloads the previous SPA listener until the new document attaches one.
+      // Cross-document navigation unloads the previous SPA listener and badge owner until the new document mounts.
       workspaceNavigateListenerReady = false;
+      clearOsBadgeCount();
       syncNotetakerOnNav();
     });
     win.webContents.on('did-navigate-in-page', syncNotetakerOnNav);

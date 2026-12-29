@@ -207,7 +207,7 @@ export function DesktopNotetakerBar() {
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {canInteractScoped && state.phase === 'idle' && state.canRecord && (
+        {canInteractScoped && ((state.phase === 'idle' && state.canRecord) || state.phase === 'consent') && (
           <Button
             type="button"
             size="sm"

@@ -309,8 +309,10 @@ describe('workspace Notetaker IPC bridge', () => {
       '/acme/meetings/42?tab=notes',
     );
 
-    // Cross-document navigation clears listener readiness until the new document re-attaches.
+    // Cross-document navigation clears listener readiness and OS badge count until the new document mounts.
+    mockState.mockApp.setBadgeCount.mockClear();
     win.webContents.emit('did-navigate');
+    expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledWith(0);
     win.webContents.send.mockClear();
     expect(navigateWorkspaceRoute('https://app.ludy.vn/acme/meetings/42?tab=notes')).toBe(false);
     expect(win.webContents.send).not.toHaveBeenCalled();

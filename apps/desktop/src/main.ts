@@ -401,12 +401,7 @@ async function main(): Promise<void> {
     store: sessionStore,
     updater,
     fetch: globalThis.fetch,
-    openExternal: async (url) => {
-      if (getWorkspaceWindow() !== null && navigateWorkspaceRoute(url)) {
-        return;
-      }
-      await openExternalChecked(url);
-    },
+    openExternal: openExternalChecked,
     deviceName: deviceNameFor(hostname(), process.platform),
     log,
   });
@@ -1677,8 +1672,14 @@ async function main(): Promise<void> {
     // Allow opening local Desktop Settings even on org mismatch so the user can inspect/reconnect accounts.
     if (action !== 'openSettings' && isWorkspaceOrgMismatched()) return false;
     switch (action) {
-      case 'openRecordConsent':
-        if (!isTrayActionEnabled('record') || controller.phase() !== 'idle') return false;
+      case 'openRecordConsent': {
+        const phase = controller.phase();
+        // Allow refocusing an already-open non-modal consent window even if it sits behind Workspace.
+        if (phase === 'consent') {
+          await ensureConsentWindow();
+          return true;
+        }
+        if (phase !== 'idle' || !isTrayActionEnabled('record')) return false;
         await ensureConsentWindow(
           detectedMeetingCandidate
             ? {
@@ -1688,6 +1689,7 @@ async function main(): Promise<void> {
             : undefined,
         );
         return true;
+      }
       case 'pauseRecording': {
         if (controller.phase() !== 'recording' || !isTrayActionEnabled('pause-record')) return false;
         const res = await controller.pauseCapture();
@@ -1701,7 +1703,10 @@ async function main(): Promise<void> {
       case 'stopRecording': {
         const phase = controller.phase();
         if ((phase !== 'recording' && phase !== 'paused') || !isTrayActionEnabled('stop-record')) return false;
-        await controller.stopCapture('user');
+        // Return once stop has started so Quick Add and Settings remain usable while the upload completes.
+        void controller.stopCapture('user').catch((error: unknown) => {
+          log(`workspace stop recording failed: ${error instanceof Error ? error.name : 'error'}`);
+        });
         return true;
       }
       case 'openQuickAdd':
@@ -1714,7 +1719,9 @@ async function main(): Promise<void> {
         return true;
       case 'retryPendingRecordings':
         if (!isTrayActionEnabled('retry-recordings')) return false;
-        await retryPendingRecordings();
+        void retryPendingRecordings().catch((error: unknown) => {
+          log(`workspace retry recordings failed: ${error instanceof Error ? error.name : 'error'}`);
+        });
         return true;
     }
   };
