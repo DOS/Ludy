@@ -314,7 +314,7 @@ const NOUN_OBJECT_LEAD_RE =
 const POLITE_LEAD_IN_NFC_RE =
   /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
 const COMPLETED_EVENT_ACTION_NFC_RE =
-  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển|thanh toán|chi|lập|ghi|hạch toán|xuất|phát hành|trả|giải ngân|duyệt chi|tăng|chạy|bật|gửi|đăng|phát)(?!\p{L})/iu;
+  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển|thanh toán|chi|lập|ghi|hạch toán|xuất|phát hành|trả|giải ngân|tăng|chạy|bật|gửi|đăng|phát)(?!\p{L})/iu;
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
@@ -398,8 +398,9 @@ const POLITE_PREFACE_NFC_TOKEN_SET = new Set([
   'pls',
   'plz',
 ]);
+// Zero-overlap, bounded regexes matched only after whitespace collapsing and trailing punctuation trim (O(n) worst case).
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}[.!?\s]*$/iu;
+  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -408,19 +409,33 @@ const COORD_CONJ_NFC_RE = /(?<!\p{L})(?:và|and)(?!\p{L})/iu;
 const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
-const PAYEE_TAIL_NFC_RE =
-  /^cho\s+(?!.*(?<!\p{L})(?:xem|gửi|gui|kiểm tra|cập nhật|chuyển|thanh toán|ký|duyệt|gọi|nhắn|báo|hỏi|liên hệ|xử lý|biết|check|review|send|update|sign|approve|call|contact|pay|transfer)(?!\p{L}))[^\n,;]+[.!?\s]*$/iu;
-const COND_ONLY_TAIL_NFC_RE =
-  /^(?:nếu|khi|sau khi|if|when|after)(?!\p{L})(?!.*(?<!\p{L})(?:thì|thi|then)(?!\p{L}))[^\n,;]+[.!?\s]*$/iu;
+const SEPARATE_TASK_LEAD_NFC_RE =
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+const COND_WITH_CONSEQUENT_NFC_RE =
+  /^(?:nếu|khi|if|when)(?!\p{L})[^.!?\n]{1,200}(?<!\p{L})(?:thì|thi|then)(?!\p{L})/iu;
+const CHO_PERSON_VERB_NFC_RE =
+  /^cho\s+(?:\S+\s+){1,3}(?:xem|gửi|kiểm tra|cập nhật|ký|duyệt|biết|xử lý|đọc|nhận|mở|chỉnh sửa|sửa)(?!\p{L})/iu;
+
+function normalizeTailForMatch(text: string): string {
+  return text.normalize('NFC').replace(/\s+/g, ' ').replace(/[.!?\s]+$/, '').trim();
+}
 
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
-  const trimmed = text.trim();
+  const norm = normalizeTailForMatch(text);
+  if (norm.length === 0) return false;
+  return MODIFIER_ONLY_TAIL_NFC_RE.test(norm) || RESTRICTED_TAIL_NFC_RE.test(norm);
+}
+
+function isSeparateTaskTail(text: string): boolean {
+  const norm = normalizeTailForMatch(text);
+  if (norm.length === 0 || isTrivialOrClosingRemark(norm)) return false;
+  if (detectR2R3ActionIntent(norm) !== null) return true;
+  const noPolite = norm.replace(POLITE_LEAD_IN_NFC_RE, '').trim();
   return (
-    MODIFIER_ONLY_TAIL_NFC_RE.test(trimmed) ||
-    RESTRICTED_TAIL_NFC_RE.test(trimmed) ||
-    PAYEE_TAIL_NFC_RE.test(trimmed) ||
-    COND_ONLY_TAIL_NFC_RE.test(trimmed)
+    SEPARATE_TASK_LEAD_NFC_RE.test(noPolite) ||
+    COND_WITH_CONSEQUENT_NFC_RE.test(noPolite) ||
+    CHO_PERSON_VERB_NFC_RE.test(noPolite)
   );
 }
 
@@ -649,10 +664,7 @@ export function extractCoworkerSegment(
         if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
         if (betweenIsAction) {
           const tailAfterNext = runTrailingFrom(nextEnd + 1);
-          if (
-            !isTrivialOrClosingRemark(tailAfterNext.replace(/^[.!?\s]+/, '')) &&
-            !isContinuationTail(tailAfterNext)
-          ) {
+          if (isSeparateTaskTail(tailAfterNext)) {
             break;
           }
         }
@@ -709,7 +721,7 @@ export function extractCoworkerSegment(
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
     const cachedRunTrailing = runTrailingFrom(groupStartIdx);
-    const cachedRunHasText = !isTrivialOrClosingRemark(cachedRunTrailing.replace(/^[.!?\s]+/, ''));
+    const cachedRunIsSeparateTask = isSeparateTaskTail(cachedRunTrailing);
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
       const cleanedGap = cleanSegmentText(gap);
@@ -717,20 +729,16 @@ export function extractCoworkerSegment(
         break;
       }
       if (leadingIsNonGreeting && !leadingIsSharedContext) {
-        // Break across ';' or newline whenever the leading text is not a greeting/bare verb/shared context line
-        // and the following run has its own instruction.
+        // Split only when the trailing clause is positively recognized as a separate task so qualifiers
+        // (e.g. "theo từng kênh", "qua Vietcombank", "cho nhà cung cấp ABC", "nếu hóa đơn đã duyệt") stay attached.
         if (/[;\n]/.test(gap)) {
-          if (cachedRunHasText && !isContinuationTail(cachedRunTrailing)) break;
+          if (cachedRunIsSeparateTask) break;
         } else {
-          // Break across any separator when the leading instruction is an action and the tail is not a continuation
-          // modifier (preventing duplicate R2/R3 proposals on space-separated mentions with separate tasks), or across
-          // an explicit separator when the tail carries an R2/R3 action.
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep =
             gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
-            cachedRunHasText &&
-            !isContinuationTail(cachedRunTrailing) &&
+            cachedRunIsSeparateTask &&
             (leadingIsAction || (hasExplicitSep && detectR2R3ActionIntent(cachedRunTrailing) !== null))
           ) {
             break;
@@ -765,36 +773,27 @@ export function extractCoworkerSegment(
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
-        // Omit declarative completed-event statements (e.g. "Khách ABC đã thanh toán.") when the coworker has its
-        // own trailing instruction, while failing closed on any R2/R3 clause without an explicit completed-event marker.
-        if (
-          leadingIsSharedContext &&
-          leadingEndsSentence &&
-          !leadingIsAction &&
-          isCompletedEventContext(effectiveLeading)
-        ) {
-          segments.push(trailingText);
-        } else {
-          const semiJoined = `${effectiveLeading}; ${trailingText}`;
-          const spaceJoined = `${effectiveLeading} ${trailingText}`;
-          const trailingNoPolite = stripDiacritics(
-            trailingText.normalize('NFC').replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_NFC_RE, ''),
-          ).trim();
-          const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
-          const isSplitReadVerbObject =
-            !/^\s*[,;:\n]/.test(rawTrailing) &&
-            BARE_READ_VERB_RE.test(stripDiacritics(effectiveLeading).trim()) &&
-            !IMPERATIVE_START_RE.test(trailingNoPolite) &&
-            (!trailingHasRisk ||
-              (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
-          const chosen =
-            isSplitReadVerbObject ||
-            actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
-              actionIntentRank(detectR2R3ActionIntent(semiJoined))
-              ? spaceJoined
-              : semiJoined;
-          segments.push(chosen);
-        }
+        // Always retain context sentences in the model prompt so coworkers see the customer, amount, and event.
+        // Callers pass the segment through stripCompletedEventContext() solely for R2/R3 intent classification.
+        const semiJoined = `${effectiveLeading}; ${trailingText}`;
+        const spaceJoined = `${effectiveLeading} ${trailingText}`;
+        const trailingNoPolite = stripDiacritics(
+          trailingText.normalize('NFC').replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_NFC_RE, ''),
+        ).trim();
+        const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
+        const isSplitReadVerbObject =
+          !/^\s*[,;:\n]/.test(rawTrailing) &&
+          BARE_READ_VERB_RE.test(stripDiacritics(effectiveLeading).trim()) &&
+          !IMPERATIVE_START_RE.test(trailingNoPolite) &&
+          (!trailingHasRisk ||
+            (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
+        const chosen =
+          isSplitReadVerbObject ||
+          actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
+            actionIntentRank(detectR2R3ActionIntent(semiJoined))
+            ? spaceJoined
+            : semiJoined;
+        segments.push(chosen);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
       } else if (hasTrailing) {
@@ -828,6 +827,24 @@ export function extractCoworkerSegment(
   // Fallback when no non-trivial clause matched any mention group for this coworker.
   const shared = removeSpansPreservingText(nfc, allSpans);
   return shared.length > 0 ? shared : body.trim();
+}
+
+/**
+ * Strips a leading completed-event context sentence (e.g. "Khách ABC đã thanh toán.; kiểm tra công nợ")
+ * for R2/R3 intent classification ONLY. Never call this on the model prompt itself, which must retain
+ * customer, amount, and event context. Fails closed on "đã duyệt chi" and any clause lacking an explicit
+ * completed-event marker on the matched action.
+ */
+export function stripCompletedEventContext(segment: string): string {
+  const sepIdx = segment.indexOf('; ');
+  if (sepIdx <= 0) return segment;
+  const lead = segment.slice(0, sepIdx).trim();
+  const tail = segment.slice(sepIdx + 2).trim();
+  if (tail.length === 0) return segment;
+  if (/[.!?]$/.test(lead) && !leadingStartsWithImperative(lead) && isCompletedEventContext(lead)) {
+    return tail;
+  }
+  return segment;
 }
 
 export interface CoworkerActionIntent {

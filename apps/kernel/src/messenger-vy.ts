@@ -31,6 +31,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import {
   detectR2R3ActionIntent,
   extractCoworkerSegment,
+  stripCompletedEventContext,
   type CoworkerActionIntent,
   type CoworkerCustomNames,
 } from '@ludy/mod-messenger';
@@ -357,7 +358,7 @@ export async function dispatchMessengerCoworkerMention(
 
   // Deterministic R2/R3 guardrail: money, ad spend, or external outbound actions NEVER execute directly.
   // Always enqueue a tainted ludy_kernel.proposal and post a thread reply referencing the proposal card (0 AI tokens).
-  const r2r3Intent = detectR2R3ActionIntent(prompt);
+  const r2r3Intent = detectR2R3ActionIntent(stripCompletedEventContext(prompt));
   if (r2r3Intent) {
     try {
       const proposalIdempotencyKey = `coworker-proposal:${coworkerKey}:${opts.triggerMessageId}`;

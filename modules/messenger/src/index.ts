@@ -11,6 +11,7 @@ export {
   detectR2R3ActionIntent,
   extractCoworkerPrompt,
   extractCoworkerSegment,
+  stripCompletedEventContext,
   stripMarkdownCode,
   type CoworkerActionIntent,
   type CoworkerCustomNames,
