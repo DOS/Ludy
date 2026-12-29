@@ -24,6 +24,7 @@ import { MailAttachmentsPanel } from '../src/components/mail/mail-attachments-pa
 import {
   appendSignatureToBody,
   buildAutoMarkReadKey,
+  buildForwardContent,
   buildMailboxSignatures,
   canDisconnectMailbox,
   computePreviewTicketRefreshDelayMs,
@@ -32,6 +33,7 @@ import {
   mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
+  mapMessageToUi,
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
@@ -42,6 +44,7 @@ import {
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
+  resolveServerDraftMode,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
@@ -480,6 +483,64 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         }),
       ),
     ).toEqual(['t-10', 't-09', 't-08', 't-05']);
+  });
+
+  it('forwards the original text and files, never Bcc, and signs above the forwarded message (#13633)', () => {
+    const file = SAMPLE_CONTRACT_MESSAGE.attachments[0]!;
+    const message = mapMessageToUi(
+      {
+        ...SAMPLE_CONTRACT_MESSAGE,
+        fromName: 'Đối tác\nBcc: x@evil.example',
+        ccAddresses: [{ email: 'ketoan@company.test', name: null }],
+        bccAddresses: [{ email: 'hidden@company.test', name: 'Hidden' }],
+        attachments: [
+          file,
+          { ...file, id: 'logo', filename: 'logo.png', contentType: 'image/png', isInline: true, contentId: 'logo' },
+          { ...file, id: 'scan', filename: 'scan.pdf', contentType: 'application/pdf', isInline: true, contentId: 'scan' },
+        ],
+      },
+      {},
+    );
+    const forward = buildForwardContent(message, 'vi');
+    expect(forward.bodyText.startsWith('\n\n---------- Thư được chuyển tiếp ----------\nTừ: ')).toBe(true);
+    expect(forward.bodyText).toContain('Từ: Đối tác Bcc: x@evil.example <partner@sandbox.example>\n');
+    expect(forward.bodyText).toContain('\nTiêu đề: Báo giá Q1\n');
+    expect(forward.bodyText).toContain('\nĐến: Phòng Kinh doanh <sales@company.test>\nCc: ketoan@company.test\n\nNội dung mẫu.');
+    expect(forward.bodyText).not.toContain('hidden@company.test');
+    expect(forward.attachments.map((a) => a.filename)).toEqual(['hoa-don-mau.xml', 'scan.pdf']);
+    expect(forward.attachments[0]).toMatchObject({ sha256: file.sha256, storageKey: file.storageKey });
+
+    const english = buildForwardContent(message, 'en');
+    expect(english.bodyText).toContain('---------- Forwarded message ----------\nFrom: ');
+
+    // The draft limits of mail.draft.save: 200,000 characters and 20 files. Every cut is written in the text.
+    const big = buildForwardContent(
+      {
+        ...message,
+        bodyText: 'x'.repeat(200_000),
+        attachments: Array.from({ length: 23 }, (_, i) => ({ ...message.attachments[0]!, id: `f-${i}` })),
+      },
+      'vi',
+    );
+    expect(big.bodyText.length).toBeLessThan(190_000);
+    expect(big.bodyText.endsWith('[Nội dung thư gốc quá dài nên đã được cắt bớt]')).toBe(true);
+    expect(big.attachments).toHaveLength(20);
+    expect(big.bodyText).toContain('[Không đính kèm được 3 tệp vì vượt giới hạn số tệp mỗi thư]');
+
+    // The forwarded text already holds the signature: the sender's note is still signed, once, above it.
+    const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
+    const signature = sigs[0]!.markdown.trim();
+    const own = buildForwardContent({ ...message, bodyText: `Chào anh,\n\n--\n${signature}` }, 'vi');
+    const signed = appendSignatureToBody(`Nhờ em xem giúp.${own.bodyText}`, sigs[0]!.id, sigs);
+    expect(signed.startsWith(`Nhờ em xem giúp.\n\n--\n${signature}\n\n---------- Thư được chuyển tiếp`)).toBe(true);
+    expect(signed.split(signature)).toHaveLength(3);
+    expect(appendSignatureToBody(signed, sigs[0]!.id, sigs)).toBe(signed);
+
+    const draft = { inReplyTo: '<msg-1@sandbox.example>', ccAddresses: [] };
+    expect(resolveServerDraftMode({ ...draft, bodyText: signed })).toBe('forward');
+    expect(resolveServerDraftMode({ ...draft, bodyText: 'Chào anh' })).toBe('reply');
+    expect(resolveServerDraftMode({ ...draft, bodyText: '', ccAddresses: [{ email: 'a@b.test' }] })).toBe('reply_all');
+    expect(resolveServerDraftMode({ ...draft, bodyText: '', inReplyTo: null })).toBe('new');
   });
 
   it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {

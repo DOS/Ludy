@@ -98,6 +98,9 @@ export interface MailAttachmentView {
   invoiceCandidate?: boolean | undefined;
   financeFileId?: string | null | undefined;
   downloadUrl?: string | null | undefined;
+  /** Stored-file reference, so a forward can attach the same file without uploading it again. */
+  sha256?: string | undefined;
+  storageKey?: string | undefined;
 }
 
 export interface MailMessageView {

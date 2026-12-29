@@ -26,6 +26,7 @@ import {
   formatMailAddress,
   formatMailTimestamp,
 } from './mail-utils.ts';
+import { latestThreadMessage } from './mail-mappers.ts';
 import type {
   MailAiActionItem,
   MailAiReplyDraftProposal,
@@ -335,6 +336,7 @@ export function MailThreadReader({
                   type="button"
                   size="sm"
                   variant="ghost"
+                  disabled={!latestThreadMessage(thread)}
                   onClick={() => onStartReply('forward')}
                   data-testid="mail-reader-forward-btn"
                   className="max-md:min-h-11"

@@ -55,6 +55,7 @@ import {
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
+  resolveServerDraftMode,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   type MailComposerSnapshot,
@@ -1717,6 +1718,7 @@ export function MailPage() {
           threads={uiThreads}
           selectedThreadId={activeThreadId}
           activeThreadDetail={activeThreadDetail}
+          forwardLanguage={aiLanguage}
           aiEnabled={aiEnabled}
           aiSummaryDetail={activeCachedSummary}
           aiSummaryLoading={
@@ -1945,11 +1947,7 @@ export function MailPage() {
             composerSessionIdRef.current += 1;
             const next = mapServerDraftToComposer(
               serverDraft,
-              serverDraft.inReplyTo
-                ? serverDraft.ccAddresses.length > 0
-                  ? 'reply_all'
-                  : 'reply'
-                : 'new',
+              resolveServerDraftMode(serverDraft),
               serverDraft.tainted ? null : (signatures[0]?.id ?? null),
               composerSessionIdRef.current,
             );
