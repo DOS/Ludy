@@ -1311,15 +1311,12 @@ export const vyRoutineReclaimStale = defineCommand({
       if (run.lease_expires_at !== null && toTimestampMs(run.lease_expires_at) > ctx.now.getTime()) {
         return { action: 'skip', reason: 'backoff_not_elapsed' };
       }
-      const busyAnchorMs = run.started_at !== null ? toTimestampMs(run.started_at) : toTimestampMs(run.created_at);
-      const busyWindowExpired =
-        run.error_code === 'VY_RUN_BUSY' && ctx.now.getTime() - busyAnchorMs >= VY_ROUTINE_BUSY_MAX_WINDOW_MS;
-      if (busyWindowExpired || run.attempt_count >= MAX_WORKER_ATTEMPTS) {
+      if (run.attempt_count >= MAX_WORKER_ATTEMPTS) {
         const failedRun = await ctx.trx
           .updateTable('ludy_kernel.vy_routine_run')
           .set({
             status: 'failed',
-            error_code: busyWindowExpired ? 'VY_RUN_BUSY' : (run.error_code ?? 'WORKER_LEASE_EXPIRED'),
+            error_code: run.error_code ?? 'WORKER_LEASE_EXPIRED',
             lease_expires_at: null,
             finished_at: ctx.now,
             updated_at: ctx.now,
@@ -1338,24 +1335,10 @@ export const vyRoutineReclaimStale = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', routine.id)
           .execute();
-        if (busyWindowExpired) {
-          await appendVyActivityStep(ctx.trx, {
-            orgId: ctx.orgId,
-            subjectType: 'routine_run',
-            subjectId: run.id,
-            kind: 'failed',
-            status: 'failed',
-            coworkerKey: 'gm',
-            actorType: 'system',
-            actorId: null,
-            summary: 'Lượt chạy định kỳ không thể bắt đầu do Vy bận quá thời gian chờ cho phép',
-            detail: { error_code: 'vy_run_busy', elapsed_ms: ctx.now.getTime() - busyAnchorMs },
-          });
-        }
         ctx.audit({
           routine_id: routine.id,
           run_id: run.id,
-          action: busyWindowExpired ? 'failed_busy_window_expired' : 'failed_max_attempts',
+          action: 'failed_max_attempts',
         });
         return {
           action: 'failed_max_attempts',
@@ -1666,6 +1649,7 @@ export const vyRoutineDeferBusy = defineCommand({
     // Refund the unused execution attempt since no routine work ran before VY_RUN_BUSY,
     // preserving crash-recovery retries (MAX_WORKER_ATTEMPTS = 3) and keeping attempt_count
     // within CHECK (attempt_count BETWEEN 0 AND 20) across long busy windows.
+    // Keep error_code NULL while queued so the UI does not show a destructive error badge during a healthy retry wait.
     const retryAt = new Date(ctx.now.getTime() + VY_ROUTINE_BUSY_BACKOFF_MS);
     const requeued = await ctx.trx
       .updateTable('ludy_kernel.vy_routine_run')
@@ -1673,7 +1657,7 @@ export const vyRoutineDeferBusy = defineCommand({
         status: 'queued',
         attempt_count: Math.max(0, run.attempt_count - 1),
         lease_expires_at: retryAt,
-        error_code: 'VY_RUN_BUSY',
+        error_code: null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
