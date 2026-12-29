@@ -220,11 +220,21 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'leave.legalEntityId', kind: 'string' },
     ],
   },
+  'hr.approval.waiting': {
+    event: 'hr.approval.waiting',
+    triggerType: 'event',
+    module: 'hr',
+    confidential: true,
+    fields: [
+      { key: 'approval.requestKind', kind: 'string' },
+      { key: 'approval.legalEntityId', kind: 'string' },
+    ],
+  },
   'hr.payslip.published': {
     event: 'hr.payslip.published',
     triggerType: 'event',
     module: 'hr',
-    confidential: false,
+    confidential: true,
     fields: [
       { key: 'payroll.runId', kind: 'string' },
       { key: 'payroll.period', kind: 'string' },

@@ -1298,6 +1298,7 @@ export const vi = {
       projects_budget_threshold_crossed: 'Dự án vượt ngưỡng ngân sách',
       meetings_minutes_published: 'Xuất bản biên bản cuộc họp',
       hr_leave_approved: 'Đơn nghỉ phép được duyệt',
+      hr_approval_waiting: 'Đơn nhân sự chờ duyệt',
       hr_payslip_published: 'Phát hành phiếu lương',
       hr_probation_ending_soon: 'Nhân sự sắp hết hạn thử việc (định kỳ)',
       hr_contract_expiring_soon: 'Hợp đồng lao động sắp hết hạn (định kỳ)',
