@@ -283,6 +283,46 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     });
     expect(enDashRangeOut.usedAi).toBe(true);
     expect(enDashRangeOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(enDashRangeOut.summary).toBe('Tiến độ hội nhập ngày 1-90: đã hoàn thành 1/3 bước.');
+
+    const somePhraseOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Một số bước chưa hoàn tất.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(somePhraseOut.usedAi).toBe(true);
+    expect(somePhraseOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const enHyphenMilestonesOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Missing the 30-day, 60-day, and 90-day milestones.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(enHyphenMilestonesOut.usedAi).toBe(true);
+    expect(enHyphenMilestonesOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const enDaysListOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Missing milestones for days 30, 60, and 90.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(enDaysListOut.usedAi).toBe(true);
+    expect(enDaysListOut.ai).toEqual({ ok: true, reason: 'ok' });
 
     const slashMilestoneListOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
@@ -363,14 +403,22 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     const refusedOnboardingSummaries = [
       'Đã hoàn thành 1/3 bước, còn 9 bước cần thêm.',
       'Đã hoàn thành 3/3 bước hội nhập.',
+      'Đã hoàn thành 3 bước hội nhập.',
+      'Còn 3 bước đang quá hạn.',
+      '3 bước hội nhập quá hạn.',
+      '3 steps are overdue.',
+      'Thiếu 3 nhóm việc.',
+      'Thiếu 5 mốc hội nhập.',
       'Còn 30 bước quá hạn.',
       'Còn 30 nhóm việc.',
       'Ngày 1, 30 bước quá hạn.',
       'Đã hoàn thành 1/3 bước, 5 quá hạn.',
       'Hoàn thành 1/30 bước hội nhập.',
       'Còn chín bước quá hạn.',
+      'Còn chín quá hạn.',
       'Nine steps are overdue.',
       'Nine overdue steps.',
+      'Nine overdue.',
       'Còn mười lăm bước quá hạn.',
       'Two missing categories.',
       'Ba đề xuất bổ sung.',
@@ -382,6 +430,7 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Còn \u0669 bước chưa hoàn tất.',
       'Đã hoàn thành 01/03 bước hội nhập.',
       'Đã hoàn thành 1/3 bước trong ngày 2026.',
+      '30 days overdue.',
     ];
     for (const summary of refusedOnboardingSummaries) {
       const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
