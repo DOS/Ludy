@@ -223,6 +223,7 @@ export * from './hr-review-draft.ts';
 export * from './hr-pit-finalization.ts';
 export * from './hr-contractor-check.ts';
 export * from './hr-preboarding-readiness.ts';
+export * from './hr-journey-audit.ts';
 export * from './hr-shift-schedule-check.ts';
 export * from './hr-timesheet-freeze-check.ts';
 export * from './hr-payroll-variance-digest.ts';

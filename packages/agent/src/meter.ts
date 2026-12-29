@@ -575,6 +575,8 @@ export const AI_FEATURES = {
   'hr.contractor_payout_check': 'hr',
   // Ly's pseudonymized pre-boarding readiness assistant (#7796 Stage 17C S17-3): reads C1..Cn aliases, invite statuses, start dates, and missing-field flags only (0 names, 0 email/phone/CCCD/MST/bank/salary/birthdate PII).
   'hr.preboarding_readiness': 'hr',
+  // Ly's zero-PII onboarding Day 1-90 & exit journey audit (#13685 Wave 36-3): reads counts, milestone/category enums, and closed-catalog template keys only (0 names, 0 titles, 0 descriptions, 0 IDs, 0 salaries).
+  'hr.journey_audit': 'hr',
   // Ly's pseudonymized weekly shift schedule health check (#7866 Stage 18 S18-3): reads E1..En aliases, shift codes, dates, rest/night/OT counts, and open slots only (0 names, 0 IDs, 0 notes, 0 salary/PII).
   'hr.shift_schedule_check': 'hr',
   // Ly's pseudonymized monthly timesheet pre-freeze check (#8007 Stage 19 S19-3): reads E1..En aliases and deterministic numeric/status snapshot facts only (0 names, 0 IDs, 0 free-text dispute/resolution/lock notes, 0 CCCD/bank/salary PII).

@@ -1120,6 +1120,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_branch_allocation': { from: 'ludy_hr.payroll_branch_allocation', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
+  'hr.employee_journey_item': { from: 'ludy_hr.employee_journey_item', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
   'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },
