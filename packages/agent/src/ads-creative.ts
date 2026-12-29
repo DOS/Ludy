@@ -105,6 +105,8 @@ export interface AdsCreativeRequest {
   brief: string;
   orgName?: string | null | undefined;
   style?: CampaignDraftStyleProfile | null | undefined;
+  // The org's saved brand color as #rrggbb (#13858). Anything else is ignored and the objective's own palette is used.
+  brandColor?: string | null | undefined;
   // Optional unique request identifier embedded in template PNG metadata so distinct requests do not collide on file SHA-256.
   requestId?: string | null | undefined;
 }
@@ -425,7 +427,10 @@ const TEMPLATE_SIZES: Readonly<Record<AdsCreativeAspectRatio, { width: number; h
   '1.91:1': { width: 768, height: 402 },
 };
 
-const OBJECTIVE_PALETTES: Readonly<Record<AdsCreativeObjective, { bgA: [number, number, number]; bgB: [number, number, number]; card: [number, number, number]; accent: [number, number, number] }>> = {
+type Rgb = [number, number, number];
+type BannerPalette = { bgA: Rgb; bgB: Rgb; card: Rgb; accent: Rgb };
+
+const OBJECTIVE_PALETTES: Readonly<Record<AdsCreativeObjective, BannerPalette>> = {
   traffic: {
     bgA: [16, 42, 67],
     bgB: [36, 99, 138],
@@ -446,6 +451,19 @@ const OBJECTIVE_PALETTES: Readonly<Record<AdsCreativeObjective, { bgA: [number, 
   },
 };
 
+/** The brand color in lowercase when it is a plain #rrggbb value, else null, so no other text reaches a prompt or a picture. */
+export function creativeBrandColor(raw: string | null | undefined): string | null {
+  return typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw) ? raw.toLowerCase() : null;
+}
+
+// The banner in the org's brand color: the exact color on the accent bar, darker shades of it behind the card.
+// `depth` (0..23, from the brief) moves the dark end a little so two briefs still give two pictures.
+function brandPalette(hex: string, depth: number): BannerPalette {
+  const accent: Rgb = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)) as Rgb;
+  const shade = (factor: number): Rgb => accent.map((v) => Math.round(v * factor)) as Rgb;
+  return { bgA: shade(0.3 + depth / 200), bgB: shade(0.75), card: [248, 250, 252], accent };
+}
+
 /**
  * Deterministic pure-Node PNG banner renderer for AI-off / template mode.
  * Produces a valid RGB PNG sized to the requested aspect ratio with gradient background,
@@ -456,16 +474,19 @@ export function renderTemplateBannerPng(
   objective: AdsCreativeObjective,
   seedText: string,
   uniqueTag?: string | null,
+  brandColor?: string | null,
 ): Uint8Array {
   const { width, height } = TEMPLATE_SIZES[aspectRatio];
-  const palette = OBJECTIVE_PALETTES[objective];
   // Simple deterministic hue shift derived from seedText so different briefs produce distinct banners.
   let hash = 2166136261;
   for (let i = 0; i < seedText.length; i += 1) {
     hash ^= seedText.charCodeAt(i);
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  const shift = (hash % 24) - 12;
+  const brand = creativeBrandColor(brandColor);
+  const palette = brand ? brandPalette(brand, hash % 24) : OBJECTIVE_PALETTES[objective];
+  // A brand color keeps its hue: only the objective palettes are shifted.
+  const shift = brand ? 0 : (hash % 24) - 12;
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
 
   const rowStride = 1 + width * 3;
@@ -632,7 +653,13 @@ export function buildDeterministicCopyVariants(request: AdsCreativeRequest): Ads
  * with zero AI calls so core Ads workflows run 100% with AI off.
  */
 export function generateDeterministicCreative(request: AdsCreativeRequest): AdsCreativeGenerated {
-  const imageBytes = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`, request.requestId);
+  const imageBytes = renderTemplateBannerPng(
+    request.aspectRatio,
+    request.objective,
+    `${request.orgName ?? ''}:${request.brief}`,
+    request.requestId,
+    request.brandColor,
+  );
   const validated = validateCreativeImageBytes(imageBytes);
   if (!validated.ok) {
     throw new Error(`Deterministic template PNG failed self-check: ${validated.code}`);
@@ -818,6 +845,23 @@ function creativeSystemPrompt(objective: AdsCreativeObjective, aspectRatio: AdsC
   ].join('\n');
 }
 
+const IMAGE_PROMPT_MAX = 600;
+
+/**
+ * The prompt of the picture model. Ludy's own rules are never cut: only the model-written description gives way to the limit.
+ * A made-up logo would misrepresent the business, so the picture carries none.
+ */
+export function creativeImagePrompt(visualPrompt: string, aspectRatio: AdsCreativeAspectRatio, brandColor?: string | null): string {
+  const brand = creativeBrandColor(brandColor);
+  const rules = [
+    'Clean commercial advertising photography, no text overlay, no watermark, no logo or brand mark',
+    ...(brand ? [`use the brand color ${brand} as the main accent color`] : []),
+    `aspect ratio ${aspectRatio}.`,
+  ].join(', ');
+  const scene = trimSentence(visualPrompt, IMAGE_PROMPT_MAX - rules.length - 2).replace(/[.\s]+$/, '');
+  return `${scene}. ${rules}`;
+}
+
 export class AdsCreativeWriter {
   private readonly config: AdsCreativeWriterConfig;
 
@@ -913,7 +957,13 @@ export class AdsCreativeWriter {
     const imgOpts = imageModel ? imageRequestOptionsFor(imageModel, request.aspectRatio) : null;
     if (!imageModel || !imgOpts) {
       // Text AI without a compatible image model/ratio: pair verified AI copy with a deterministic brand-card visual (zero image spend).
-      const fallbackPng = renderTemplateBannerPng(request.aspectRatio, request.objective, `${request.orgName ?? ''}:${request.brief}`, request.requestId);
+      const fallbackPng = renderTemplateBannerPng(
+        request.aspectRatio,
+        request.objective,
+        `${request.orgName ?? ''}:${request.brief}`,
+        request.requestId,
+        request.brandColor,
+      );
       const validated = validateCreativeImageBytes(fallbackPng);
       if (!validated.ok) return { kind: 'none', code: validated.code };
       const ratioSlug = request.aspectRatio.replace(/[^0-9a-z]+/gi, 'x');
@@ -932,10 +982,7 @@ export class AdsCreativeWriter {
       };
     }
 
-    const imagePrompt = trimSentence(
-      `${copyOutput.visualPrompt}. Clean commercial advertising photography, no text overlay, no watermark, aspect ratio ${request.aspectRatio}.`,
-      400,
-    );
+    const imagePrompt = creativeImagePrompt(copyOutput.visualPrompt, request.aspectRatio, request.brandColor);
     const imagePromptHash = hashPrompt({ prompt: imagePrompt });
     const imgConfig = {
       baseURL: this.config.baseURL,

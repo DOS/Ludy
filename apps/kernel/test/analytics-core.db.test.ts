@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -18,6 +18,8 @@ import {
   COWORKER_ROSTER,
   MODULE_CATALOG,
   ORG_KIND_APPS_OFF,
+  type AnalyticsAlertListView,
+  type AnalyticsAlertView,
   type AnalyticsMetricImportCsvResult,
   type AnalyticsOverviewSeriesView,
   type AnalyticsOverviewView,
@@ -507,5 +509,501 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       adSpend: '2000000',
       blendedRoas: '0',
     });
+  });
+
+  it('returns period-over-period comparison deltas and org base currency / timezone handling (#13848)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-delta-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview Delta Org ${randomUUID().slice(0, 6)}`);
+
+    // Switch org base currency to USD to verify non-VND orgs are never hardcoded to VND.
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [org.orgId]);
+      const connUsd = randomUUID();
+      const connVnd = randomUUID();
+      const adAccountUsd = randomUUID();
+      const adAccountVnd = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'delta-ext-usd', 'Meta USD', $4),
+                ($1, $3, 'sandbox_ads', 'delta-ext-vnd', 'Meta VND', $4)`,
+        [org.orgId, connUsd, connVnd, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $4, 'sandbox_ads', 'delta-act-usd', 'Meta USD', '2026-01-01', 'USD', 'UTC'),
+                ($1, $3, $5, 'sandbox_ads', 'delta-act-vnd', 'Meta VND', '2026-01-01', 'VND', 'UTC')`,
+        [org.orgId, adAccountUsd, adAccountVnd, connUsd, connVnd],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'delta-act-usd', 'Meta USD', '2026-12-03', 'USD', '125', 500, 10, '{}'::jsonb),
+                ($1, $2, 'account', 'delta-act-usd', 'Meta USD', '2026-11-26', 'USD', '100', 400, 8, '{}'::jsonb),
+                ($1, $3, 'account', 'delta-act-vnd', 'Meta VND', '2026-12-03', 'VND', '999999', 500, 10, '{}'::jsonb)`,
+        [org.orgId, adAccountUsd, adAccountVnd],
+      );
+    });
+
+    // Seed CRM pipeline and >50 deals (50 newer open + 2 older won deals on opposite sides of the UTC vs Asia/Ho_Chi_Minh midnight boundary).
+    const party = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Delta Customer', kind: 'organization' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const openStageId = randomUUID();
+    const wonStageId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Open', 'open', 1), ($1, $3, 'Won', 'won', 2)`,
+        [org.orgId, openStageId, wonStageId],
+      );
+      // 2 older won deals (beyond the first 50-row page ordered by created_at DESC):
+      // - wonBoundary: 2026-11-30T22:00:00Z -> 2026-11-30 in UTC (prior window), 2026-12-01 in Asia/Ho_Chi_Minh (current window).
+      // - wonCurrent: 2026-12-03T10:00:00Z -> 2026-12-03 in both time zones (current window).
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, sort_key, title, amount, currency, created_by, created_at, closed_at)
+         VALUES ($1, $2, $4, $5, 'a0', 'Boundary Won USD', '100', 'USD', $6, '2026-10-01T00:00:00Z', '2026-11-30T22:00:00Z'),
+                ($1, $3, $4, $5, 'a1', 'Current Won USD', '250', 'USD', $6, '2026-10-02T00:00:00Z', '2026-12-03T10:00:00Z')`,
+        [org.orgId, randomUUID(), randomUUID(), party.partyId, wonStageId, owner],
+      );
+      // 50 newer open deals so page 1 alone would miss both won deals.
+      const values: string[] = [];
+      const params: unknown[] = [org.orgId, party.partyId, openStageId, owner];
+      for (let i = 0; i < 50; i += 1) {
+        const ts = new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString();
+        params.push(randomUUID(), `Open Fill ${i}`, ts, `b${String(i).padStart(3, '0')}`);
+        const baseIdx = 4 + i * 4;
+        values.push(`($1, $${baseIdx + 1}, $2, $3, $${baseIdx + 4}, $${baseIdx + 2}, '10', 'USD', $4, $${baseIdx + 3})`);
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, sort_key, title, amount, currency, created_by, created_at)
+         VALUES ${values.join(', ')}`,
+        params,
+      );
+    });
+
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-07', timeZone: 'Invalid/Zone' },
+        { actor: asUser(owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    const seriesUtc = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-07', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesUtc.currencyCode).toBe('USD');
+    expect(seriesUtc.marketing.adSpend).toBe('125');
+    expect(seriesUtc.comparison?.timeZone).toBe('UTC');
+    expect(seriesUtc.comparison?.previousFrom).toBe('2026-11-24');
+    expect(seriesUtc.comparison?.previousTo).toBe('2026-11-30');
+    expect(seriesUtc.comparison?.marketing.adSpend).toEqual({
+      current: '125',
+      previous: '100',
+      delta: '25',
+      deltaPct: '25',
+    });
+    // Mid-month Finance months[] deltas are withheld honestly as null.
+    expect(seriesUtc.comparison?.finance.revenue.deltaPct).toBeNull();
+    expect(seriesUtc.comparison?.finance.expenses.deltaPct).toBeNull();
+    // Snapshot bounds honestly match finance.overview's this_month bounds as of 2026-12-07.
+    expect(seriesUtc.comparison?.finance.snapshotFrom).toBe('2026-12-01');
+    expect(seriesUtc.comparison?.finance.snapshotTo).toBe('2026-12-07');
+    expect(seriesUtc.comparison?.finance.snapshotPreviousFrom).toBe('2026-11-01');
+    expect(seriesUtc.comparison?.finance.snapshotPreviousTo).toBe('2026-11-07');
+    // Cursor pagination reads past 50 deals; in UTC, wonBoundary falls in prior window (Nov 30).
+    expect(seriesUtc.crm.openDealsCount).toBe(50);
+    expect(seriesUtc.crm.wonDealsCount).toBe(2);
+    expect(seriesUtc.comparison?.crm.truncated).toBe(false);
+    expect(seriesUtc.comparison?.crm.wonDealsCount).toEqual({
+      current: '1',
+      previous: '1',
+      delta: '0',
+      deltaPct: '0',
+    });
+    expect(seriesUtc.comparison?.crm.wonAmount).toEqual({
+      current: '250',
+      previous: '100',
+      delta: '150',
+      deltaPct: '150',
+    });
+    // 7-day marketing window does not match monthly finance window, so blendedRoas delta is omitted honestly.
+    expect(seriesUtc.comparison?.marketing.blendedRoas).toBeNull();
+
+    // In Asia/Ho_Chi_Minh, 2026-11-30T22:00:00Z is 2026-12-01 (current window), so both won deals land in current window.
+    const seriesVn = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-07', timeZone: 'Asia/Ho_Chi_Minh' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesVn.comparison?.timeZone).toBe('Asia/Ho_Chi_Minh');
+    expect(seriesVn.comparison?.crm.wonDealsCount).toEqual({
+      current: '2',
+      previous: '0',
+      delta: '2',
+      deltaPct: null,
+    });
+    expect(seriesVn.comparison?.crm.wonAmount).toEqual({
+      current: '350',
+      previous: '0',
+      delta: '350',
+      deltaPct: null,
+    });
+
+    // Completed full calendar month (Nov 1..30) compares against full previous month (Oct 1..31), not Oct 2..31.
+    const seriesCompletedMonth = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-11-01', to: '2026-11-30', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesCompletedMonth.comparison?.previousFrom).toBe('2026-10-01');
+    expect(seriesCompletedMonth.comparison?.previousTo).toBe('2026-10-31');
+
+    // Full-month series request for the current incomplete month (Dec 1..31) clamps against pinned today (Dec 15)
+    // and withholds months[] % deltas and ROAS comparison (never a date-dependent time bomb after Dec 31).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+    try {
+      const seriesCurrentMonth = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(seriesCurrentMonth.comparison?.previousFrom).toBe('2026-11-01');
+      expect(seriesCurrentMonth.comparison?.previousTo).toBe('2026-11-15');
+      expect(seriesCurrentMonth.comparison?.finance.revenue.deltaPct).toBeNull();
+      expect(seriesCurrentMonth.comparison?.finance.expenses.deltaPct).toBeNull();
+      expect(seriesCurrentMonth.comparison?.marketing.blendedRoas).toBeNull();
+
+      // Future month (2027-01) withholds deltaPct on all KPIs rather than emitting -100% against December.
+      const futureOverview = await rt.execute<AnalyticsOverviewView>(
+        'analytics.overview.get',
+        { month: '2027-01', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(futureOverview.comparison?.marketing.adSpend.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.crm.wonDealsCount.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.crm.wonAmount.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.marketing.blendedRoas).toBeNull();
+
+      // Non-full-month series spanning today (Dec 1..20 with today = Dec 15) clamps KPI bounds to Dec 1..15 vs Nov 16..30.
+      const partialFutureSeries = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-20', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(partialFutureSeries.comparison?.previousFrom).toBe('2026-11-16');
+      expect(partialFutureSeries.comparison?.previousTo).toBe('2026-11-30');
+      expect(partialFutureSeries.comparison?.finance.snapshotTo).toBe('2026-12-15');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('includes prior month-end day when a completed month is shorter than the previous month (#13848)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-monthend-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview MonthEnd Org ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default',
+        [org.orgId],
+      );
+      const entityId = entityRes.rows[0]?.id;
+      await c.query('BEGIN');
+      try {
+        const entryOct = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Oct 31 month-end revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+          [org.orgId, entryOct, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Oct 31', $3::uuid),
+                  ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
+          [org.orgId, entryOct, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta
+             (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '111', '2026-10-01'::date, '500', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '511', '2026-10-01'::date, '0', '500', 1, $3::uuid)`,
+          [org.orgId, entryOct, entityId],
+        );
+        // Seed non-zero November revenue (300) and expense (100) so the incomplete-month guard is meaningfully exercised.
+        const entryNov = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '2026-11-15'::date, 'Nov revenue and opex', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+          [org.orgId, entryNov, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, '111', '200', '0', 'Cash Nov 15', $3::uuid),
+                  ($1::uuid, $2::uuid, 2, '642', '100', '0', 'Expense Nov 15', $3::uuid),
+                  ($1::uuid, $2::uuid, 3, '511', '0', '300', 'Revenue Nov 15', $3::uuid)`,
+          [org.orgId, entryNov, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta
+             (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '111', '2026-11-01'::date, '200', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '642', '2026-11-01'::date, '100', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '511', '2026-11-01'::date, '0', '300', 1, $3::uuid)`,
+          [org.orgId, entryNov, entityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+      // Seed fractional VND ad spend across 3 days (0.4 each -> 1 total via total.spend, not 0 via rounded days[].spend).
+      const connVnd = randomUUID();
+      const adAccountVnd = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'frac-ext-vnd', 'Meta Frac VND', $3)`,
+        [org.orgId, connVnd, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $3, 'sandbox_ads', 'frac-act-vnd', 'Meta Frac VND', '2026-01-01', 'VND', 'UTC')`,
+        [org.orgId, adAccountVnd, connVnd],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-10', 'VND', '0.4', 10, 1, '{}'::jsonb),
+                ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-11', 'VND', '0.4', 10, 1, '{}'::jsonb),
+                ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-12', 'VND', '0.4', 10, 1, '{}'::jsonb)`,
+        [org.orgId, adAccountVnd],
+      );
+    });
+
+    const overview = await rt.execute<AnalyticsOverviewView>(
+      'analytics.overview.get',
+      { month: '2026-11', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(overview.comparison?.finance.snapshotPreviousFrom).toBe('2026-10-01');
+    expect(overview.comparison?.finance.snapshotPreviousTo).toBe('2026-10-31');
+    expect(overview.comparison?.finance.revenue.previous).toBe('500');
+    expect(overview.comparison?.finance.profit.previous).toBe('500');
+    expect(overview.comparison?.finance.cash.previous).toBe('500');
+    expect(overview.comparison?.marketing.adSpend.previous).toBe('1');
+
+    // Pin Date mid-December so non-zero Nov revenue (300) and expenses (100) prove incomplete-month deltaPct is withheld.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+    try {
+      const decSeries = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(decSeries.comparison?.finance.revenue.previous).toBe('300');
+      expect(decSeries.comparison?.finance.revenue.deltaPct).toBeNull();
+      expect(decSeries.comparison?.finance.expenses.previous).toBe('100');
+      expect(decSeries.comparison?.finance.expenses.deltaPct).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lists and acknowledges anomaly alerts with RBAC, tenant isolation, idempotency, safe audit, and MODULE_OFF gating (#13848)', async () => {
+    const db = createDb(pool);
+    const ownerA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-owner-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const memberA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-member-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const viewerA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-viewer-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const ownerB = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-owner-b-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+
+    const orgA = await createOrg(rt, asUser(ownerA), `Alert Org A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB), `Alert Org B ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        [orgA.orgId, memberA, viewerA],
+      ),
+    );
+
+    const sourceA = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'ludy_internal', layer: 'rollup', name: 'Alert Source A' },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const alert1 = randomUUID();
+    const alert2 = randomUUID();
+    const alertB = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_analytics.anomaly_alert
+           (org_id, id, source_id, metric_key, metric_date, baseline_numeric, actual_numeric, delta_pct, currency_code, severity, ai_summary, acknowledged_at)
+         VALUES
+           ($1, $3, $5, 'revenue', '2026-12-20', '1000.000000', '1500.250000', '50.0250', 'VND', 'critical', 'Sensitive explanation text', NULL),
+           ($1, $4, NULL, 'orders', '2026-12-19', '10.000000', '10.000000', '0.0000', 'VND', 'info', NULL, now()),
+           ($2, $6, NULL, 'revenue', '2026-12-21', '500.000000', '200.000000', '-60.0000', 'VND', 'warning', NULL, NULL)`,
+        [orgA.orgId, orgB.orgId, alert1, alert2, sourceA.id, alertB],
+      ),
+    );
+
+    // Viewer can list Org A's alerts (filtered and ordered newest first).
+    const allA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      {},
+      { actor: asUser(viewerA), orgId: orgA.orgId },
+    );
+    expect(allA.unacknowledgedCount).toBe(1);
+    expect(allA.items.map((a) => a.id)).toEqual([alert1, alert2]);
+    expect(allA.items[0]).toMatchObject({
+      sourceId: sourceA.id,
+      metricKey: 'revenue',
+      metricDate: '2026-12-20',
+      baselineValue: '1000',
+      actualValue: '1500.25',
+      deltaPct: '50.025',
+      severity: 'critical',
+      acknowledgedAt: null,
+    });
+
+    const unackedA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true, severity: 'critical', metricKey: 'revenue', sourceId: sourceA.id },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(unackedA.items.map((a) => a.id)).toEqual([alert1]);
+
+    // Limit bound works.
+    const limitedA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { limit: 1 },
+      { actor: asUser(ownerA), orgId: orgA.orgId },
+    );
+    expect(limitedA.items).toHaveLength(1);
+    expect(limitedA.unacknowledgedCount).toBe(1);
+
+    // Viewer cannot acknowledge (403).
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(viewerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-tenant acknowledge fails with 404.
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(ownerB), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Member acknowledges alert1 cleanly.
+    const ackedFirst = await rt.execute<AnalyticsAlertView>(
+      'analytics.alert.acknowledge',
+      { alertId: alert1 },
+      { actor: asUser(memberA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ackedFirst.acknowledgedAt).not.toBeNull();
+
+    // Idempotent second acknowledge preserves original acknowledgedAt timestamp.
+    const ackedSecond = await rt.execute<AnalyticsAlertView>(
+      'analytics.alert.acknowledge',
+      { alertId: alert1 },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ackedSecond.acknowledgedAt).toBe(ackedFirst.acknowledgedAt);
+
+    // Audit detail omits ai_summary and raw numeric values.
+    const auditRow = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'analytics.alert.acknowledge'
+         ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA.orgId],
+      );
+      return rows[0];
+    });
+    expect(auditRow?.detail).toMatchObject({
+      alertId: alert1,
+      metricKey: 'revenue',
+      severity: 'critical',
+      alreadyAcknowledged: true,
+    });
+    expect(JSON.stringify(auditRow?.detail ?? {})).not.toContain('Sensitive explanation text');
+
+    const afterListA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true },
+      { actor: asUser(ownerA), orgId: orgA.orgId },
+    );
+    expect(afterListA.items).toEqual([]);
+    expect(afterListA.unacknowledgedCount).toBe(0);
+
+    // Org B's alert remains untouched.
+    const listB = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true },
+      { actor: asUser(ownerB), orgId: orgB.orgId },
+    );
+    expect(listB.items.map((a) => a.id)).toEqual([alertB]);
+
+    // MODULE_OFF gate blocks both alert.list and alert.acknowledge.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'analytics', enabled: false },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.query('analytics.alert.list', {}, { actor: asUser(ownerA), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
   });
 });

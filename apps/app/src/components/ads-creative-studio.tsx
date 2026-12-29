@@ -30,6 +30,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { callToActionText, cutAt, objectiveText } from '../lib/ads-campaigns.ts';
+import { signBrandAccentStyle } from '../lib/sign-branding.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -326,6 +327,28 @@ function CreativeAssetCard({
   );
 }
 
+// Which color the next pictures are made around (#13858). Says nothing while the setting loads or when it cannot be read
+// (a server without eSign), since the pictures then keep the standard color.
+function BrandColorNote() {
+  const t = useTranslations('ads');
+  const branding = useQuery({ ...orpc.sign.branding.get.queryOptions({ input: {} }), retry: false });
+  if (!branding.data) return null;
+  const color = branding.data.branding?.accentColor ?? null;
+  const swatch = signBrandAccentStyle(color);
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="creative-brand-color">
+      {color && swatch ? (
+        <>
+          <span aria-hidden="true" className="h-4 w-4 shrink-0 rounded-sm border bg-[var(--sign-brand-accent)]" style={swatch} />
+          <span>{t('creative.brandColorUsed', { color })}</span>
+        </>
+      ) : (
+        <span>{t('creative.brandColorMissing')}</span>
+      )}
+    </p>
+  );
+}
+
 export function AdsCreativeStudio({
   account,
   aiOn,
@@ -556,6 +579,7 @@ export function AdsCreativeStudio({
                 />
               )}
             </Field>
+            <BrandColorNote />
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" size="lg" className={TOUCH_BUTTON} loading={requestGenerate.isPending} disabled={waiting} data-testid="creative-generate-submit">
                 {t('creative.generateButton')}

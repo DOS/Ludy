@@ -16,6 +16,7 @@ import {
 import { money, toMoney } from '@ludy/l10n-vn';
 
 export const DEAL_CSV_UTF8_BOM = '\uFEFF';
+export const DEAL_CSV_FILTERED_MAX = 5000;
 
 const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
 const PLAIN_SIGNED_NUMBER = /^-?\d+(?:\.\d+)?$/;

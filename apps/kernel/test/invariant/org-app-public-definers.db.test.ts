@@ -221,6 +221,23 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
   ],
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
+  // #13812 (Step 0b): sealed-context outbound reply attachment staging/attach helpers executable by ludy_tenant (inherited by ludy_app);
+  // Step 1 graduates these to EXEMPT.
+  [
+    'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and ludy_kernel.conversation_access(kind, channel_connection_id, true)); promotes only the caller own unexpired unclaimed staging rows for the same org/conversation/channel into immutable conversation_attachment and appends one id per UPDATE while keeping raw writes on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_attachment_attach before Step 1 PR)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), advisory-locked per-user-conversation pending cap <= 20, storage_key prefix match, and strict MIME/size checks); inserts a staged outbound attachment row while keeping raw INSERT on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_insert before Step 1 PR)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), uploaded_by = ctx_user_id, and claimed_message_id IS NULL); deletes an unclaimed staged outbound attachment row (triggering blob doom) while keeping raw DELETE on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_delete before Step 1 PR)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
