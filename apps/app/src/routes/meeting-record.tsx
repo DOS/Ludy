@@ -54,9 +54,11 @@ import {
 } from '../components/meeting-playbook-studio.tsx';
 import { editNotes, hasErrorCode, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
+import { MeetingMediaDropzone } from '../components/meeting-media-dropzone.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { isMeetingUploadAborted, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
 import { formatTime } from '../lib/format.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
@@ -1707,8 +1709,12 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
   const [uploadVideoFile, setUploadVideoFile] = useState<File | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
+  const [uploadCancelledKind, setUploadCancelledKind] = useState<'audio' | 'video' | null>(null);
+  const [uploadFailedKind, setUploadFailedKind] = useState<'audio' | 'video' | null>(null);
   // Synchronous lock (a double click lands before React re-renders) and a sequence that retires an upload when the org changes.
   const uploadingFileRef = useRef(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const uploadSeqRef = useRef(0);
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -1730,6 +1736,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     prevUploadSlugRef.current = slug;
     stopMicProbeRef.current?.();
     uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
     uploadingFileRef.current = false;
     batchSeqRef.current += 1;
     batchUploadingRef.current = false;
@@ -1738,6 +1746,9 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     uploadedMeetingIdRef.current = null;
     uploadedKindsRef.current = new Set();
     setUploadingFile(false);
+    setUploadProgress(null);
+    setUploadCancelledKind(null);
+    setUploadFailedKind(null);
     setUploadMeetingCreated(false);
     setUploadedKinds([]);
     setUploadAudioFile(null);
@@ -2046,6 +2057,9 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     if (getRecorderSnapshot().phase === 'idle') clearRecorderError();
     return () => {
       unmounted.current = true;
+      uploadSeqRef.current += 1;
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
     };
   }, []);
 
@@ -2145,9 +2159,15 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     }
   };
 
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort();
+  };
+
   const handleUpload = async () => {
     if (uploadingFileRef.current) return;
     setFormError(null);
+    setUploadCancelledKind(null);
+    setUploadFailedKind(null);
     clearRecorderError();
     if (blocker !== null) {
       setFormError(t(blocker === 'title' ? 'form.titleRequired' : blocker === 'consentMethod' ? 'form.consentMethodRequired' : 'form.consentRequired'));
@@ -2165,6 +2185,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     uploadingFileRef.current = true;
     const audioFile = uploadAudioFile;
     const videoFile = uploadVideoFile;
+    let activeKind: 'audio' | 'video' | null = null;
     try {
       setUploadingFile(true);
       const selectedContext = meetingContextPayload(context, contextData);
@@ -2194,30 +2215,63 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       }
       const meetingId = uploadedMeetingIdRef.current;
       if (!uploadedKindsRef.current.has('audio')) {
-        await uploadMeetingMedia(meetingId, 'audio', audioFile);
+        activeKind = 'audio';
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        if (live()) setUploadProgress({ kind: 'audio', progress: { loaded: 0, total: audioFile.size, percent: 0 } });
+        await uploadMeetingMedia(meetingId, 'audio', audioFile, undefined, undefined, {
+          orgSlug: startSlug,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (live()) setUploadProgress({ kind: 'audio', progress });
+          },
+        });
         if (!current()) return;
         uploadedKindsRef.current.add('audio');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
       if (withVideo && videoFile && !uploadedKindsRef.current.has('video')) {
-        await uploadMeetingMedia(meetingId, 'video', videoFile);
+        activeKind = 'video';
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        if (live()) setUploadProgress({ kind: 'video', progress: { loaded: 0, total: videoFile.size, percent: 0 } });
+        await uploadMeetingMedia(meetingId, 'video', videoFile, undefined, undefined, {
+          orgSlug: startSlug,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (live()) setUploadProgress({ kind: 'video', progress });
+          },
+        });
         if (!current()) return;
         uploadedKindsRef.current.add('video');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
+      uploadAbortRef.current = null;
+      if (live()) setUploadProgress(null);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       if (!live()) return;
       toast(t('created'), 'success');
       void navigate({ to: '/$slug/meetings/$id', params: { slug: startSlug, id: meetingId } });
     } catch (err) {
       if (!live()) return;
+      if (isMeetingUploadAborted(err)) {
+        setUploadCancelledKind(activeKind);
+        return;
+      }
       if (isConsentMethodNotAllowed(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
       }
+      if (activeKind !== null) setUploadFailedKind(activeKind);
       setFormError(errorMessage(err));
     } finally {
-      if (uploadSeqRef.current === seq) uploadingFileRef.current = false;
-      if (live()) setUploadingFile(false);
+      if (uploadSeqRef.current === seq) {
+        uploadAbortRef.current = null;
+        uploadingFileRef.current = false;
+      }
+      if (live()) {
+        setUploadProgress(null);
+        setUploadingFile(false);
+      }
     }
   };
 
@@ -2480,7 +2534,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                   <>
                     {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
                     <div ref={statusRef} tabIndex={-1} className="flex items-center gap-3" role="status" aria-live="polite">
-                      <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive' : 'bg-muted-foreground'}`} aria-hidden="true" />
+                      <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive motion-reduce:animate-none' : 'bg-muted-foreground'}`} aria-hidden="true" />
                       <span className="text-sm font-medium">
                         {phase === 'recording' ? t('record.recording') : phase === 'paused' ? t('record.paused') : phase === 'starting' ? t('record.starting') : t('record.uploading')}
                       </span>
@@ -2760,35 +2814,70 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
               </>
             ) : (
               <>
-                <div className="space-y-1">
+                <div className="space-y-2">
                   <Label htmlFor="record-upload-audio">{t('record.uploadAudioFile')}</Label>
-                  <Input
+                  <MeetingMediaDropzone
                     key={`audio-${slug}`}
                     id="record-upload-audio"
-                    type="file"
-                    accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
-                    aria-describedby="record-upload-audio-hint"
+                    testId="record-upload-audio"
+                    kind="audio"
+                    file={uploadAudioFile}
+                    onFileChange={(file) => {
+                      setUploadCancelledKind((cur) => (cur === 'audio' ? null : cur));
+                      setUploadFailedKind((cur) => (cur === 'audio' ? null : cur));
+                      setUploadAudioFile(file);
+                    }}
                     disabled={uploadedKinds.includes('audio') || uploadingFile}
-                    onChange={(e) => setUploadAudioFile(e.target.files?.[0] ?? null)}
-                    data-testid="record-upload-audio"
+                    uploaded={uploadedKinds.includes('audio')}
+                    progress={uploadProgress?.kind === 'audio' ? uploadProgress.progress : null}
+                    cancelled={uploadCancelledKind === 'audio'}
+                    retryable={uploadFailedKind === 'audio'}
+                    onCancel={cancelUpload}
+                    onRetry={() => void handleUpload()}
+                    describedBy="record-upload-audio-hint"
+                    resetKey={slug}
                   />
                   <p id="record-upload-audio-hint" className="text-xs text-muted-foreground">{t('record.uploadAudioHint')}</p>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
-                    <Checkbox id="record-upload-keep-video" checked={withVideo} onCheckedChange={(c) => setWithVideo(Boolean(c))} disabled={uploadMeetingCreated} />
+                    <Checkbox
+                      id="record-upload-keep-video"
+                      checked={withVideo}
+                      onCheckedChange={(c) => {
+                        const checked = Boolean(c);
+                        setWithVideo(checked);
+                        if (!checked && !uploadedKindsRef.current.has('video')) {
+                          setUploadVideoFile(null);
+                          setUploadCancelledKind((cur) => (cur === 'video' ? null : cur));
+                          setUploadFailedKind((cur) => (cur === 'video' ? null : cur));
+                        }
+                      }}
+                      disabled={uploadMeetingCreated}
+                    />
                     <Label htmlFor="record-upload-keep-video" className="cursor-pointer">{t('form.keepVideo')}</Label>
                   </div>
                   {withVideo && (
-                    <div className="space-y-1 pl-6">
+                    <div className="space-y-2 pl-6">
                       <Label htmlFor="record-upload-video">{t('form.videoFile')}</Label>
-                      <Input
+                      <MeetingMediaDropzone
                         key={`video-${slug}`}
                         id="record-upload-video"
-                        type="file"
-                        accept="video/*,.mp4,.mov,.webm,.m4v"
+                        kind="video"
+                        file={uploadVideoFile}
+                        onFileChange={(file) => {
+                          setUploadCancelledKind((cur) => (cur === 'video' ? null : cur));
+                          setUploadFailedKind((cur) => (cur === 'video' ? null : cur));
+                          setUploadVideoFile(file);
+                        }}
                         disabled={uploadedKinds.includes('video') || uploadingFile}
-                        onChange={(e) => setUploadVideoFile(e.target.files?.[0] ?? null)}
+                        uploaded={uploadedKinds.includes('video')}
+                        progress={uploadProgress?.kind === 'video' ? uploadProgress.progress : null}
+                        cancelled={uploadCancelledKind === 'video'}
+                        retryable={uploadFailedKind === 'video'}
+                        onCancel={cancelUpload}
+                        onRetry={() => void handleUpload()}
+                        resetKey={slug}
                       />
                     </div>
                   )}
