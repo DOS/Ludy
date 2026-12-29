@@ -71,7 +71,11 @@ const REQUIRED_BRIEFING_TABLES = [
   "ludy_meetings.morning_brief_lines",
 ] as const;
 
-const ALLOWED_MEETINGS_TABLES = new Set<string>(REQUIRED_BRIEFING_TABLES);
+const ALLOWED_MEETINGS_TABLES = new Set<string>([
+  ...REQUIRED_BRIEFING_TABLES,
+  // #13619 (ADR-0049 Slice 3, Step 0): 36h short-lived post-meeting summary preview read at mail-render time.
+  "ludy_meetings.summary_mail_preview",
+]);
 
 const ALLOWED_LOOKUP_COLUMNS = new Set([
   "org_id",
@@ -3447,5 +3451,449 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         ).toEqual([]);
       }
     });
+  });
+
+  it("enforces single-meeting isolation, FORCE RLS, zero TRUNCATE, expiry, refusal matrix, and write refusal on summary_mail_preview once present (#13619)", async () => {
+    if (!dbIds) throw new Error("dbIds not resolved");
+    const idsHelper = dbIds;
+    const exists = await admin(
+      async (c) =>
+        (
+          await c.query<{ ok: boolean }>(
+            `SELECT to_regclass('ludy_meetings.summary_mail_preview') IS NOT NULL AS ok`,
+          )
+        ).rows[0]?.ok === true,
+    );
+    if (!exists) {
+      const inCatalog = await admin(
+        async (c) =>
+          (
+            await c.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM ludy_kernel.member_briefing_table WHERE table_name = 'ludy_meetings.summary_mail_preview'`,
+            )
+          ).rows[0]?.n ?? 0,
+      );
+      expect(inCatalog, "summary_mail_preview is not cataloged before Step 1 creates it").toBe(0);
+      return;
+    }
+
+    // 1. Structural checks: FORCE RLS, zero TRUNCATE to PUBLIC or non-system non-owner roles, cataloged read-only.
+    await admin(async (c) => {
+      const rls = (
+        await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+          `SELECT c.relrowsecurity, c.relforcerowsecurity
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = $1 AND c.relname = 'summary_mail_preview'`,
+          [idsHelper.schema("meetings")],
+        )
+      ).rows[0];
+      expect(rls, "summary_mail_preview must enforce FORCE ROW LEVEL SECURITY").toEqual({
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+      });
+
+      const truncPrivs = await c.query<{ tbl: string; r: string }>(
+        `WITH target AS (
+           SELECT c.oid, n.nspname || '.' || c.relname AS tbl, c.relowner
+           FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.oid = pg_catalog.to_regclass($1)
+             AND c.relkind IN ('r', 'p')
+         )
+         SELECT t.tbl, s.role_name AS r
+         FROM target t
+         CROSS JOIN LATERAL (
+           SELECT 'public'::text AS role_name,
+                  pg_catalog.has_table_privilege('public', t.oid, 'TRUNCATE') AS ok
+           UNION ALL
+           SELECT r.rolname AS role_name,
+                  pg_catalog.has_table_privilege(r.oid, t.oid, 'TRUNCATE') AS ok
+           FROM pg_catalog.pg_roles r
+           WHERE NOT r.rolsuper
+             AND r.oid <> t.relowner
+             AND r.rolname NOT LIKE 'pg\\_%'
+             AND r.rolname NOT LIKE '%\\_test\\_%'
+             AND r.rolname NOT LIKE 'crove\\_test%'
+             AND r.rolname NOT LIKE 'ludy\\_test%'
+             AND r.rolname <> 'ludy_migrate_test'
+         ) s
+         WHERE s.ok
+         ORDER BY t.tbl, s.role_name`,
+        [idsHelper.table("ludy_meetings.summary_mail_preview")],
+      );
+      expect(
+        truncPrivs.rows,
+        "PUBLIC and all non-system non-owner roles must hold zero TRUNCATE privileges on summary_mail_preview",
+      ).toEqual([]);
+
+      const cat = (
+        await c.query<{ mode: string }>(
+          `SELECT mode FROM ludy_kernel.member_briefing_table WHERE table_name = 'ludy_meetings.summary_mail_preview'`,
+        )
+      ).rows[0];
+      expect(cat?.mode, "summary_mail_preview must be cataloged read-only in member_briefing_table").toBe("read");
+    });
+
+    // 2. Seed recorder-only preview, internal-attendee opt-in preview, and expired preview rows plus bound summary_ready mails.
+    const runRecOnly = randomUUID();
+    const runShared = randomUUID();
+    const runExpired = randomUUID();
+    const prevRecOnlyId = randomUUID();
+    const prevSharedId = randomUUID();
+    const prevExpiredId = randomUUID();
+    const mailIds: string[] = [];
+
+    const seedSummaryReadyMail = async (opts: {
+      meetingId: string | null;
+      runId: string;
+      recipientUserId?: string;
+      toAddress: string;
+      status?: "queued" | "sending" | "suppressed";
+      ageInterval?: string;
+    }): Promise<string> => {
+      const mailId = randomUUID();
+      mailIds.push(mailId);
+      const status = opts.status ?? "queued";
+      const age = opts.ageInterval ?? "0 seconds";
+      const payloadObj: Record<string, unknown> = {
+        lang: "vi",
+        org: orgName,
+        path: `/o/${orgSlug}/meetings/${opts.meetingId ?? ids.mRecMine}`,
+        runId: opts.runId,
+      };
+      if (opts.recipientUserId !== undefined) {
+        payloadObj.recipientUserId = opts.recipientUserId;
+      }
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.mail_message
+             (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by, created_at)
+           VALUES
+             ($1, $2, 'transactional', 'meetings.summary_ready', $3, 'meetings.summary_ready', $4, ludy_kernel.mail_address_hash($4),
+              'Summary ready', $5::jsonb, $6, $7, NULL, now() - $8::interval)`,
+          [orgId, mailId, opts.meetingId, opts.toAddress.toLowerCase(), JSON.stringify(payloadObj), `<${mailId}@ludy.test>`, status, age],
+        ),
+      );
+      return mailId;
+    };
+
+    const expectEntryRefused = async (label: string, memberUserId: string, mailId: string) => {
+      for (const readOnly of [true, false] as const) {
+        const res = await outcome(
+          inContext(workerUrl, briefingEnter(orgId, memberUserId, mailId), async () => true, { readOnly }),
+        );
+        expect(res.ok, `${label} (readOnly=${readOnly}) must be refused`).toBe(false);
+        if (!res.ok) expect(res.code, `${label} (readOnly=${readOnly}) errcode`).toBe("42501");
+      }
+    };
+
+    try {
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_meetings.summary_mail_setting (org_id, id, user_id, send_to_internal_attendees)
+           VALUES ($1, $2, $3, true)
+           ON CONFLICT (org_id, user_id) DO UPDATE SET send_to_internal_attendees = true`,
+          [orgId, randomUUID(), users.member],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (org_id, meeting_id, user_id) DO NOTHING`,
+          [orgId, randomUUID(), ids.mRecMine, users.other],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.summary_mail_preview
+             (org_id, id, meeting_id, run_id, recorder_user_id, language, include_internal_attendees, summary, decisions, action_items, expires_at)
+           VALUES
+             ($1, $2, $3, $4, $5, 'vi', false, 'Recorder-only preview', '["D1"]'::jsonb, '[{"title":"A1","who":"","when":""}]'::jsonb, now() + interval '12 hours'),
+             ($1, $6, $3, $7, $5, 'vi', true, 'Internal opt-in preview', '["D2"]'::jsonb, '[{"title":"A2","who":"","when":""}]'::jsonb, now() + interval '12 hours'),
+             ($1, $8, $3, $9, $5, 'vi', false, 'Expired preview', '[]'::jsonb, '[]'::jsonb, now() - interval '1 hour')`,
+          [orgId, prevRecOnlyId, ids.mRecMine, runRecOnly, users.member, prevSharedId, runShared, prevExpiredId, runExpired],
+        );
+      });
+
+      // Non-recorder user, system, and org_chart read zero preview rows; recorder sees only non-expired own previews.
+      const otherUserRows = await inContext(appUrl, userEnter(users.other), async (c) =>
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+      );
+      expect(otherUserRows, "non-recorder user reads zero summary_mail_preview rows").toEqual([]);
+
+      const recorderUserRows = await inContext(appUrl, userEnter(users.member), async (c) =>
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+      );
+      expect(recorderUserRows, "recorder user sees only non-expired own previews").toEqual([prevRecOnlyId, prevSharedId].sort());
+
+      const sysRows = await inContext(workerUrl, systemEnter(), async (c) =>
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview`)).rows,
+      );
+      expect(sysRows, "system context reads zero summary_mail_preview rows").toEqual([]);
+
+      const orgAgentRows = await inContext(workerUrl, agentEnter, async (c) =>
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview`)).rows,
+      );
+      expect(orgAgentRows, "org_chart agent reads zero summary_mail_preview rows").toEqual([]);
+
+      // Morning briefing context reads zero summary_mail_preview rows.
+      const morningMailId = await seedMorningMail({
+        toAddress: emails.member,
+        sourceId: users.member,
+      });
+      mailIds.push(morningMailId);
+      const morningSeen = await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.member, morningMailId),
+        async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview`)).rows,
+        { readOnly: true },
+      );
+      expect(morningSeen, "meetings.morning context must read zero summary_mail_preview rows").toEqual([]);
+
+      // Summary-ready context for recorder enforces single-meeting isolation across all briefing tables and refuses writes.
+      const recMailId = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+      });
+      await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.member, recMailId),
+        async (c) => {
+          const seen = (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id);
+          expect(seen, "summary_ready context reads only its bound preview row").toEqual([prevRecOnlyId]);
+
+          const meetingIds = (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.meeting ORDER BY id`)).rows.map((r) => r.id);
+          expect(meetingIds, "summary_ready context reads only its single bound meeting").toEqual([ids.mRecMine]);
+
+          for (const childTbl of [
+            "ludy_meetings.meeting_result",
+            "ludy_meetings.action_item",
+            "ludy_meetings.meeting_link",
+            "ludy_meetings.meeting_reader",
+          ] as const) {
+            const otherRows = (
+              await c.query<{ meeting_id: string }>(`SELECT meeting_id FROM ${childTbl} WHERE meeting_id <> $1`, [ids.mRecMine])
+            ).rows;
+            expect(otherRows, `summary_ready context reads zero ${childTbl} rows from other meetings`).toEqual([]);
+          }
+
+          const agendaSeen = (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.calendar_agenda`)).rows;
+          expect(agendaSeen, "summary_ready context reads zero calendar_agenda rows").toEqual([]);
+
+          const briefLinesSeen = (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.morning_brief_lines`)).rows;
+          expect(briefLinesSeen, "summary_ready context reads zero morning_brief_lines").toEqual([]);
+
+          const delRes = await inSavepoint(c, "sp_prev_del", () =>
+            c.query(`DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND id = $2`, [orgId, prevRecOnlyId]),
+          );
+          expect(delRes.ok, "DELETE on summary_mail_preview must fail inside member_briefing").toBe(false);
+          if (!delRes.ok) expect(delRes.code).toBe("42501");
+        },
+        { readOnly: false },
+      );
+
+      // Expired preview row stays hidden inside member_briefing even with a valid bound summary_ready mail.
+      const expiredPreviewMailId = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runExpired,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+      });
+      const expiredSeen = await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.member, expiredPreviewMailId),
+        async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview`)).rows,
+        { readOnly: true },
+      );
+      expect(expiredSeen, "expired summary_mail_preview must stay hidden inside member_briefing").toEqual([]);
+
+      // Summary-ready context for opted-in internal attendee reads ONLY the opted-in preview, never the recorder-only preview.
+      const attendeeAllowedMailId = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runShared,
+        recipientUserId: users.other,
+        toAddress: emails.other,
+      });
+      const attendeeAllowed = await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.other, attendeeAllowedMailId),
+        async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+        { readOnly: true },
+      );
+      expect(attendeeAllowed, "internal attendee reads opted-in bound summary preview").toEqual([prevSharedId]);
+
+      const attendeeBlockedMailId = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.other,
+        toAddress: emails.other,
+      });
+      const attendeeBlocked = await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.other, attendeeBlockedMailId),
+        async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+        { readOnly: true },
+      );
+      expect(attendeeBlocked, "internal attendee reads zero rows when include_internal_attendees = false").toEqual([]);
+
+      // Revoking meeting_reader membership immediately hides the preview from the former internal attendee at render time.
+      await admin((c) =>
+        c.query(`DELETE FROM ludy_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3`, [
+          orgId,
+          ids.mRecMine,
+          users.other,
+        ]),
+      );
+      try {
+        const attendeeWithoutReader = await inContext(
+          workerUrl,
+          briefingEnter(orgId, users.other, attendeeAllowedMailId),
+          async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+          { readOnly: true },
+        );
+        expect(attendeeWithoutReader, "recipient without meeting_reader membership reads zero summary_mail_preview rows").toEqual([]);
+      } finally {
+        await admin((c) =>
+          c.query(
+            `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, meeting_id, user_id) DO NOTHING`,
+            [orgId, randomUUID(), ids.mRecMine, users.other],
+          ),
+        );
+      }
+
+      // Turning off recorder opt-in immediately hides the preview from internal attendees at render time.
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_meetings.summary_mail_setting SET send_to_internal_attendees = false WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.member],
+        ),
+      );
+      const attendeeAfterOptOut = await inContext(
+        workerUrl,
+        briefingEnter(orgId, users.other, attendeeAllowedMailId),
+        async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.summary_mail_preview ORDER BY id`)).rows.map((r) => r.id),
+        { readOnly: true },
+      );
+      expect(attendeeAfterOptOut, "disabling opt-in immediately hides preview from internal attendee").toEqual([]);
+
+      // 3. Entry refusal matrix (42501 in both read-only and writable transactions) for meetings.summary_ready mails.
+      const mismatchedRecipientMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.other,
+        toAddress: emails.member,
+      });
+      await expectEntryRefused("mismatched recipientUserId", users.member, mismatchedRecipientMail);
+
+      const missingRecipientMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        toAddress: emails.member,
+      });
+      await expectEntryRefused("missing recipientUserId", users.member, missingRecipientMail);
+
+      const nullSourceIdMail = await seedSummaryReadyMail({
+        meetingId: null,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+      });
+      await expectEntryRefused("null source_id", users.member, nullSourceIdMail);
+
+      const staleAddressMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: "stale-address@member-briefing.test",
+      });
+      await expectEntryRefused("stale to_address", users.member, staleAddressMail);
+
+      const oldMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+        ageInterval: "37 hours",
+      });
+      await expectEntryRefused("mail older than 36 hours", users.member, oldMail);
+
+      const sentMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+        status: "sending",
+      });
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now() WHERE org_id = $1 AND id = $2`, [orgId, sentMail]),
+      );
+      await expectEntryRefused("sent status mail", users.member, sentMail);
+
+      const suppressedMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runRecOnly,
+        recipientUserId: users.member,
+        toAddress: emails.member,
+        status: "suppressed",
+      });
+      await expectEntryRefused("suppressed status mail", users.member, suppressedMail);
+
+      const viewerMail = await seedSummaryReadyMail({
+        meetingId: ids.mRecMine,
+        runId: runShared,
+        recipientUserId: users.viewer,
+        toAddress: emails.viewer,
+      });
+      await expectEntryRefused("viewer recipient", users.viewer, viewerMail);
+
+      // Disabled user_account refused.
+      await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.other]));
+      try {
+        await expectEntryRefused("disabled recipient", users.other, attendeeAllowedMailId);
+      } finally {
+        await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.other]));
+      }
+
+      // Removed tenant_member refused.
+      await admin((c) => c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgId, users.other]));
+      try {
+        await expectEntryRefused("removed recipient", users.other, attendeeAllowedMailId);
+      } finally {
+        await admin((c) =>
+          c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`, [
+            orgId,
+            users.other,
+          ]),
+        );
+      }
+
+      // meetings app turned off refused.
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_append(COALESCE(apps_off, '{}'::text[]), 'meetings') WHERE org_id = $1`, [orgId]),
+      );
+      try {
+        await expectEntryRefused("meetings app turned off", users.member, recMailId);
+      } finally {
+        await admin((c) =>
+          c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_remove(COALESCE(apps_off, '{}'::text[]), 'meetings') WHERE org_id = $1`, [orgId]),
+        );
+      }
+    } finally {
+      await admin(async (c) => {
+        await c.query(`DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+          orgId,
+          [prevRecOnlyId, prevSharedId, prevExpiredId],
+        ]);
+        await c.query(`DELETE FROM ludy_meetings.summary_mail_setting WHERE org_id = $1 AND user_id = $2`, [orgId, users.member]);
+        await c.query(`DELETE FROM ludy_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3`, [
+          orgId,
+          ids.mRecMine,
+          users.other,
+        ]);
+        if (mailIds.length > 0) {
+          await c.query(`DELETE FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, mailIds]);
+        }
+      });
+    }
   });
 });
