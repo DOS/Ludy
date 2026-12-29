@@ -52,6 +52,7 @@ import {
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
   mergeThreadPages,
+  planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
   recordDraftSaved,
@@ -63,9 +64,10 @@ import {
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
-  shouldSaveDraftBeforeClosing,
+  threadIdToReleaseFromHeldUnread,
   type MailComposerSnapshot,
   type MailDraftEdits,
+  type ParkedMailDraft,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
@@ -234,6 +236,26 @@ export function MailPage() {
   // Threads the user marked unread: not marked read again by themselves until the user opens them again.
   const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<string>>(new Set());
   const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
+  const activeMailboxIdRef = useRef<string | null>(null);
+  const draftStateByTokenRef = useRef<
+    Map<
+      number,
+      {
+        draftId: string;
+        threadId: string | null;
+        draftVersion: number;
+        draftContentHash: string;
+        attachments: MailComposerDraft['attachments'];
+      }
+    >
+  >(new Map());
+  const parkedDraftsRef = useRef<Map<string, ParkedMailDraft>>(new Map());
+  const nextParkedSaveTokenRef = useRef(1);
+  const activeDraftTokenRef = useRef<number | null>(null);
+  const activeChainTokenRef = useRef<number | null>(null);
+  const parkedSendOriginRef = useRef<{ mailboxId: string; token: number; chainToken: number; sessionId: number } | null>(null);
+  const prevSearchThreadRef = useRef<string | undefined>(search.thread);
+  const prevActiveThreadIdRef = useRef<string | null>(null);
   composerConflictRef.current = composerConflict;
 
   useEffect(() => {
@@ -269,6 +291,7 @@ export function MailPage() {
     rawMailboxes[0] ??
     null;
   const activeMailboxId = activeMailbox?.id ?? null;
+  activeMailboxIdRef.current = activeMailboxId;
 
   const foldersQuery = useQuery({
     ...orpc.mail.folderList.queryOptions({
@@ -953,6 +976,20 @@ export function MailPage() {
     [sendAttachmentToFinanceMutation],
   );
 
+  // Release a thread held unread when browser Back/Forward returns to it (never on phone close-to-list).
+  useEffect(() => {
+    const toRelease = threadIdToReleaseFromHeldUnread({
+      prevSearchThread: prevSearchThreadRef.current,
+      nextSearchThread: search.thread,
+      prevActiveThreadId: prevActiveThreadIdRef.current,
+      nextActiveThreadId: activeThreadId,
+      wideLayout: isWideMailLayout(),
+    });
+    prevSearchThreadRef.current = search.thread;
+    prevActiveThreadIdRef.current = activeThreadId;
+    if (toRelease) releaseHeldUnread([toRelease]);
+  }, [activeThreadId, releaseHeldUnread, search.thread]);
+
   // Auto-mark unread thread as read only when the reader pane is actually visible
   // (explicitly selected via search.thread or desktop >= 1024px split view).
   useEffect(() => {
@@ -1013,6 +1050,7 @@ export function MailPage() {
       explicit = false,
       skipQueue = false,
       origin,
+      parkedOrigin,
     }: {
       draft: MailComposerDraft;
       sessionId: number;
@@ -1023,6 +1061,8 @@ export function MailPage() {
       skipQueue?: boolean;
       /** Where the draft was written, when the mailbox on screen has already changed. */
       origin?: { mailboxId: string; reply: typeof composerReplyContextRef.current };
+      /** Tracks a mailbox-switch background save so failures keep the draft parked until recovered (#13661). */
+      parkedOrigin?: { mailboxId: string; saveToken: number; chainToken: number };
     }) => {
       const editsAtEnqueue = draftEditsRef.current;
       const mailboxId = origin?.mailboxId ?? activeMailboxId;
@@ -1047,7 +1087,9 @@ export function MailPage() {
         }
         const sameSession = sessionId === composerSessionIdRef.current;
         const latest = sameSession ? latestDraftRef.current : null;
-        const recorded = !sameSession ? draftStateBySessionRef.current.get(sessionId) : undefined;
+        const recorded =
+          (!sameSession ? draftStateBySessionRef.current.get(sessionId) : undefined) ??
+          (parkedOrigin ? draftStateByTokenRef.current.get(parkedOrigin.chainToken) : undefined);
         const effectiveDraft =
           latest &&
           (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
@@ -1134,13 +1176,25 @@ export function MailPage() {
         if (editsAtEnqueue.sessionId === sessionId) {
           draftEditsRef.current = recordDraftSaved(draftEditsRef.current, editsAtEnqueue);
         }
-        recordSessionDraftState(sessionId, {
+        const savedEntry = {
           draftId: saved.message.id,
           threadId: saved.threadId,
           draftVersion: saved.draftVersion,
           draftContentHash: saved.draftContentHash,
           attachments: effectiveDraft.attachments,
-        });
+        };
+        recordSessionDraftState(sessionId, savedEntry);
+        if (parkedOrigin) {
+          const tokenMap = draftStateByTokenRef.current;
+          const prevToken = tokenMap.get(parkedOrigin.chainToken);
+          if (!prevToken || prevToken.draftId !== savedEntry.draftId || prevToken.draftVersion <= savedEntry.draftVersion) {
+            tokenMap.set(parkedOrigin.chainToken, savedEntry);
+          }
+          if (tokenMap.size > 8) {
+            const oldestKey = tokenMap.keys().next().value;
+            if (oldestKey !== undefined) tokenMap.delete(oldestKey);
+          }
+        }
         if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
           latestDraftRef.current = {
             ...latestDraftRef.current,
@@ -1157,10 +1211,49 @@ export function MailPage() {
       }
     },
     onSuccess: (res, vars) => {
+      if (vars.parkedOrigin) {
+        const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
+        if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
+          parkedDraftsRef.current.delete(vars.parkedOrigin.mailboxId);
+        }
+      }
       if (vars.sessionId !== composerSessionIdRef.current) {
+        if (
+          vars.parkedOrigin &&
+          activeMailboxIdRef.current === vars.parkedOrigin.mailboxId &&
+          activeDraftTokenRef.current === vars.parkedOrigin.saveToken &&
+          latestDraftRef.current
+        ) {
+          activeDraftTokenRef.current = null;
+          if (
+            draftEditsRef.current.sessionId === composerSessionIdRef.current &&
+            draftEditsRef.current.revision === 1 &&
+            draftEditsRef.current.savedRevision === 0
+          ) {
+            draftEditsRef.current = { ...draftEditsRef.current, savedRevision: 1 };
+          }
+          setComposerDraft((prev) => {
+            if (!prev) return prev;
+            const current = latestDraftRef.current ?? prev;
+            const currentIsNewer =
+              current.draftId === res.message.id && current.draftVersion > res.draftVersion;
+            const next: MailComposerDraft = {
+              ...prev,
+              ...current,
+              draftId: res.message.id,
+              threadId: current.threadId ?? res.threadId,
+              draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
+              draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
+              visibility: currentIsNewer ? current.visibility : res.draftVisibility,
+            };
+            latestDraftRef.current = next;
+            return next;
+          });
+        }
         invalidateMailQueries();
         return;
       }
+      activeDraftTokenRef.current = null;
       setComposerConflict(null);
       if (!vars.background) {
         setActionError(null);
@@ -1190,14 +1283,33 @@ export function MailPage() {
       invalidateMailQueries();
     },
     onError: (err, vars) => {
+      const msg = errorMessage(err);
+      const conflict = extractDraftConflict(err, msg);
+      if (vars.parkedOrigin) {
+        const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
+        if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
+          parkedDraftsRef.current.set(vars.parkedOrigin.mailboxId, {
+            ...parked,
+            inFlightSaveToken: null,
+            conflict: conflict ?? parked.conflict,
+            saveError: msg,
+          });
+        }
+      }
       if (vars.sessionId !== composerSessionIdRef.current) {
+        if (
+          vars.parkedOrigin &&
+          activeMailboxIdRef.current === vars.parkedOrigin.mailboxId &&
+          activeDraftTokenRef.current === vars.parkedOrigin.saveToken
+        ) {
+          activeDraftTokenRef.current = null;
+          if (conflict) setComposerConflict(conflict);
+        }
         if (vars.explicit) {
-          setActionError(errorMessage(err));
+          setActionError(msg);
         }
         return;
       }
-      const msg = errorMessage(err);
-      const conflict = extractDraftConflict(err, msg);
       if (conflict) {
         setComposerConflict(conflict);
       } else {
@@ -1291,7 +1403,57 @@ export function MailPage() {
           origin,
         });
         if (sessionId !== composerSessionIdRef.current) {
-          throw new Error('Composer session changed');
+          // Record the saved draft metadata on the parked/restored draft so retrying never duplicates or self-conflicts.
+          if (parkedSendOriginRef.current?.sessionId === sessionId) {
+            const { mailboxId: parkedMailboxId, token: parkedToken, chainToken } = parkedSendOriginRef.current;
+            const savedEntry = {
+              draftId: saved.message.id,
+              threadId: saved.threadId,
+              draftVersion: saved.draftVersion,
+              draftContentHash: saved.draftContentHash,
+              attachments: draftToSave.attachments,
+            };
+            draftStateByTokenRef.current.set(chainToken, savedEntry);
+            const parked = parkedDraftsRef.current.get(parkedMailboxId);
+            if (parked && parked.inFlightSaveToken === parkedToken) {
+              parkedDraftsRef.current.set(parkedMailboxId, {
+                ...parked,
+                hasUnsavedEdits: false,
+                draft: {
+                  ...parked.draft,
+                  draftId: saved.message.id,
+                  threadId: parked.draft.threadId ?? saved.threadId,
+                  draftVersion: saved.draftVersion,
+                  draftContentHash: saved.draftContentHash,
+                  visibility: saved.draftVisibility,
+                },
+              });
+            }
+            if (
+              activeMailboxIdRef.current === parkedMailboxId &&
+              activeDraftTokenRef.current === parkedToken &&
+              latestDraftRef.current
+            ) {
+              setComposerDraft((prev) => {
+                if (!prev) return prev;
+                const current = latestDraftRef.current ?? prev;
+                const next: MailComposerDraft = {
+                  ...prev,
+                  ...current,
+                  draftId: saved.message.id,
+                  threadId: current.threadId ?? saved.threadId,
+                  draftVersion: saved.draftVersion,
+                  draftContentHash: saved.draftContentHash,
+                  visibility: saved.draftVisibility,
+                };
+                latestDraftRef.current = next;
+                return next;
+              });
+            }
+          }
+          const abortErr = new Error('MAIL_SEND_ABORTED_SESSION_CHANGED');
+          abortErr.name = 'MailSendAbortedError';
+          throw abortErr;
         }
         return await client.mail.messageSend({
           messageId: saved.message.id,
@@ -1304,7 +1466,22 @@ export function MailPage() {
     },
     onSuccess: (_, vars) => {
       setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
-      if (vars.sessionId !== composerSessionIdRef.current) {
+      const parkedSend =
+        parkedSendOriginRef.current?.sessionId === vars.sessionId ? parkedSendOriginRef.current : null;
+      if (parkedSend) {
+        parkedSendOriginRef.current = null;
+        const parked = parkedDraftsRef.current.get(parkedSend.mailboxId);
+        if (parked && parked.inFlightSaveToken === parkedSend.token) {
+          parkedDraftsRef.current.delete(parkedSend.mailboxId);
+        }
+      }
+      const returnedToSentDraft = Boolean(
+        parkedSend &&
+          vars.sessionId !== composerSessionIdRef.current &&
+          activeMailboxIdRef.current === parkedSend.mailboxId &&
+          activeDraftTokenRef.current === parkedSend.token,
+      );
+      if (vars.sessionId !== composerSessionIdRef.current && !returnedToSentDraft) {
         invalidateMailQueries();
         return;
       }
@@ -1313,6 +1490,11 @@ export function MailPage() {
         autosaveTimerRef.current = null;
       }
       pendingAutosaveSessionAfterUploadRef.current = null;
+      activeDraftTokenRef.current = null;
+      activeChainTokenRef.current = null;
+      if (activeMailboxIdRef.current) {
+        parkedDraftsRef.current.delete(activeMailboxIdRef.current);
+      }
       composerSessionIdRef.current += 1;
       setComposerDraft(null);
       latestDraftRef.current = null;
@@ -1324,13 +1506,36 @@ export function MailPage() {
     },
     onError: (err, vars) => {
       setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
+      const abortedOnSwitch = err instanceof Error && err.name === 'MailSendAbortedError';
+      const msg = abortedOnSwitch ? t('sendFailedAnnouncement') : errorMessage(err);
+      const conflict = abortedOnSwitch ? null : extractDraftConflict(err, msg);
+      if (parkedSendOriginRef.current?.sessionId === vars.sessionId) {
+        const { mailboxId, token } = parkedSendOriginRef.current;
+        parkedSendOriginRef.current = null;
+        const failMessage = msg || t('sendFailedAnnouncement');
+        const parked = parkedDraftsRef.current.get(mailboxId);
+        if (parked && parked.inFlightSaveToken === token) {
+          parkedDraftsRef.current.set(mailboxId, {
+            ...parked,
+            inFlightSaveToken: null,
+            conflict: conflict ?? parked.conflict,
+            saveError: failMessage,
+          });
+        }
+        if (
+          vars.sessionId !== composerSessionIdRef.current &&
+          activeMailboxIdRef.current === mailboxId &&
+          activeDraftTokenRef.current === token
+        ) {
+          activeDraftTokenRef.current = null;
+          if (conflict) setComposerConflict(conflict);
+        }
+      }
       if (vars.sessionId !== composerSessionIdRef.current) {
-        // Back can close the composer during a send: say that the email did not go out.
-        setActionError(t('sendFailedAnnouncement'));
+        // Back can close the composer during a send: say that the email did not go out (never raw internal text).
+        setActionError(msg || t('sendFailedAnnouncement'));
         return;
       }
-      const msg = errorMessage(err);
-      const conflict = extractDraftConflict(err, msg);
       if (conflict) {
         setComposerConflict(conflict);
       } else {
@@ -1360,32 +1565,46 @@ export function MailPage() {
     flushComposerDraftEdits();
   }, [flushComposerDraftEdits, search.folder, search.thread, search.view]);
 
-  // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), close the composer before
-  // an autosave or a send could use the other mailbox, and save any unsaved edits where they belong.
+  // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), hide the other
+  // mailbox's draft immediately while keeping conflicted, unsaved, or in-flight drafts parked per origin mailbox (#13661).
   const { mutate: saveDraft } = saveDraftMutation;
   const composerMailboxIdRef = useRef(activeMailboxId);
   useLayoutEffect(() => {
     const previous = composerMailboxIdRef.current;
     composerMailboxIdRef.current = activeMailboxId;
     if (previous === null || previous === activeMailboxId) return;
-    const draft = latestDraftRef.current;
-    if (
-      draft &&
-      shouldSaveDraftBeforeClosing({
-        draft,
-        edits: draftEditsRef.current,
-        sessionId: composerSessionIdRef.current,
-        hasConflict: composerConflictRef.current !== null,
-        sendInFlight: sendInFlightRef.current,
-      })
-    ) {
+    const oldSessionId = composerSessionIdRef.current;
+    const oldReplyContext = composerReplyContextRef.current;
+    const saveToken = nextParkedSaveTokenRef.current;
+    const transition = planMailboxSwitchDraftTransition({
+      previousMailboxId: previous,
+      nextMailboxId: activeMailboxId,
+      currentDraft: latestDraftRef.current,
+      currentConflict: composerConflictRef.current,
+      currentReplyContext: oldReplyContext,
+      currentChainToken: activeChainTokenRef.current,
+      edits: draftEditsRef.current,
+      sessionId: oldSessionId,
+      sendInFlight: sendInFlightRef.current,
+      parkedByMailbox: parkedDraftsRef.current,
+      nextSaveToken: saveToken,
+    });
+    if (transition.parkedToStore) {
+      nextParkedSaveTokenRef.current = saveToken + 1;
+      parkedDraftsRef.current.set(previous, transition.parkedToStore);
+    }
+    const chainToken = transition.parkedToStore?.chainToken ?? saveToken;
+    if (transition.saveDraftOnSwitch && transition.parkedToStore) {
       saveDraft({
-        draft,
-        sessionId: composerSessionIdRef.current,
+        draft: transition.parkedToStore.draft,
+        sessionId: oldSessionId,
         explicit: true,
         background: true,
-        origin: { mailboxId: previous, reply: composerReplyContextRef.current },
+        origin: { mailboxId: previous, reply: oldReplyContext },
+        parkedOrigin: { mailboxId: previous, saveToken, chainToken },
       });
+    } else if (sendInFlightRef.current && transition.parkedToStore) {
+      parkedSendOriginRef.current = { mailboxId: previous, token: saveToken, chainToken, sessionId: oldSessionId };
     }
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
@@ -1393,15 +1612,37 @@ export function MailPage() {
     }
     pendingAutosaveSessionAfterUploadRef.current = null;
     autoMarkedReadRef.current.clear();
-    composerSessionIdRef.current += 1;
-    composerReplyContextRef.current = null;
+    const nextSessionId = oldSessionId + 1;
+    composerSessionIdRef.current = nextSessionId;
     setPendingSend(null);
     setForwardChatThreadId(null);
     setCreateTaskModal(null);
     setLinkCrmThreadId(null);
-    setComposerDraft(null);
-    latestDraftRef.current = null;
-    setComposerConflict(null);
+    if (transition.restoredDraft && activeMailboxId) {
+      parkedDraftsRef.current.delete(activeMailboxId);
+      activeDraftTokenRef.current = transition.restoredDraft.inFlightSaveToken;
+      activeChainTokenRef.current = transition.restoredDraft.chainToken ?? null;
+      composerReplyContextRef.current = transition.restoredDraft.replyContext;
+      draftEditsRef.current = transition.restoredDraft.hasUnsavedEdits
+        ? { sessionId: nextSessionId, revision: 1, savedRevision: 0 }
+        : { sessionId: nextSessionId, revision: 0, savedRevision: 0 };
+      const restored: MailComposerDraft = {
+        ...transition.restoredDraft.draft,
+        resetNonce: nextSessionId,
+      };
+      setComposerDraft(restored);
+      latestDraftRef.current = restored;
+      setComposerConflict(transition.restoredDraft.conflict);
+      setActionError(transition.restoredDraft.saveError ?? null);
+    } else {
+      activeDraftTokenRef.current = null;
+      activeChainTokenRef.current = null;
+      composerReplyContextRef.current = null;
+      setComposerDraft(null);
+      latestDraftRef.current = null;
+      setComposerConflict(null);
+      setActionError(null);
+    }
   }, [activeMailboxId, saveDraft]);
 
   const handleComposerFieldChange = useCallback(
@@ -1468,6 +1709,9 @@ export function MailPage() {
       );
       setComposerDraft(next);
       latestDraftRef.current = next;
+      activeDraftTokenRef.current = null;
+      activeChainTokenRef.current = null;
+      if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
       setComposerConflict(null);
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftConflictReloaded') });
@@ -1476,7 +1720,7 @@ export function MailPage() {
       if (sessionId !== composerSessionIdRef.current) return;
       setActionError(errorMessage(err));
     }
-  }, [activeThreadId, composerDraft, invalidateMailQueries, t]);
+  }, [activeMailboxId, activeThreadId, composerDraft, invalidateMailQueries, t]);
 
   const handleFileInputChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
@@ -2089,6 +2333,9 @@ export function MailPage() {
             }
             setComposerDraft(nextDraft);
             latestDraftRef.current = nextDraft;
+            activeDraftTokenRef.current = null;
+            activeChainTokenRef.current = null;
+            if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
             setComposerConflict(null);
           }}
           onEditDraft={(messageId) => {
@@ -2118,6 +2365,9 @@ export function MailPage() {
                       serverDraft.referencesIds.length > 0 ? serverDraft.referencesIds : undefined,
                   };
             setComposerConflict(null);
+            activeDraftTokenRef.current = null;
+            activeChainTokenRef.current = null;
+            if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
             setComposerDraft(next);
             latestDraftRef.current = next;
           }}

@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   draftFetcher: null as (() => Promise<FollowupDraft>) | null,
   sendCalls: [] as Array<Record<string, unknown>>,
-  sendImpl: null as ((input: Record<string, unknown>) => Promise<{ queued: number }>) | null,
+  sendImpl: null as ((input: Record<string, unknown>) => Promise<{ queued: number; suppressed?: number }>) | null,
 }));
 
 vi.mock('@ludy/ui/components/checkbox', async () => {
@@ -263,5 +263,74 @@ describe('MeetingExternalGuestApproval (#13619)', () => {
     expect(state.sendCalls[1]).toMatchObject({ stage: 'published', factsKey: 'b'.repeat(64), confirmUnpublished: false, confirmedOutsiders: [] });
     expect(state.sendCalls[1]?.idempotencyKey).not.toBe(state.sendCalls[0]?.idempotencyKey);
     expect(byTestId(container, 'external-guest-sent-status')).not.toBeNull();
+  });
+
+  it('reports suppressed recipients as blocked instead of success and prevents retry loops (#13694)', async () => {
+    const guest = { id: ID_3, email: 'blocked@example.net', name: 'Khách chặn', kind: 'party' as const, external: true, alreadySent: false };
+    state.qc.clear();
+    state.draftFetcher = async () => makeDraft([guest], { stage: 'published', factsKey: 'c'.repeat(64) });
+    state.sendImpl = async () => ({ queued: 0, suppressed: 1 });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+            <MeetingExternalGuestApproval meetingId={MEETING_ID} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await clickNode(byTestId(container, 'external-guest-approve-send'));
+    expect(state.sendCalls).toHaveLength(1);
+    expect(byTestId(container, 'external-guest-sent-status')).toBeNull();
+    expect(byTestId(container, 'external-guest-suppressed-status')?.textContent).toContain('1 địa chỉ khách ngoài');
+    expect(byTestId(container, 'external-guest-approve-send')?.disabled).toBe(true);
+  });
+
+  it('keeps partial suppression warning visible and blocks retrying the suppressed guest after refetch (#13694)', async () => {
+    const guestOk = { id: ID_3, email: 'ok@example.net', name: 'Khách OK', kind: 'party' as const, external: true, alreadySent: false };
+    const guestBlocked = { id: ID_4, email: 'blocked@example.net', name: 'Khách chặn', kind: 'party' as const, external: true, alreadySent: false };
+    let currentDraft = makeDraft([guestOk, guestBlocked], { stage: 'published', factsKey: 'd'.repeat(64) });
+    state.qc.clear();
+    state.draftFetcher = async () => currentDraft;
+    state.sendImpl = async () => {
+      currentDraft = makeDraft([{ ...guestOk, alreadySent: true }, guestBlocked], { stage: 'published', factsKey: 'd'.repeat(64) });
+      return { queued: 1, suppressed: 1 };
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+            <MeetingExternalGuestApproval meetingId={MEETING_ID} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await clickNode(byTestId(container, 'external-guest-approve-send'));
+    expect(state.sendCalls).toHaveLength(1);
+    expect(byTestId(container, 'external-guest-sent-status')).toBeNull();
+    const statusText = byTestId(container, 'external-guest-suppressed-status')?.textContent ?? '';
+    expect(statusText).toContain('1 khách ngoài');
+    expect(statusText).toContain('1 địa chỉ');
+    expect(byTestId(container, 'external-guest-approve-send')?.disabled).toBe(true);
   });
 });

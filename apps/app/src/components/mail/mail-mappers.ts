@@ -23,6 +23,7 @@ import type {
   MailAttachmentView,
   MailComposerDraft,
   MailDraftConflict,
+  MailFolderKind,
   MailFolderView,
   MailMemberRole,
   MailMessageView,
@@ -212,6 +213,7 @@ export function mapThreadDetailToUi(
     ...mapThreadSummaryToUi(detail.thread),
     messages: detail.messages.map((msg) => mapMessageToUi(msg, previewUrls)),
     aiReplyDraft,
+    ...(detail.folderIds ? { folderIds: detail.folderIds } : {}),
   };
 }
 
@@ -858,4 +860,155 @@ export function resolveReplyThreadingHeaders(input: {
       ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
       : undefined);
   return { inReplyTo, referencesIds };
+}
+
+const READER_FOLDER_PRIORITY: readonly MailFolderKind[] = [
+  'trash',
+  'spam',
+  'inbox',
+  'archive',
+  'custom',
+  'sent',
+  'drafts',
+];
+
+/**
+ * Resolves a thread's effective folder kind from its real `thread_folder` memberships (#13694).
+ * Deep links without `?folder=` default the list to Inbox; the reader must still know whether the
+ * thread lives in Archive, Spam, or Trash so Restore appears and duplicate moves stay hidden.
+ */
+export function resolveThreadFolderKind(
+  folderIds: readonly string[] | undefined,
+  folders: readonly Pick<MailFolderView, 'id' | 'kind'>[],
+  fallbackKind: MailFolderKind,
+): MailFolderKind {
+  if (!folderIds || folderIds.length === 0 || folders.length === 0) return fallbackKind;
+  const matched = new Set<MailFolderKind>();
+  for (const id of folderIds) {
+    const folder = folders.find((f) => f.id === id);
+    if (folder) matched.add(folder.kind);
+  }
+  for (const kind of READER_FOLDER_PRIORITY) {
+    if (matched.has(kind)) return kind;
+  }
+  return fallbackKind;
+}
+
+export interface MailReplyContext {
+  threadId: string | null;
+  inReplyTo: string | undefined;
+  referencesIds: string[] | undefined;
+}
+
+export interface ParkedMailDraft {
+  mailboxId: string;
+  draft: MailComposerDraft;
+  conflict: MailDraftConflict | null;
+  replyContext: MailReplyContext | null;
+  hasUnsavedEdits: boolean;
+  /** Matches an in-flight switch-save or send mutation; null when idle or after failure. */
+  inFlightSaveToken: number | null;
+  /** Shared across A->B->A->B cycles for the same logical draft so queued saves see prior saved metadata. */
+  chainToken?: number | undefined;
+  saveError: string | null;
+}
+
+/**
+ * Plans what to save, park, and restore when switching mailboxes (#13661, #13694).
+ * Keeps each mailbox's draft strictly isolated while preserving conflicted drafts,
+ * unsaved edits during background saves, and in-flight sends until confirmed or discarded.
+ */
+export function planMailboxSwitchDraftTransition(input: {
+  previousMailboxId: string | null;
+  nextMailboxId: string | null;
+  currentDraft: MailComposerDraft | null;
+  currentConflict: MailDraftConflict | null;
+  currentReplyContext: MailReplyContext | null;
+  currentChainToken?: number | null | undefined;
+  edits: MailDraftEdits;
+  sessionId: number;
+  sendInFlight: boolean;
+  parkedByMailbox: ReadonlyMap<string, ParkedMailDraft>;
+  nextSaveToken: number;
+}): {
+  saveDraftOnSwitch: boolean;
+  parkedToStore: ParkedMailDraft | null;
+  restoredDraft: ParkedMailDraft | null;
+} {
+  const {
+    previousMailboxId,
+    nextMailboxId,
+    currentDraft,
+    currentConflict,
+    currentReplyContext,
+    currentChainToken,
+    edits,
+    sessionId,
+    sendInFlight,
+    parkedByMailbox,
+    nextSaveToken,
+  } = input;
+  if (previousMailboxId === null || previousMailboxId === nextMailboxId) {
+    return { saveDraftOnSwitch: false, parkedToStore: null, restoredDraft: null };
+  }
+  const hasUnsavedEdits = Boolean(
+    currentDraft &&
+      edits.sessionId === sessionId &&
+      edits.revision > edits.savedRevision &&
+      (Boolean(currentDraft.draftId) || hasDraftContent(currentDraft)),
+  );
+  const saveDraftOnSwitch = Boolean(
+    currentDraft &&
+      shouldSaveDraftBeforeClosing({
+        draft: currentDraft,
+        edits,
+        sessionId,
+        hasConflict: currentConflict !== null,
+        sendInFlight,
+      }),
+  );
+  const shouldPark = Boolean(
+    currentDraft && (currentConflict !== null || sendInFlight || saveDraftOnSwitch || hasUnsavedEdits),
+  );
+  const parkedToStore: ParkedMailDraft | null =
+    shouldPark && currentDraft
+      ? {
+          mailboxId: previousMailboxId,
+          draft: currentDraft,
+          conflict: currentConflict,
+          replyContext: currentReplyContext,
+          hasUnsavedEdits,
+          inFlightSaveToken: saveDraftOnSwitch || sendInFlight ? nextSaveToken : null,
+          chainToken: currentChainToken ?? nextSaveToken,
+          saveError: null,
+        }
+      : null;
+  const restoredDraft = nextMailboxId ? (parkedByMailbox.get(nextMailboxId) ?? null) : null;
+  return { saveDraftOnSwitch, parkedToStore, restoredDraft };
+}
+
+/**
+ * Returns the thread id to release from `heldUnreadIds` when browser Back/Forward returns to a
+ * thread the user previously marked unread, without clearing it on mobile when merely closing to list.
+ */
+export function threadIdToReleaseFromHeldUnread(input: {
+  prevSearchThread: string | undefined;
+  nextSearchThread: string | undefined;
+  prevActiveThreadId: string | null;
+  nextActiveThreadId: string | null;
+  wideLayout: boolean;
+}): string | null {
+  if (input.nextSearchThread && input.nextSearchThread !== input.prevSearchThread) {
+    return input.nextSearchThread;
+  }
+  if (
+    input.wideLayout &&
+    input.prevSearchThread !== undefined &&
+    input.nextSearchThread === undefined &&
+    input.nextActiveThreadId &&
+    input.nextActiveThreadId !== input.prevActiveThreadId
+  ) {
+    return input.nextActiveThreadId;
+  }
+  return null;
 }

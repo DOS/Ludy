@@ -894,6 +894,24 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       />,
     );
     expect(shown()).toEqual([]);
+
+    // Deep-link without ?folder= defaults list to inbox, yet reader actions follow the real thread_folder (#13694).
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-inbox"
+        activeThreadDetail={{ ...SAMPLE_THREAD_DETAIL, folderIds: ['f-archive', 'f-sent'] }}
+      />,
+    );
+    expect(shown()).toEqual(['restore', 'unread', 'spam', 'trash']);
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-inbox"
+        activeThreadDetail={{ ...SAMPLE_THREAD_DETAIL, folderIds: ['f-trash'] }}
+      />,
+    );
+    expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
   });
 
   it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {

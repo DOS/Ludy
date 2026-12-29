@@ -16,6 +16,7 @@ import { MailFolderRail } from './mail-folder-rail.tsx';
 import {
   buildForwardContent,
   latestForwardableMessage,
+  resolveThreadFolderKind,
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
@@ -496,6 +497,22 @@ export function MailWorkspace({
       messages: [],
     };
   }, [activeThreadDetail, activeThreadId, effectiveMailboxId, selectedThreadSummary]);
+
+  // Reader actions follow the open thread's real folder membership (from thread_folder), not the list's default folder (#13694).
+  const readerFolderKind = resolveThreadFolderKind(resolvedThreadDetail?.folderIds, visibleFolders, folderKind);
+  const readerCanArchive = canSend && Boolean(onArchiveThreads) && readerFolderKind !== 'archive';
+  const readerCanTrash = canSend && Boolean(onTrashThreads) && readerFolderKind !== 'trash';
+  const readerCanRestore =
+    canSend &&
+    Boolean(onRestoreThreads) &&
+    (readerFolderKind === 'archive' || readerFolderKind === 'spam' || readerFolderKind === 'trash');
+  const readerCanMarkSpam =
+    canSend &&
+    Boolean(onSpamThreads) &&
+    readerFolderKind !== 'spam' &&
+    readerFolderKind !== 'sent' &&
+    readerFolderKind !== 'drafts';
+  const readerCanMarkUnread = canSend && Boolean(onMarkThreadsUnread) && readerFolderKind !== 'drafts';
 
   const setDraft = useCallback(
     (next: MailComposerDraft | null, threadId: string | null = null) => {
@@ -1012,7 +1029,7 @@ export function MailWorkspace({
           onToggleStar={canSend ? onToggleStar : undefined}
           // On a phone the reader covers the list: go back to it, so a second tap cannot hit the next thread.
           onArchiveThread={
-            canArchive && onArchiveThreads
+            readerCanArchive && onArchiveThreads
               ? (id) => {
                   onArchiveThreads([id]);
                   setMobilePane('list');
@@ -1021,7 +1038,7 @@ export function MailWorkspace({
               : undefined
           }
           onTrashThread={
-            canTrash && onTrashThreads
+            readerCanTrash && onTrashThreads
               ? (id) => {
                   onTrashThreads([id]);
                   setMobilePane('list');
@@ -1030,7 +1047,7 @@ export function MailWorkspace({
               : undefined
           }
           onRestoreThread={
-            canRestore
+            readerCanRestore
               ? (id) => {
                   handleRestore([id]);
                   setMobilePane('list');
@@ -1038,7 +1055,7 @@ export function MailWorkspace({
               : undefined
           }
           onSpamThread={
-            canMarkSpam
+            readerCanMarkSpam
               ? (id) => {
                   handleSpam([id]);
                   setMobilePane('list');
@@ -1046,7 +1063,7 @@ export function MailWorkspace({
               : undefined
           }
           onMarkThreadUnread={
-            canMarkUnread
+            readerCanMarkUnread
               ? (id) => {
                   handleMarkUnread([id]);
                   focusRowThreadIdRef.current = id;

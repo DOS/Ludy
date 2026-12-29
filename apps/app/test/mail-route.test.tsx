@@ -40,6 +40,7 @@ import {
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
   mergeThreadPages,
+  planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
   recordDraftSaved,
@@ -48,10 +49,13 @@ import {
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
   resolveServerDraftMode,
+  resolveThreadFolderKind,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
   shouldSaveDraftBeforeClosing,
+  threadIdToReleaseFromHeldUnread,
+  type ParkedMailDraft,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -1021,6 +1025,205 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(aiOnHtml).toContain('mail-ai-summary-card');
     expect(aiOnHtml).toContain('mail-reader-ai-priority');
     expect(aiOnHtml).toContain('Tóm tắt ngắn gọn từ Vy.');
+  });
+
+  it('preserves conflicted, unsaved, and in-flight drafts across mailbox switches (#13661, #13694)', () => {
+    const mbA = 'mb-a';
+    const mbB = 'mb-b';
+    const draft = {
+      draftId: 'draft-1',
+      threadId: 'thread-1',
+      mode: 'reply' as const,
+      replyToMessageId: 'msg-1',
+      to: ['client@example.test'],
+      cc: [],
+      bcc: [],
+      subject: 'Re: Bao gia',
+      bodyText: 'Noi dung chua luu',
+      attachments: [],
+      signatureId: null,
+      draftVersion: 2,
+      draftContentHash: 'h1',
+      visibility: 'author_only' as const,
+    };
+    const conflict = { code: 'DRAFT_CONFLICT' as const, message: 'Version mismatch' };
+    const replyContext = { threadId: 'thread-1', inReplyTo: '<m1>', referencesIds: ['<m1>'] };
+    const parked = new Map<string, ParkedMailDraft>();
+
+    // Active conflict: do not call save, park draft + conflict under mailbox A, show nothing on B.
+    const toBConflict = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: conflict,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 3, revision: 2, savedRevision: 1 },
+      sessionId: 3,
+      sendInFlight: false,
+      parkedByMailbox: parked,
+      nextSaveToken: 1,
+    });
+    expect(toBConflict.saveDraftOnSwitch).toBe(false);
+    expect(toBConflict.parkedToStore).toEqual({
+      mailboxId: mbA,
+      draft,
+      conflict,
+      replyContext,
+      hasUnsavedEdits: true,
+      inFlightSaveToken: null,
+      chainToken: 1,
+      saveError: null,
+    });
+    expect(toBConflict.restoredDraft).toBeNull();
+    parked.set(mbA, toBConflict.parkedToStore!);
+
+    // Switching back to A restores draft, conflict, and reply context.
+    const backToA = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbB,
+      nextMailboxId: mbA,
+      currentDraft: null,
+      currentConflict: null,
+      currentReplyContext: null,
+      edits: { sessionId: 4, revision: 0, savedRevision: 0 },
+      sessionId: 4,
+      sendInFlight: false,
+      parkedByMailbox: parked,
+      nextSaveToken: 2,
+    });
+    expect(backToA.parkedToStore).toBeNull();
+    expect(backToA.restoredDraft).toEqual(toBConflict.parkedToStore);
+
+    // Unsaved draft without conflict: trigger save AND park with inFlightSaveToken until save succeeds.
+    const unsavedSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 5, revision: 3, savedRevision: 1 },
+      sessionId: 5,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 7,
+    });
+    expect(unsavedSwitch.saveDraftOnSwitch).toBe(true);
+    expect(unsavedSwitch.parkedToStore?.inFlightSaveToken).toBe(7);
+    expect(unsavedSwitch.parkedToStore?.chainToken).toBe(7);
+
+    // Rapid A->B->A->B keeps the same chainToken so queued saves reuse prior saved draft metadata.
+    const secondSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: unsavedSwitch.parkedToStore?.chainToken,
+      edits: { sessionId: 6, revision: 1, savedRevision: 0 },
+      sessionId: 6,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 10,
+    });
+    expect(secondSwitch.parkedToStore?.inFlightSaveToken).toBe(10);
+    expect(secondSwitch.parkedToStore?.chainToken).toBe(7);
+
+    // Clean already-saved draft: neither save nor park.
+    const cleanSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 5, revision: 2, savedRevision: 2 },
+      sessionId: 5,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 8,
+    });
+    expect(cleanSwitch.saveDraftOnSwitch).toBe(false);
+    expect(cleanSwitch.parkedToStore).toBeNull();
+
+    // In-flight send: park without firing a duplicate save.
+    const sendSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 6, revision: 1, savedRevision: 1 },
+      sessionId: 6,
+      sendInFlight: true,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 9,
+    });
+    expect(sendSwitch.saveDraftOnSwitch).toBe(false);
+    expect(sendSwitch.parkedToStore?.inFlightSaveToken).toBe(9);
+  });
+
+  it('resolves reader folder kind from real thread_folder ids and releases held unread on Back (#13694)', () => {
+    const folders = [
+      { id: 'f-inbox', kind: 'inbox' as const },
+      { id: 'f-sent', kind: 'sent' as const },
+      { id: 'f-archive', kind: 'archive' as const },
+      { id: 'f-spam', kind: 'spam' as const },
+      { id: 'f-trash', kind: 'trash' as const },
+      { id: 'f-drafts', kind: 'drafts' as const },
+    ];
+    expect(resolveThreadFolderKind(['f-sent', 'f-archive'], folders, 'inbox')).toBe('archive');
+    expect(resolveThreadFolderKind(['f-trash'], folders, 'inbox')).toBe('trash');
+    expect(resolveThreadFolderKind(['f-spam'], folders, 'inbox')).toBe('spam');
+    expect(resolveThreadFolderKind(['f-drafts'], folders, 'inbox')).toBe('drafts');
+    expect(resolveThreadFolderKind(undefined, folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind([], folders, 'inbox')).toBe('inbox');
+
+    const mapped = mapThreadDetailToUi(
+      {
+        thread: SAMPLE_CONTRACT_THREAD,
+        messages: [SAMPLE_CONTRACT_MESSAGE],
+        folderIds: ['f-archive', 'f-sent'],
+      },
+      {},
+    );
+    expect(mapped.folderIds).toEqual(['f-archive', 'f-sent']);
+
+    // Phone close-to-list keeps thread held; navigating Back into it releases.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-1',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: false,
+      }),
+    ).toBeNull();
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: undefined,
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: null,
+        nextActiveThreadId: 'th-1',
+        wideLayout: false,
+      }),
+    ).toBe('th-1');
+    // Desktop Back from th-2 to unfiltered default th-1 releases th-1; staying on th-1 keeps it held.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-2',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-2',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+      }),
+    ).toBe('th-1');
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-1',
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+      }),
+    ).toBeNull();
   });
 
   it('enforces SPDX, zero em dashes, zero dangerouslySetInnerHTML, and strict Vy-only boundary across new mail routes', () => {

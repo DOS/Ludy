@@ -492,18 +492,18 @@ export async function loadSalesWeekSummary(
           AND e.hidden_at IS NULL
       ) m
       LEFT JOIN LATERAL (
-        SELECT p.direction
+        SELECT p.seq, CASE WHEN r.kind = 'email' THEN p.received_at ELSE p.sent_at END AS at
         FROM ludy_kernel.conversation_message p
         WHERE p.org_id = m.org_id
           AND p.conversation_id = m.conversation_id
           AND p.seq < m.seq
-          AND (
-            (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
-            OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
-          )
+          AND p.direction = 'in'
+          AND NOT p.from_bot
+          AND p.platform_removed_at IS NULL
+          AND p.hidden_at IS NULL
         ORDER BY p.seq DESC
         LIMIT 1
-      ) prev ON true
+      ) prev_in ON true
       LEFT JOIN LATERAL (
         SELECT o.sent_at, o.send_attempt
         FROM ludy_kernel.conversation_message o
@@ -518,7 +518,22 @@ export async function loadSalesWeekSummary(
         LIMIT 1
       ) a ON true
       WHERE r.intent IS DISTINCT FROM 'spam'
-        AND prev.direction IS DISTINCT FROM 'in'
+        -- A late-synced reply dated before the previous customer message does not split one waiting turn into two (#13694).
+        AND (
+          prev_in.seq IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.conversation_message o
+            WHERE o.org_id = m.org_id
+              AND o.conversation_id = m.conversation_id
+              AND o.seq > prev_in.seq
+              AND o.seq < m.seq
+              AND o.direction = 'out'
+              AND NOT o.is_auto_reply
+              AND o.send_state = 'sent'
+              AND o.sent_at >= prev_in.at
+          )
+        )
     `.execute(ctx.trx)
   ).rows[0];
 
