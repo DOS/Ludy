@@ -313,12 +313,8 @@ const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
   /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
-const RISK_PHRASE_NFC_BODY =
-  '(?:chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)';
-const COMPLETED_GOVERNED_RISK_NFC_RE = new RegExp(
-  `(?<!\\p{L})(?:đã|vừa)(?:\\s+(?:được|bị))?\\s+${RISK_PHRASE_NFC_BODY}(?:\\s+${RISK_PHRASE_NFC_BODY})?(?!\\p{L})`,
-  'giu',
-);
+const COMPLETED_GOVERNED_RISK_NFC_RE =
+  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|đảm bảo|bảo đảm|chắc chắn|yêu cầu|đề nghị|ensure|make sure|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
@@ -1004,7 +1000,11 @@ export function extractCoworkerSegmentInfo(
         classificationSegments.push(omitForClassification ? trailingText : chosenForClassification);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
-        classificationSegments.push(effectiveLeading);
+        if (!leadingIsCompletedContext) {
+          classificationSegments.push(effectiveLeading);
+        } else if (trailingText.length > 0) {
+          classificationSegments.push(trailingText);
+        }
       } else if (hasTrailing) {
         segments.push(trailingText);
         classificationSegments.push(trailingText);

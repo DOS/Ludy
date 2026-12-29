@@ -1053,6 +1053,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     for (const pendingReqMsg of [
       'Sếp đã gửi yêu cầu chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
       'Sếp đã gửi email yêu cầu chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
+      'Sếp đã gửi email chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
+      'Sếp đã gửi tin nhắn thanh toán 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
       'NCC đã gửi hóa đơn đề nghị thanh toán 5 triệu. @Ly và @Dy xử lý',
     ]) {
       for (const key of ['finance', 'sales'] as const) {
@@ -1595,6 +1597,14 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'outbound',
       });
       expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(breakThenCcMsg, 'gm').classificationText)).toBeNull();
+    }
+
+    // Completed-event context with a bare or particle-only tail stays in prompt and is omitted from classificationText.
+    const completedParticleMsg = 'Khách ABC đã thanh toán. @Ly và @Dy nhé';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(completedParticleMsg, key);
+      expect(info.prompt).toContain('Khách ABC đã thanh toán.');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
   });
 });
