@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -46,7 +46,7 @@ import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
-import { DyHelpReplyCard, DyTriageBadge } from './conversation-dy-cskh.tsx';
+import { DyHelpReplyCard, DyTriageBadge, HotLeadBadge, hotLeadFits, useHotLeads } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
@@ -2000,6 +2000,7 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   });
   refetchCountsRef.current = () => counts.refetch({ cancelRefetch: false });
   const items = list.items;
+  const hotLeads = useHotLeads(items, list.loaded);
   // The thread shown: the one chosen while it is still in the list or was opened from it, else the first.
   const openId = selected ?? items[0]?.id ?? null;
   const listRef = useRef<HTMLElement>(null);
@@ -2064,7 +2065,7 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
         {list.loaded && items.length === 0 && <Empty title={empty ?? t(`empty.${status}`)} />}
         <ul className="divide-y divide-border rounded-md border border-border">
           {items.map((c) => (
-            <ConversationListItem key={c.id} conversation={c} open={c.id === openId} onOpen={() => setSelected(c.id)} />
+            <ConversationListItem key={c.id} conversation={c} open={c.id === openId} onOpen={() => setSelected(c.id)} hotLead={hotLeads.get(c.id) ?? null} />
           ))}
         </ul>
         <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
@@ -2141,6 +2142,7 @@ export function ConversationListItem({
   open,
   onOpen,
   suggested = null,
+  hotLead = null,
   overdueReplyMinutes = null,
   nowMs,
   selectable = false,
@@ -2152,6 +2154,7 @@ export function ConversationListItem({
   open: boolean;
   onOpen: () => void;
   suggested?: ConversationIntent | null;
+  hotLead?: DyHotLead | null;
   overdueReplyMinutes?: number | null;
   nowMs?: number;
   selectable?: boolean;
@@ -2165,6 +2168,7 @@ export function ConversationListItem({
   const { members } = useMe();
   const name = contactName(c.contact);
   const overdue = isConversationOverdue(c, overdueReplyMinutes, nowMs);
+  const shownLead = hotLead && hotLeadFits(c.intent ?? suggested) ? hotLead : null;
   return (
     <li
       data-conversation-id={c.id}
@@ -2252,7 +2256,8 @@ export function ConversationListItem({
                   {t('routing.overdueBadge')}
                 </Badge>
               )}
-              {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
+              {/* One label per row: the narrow list has no room for the mark and the intent, and a hot lead already says the intent. */}
+              {shownLead ? <HotLeadBadge lead={shownLead} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
             </span>
             {c.composing.length > 0 && (
               <span className="shrink-0 text-primary" data-testid="conversation-composing-short">

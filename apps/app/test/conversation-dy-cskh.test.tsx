@@ -12,14 +12,21 @@ import type {
   ConversationSummary,
   DyConversationTriage,
   DyHelpReplyDraftResult,
+  DyHotLead,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const state = vi.hoisted(() => ({
   modules: ['kernel', 'social', 'crm'] as string[],
+  org: 'ludy-shop' as string | null,
+  orgEpoch: 1,
   triageData: null as DyConversationTriage | null,
   helpDraftData: null as DyHelpReplyDraftResult | null,
-  queries: [] as Array<{ queryKey?: unknown; enabled?: unknown }>,
+  queries: [] as Array<{ queryKey?: unknown; enabled?: unknown; queryFn?: unknown }>,
+  hotLeads: undefined as DyHotLead[] | undefined,
+  hotLeadCalls: [] as string[][],
+  setQueriesDataCalls: [] as Array<{ filters: unknown }>,
+  triageConversation: vi.fn(),
 }));
 
 vi.mock('../src/lib/org-modules.ts', () => ({
@@ -27,17 +34,22 @@ vi.mock('../src/lib/org-modules.ts', () => ({
 }));
 
 vi.mock('../src/components/conversation-drafts.tsx', () => ({
-  activeOrg: () => 'ludy-shop',
-  activeOrgEpoch: () => 1,
-  isSameOrgEpoch: () => true,
+  activeOrg: () => state.org,
+  activeOrgEpoch: () => state.orgEpoch,
+  isSameOrgEpoch: (expectedOrg: string | null | undefined, expectedEpoch: number | undefined) =>
+    expectedOrg === state.org && (expectedEpoch === undefined || expectedEpoch === state.orgEpoch),
 }));
 
 vi.mock('../src/lib/api.ts', () => ({
   client: {
     crm: {
       dyCskh: {
-        triageConversation: vi.fn(),
+        triageConversation: (...args: unknown[]) => state.triageConversation(...args),
         triageGet: vi.fn(),
+        hotLeads: async (input: { conversationIds: string[] }) => {
+          state.hotLeadCalls.push(input.conversationIds);
+          return { leads: input.conversationIds.slice(0, 1).map((conversationId) => ({ conversationId, intent: 'sales_lead', score: 80 })) };
+        },
       },
     },
   },
@@ -57,14 +69,24 @@ vi.mock('../src/lib/api.ts', () => ({
       },
     },
   },
-  queryClient: { setQueryData: vi.fn() },
+  queryClient: {
+    setQueryData: vi.fn(),
+    invalidateQueries: vi.fn(),
+    setQueriesData: (filters: unknown, updater: (prev: DyHotLead[] | undefined) => DyHotLead[] | undefined) => {
+      state.setQueriesDataCalls.push({ filters });
+      return updater(state.hotLeads);
+    },
+  },
   errorMessage: (e: unknown) => String(e),
 }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (opts: { queryKey?: unknown; enabled?: unknown }) => {
-    state.queries.push({ queryKey: opts.queryKey, enabled: opts.enabled });
+  useQuery: (opts: { queryKey?: unknown; enabled?: unknown; queryFn?: unknown }) => {
+    state.queries.push({ queryKey: opts.queryKey, enabled: opts.enabled, queryFn: opts.queryFn });
     const key = Array.isArray(opts.queryKey) ? opts.queryKey : [];
+    if (Array.isArray(key[0]) && key[0].join('.') === 'crm.dyCskh.hotLeads') {
+      return { data: state.hotLeads, isPending: false, isError: false };
+    }
     if (key.includes('triage')) {
       return { data: state.triageData, isPending: false, isError: false };
     }
@@ -76,7 +98,7 @@ vi.mock('@tanstack/react-query', () => ({
   useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
 }));
 
-const { DyHelpReplyCard, DyTriageBadge, formatDyHelpReplyInsert } = await import(
+const { DyHelpReplyCard, DyTriageBadge, HOT_LEADS_KEY, HOT_LEAD_ROWS_MAX, HotLeadBadge, formatDyHelpReplyInsert, hotLeadCandidates, hotLeadFits, useHotLeads, withTriagedLead } = await import(
   '../src/components/conversation-dy-cskh.tsx'
 );
 
@@ -119,6 +141,8 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
     state.triageData = null;
     state.helpDraftData = null;
     state.queries = [];
+    state.hotLeads = undefined;
+    state.hotLeadCalls = [];
   });
 
   it('formats Help Center reply insert with canonical public links only when portal is enabled', () => {
@@ -286,5 +310,129 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
     state.queries = [];
     wrap(<DyHelpReplyCard detail={sampleDetail()} paused onInsert={() => true} />);
     expect(state.queries[0]?.enabled).toBe(false);
+  });
+});
+
+describe('hot leads in the conversation list (#13721)', () => {
+  const row = (id: string, over: Partial<ConversationSummary> = {}): ConversationSummary =>
+    ({ id, lastSeq: 1, status: 'new', kind: 'direct', intent: null, ...over }) as unknown as ConversationSummary;
+
+  function Probe({ items, enabled = true }: { items: ConversationSummary[]; enabled?: boolean }) {
+    const leads = useHotLeads(items, enabled);
+    return (
+      <>
+        {items.map((c) => {
+          const lead = leads.get(c.id);
+          return lead ? <HotLeadBadge key={c.id} lead={lead} /> : null;
+        })}
+      </>
+    );
+  }
+
+  beforeEach(() => {
+    state.modules = ['kernel', 'social', 'crm'];
+    state.org = 'ludy-shop';
+    state.orgEpoch = 1;
+    state.queries = [];
+    state.hotLeads = undefined;
+    state.hotLeadCalls = [];
+    state.setQueriesDataCalls = [];
+    state.triageConversation.mockReset();
+  });
+
+  it('asks only about rows that can be a lead to chase', () => {
+    const items = [
+      row('new'),
+      row('priced', { intent: 'order_or_price' }),
+      row('empty', { lastSeq: 0 }),
+      row('resolved', { status: 'resolved' }),
+      row('complaint', { intent: 'complaint' }),
+      row('spam', { intent: 'spam' }),
+    ];
+    expect(hotLeadCandidates(items).map((c) => c.id)).toEqual(['new', 'priced']);
+    expect(hotLeadCandidates(Array.from({ length: HOT_LEAD_ROWS_MAX + 5 }, (_, i) => row(`c${i}`)))).toHaveLength(HOT_LEAD_ROWS_MAX);
+  });
+
+  it('marks the hot row in both languages, with the intent and score for a screen reader', () => {
+    state.hotLeads = [{ conversationId: 'a', intent: 'pricing_quote', score: 88 }];
+    const html = wrap(<Probe items={[row('a'), row('b')]} />);
+    expect(html.match(/data-testid="conversation-hot-lead"/g)).toHaveLength(1);
+    expect(html).toContain('Khách nóng');
+    expect(html).toContain('Hỏi báo giá');
+    expect(html).toContain('88/100');
+    expect(wrap(<Probe items={[row('a')]} />, 'en')).toContain('Hot lead');
+  });
+
+  it('drops the mark once the row is resolved or labelled as something else or CRM is off, and keeps it while the list is paused', () => {
+    state.hotLeads = [{ conversationId: 'a', intent: 'sales_lead', score: 80 }];
+    expect(wrap(<Probe items={[row('a', { status: 'resolved' }), row('b')]} />)).not.toContain('conversation-hot-lead');
+    expect(wrap(<Probe items={[row('a', { intent: 'spam' }), row('b')]} />)).not.toContain('conversation-hot-lead');
+    expect(wrap(<Probe items={[row('a')]} enabled={false} />)).toContain('conversation-hot-lead');
+    state.modules = ['kernel', 'social'];
+    expect(wrap(<Probe items={[row('a')]} />)).not.toContain('conversation-hot-lead');
+  });
+
+  it('follows the score saved from an open thread, and gives way to a suggestion that says otherwise', () => {
+    const triage: DyConversationTriage = {
+      intent: 'pricing_quote', score: 90, tier: 'hot', rationale: '', tags: [], source: 'ai', lastSeq: 1, triagedAt: '2026-12-28T00:00:00.000Z',
+    };
+    const other: DyHotLead = { conversationId: 'b', intent: 'sales_lead', score: 75 };
+    expect(withTriagedLead([other], 'a', triage)).toEqual([other, { conversationId: 'a', intent: 'pricing_quote', score: 90 }]);
+    expect(withTriagedLead([other], 'b', { ...triage, intent: 'support', score: 30, tier: 'cold' })).toEqual([]);
+    expect(withTriagedLead(undefined, 'a', triage)).toBeUndefined();
+    expect([null, 'order_or_price', 'question', 'complaint', 'invoice_request', 'spam'].filter((s) => hotLeadFits(s as Parameters<typeof hotLeadFits>[0]))).toEqual([null, 'order_or_price', 'question']);
+  });
+
+  it('reads nothing without the CRM app or without rows, and reads many rows in bounded calls', async () => {
+    wrap(<Probe items={[]} />);
+    state.modules = ['kernel', 'social'];
+    wrap(<Probe items={[row('a')]} />);
+    expect(state.queries.map((q) => q.enabled)).toEqual([false, false]);
+
+    state.modules = ['kernel', 'social', 'crm'];
+    state.queries = [];
+    wrap(<Probe items={Array.from({ length: 120 }, (_, i) => row(`c${i}`))} />);
+    expect(state.queries[0]?.enabled).toBe(true);
+    const leads = await (state.queries[0] as { queryFn: () => Promise<DyHotLead[]> }).queryFn();
+    expect(state.hotLeadCalls.map((ids) => ids.length)).toEqual([50, 50, 20]);
+    expect(leads.map((l) => l.conversationId)).toEqual(['c0', 'c50', 'c100']);
+  });
+
+  it('scopes list triage cache updates to the active org and matching lastSeq, and ignores stale org epochs', async () => {
+    const triage: DyConversationTriage = {
+      intent: 'pricing_quote',
+      score: 90,
+      tier: 'hot',
+      rationale: '',
+      tags: [],
+      source: 'ai',
+      lastSeq: 1,
+      triagedAt: '2026-12-28T00:00:00.000Z',
+    };
+    state.triageConversation.mockImplementationOnce(async () => ({ ai: 'used', persisted: true, triage }));
+    wrap(<DyTriageBadge conversation={row('a')} canWrite />);
+    await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn();
+    expect(state.setQueriesDataCalls).toHaveLength(1);
+    const filters = state.setQueriesDataCalls[0]?.filters as {
+      queryKey: unknown;
+      predicate: (query: { queryKey: readonly unknown[] }) => boolean;
+    };
+    expect(filters.queryKey).toEqual([...HOT_LEADS_KEY, 'ludy-shop']);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'a:1,b:2'] })).toBe(true);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'a:2,b:2'] })).toBe(false);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'b:1'] })).toBe(false);
+
+    state.setQueriesDataCalls = [];
+    state.triageConversation.mockImplementationOnce(async () => {
+      state.org = 'other-org';
+      state.orgEpoch = 2;
+      return { ai: 'used', persisted: true, triage };
+    });
+    state.org = 'ludy-shop';
+    state.orgEpoch = 1;
+    state.queries = [];
+    wrap(<DyTriageBadge conversation={row('a')} canWrite />);
+    await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn();
+    expect(state.setQueriesDataCalls).toEqual([]);
   });
 });

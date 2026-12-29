@@ -43,6 +43,7 @@ import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
 import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
+import { useHotLeads } from './conversation-dy-cskh.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { ChannelCornerBadge } from './conversation-avatar.tsx';
@@ -931,6 +932,8 @@ export function InboxScreen({
   const listRefetchFailed = !list.verifying && listHasError;
   const listReady = activated && list.loaded && !listRefetchFailed;
   const { suggested, ai } = useIntentSuggestions(loaded, canWrite && systemAiOn && status === 'new' && !covered && listReady, canWrite && systemAiOn && activated && !covered);
+  // Dy's hot buying leads among the loaded rows (#13721): a read with no model call, so it works with AI off too.
+  const hotLeads = useHotLeads(loaded, listReady && !covered);
   const items = search.order === 'intent' && status === 'new' ? sortByIntent(loaded, suggested) : loaded;
   // Opening ?settings=true (with or without ?c=) defers opening/mounting a thread until settings close; verify that first revealed thread and list on mount even if cached earlier.
   // Once loaded, opening/closing Settings keeps already-loaded panes visible while background revalidation runs silently (#13420).
@@ -1896,6 +1899,7 @@ export function InboxScreen({
                           onSearch({ ...search, c: c.id });
                         }}
                         suggested={suggested.get(c.id) ?? null}
+                        hotLead={hotLeads.get(c.id) ?? null}
                       />
                     );
                   })}

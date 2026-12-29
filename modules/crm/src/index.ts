@@ -861,6 +861,7 @@ export {
   retrieveOrgPublishedHelpArticles,
   type DyHelpRagCandidateArticle,
   type DyHelpRagSource,
+  type DyHotLeadsSourceItem,
   type DyTriageSource,
 } from './dy-cskh.ts';
 export {

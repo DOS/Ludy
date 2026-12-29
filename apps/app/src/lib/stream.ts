@@ -259,6 +259,13 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       ) {
         return true;
       }
+      if (path === 'crm.dyCskh.hotLeads') {
+        if (id === STREAM_HINT_MANY_ID) return true;
+        const rowsKey = query.queryKey[2];
+        if (typeof rowsKey !== 'string' || !rowsKey) return false;
+        const prefix = `${id}:`;
+        return rowsKey.split(',').some((entry) => entry.startsWith(prefix));
+      }
       if (path === 'crm.deals.timeline') {
         if (id === STREAM_HINT_MANY_ID) return true;
         const cached = query.state.data as DealTimelineCacheData | undefined;

@@ -19,6 +19,7 @@ import {
 import {
   DY_HELP_RAG_CITATIONS_MAX,
   DY_HELP_RAG_MATCHES_MAX,
+  DY_HOT_LEAD_INTENTS,
   type DyConversationTriage,
   type DyConversationTriageInput,
   type DyConversationTriageResult,
@@ -29,17 +30,22 @@ import {
   type DyHelpReplyAiState,
   type DyHelpReplyDraftInput,
   type DyHelpReplyDraftResult,
+  type DyHotLead,
+  type DyHotLeadIntent,
+  type DyHotLeadsInput,
+  type DyHotLeadsResult,
   type DyStaleDealsListInput,
   type DyStaleDealsListResult,
   type DyStaleDealsTriageInput,
   type DyStaleDealsTriageResult,
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
   DyHelpRagSource,
+  DyHotLeadsSourceItem,
   DyTriageSource,
 } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -247,20 +253,71 @@ export async function triageConversationForInbox(
   };
 
   // Owner Decision A2: strictly internal safe write through Runtime.execute(); ZERO outbound sends.
-  const saved = await runtime.execute<DyConversationTriage>(
-    'crm.dy_cskh.triage_save',
-    {
-      conversationId: source.conversationId,
-      triage,
-    },
-    { actor, orgId },
-  );
+  let saved: DyConversationTriage;
+  try {
+    saved = await runtime.execute<DyConversationTriage>(
+      'crm.dy_cskh.triage_save',
+      {
+        conversationId: source.conversationId,
+        triage,
+        ...(source.inboundHash ? { expectedInboundHash: source.inboundHash } : {}),
+      },
+      { actor, orgId },
+    );
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'CONVERSATION_TRIAGE_STALE') {
+      return {
+        ai: aiState,
+        persisted: false,
+        triage: source.existingTriage ?? triage,
+      };
+    }
+    throw error;
+  }
 
   return {
     ai: aiState,
-    persisted: true,
+    persisted: saved.triagedAt === triage.triagedAt && saved.lastSeq === triage.lastSeq,
     triage: saved,
   };
+}
+
+const isHotLeadIntent = (intent: string): intent is DyHotLeadIntent =>
+  (DY_HOT_LEAD_INTENTS as readonly string[]).includes(intent);
+
+/**
+ * The hot buying leads among the conversations of an Inbox list (#13721), so a person sees who to answer first without
+ * opening each thread. Dy's saved triage counts while no newer customer message arrived; otherwise the signal rules score
+ * the newest messages on read. Never calls a model, never writes, never sends: it works the same with AI off.
+ */
+export async function listHotLeadsForInbox(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: DyHotLeadsInput,
+): Promise<DyHotLeadsResult> {
+  const items = await runtime.query<readonly DyHotLeadsSourceItem[]>('crm.dy_cskh.hot_leads_source', input, {
+    actor,
+    orgId,
+  });
+  const leads: DyHotLead[] = [];
+  for (const item of items) {
+    const { intent, score, tier } =
+      item.savedTriage ??
+      computeDeterministicLeadTriage({
+        language: 'vi',
+        channelProvider: item.channelProvider,
+        conversationKind: item.conversationKind,
+        hasLinkedParty: item.hasLinkedParty,
+        // A Help Center match only tells a support question from "other"; neither is a buying lead.
+        hasMatchedHelpArticle: false,
+        inboundMessages: item.inboundMessages,
+      });
+    if (tier === 'hot' && isHotLeadIntent(intent)) {
+      leads.push({ conversationId: item.conversationId, intent, score });
+    }
+  }
+  return { leads };
 }
 
 /**

@@ -281,6 +281,8 @@ const NOT_SHOWN: Record<string, string> = {
   HOSTED_MAILBOX_REVOKE_INCOMPLETE: 'hosted domain claim release worker',
   // Ludy Flows Slice 1b (#13408): internal system-actor record readability and legal-entity scope refusal caught inside flow dispatch, never returned to the SPA.
   RECORD_UNREADABLE: 'automation flows worker',
+  // Dy CSKH hot leads (#13721): raised by `crm.dy_cskh.triage_save` on inboundHash mismatch and caught inside `triageConversationForInbox` (mapped to `persisted: false`), never returned to the SPA.
+  CONVERSATION_TRIAGE_STALE: 'dy cskh triage save',
 };
 
 function sources(dir: string): string[] {
