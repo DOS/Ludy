@@ -8447,6 +8447,7 @@ export interface KernelConversationMessageTable {
   seq: number;
   direction: ColumnType<string, string, NotGranted>;
   external_message_id: string | null;
+  external_message_ids: Generated<string[]>;
   sent_at: ColumnType<Date, Date | string, Date | string>;
   received_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   author_kind: ColumnType<string, string, NotGranted>;

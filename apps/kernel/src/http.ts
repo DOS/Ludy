@@ -2314,7 +2314,7 @@ export function createHttpApp(deps: HttpDeps) {
     ) {
       c.res.headers.delete('x-frame-options');
     } else if (
-      c.req.path === '/api/web-chat/widget.js' &&
+      (c.req.path === '/api/web-chat/widget.js' || c.req.path.startsWith('/api/web-chat/attachments/')) &&
       (c.req.method === 'GET' || c.req.method === 'HEAD') &&
       c.res.status === 200
     ) {
@@ -14704,6 +14704,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.post('/api/conversations/:id/outbound-attachments', uploadSlot, async (c) => {
     try {
+      assertUploadOrigin(c);
       const who = uploaders.get(c);
       if (!who) throw new DomainError('UNAUTHORIZED', 401, 'Bạn cần đăng nhập');
       const created = await handleConversationOutboundAttachmentUpload({
@@ -14714,6 +14715,7 @@ export function createHttpApp(deps: HttpDeps) {
         conversationId: c.req.param('id'),
         req: c.req.raw,
       });
+      c.header('cache-control', 'private, no-store');
       return c.json(created, 201);
     } catch (error) {
       return problem(c, error);
@@ -14722,6 +14724,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.delete('/api/conversations/:id/outbound-attachments/:attachmentId', async (c) => {
     try {
+      assertUploadOrigin(c);
       const user = c.get('user');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
       const result = await handleConversationOutboundAttachmentDelete({

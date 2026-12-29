@@ -174,7 +174,7 @@ BEGIN
   END IF;
 
   FOR v_rec IN
-    SELECT s.*
+    SELECT s.*, u.ord
     FROM ludy_kernel.conversation_outbound_staging s
     JOIN pg_catalog.unnest(p_staging_ids) WITH ORDINALITY AS u(id, ord)
       ON u.id = s.id
@@ -197,7 +197,7 @@ BEGIN
       v_org, v_att_id, p_message_id, v_conv_conn, v_conv_kind, 'stored',
       NULL, NULL, v_rec.media_kind, v_rec.file_name,
       v_rec.storage_key, v_rec.generation, v_rec.sha256, v_rec.content_type, v_rec.size_bytes, v_rec.width, v_rec.height,
-      v_now, v_now
+      v_now + (v_rec.ord - 1) * interval '1 millisecond', v_now
     );
     -- Append one attachment per UPDATE to satisfy conversation_message_update_guard().
     UPDATE ludy_kernel.conversation_message m
@@ -1528,3 +1528,24 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION ludy_kernel.org_active_storage_bytes() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;
+
+-- ============================================================================
+-- 8. Multi-part outbound platform message IDs for echo dedupe & partial delivery failure (#13812)
+-- ============================================================================
+ALTER TABLE ludy_kernel.conversation_message
+  ADD COLUMN IF NOT EXISTS external_message_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_kernel.conversation_message'::regclass
+      AND conname = 'conversation_message_external_ids_cap'
+  ) THEN
+    ALTER TABLE ludy_kernel.conversation_message
+      ADD CONSTRAINT conversation_message_external_ids_cap
+      CHECK (pg_catalog.cardinality(external_message_ids) <= 6) NOT VALID;
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS conversation_message_external_ids_gin_idx
+  ON ludy_kernel.conversation_message USING gin (external_message_ids)
+  WHERE pg_catalog.cardinality(external_message_ids) > 0;

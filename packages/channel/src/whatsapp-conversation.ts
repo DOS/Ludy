@@ -434,7 +434,7 @@ export class WhatsAppConversations implements ConversationAdapter {
         return sendError(error);
       }
     }
-    let firstExternalId: string | null = null;
+    const externalIds: string[] = [];
     const textAsCaption = hasText && input.text.length <= 1024;
     if (hasText && !textAsCaption) {
       try {
@@ -444,7 +444,7 @@ export class WhatsAppConversations implements ConversationAdapter {
         });
         const id = answer.messages?.[0]?.id;
         if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
-        firstExternalId = id;
+        externalIds.push(id);
       } catch (error) {
         return sendError(error);
       }
@@ -465,10 +465,10 @@ export class WhatsAppConversations implements ConversationAdapter {
         });
         mediaId = typeof uploaded.id === 'string' && uploaded.id ? uploaded.id : null;
       } catch (error) {
-        return firstExternalId ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
       }
       if (!mediaId) {
-        return firstExternalId ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };
       }
       const waType = att.kind === 'file' ? 'document' : att.kind;
       const caption = i === 0 && textAsCaption ? input.text : undefined;
@@ -483,14 +483,14 @@ export class WhatsAppConversations implements ConversationAdapter {
           json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: waType, [waType]: mediaPayload },
         });
         const id = answer.messages?.[0]?.id;
-        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: firstExternalId ? 'WA_PARTIAL_MEDIA' : 'WA_NO_MESSAGE_ID' };
-        if (!firstExternalId) firstExternalId = id;
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: externalIds.length > 0 ? 'WA_PARTIAL_MEDIA' : 'WA_NO_MESSAGE_ID' };
+        externalIds.push(id);
       } catch (error) {
-        return firstExternalId ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
       }
     }
-    if (!firstExternalId) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
-    return { kind: 'accepted', externalId: firstExternalId };
+    if (externalIds.length === 0) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: externalIds[0]!, ...(externalIds.length > 1 ? { externalIds } : {}) };
   }
 
   // Sends ONE pre-approved WhatsApp Business template message (#9795) through the allowlisted Meta Graph host.

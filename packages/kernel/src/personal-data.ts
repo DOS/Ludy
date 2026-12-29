@@ -823,6 +823,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'The Message-IDs a mail answers (#2439), kept only to join a reply to its thread: opaque ids made by mail programs, not addresses or text. They go with the message when the contact is erased, the retention purge runs or the org is offboarded',
   },
+  'ludy_kernel.conversation_message.external_message_ids': {
+    kind: 'other',
+    handling: 'erase',
+    reason:
+      'Platform message IDs produced by a multi-part outbound reply (#13812), kept for echo deduplication and partial delivery failure tracking; deleted with the message on contact erasure, retention purge, or org offboarding',
+  },
   'ludy_kernel.conversation_attachment.file_name': {
     kind: 'free_text',
     handling: 'erase',

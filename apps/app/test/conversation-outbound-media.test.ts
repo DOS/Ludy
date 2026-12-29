@@ -38,6 +38,9 @@ describe('conversation outbound media helpers (#13812)', () => {
     expect(outboundAcceptAttribute('whatsapp', 'direct')).toContain('image/jpeg');
     expect(outboundAcceptAttribute('whatsapp', 'direct')).not.toContain('image/webp');
     expect(outboundAcceptAttribute('whatsapp', 'direct')).not.toContain('video/webm');
+    expect(outboundAcceptAttribute('instagram', 'direct')).not.toContain('image/webp');
+    expect(outboundAcceptAttribute('zalo_oa', 'direct')).not.toContain('image/webp');
+    expect(outboundAcceptAttribute('zalo_oa', 'direct')).not.toContain('image/gif');
   });
 
   it('validates file type, per-provider size caps, and attachment count', () => {
@@ -45,6 +48,14 @@ describe('conversation outbound media helpers (#13812)', () => {
       validateOutboundFileForChannel({
         file: { name: 'sticker.webp', type: 'image/webp', size: 1024 },
         provider: 'whatsapp',
+        kind: 'direct',
+        existingCount: 0,
+      }),
+    ).toMatchObject({ ok: false, reason: 'unsupported_type', mediaKind: 'image' });
+    expect(
+      validateOutboundFileForChannel({
+        file: { name: 'anim.gif', type: 'image/gif', size: 1024 },
+        provider: 'zalo_oa',
         kind: 'direct',
         existingCount: 0,
       }),

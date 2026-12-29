@@ -631,7 +631,7 @@ export class ZaloConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'ZALO_FILE_TOO_LARGE' };
       }
     }
-    let firstExternalId: string | null = null;
+    const externalIds: string[] = [];
     if (hasText) {
       try {
         const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
@@ -642,7 +642,7 @@ export class ZaloConversations implements ConversationAdapter {
         // Zalo took it but did not say what it is called: it went out, but the echo cannot be matched to it by id.
         const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
         if (!id) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
-        firstExternalId = id;
+        externalIds.push(id);
       } catch (error) {
         return conversationError(error);
       }
@@ -662,10 +662,10 @@ export class ZaloConversations implements ConversationAdapter {
           });
           attachmentId = typeof uploaded?.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
         } catch (error) {
-          return firstExternalId ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
         }
         if (!attachmentId) {
-          return firstExternalId ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
         }
         messageAttachment = {
           type: 'template',
@@ -684,10 +684,10 @@ export class ZaloConversations implements ConversationAdapter {
           });
           fileToken = typeof uploaded?.token === 'string' && uploaded.token ? uploaded.token : null;
         } catch (error) {
-          return firstExternalId ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
         }
         if (!fileToken) {
-          return firstExternalId ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
         }
         messageAttachment = {
           type: 'file',
@@ -701,14 +701,14 @@ export class ZaloConversations implements ConversationAdapter {
           timeoutMs: 15_000,
         });
         const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
-        if (!id) return { kind: 'unknown', code: firstExternalId ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID' };
-        if (!firstExternalId) firstExternalId = id;
+        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID' };
+        externalIds.push(id);
       } catch (error) {
-        return firstExternalId ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
       }
     }
-    if (!firstExternalId) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
-    return { kind: 'accepted', externalId: firstExternalId };
+    if (externalIds.length === 0) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: externalIds[0]!, ...(externalIds.length > 1 ? { externalIds } : {}) };
   }
 
   // The name and optional CDN avatar URL Zalo gives a customer (#2329, #11991): GET oa/user/detail with the user id in `data` [S, U].

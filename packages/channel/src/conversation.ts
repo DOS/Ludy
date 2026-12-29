@@ -112,7 +112,8 @@ export type ConversationErrorKind = 'token_expired' | 'permission' | 'bad_reques
 
 export type ConversationCallResult =
   // `recipientId`: for a comment private reply, the customer's PSID/IGSID returned by the platform so follow-up DMs link to the thread.
-  | { kind: 'accepted'; externalId: string; recipientId?: string }
+  // `externalIds`: all platform message IDs produced by a multi-part reply (text + attachments) for echo dedupe and partial failure tracking (#13812).
+  | { kind: 'accepted'; externalId: string; externalIds?: readonly string[]; recipientId?: string }
   | { kind: 'rejected'; error: ConversationErrorKind; code?: string; retryAt?: Date }
   | { kind: 'unknown'; code?: string };
 

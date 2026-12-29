@@ -189,10 +189,20 @@ const NO_OUTBOUND_MAX_BYTES: Readonly<Record<ConversationOutboundMediaKind, numb
   file: 0,
   video: 0,
 };
+const INSTAGRAM_OUTBOUND_ALLOWED_TYPES: Readonly<Record<ConversationOutboundMediaKind, readonly ConversationOutboundType[]>> = {
+  image: ['image/jpeg', 'image/png', 'image/gif'],
+  file: [],
+  video: CONVERSATION_VIDEO_TYPES,
+};
 const WHATSAPP_OUTBOUND_ALLOWED_TYPES: Readonly<Record<ConversationOutboundMediaKind, readonly ConversationOutboundType[]>> = {
   image: ['image/jpeg', 'image/png'],
   file: ['application/pdf'],
   video: ['video/mp4', 'video/3gpp'],
+};
+const ZALO_OUTBOUND_ALLOWED_TYPES: Readonly<Record<ConversationOutboundMediaKind, readonly ConversationOutboundType[]>> = {
+  image: ['image/jpeg', 'image/png'],
+  file: ['application/pdf'],
+  video: [],
 };
 const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutboundMediaRules, 'reason'>>> = {
   sandbox: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
@@ -202,6 +212,7 @@ const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutbo
     supported: true,
     kinds: ['image', 'video'],
     maxBytes: { image: CONVERSATION_IMAGE_MAX_BYTES, file: 0, video: CONVERSATION_VIDEO_MAX_BYTES },
+    allowedTypes: INSTAGRAM_OUTBOUND_ALLOWED_TYPES,
   },
   whatsapp: {
     supported: true,
@@ -214,6 +225,7 @@ const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutbo
     supported: true,
     kinds: ['image', 'file'],
     maxBytes: { image: CONVERSATION_ZALO_IMAGE_MAX_BYTES, file: CONVERSATION_ZALO_FILE_MAX_BYTES, video: 0 },
+    allowedTypes: ZALO_OUTBOUND_ALLOWED_TYPES,
   },
 };
 

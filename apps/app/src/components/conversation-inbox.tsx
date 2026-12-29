@@ -3628,11 +3628,6 @@ export function ReplyBox({
     const prevId = prevConvIdRef.current;
     prevConvIdRef.current = id;
     if (prevId !== id) {
-      const stale = outboundItemsRef.current;
-      for (const item of stale) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-        if (item.serverId) void deleteConversationOutboundAttachment(prevId, item.serverId).catch(() => undefined);
-      }
       setOutboundItems([]);
       setMediaNotice(null);
     }

@@ -430,7 +430,7 @@ export class TelegramConversations implements ConversationAdapter {
         return replyFailure(error);
       }
     }
-    let firstExternalId: string | null = null;
+    const externalIds: string[] = [];
     const textAsCaption = hasText && input.text.length <= 1024;
     if (hasText && !textAsCaption) {
       await pace();
@@ -438,7 +438,7 @@ export class TelegramConversations implements ConversationAdapter {
         const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, 'sendMessage', { chat_id: chatId, text: input.text, ...bizArgs });
         const id = idText(sent?.message_id);
         if (!id) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
-        firstExternalId = messageKey(input.threadId, id);
+        externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
         return replyFailure(error);
       }
@@ -460,14 +460,14 @@ export class TelegramConversations implements ConversationAdapter {
       try {
         const sent = await uploadClient.call<{ message_id?: unknown }>(s.botToken, method, args, files);
         const id = idText(sent?.message_id);
-        if (!id) return { kind: 'unknown', code: firstExternalId ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
-        if (!firstExternalId) firstExternalId = messageKey(input.threadId, id);
+        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
+        externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
-        return firstExternalId ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' } : replyFailure(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' } : replyFailure(error);
       }
     }
-    if (!firstExternalId) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
-    return { kind: 'accepted', externalId: firstExternalId };
+    if (externalIds.length === 0) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: externalIds[0]!, ...(externalIds.length > 1 ? { externalIds } : {}) };
   }
 
   // The bytes of a customer's photo, by its file id (#3192), in the two calls the Bot API asks for [O]: `getFile` answers the file's path, and

@@ -359,6 +359,7 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     const fbComment = await seedOrgAndThread('facebook_page', 'comment_thread');
 
     const img = await stageFile({ orgId: web.orgId, convId: web.convId, connectionId: web.connectionId, kind: 'direct', uploadedBy: web.owner, fileName: 'alpha.png' });
+    const imgSecond = await stageFile({ orgId: web.orgId, convId: web.convId, connectionId: web.connectionId, kind: 'direct', uploadedBy: web.owner, fileName: 'second.png' });
     const otherOrgImg = await stageFile({ orgId: ig.orgId, convId: ig.convId, connectionId: ig.connectionId, kind: 'direct', uploadedBy: ig.owner, fileName: 'beta.png' });
 
     // Cross-org attachmentId rejected.
@@ -370,13 +371,25 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
       ),
     ).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND', status: 404 });
 
-    // Media-only reply on web_chat succeeds and promotes staged row to conversation_attachment.
+    // Media-only reply on web_chat succeeds in requested order (reverse of upload order) and promotes staged rows.
     const replied = await rt.execute<{ messageId: string; seq: number }>(
       'kernel.conversation.reply',
-      { conversationId: web.convId, body: '', attachmentIds: [img.id], lastSeenSeq: 1 },
+      { conversationId: web.convId, body: '', attachmentIds: [imgSecond.id, img.id], lastSeenSeq: 1 },
       { actor: asUser(web.owner), orgId: web.orgId },
     );
     expect(replied.seq).toBe(2);
+    await admin(async (c) => {
+      const ordered = await c.query<{ file_name: string }>(
+        `SELECT file_name FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2 ORDER BY created_at, id`,
+        [web.orgId, replied.messageId],
+      );
+      expect(ordered.rows.map((r) => r.file_name)).toEqual(['second.png', 'alpha.png']);
+      const extIds = await c.query<{ external_message_ids: string[] }>(
+        `SELECT external_message_ids FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [web.orgId, replied.messageId],
+      );
+      expect(extIds.rows[0]?.external_message_ids).toEqual([]);
+    });
 
     // PDPL erasure removes claimed staging row too without double-dooming the promoted blob.
     const unclaimedForParty = await stageFile({ orgId: web.orgId, convId: web.convId, connectionId: web.connectionId, kind: 'direct', uploadedBy: web.owner, fileName: 'gamma.png' });

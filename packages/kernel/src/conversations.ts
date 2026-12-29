@@ -2908,19 +2908,20 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
   const inFlight = probe[0]?.found === true;
   const message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'direction', 'author_kind', 'send_state'])
+    .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_id'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
-    .where('external_message_id', '=', event.messageId)
+    .where(sql<boolean>`(external_message_id = ${event.messageId} OR ${event.messageId} = ANY(external_message_ids))`)
     .forUpdate()
     .executeTakeFirst();
   if (!message) return inFlight ? 'deferred' : 'ignored';
   if (message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
   if (message.send_state === 'failed') return 'duplicates';
   if (message.send_state !== 'sent') return 'ignored';
+  const isSecondaryPart = message.external_message_id !== null && message.external_message_id !== event.messageId;
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
-    .set({ send_state: 'failed', send_error_code: event.deliveryFailed?.code ?? 'FAILED' })
+    .set({ send_state: 'failed', send_error_code: isSecondaryPart ? 'WA_PARTIAL_MEDIA' : (event.deliveryFailed?.code ?? 'FAILED') })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
@@ -3325,7 +3326,7 @@ async function ingestEvent(
     ])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
-    .where('external_message_id', '=', event.messageId)
+    .where(sql<boolean>`(external_message_id = ${event.messageId} OR ${event.messageId} = ANY(external_message_ids))`)
     .forUpdate()
     .executeTakeFirst();
   if (existing) {
@@ -3906,6 +3907,25 @@ async function ingestEvent(
       await recordReviewAskSentIfNeeded(ctx, ours.id);
       return 'stored';
     }
+    // Defer unmatched outbound echoes while a multi-part outbound media reply on this conversation is actively sending,
+    // so echoes arriving before reply_record commits never create phantom rows (#13812).
+    const { rows: mediaInFlight } = await sql<{ found: boolean }>`
+      SELECT EXISTS (
+        SELECT 1 FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ${conversation.id}::uuid
+          AND m.direction = 'out'
+          AND m.send_state = 'sending'
+          AND pg_catalog.cardinality(m.attachments) > 0
+          AND EXISTS (
+            SELECT 1 FROM ludy_kernel.external_call c
+            WHERE c.org_id = m.org_id
+              AND c.key = 'conversation.reply:' || m.id::text || ':' || m.send_attempt::text
+              AND c.state = 'started'
+              AND c.started_at > ${new Date(ctx.now.getTime() - DELIVERY_FAILED_DEFER_MS).toISOString()}::timestamptz
+          )
+      ) AS found`.execute(ctx.trx);
+    if (mediaInFlight[0]?.found) return 'deferred';
   }
 
   const seq = conversation.last_seq + 1;
@@ -6180,6 +6200,7 @@ const zCallResult = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('accepted'),
     externalId: z.string().min(1).max(300),
+    externalIds: z.array(z.string().min(1).max(300)).min(1).max(6).optional(),
     recipientId: z.string().min(1).max(200).refine((value) => !value.includes('\u0000'), 'NUL character').optional(),
   }),
   z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional(), retryAt: z.iso.datetime({ offset: true }).optional() }),
@@ -6346,9 +6367,15 @@ export const conversationReplyRecord = defineCommand({
         .where('channel_connection_id', '=', message.channel_connection_id)
         .where('external_message_id', '=', result.externalId)
         .executeTakeFirst();
+      const allExternalIds = [...new Set([result.externalId, ...(result.externalIds ?? [])])].slice(0, 6);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_state: 'sent', send_error_code: null, ...(clash ? {} : { external_message_id: result.externalId }) })
+        .set({
+          send_state: 'sent',
+          send_error_code: null,
+          external_message_ids: allExternalIds,
+          ...(clash ? {} : { external_message_id: result.externalId }),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
