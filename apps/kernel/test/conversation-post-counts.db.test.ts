@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CONVERSATION_POST_COUNTS_MAX, zConversationPostCounts, type ConversationEvent, type ConversationPostCounted } from '@ludy/kernel-contract';
+import { CONVERSATION_POST_COUNTS_MAX, zConversationPostCounts, type ConversationCounted, type ConversationEvent, type ConversationInboxFacets, type ConversationListed, type ConversationPostCounted } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -160,5 +160,70 @@ suite('unanswered comment counts for a screen of posts (#3298)', () => {
     await ingest(o, [comment('r1', 'post-r')]);
     const ref = { connectionId: o.connectionId, externalPostId: 'post-r' };
     expect((await counts(o, o.owner, [ref, ref, ref])).counts).toEqual([{ connectionId: o.connectionId, externalPostId: 'post-r', unanswered: 1 }]);
+  });
+
+  it('returns total comment_thread counts across statuses when includeTotal is true, strictly scoped by org and channel access (#13687)', async () => {
+    const o = await org();
+    const otherOrg = await org();
+    await ingest(o, [comment('t1', 'post-total'), comment('t2', 'post-total'), comment('t3', 'post-total'), comment('t4', 'post-only-resolved'), direct('t-direct')]);
+    await ingest(otherOrg, [comment('ot1', 'post-total')]);
+    await ingest(o, [comment('q1', 'post-other-ch')], o.otherId);
+    // Move t2 to pending by replying, and resolve t3 and t4.
+    const t2 = await threadOf(o, 't2');
+    const t3 = await threadOf(o, 't3');
+    const t4 = await threadOf(o, 't4');
+    await rt.execute('kernel.conversation.reply', { conversationId: t2, body: 'Đang kiểm tra giúp bạn', lastSeenSeq: 1 }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('kernel.conversation.resolve', { conversationId: t3 }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('kernel.conversation.resolve', { conversationId: t4 }, { actor: asUser(o.owner), orgId: o.orgId });
+    const posts = [
+      { connectionId: o.connectionId, externalPostId: 'post-total' },
+      { connectionId: o.connectionId, externalPostId: 'post-only-resolved' },
+      { connectionId: o.connectionId, externalPostId: 'post-empty' },
+      { connectionId: o.otherId, externalPostId: 'post-other-ch' },
+      { connectionId: otherOrg.connectionId, externalPostId: 'post-total' },
+    ];
+    const ownerRes = await rt.query<ConversationPostCounted>('kernel.conversation.post_counts', { posts, includeTotal: true }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(ownerRes.counts.sort((a, b) => a.externalPostId.localeCompare(b.externalPostId))).toEqual([
+      { connectionId: o.otherId, externalPostId: 'post-other-ch', unanswered: 1 },
+      { connectionId: o.connectionId, externalPostId: 'post-total', unanswered: 1 },
+    ]);
+    expect(ownerRes.totals?.sort((a, b) => a.externalPostId.localeCompare(b.externalPostId))).toEqual([
+      { connectionId: o.connectionId, externalPostId: 'post-only-resolved', total: 1, pending: 0, resolved: 1 },
+      { connectionId: o.otherId, externalPostId: 'post-other-ch', total: 1, pending: 0, resolved: 0 },
+      { connectionId: o.connectionId, externalPostId: 'post-total', total: 3, pending: 1, resolved: 1 },
+    ]);
+    // Limited member can only see counts and totals for o.otherId, never o.connectionId or otherOrg.
+    const limitedRes = await rt.query<ConversationPostCounted>('kernel.conversation.post_counts', { posts, includeTotal: true }, { actor: asUser(o.limited), orgId: o.orgId });
+    expect(limitedRes.counts).toEqual([{ connectionId: o.otherId, externalPostId: 'post-other-ch', unanswered: 1 }]);
+    expect(limitedRes.totals).toEqual([{ connectionId: o.otherId, externalPostId: 'post-other-ch', total: 1, pending: 0, resolved: 0 }]);
+  });
+
+  it('filters conversation.list, counts, and inbox_facets strictly to comment_thread conversations of externalPostId (#13687)', async () => {
+    const o = await org();
+    await ingest(o, [comment('f1', 'shared-post'), comment('f2', 'other-post'), direct('f-direct')]);
+    await ingest(o, [comment('f3', 'shared-post')], o.otherId);
+    const f1 = await threadOf(o, 'f1');
+    const f3 = await threadOf(o, 'f3');
+
+    // Exact (connectionId, externalPostId) avoids cross-channel collision.
+    const scopedList = await rt.query<ConversationListed>('kernel.conversation.list', { status: 'new', connectionId: o.connectionId, externalPostId: 'shared-post', limit: 20 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(scopedList.conversations.map((c) => c.id)).toEqual([f1]);
+
+    // Without connectionId, owner sees both channels' threads for shared-post, while limited member only sees o.otherId.
+    const ownerAll = await rt.query<ConversationListed>('kernel.conversation.list', { status: 'new', externalPostId: 'shared-post', limit: 20 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(ownerAll.conversations.map((c) => c.id).sort()).toEqual([f1, f3].sort());
+    const limitedAll = await rt.query<ConversationListed>('kernel.conversation.list', { status: 'new', externalPostId: 'shared-post', limit: 20 }, { actor: asUser(o.limited), orgId: o.orgId });
+    expect(limitedAll.conversations.map((c) => c.id)).toEqual([f3]);
+
+    // Counts and inboxFacets respect externalPostId and channel scope.
+    const ownerCounts = await rt.query<ConversationCounted>('kernel.conversation.counts', { externalPostId: 'shared-post' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(ownerCounts.new).toBe(2);
+    const limitedCounts = await rt.query<ConversationCounted>('kernel.conversation.counts', { externalPostId: 'shared-post' }, { actor: asUser(o.limited), orgId: o.orgId });
+    expect(limitedCounts.new).toBe(1);
+    const ownerFacets = await rt.query<ConversationInboxFacets>('kernel.conversation.inbox_facets', { externalPostId: 'shared-post', connectionId: o.connectionId, status: 'new' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(ownerFacets.byStatus.new).toBe(1);
+    expect(ownerFacets.byKind.direct).toBe(0);
+    const limitedFacets = await rt.query<ConversationInboxFacets>('kernel.conversation.inbox_facets', { externalPostId: 'shared-post', status: 'new' }, { actor: asUser(o.limited), orgId: o.orgId });
+    expect(limitedFacets.byStatus.new).toBe(1);
   });
 });

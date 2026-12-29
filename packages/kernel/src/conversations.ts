@@ -4214,6 +4214,7 @@ export const conversationList = defineQuery({
     if (input.status) where.push(sql`c.status = ${input.status}`);
     if (input.kind) where.push(sql`c.kind = ${input.kind}`);
     if (input.connectionId) where.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+    if (input.externalPostId) where.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
     if (input.assignee === 'me') where.push(sql`c.assignee_user_id = ${me}::uuid`);
     if (input.assignee === 'none') where.push(sql`c.assignee_user_id IS NULL`);
     if (input.intent === 'none') where.push(sql`c.intent IS NULL`);
@@ -4232,6 +4233,7 @@ export const conversationList = defineQuery({
       const threadWhere = [sql`c.org_id = ${ctx.orgId}::uuid`, sql`c.last_message_at >= now() - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
       if (input.kind) threadWhere.push(sql`c.kind = ${input.kind}`);
       if (input.connectionId) threadWhere.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+      if (input.externalPostId) threadWhere.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
       if (input.posts) {
         const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
         threadWhere.push(sql`(${sql.join(pairs, sql` OR `)})`);
@@ -4346,6 +4348,7 @@ export const conversationCounts = defineQuery({
     const filters = [sql`c.org_id = ${ctx.orgId}::uuid`];
     if (input.kind) filters.push(sql`c.kind = ${input.kind}`);
     if (input.connectionId) filters.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+    if (input.externalPostId) filters.push(sql`c.kind = 'comment_thread' AND c.external_post_id = ${input.externalPostId}`);
     if (input.posts) {
       const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
       filters.push(sql`(${sql.join(pairs, sql` OR `)})`);
@@ -4379,7 +4382,11 @@ export const conversationInboxFacets = defineQuery({
     const summaryFilters = [sql`true`];
     if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
     if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
-    const channelFilters = input.kind ? sql`vc.kind = ${input.kind}` : sql`true`;
+    if (input.externalPostId) summaryFilters.push(sql`kind = 'comment_thread' AND external_post_id = ${input.externalPostId}`);
+    const channelFilterParts = [sql`true`];
+    if (input.kind) channelFilterParts.push(sql`vc.kind = ${input.kind}`);
+    if (input.externalPostId) channelFilterParts.push(sql`vc.kind = 'comment_thread' AND vc.external_post_id = ${input.externalPostId}`);
+    const channelFilters = sql.join(channelFilterParts, sql` AND `);
     const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
     const { rows } = await sql<{
       assignee_me: number;
@@ -4413,6 +4420,7 @@ export const conversationInboxFacets = defineQuery({
           c.channel_connection_id,
           c.status,
           c.kind,
+          c.external_post_id,
           c.assignee_user_id,
           (c.status <> 'resolved') AS is_open,
           (c.last_seq > COALESCE(r.last_read_seq, 0)) AS is_unread
@@ -4507,13 +4515,45 @@ export const conversationPostCounts = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<ConversationPostCounted> => {
     const pairs = [...new Map(input.posts.map((p) => [`${p.connectionId}\n${p.externalPostId}`, p])).values()];
-    const { rows } = await sql<{ connection_id: string; external_post_id: string; n: string }>`
-      SELECT c.channel_connection_id AS connection_id, c.external_post_id, count(*)::text AS n
+    const pairValues = sql.join(pairs.map((p) => sql`(${p.connectionId}::uuid, ${p.externalPostId})`), sql`, `);
+    if (!input.includeTotal) {
+      const { rows } = await sql<{ connection_id: string; external_post_id: string; n: string }>`
+        SELECT c.channel_connection_id AS connection_id, c.external_post_id, count(*)::text AS n
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread' AND c.status = 'new'
+          AND (c.channel_connection_id, c.external_post_id) IN (${pairValues})
+        GROUP BY c.channel_connection_id, c.external_post_id`.execute(ctx.trx);
+      return zConversationPostCounted.parse({ counts: rows.map((r) => ({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered: Number(r.n) })) });
+    }
+    const { rows } = await sql<{ connection_id: string; external_post_id: string; unanswered: string; pending: string; resolved: string; total: string }>`
+      SELECT
+        c.channel_connection_id AS connection_id,
+        c.external_post_id,
+        count(*) FILTER (WHERE c.status = 'new')::text AS unanswered,
+        count(*) FILTER (WHERE c.status = 'pending')::text AS pending,
+        count(*) FILTER (WHERE c.status = 'resolved')::text AS resolved,
+        count(*)::text AS total
       FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread' AND c.status = 'new'
-        AND (c.channel_connection_id, c.external_post_id) IN (${sql.join(pairs.map((p) => sql`(${p.connectionId}::uuid, ${p.externalPostId})`), sql`, `)})
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.kind = 'comment_thread'
+        AND (c.channel_connection_id, c.external_post_id) IN (${pairValues})
       GROUP BY c.channel_connection_id, c.external_post_id`.execute(ctx.trx);
-    return zConversationPostCounted.parse({ counts: rows.map((r) => ({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered: Number(r.n) })) });
+    const counts: Array<{ connectionId: string; externalPostId: string; unanswered: number }> = [];
+    const totals: Array<{ connectionId: string; externalPostId: string; total: number; pending: number; resolved: number }> = [];
+    for (const r of rows) {
+      const unanswered = Number(r.unanswered);
+      const total = Number(r.total);
+      if (unanswered > 0) counts.push({ connectionId: r.connection_id, externalPostId: r.external_post_id, unanswered });
+      if (total > 0) {
+        totals.push({
+          connectionId: r.connection_id,
+          externalPostId: r.external_post_id,
+          total,
+          pending: Number(r.pending),
+          resolved: Number(r.resolved),
+        });
+      }
+    }
+    return zConversationPostCounted.parse({ counts, totals });
   },
 });
 

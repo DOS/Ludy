@@ -25,7 +25,7 @@ import { isUploadAborted, resolveSocialVideoMaxMb, type UploadProgress } from '.
 import { PEXELS_URL, StockCredit, StockPhotoSearch, pexelsHref, useStockPhotosEnabled } from '../components/social-stock-photos.tsx';
 import { SocialBoard } from '../components/social-board.tsx';
 import { OpenComments } from '../components/social-activity.tsx';
-import { UnansweredComments, UnansweredProvider } from '../components/social-unanswered.tsx';
+import { PostCommentInboxLinks, UnansweredComments, UnansweredProvider } from '../components/social-unanswered.tsx';
 import { PostPerformanceProvider, SocialPostPerformancePreview } from '../components/social-post-performance-preview.tsx';
 import { useChannelScope } from '../components/social-channel-access.tsx';
 import { SocialCalendar } from '../components/social-calendar.tsx';
@@ -126,10 +126,11 @@ export function PostRow({
         <ChannelChips post={post} names={names} />
         <PostLabels ids={post.labelIds} labels={labels} />
       </Link>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 sm:justify-end">
         <SocialPostPerformancePreview post={post} slug={slug} names={names} mode="default" />
         <OpenComments count={post.openComments} />
         <UnansweredComments postId={post.id} />
+        <PostCommentInboxLinks postId={post.id} slug={slug} names={names} />
         {isOverdue(post, Date.now()) && <Badge variant="destructive">{t('assign.overdue')}</Badge>}
         {right && <span className="text-xs text-subtle-foreground tabular-nums">{right}</span>}
         {canWrite && <QuickTagPopover postId={post.id} postLabel={label} labelIds={post.labelIds} labels={labels} canWrite={canWrite} />}
@@ -1123,7 +1124,7 @@ export function SocialPage() {
                     }
                   />
                 ) : (
-                  <UnansweredProvider posts={rows}>
+                  <UnansweredProvider posts={rows} includeTotal>
                   <PostPerformanceProvider slug={slug} posts={rows}>
                   <div className="space-y-2">
                     {listActions.length > 0 && (

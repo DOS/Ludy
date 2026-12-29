@@ -185,8 +185,8 @@ export function MailThreadList({
         className,
       )}
     >
-      <header className="flex flex-col gap-2 border-b border-border p-3">
-        <div className="flex items-center justify-between gap-2">
+      <header className="shrink-0">
+        <div className="flex min-h-12 items-center justify-between gap-2 border-b border-border/70 px-3 lg:h-12">
           <div className="flex min-w-0 items-center gap-1.5">
             {onOpenFolders && (
               <Button
@@ -232,7 +232,8 @@ export function MailThreadList({
           </div>
         </div>
 
-        <div className="relative flex items-center">
+        <div className="flex flex-col gap-2 border-b border-border/60 px-3 py-2">
+          <div className="relative flex items-center">
           <NavIcon
             name="search"
             className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground"
@@ -372,6 +373,7 @@ export function MailThreadList({
             </div>
           </div>
         )}
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto">

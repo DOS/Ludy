@@ -1,8 +1,13 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
-import type { PortalDocCategory, PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import type {
+  PortalDocCategory,
+  PortalListDirection,
+  PortalThreeWayBriefSeverity,
+  ReconcileOutcome,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -13,6 +18,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { EinvoicePullPreviewPanel } from '../components/finance/einvoice-pull-preview-panel.tsx';
@@ -56,6 +62,116 @@ const DOC_CATEGORY_BADGE_VARIANT: Readonly<Record<PortalDocCategory, 'outline' |
   C: 'secondary',
   D: 'outline',
 };
+
+const THREE_WAY_SEVERITY_VARIANT: Readonly<Record<PortalThreeWayBriefSeverity, 'success' | 'outline' | 'warning' | 'destructive'>> = {
+  clean: 'success',
+  info: 'outline',
+  warning: 'warning',
+  critical: 'destructive',
+};
+
+// Ly's metered, strictly zero-PII 3-way reconciliation brief card (Wave 36-2, #13684).
+// Triggered lazily on click so opening the page never runs the full 3-way scan automatically.
+// Deterministic bucket counts & severity table work 100% with AI off; NO "Ask Ly" button or coworker chat drawer per Vy sole-interface rule.
+function PortalThreeWayBriefCard({
+  period,
+  legalEntityId,
+  direction,
+  enabled,
+}: {
+  period: string;
+  legalEntityId: string | undefined;
+  direction: PortalListDirection;
+  enabled: boolean;
+}) {
+  const t = useTranslations('portalList.threeWayBrief');
+  const f = useFormat();
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
+  const [requested, setRequested] = useState(false);
+
+  const brief = useQuery({
+    ...orpc.portalList.threeWayBrief.queryOptions({
+      input: { period, legalEntityId, direction, lang },
+    }),
+    enabled: enabled && requested,
+  });
+
+  if (!requested) {
+    return (
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4" role="region" aria-label={t('title')} data-testid="portal-three-way-brief">
+        <div className="min-w-0 space-y-1">
+          <CoworkerAttribution coworker="finance" title={t('title')} titleAs="h3" showRole={false} />
+          <p className="text-xs text-muted-foreground">{t('loadHint')}</p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+          disabled={!enabled}
+          onClick={() => setRequested(true)}
+          data-testid="portal-three-way-brief-load"
+        >
+          {t('load')}
+        </Button>
+      </Card>
+    );
+  }
+
+  if (brief.isLoading) return <CardSkeleton />;
+  if (brief.error) return <LoadError error={brief.error} refetch={brief.refetch} isFetching={brief.isFetching} />;
+  const data = brief.data;
+  if (!data) return null;
+
+  return (
+    <ProposalSurface as="section" proposed={data.tainted} aria-label={t('title')} data-testid="portal-three-way-brief">
+      <div className="space-y-3">
+        <CoworkerAttribution
+          coworker="finance"
+          title={t('title')}
+          titleAs="h3"
+          badgeLabel={data.ai === 'used' ? t('badgeAi') : t('badgeDeterministic')}
+          badgeVariant={data.ai === 'used' ? 'proposal' : 'outline'}
+          showRole={false}
+          aside={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={THREE_WAY_SEVERITY_VARIANT[data.severity]} data-testid="portal-three-way-brief-severity">
+                {t(`severity.${data.severity}`)}
+              </Badge>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                disabled={brief.isFetching}
+                loading={brief.isFetching}
+                onClick={() => void brief.refetch()}
+                data-testid="portal-three-way-brief-reload"
+              >
+                {t('reload')}
+              </Button>
+            </div>
+          }
+        />
+        <p className="text-sm leading-relaxed text-foreground" data-testid="portal-three-way-brief-summary">
+          {data.summary}
+        </p>
+        <DataTable numeric={[1]} head={[t('columns.bucket'), t('columns.count'), t('columns.severity')]}>
+          {data.buckets.map((row) => (
+            <TableRow key={row.bucket}>
+              <TableCell className="text-foreground">{t(`buckets.${row.bucket}`)}</TableCell>
+              <TableCell className="text-right font-mono tabular-nums text-foreground">{f.number(row.count)}</TableCell>
+              <TableCell>
+                <Badge variant={THREE_WAY_SEVERITY_VARIANT[row.severity]}>{t(`severity.${row.severity}`)}</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+        <p className="text-xs text-subtle-foreground">{t('privacyNote')}</p>
+      </div>
+    </ProposalSurface>
+  );
+}
 
 function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string; direction: PortalListDirection }) {
   const t = useTranslations('portalList');
@@ -337,7 +453,10 @@ export function PortalListPage() {
   const canSync = canSyncFromPortal(org.data?.role, getConfig().taxPortalSync);
   const [syncOpen, setSyncOpen] = useState(false);
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.portalList.reconcile.key() });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.reconcile.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key() });
+  };
   const exportXlsx = useMutation({
     mutationFn: async () => {
       const res = await client.portalList.exportXlsx(reconcileInput);
@@ -368,6 +487,11 @@ export function PortalListPage() {
   const indexes = choice.kind === 'month' ? Array.from({ length: 12 }, (_, i) => i + 1) : [1, 2, 3, 4];
   const grouped = data ? itemsByOutcome(data.items) : new Map();
   const doneLists = data?.lists.filter((l) => l.status === 'done') ?? [];
+  const doneListIdsKey = doneLists.map((l) => l.id).sort().join(',');
+  useEffect(() => {
+    if (!doneListIdsKey) return;
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key(), refetchType: 'none' });
+  }, [doneListIdsKey]);
   // Rows of the period's lists that name an invoice but could not be read: the comparison misses them.
   const skipped = doneLists.flatMap((l) => l.skipped.map((s) => ({ ...s, filename: l.filename })));
   const skippedTotal = doneLists.reduce((sum, l) => sum + l.skippedCount, 0);
@@ -717,6 +841,13 @@ export function PortalListPage() {
                     </Card>
                   ))}
                 </div>
+                <PortalThreeWayBriefCard
+                  key={`${period}:${activeEntityId ?? ''}:${direction}:${doneListIdsKey}`}
+                  period={period}
+                  legalEntityId={activeEntityId}
+                  direction={direction}
+                  enabled={entity.ready && doneLists.length > 0}
+                />
               </section>
               <div className="space-y-1 text-sm text-muted-foreground">
                 <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>
