@@ -17,6 +17,36 @@ const state = vi.hoisted(() => ({
   sendImpl: null as ((input: Record<string, unknown>) => Promise<{ queued: number }>) | null,
 }));
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      id,
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      id?: string;
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        id,
+        'aria-checked': Boolean(checked),
+        disabled,
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   state.qc = new QC({ defaultOptions: { queries: { retry: false } } });

@@ -59,6 +59,16 @@ END $$;
 GRANT SELECT ON TABLE ludy_meetings.summary_mail_preview TO ludy_tenant;
 SELECT ludy_kernel.agent_write_guard_install('ludy_meetings.summary_mail_preview');
 
+DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_meetings.summary_mail_preview;
+CREATE POLICY mcp_sealed_closed ON ludy_meetings.summary_mail_preview AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
+  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
+
+DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_meetings.summary_mail_preview;
+CREATE POLICY member_vy_sealed_closed ON ludy_meetings.summary_mail_preview AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
+  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
+
 CREATE TABLE IF NOT EXISTS ludy_meetings.summary_mail_setting (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
@@ -84,6 +94,16 @@ CREATE POLICY summary_mail_setting_own ON ludy_meetings.summary_mail_setting AS 
     ludy_kernel.ctx_actor_type() = 'user'
     AND user_id = (SELECT ludy_kernel.ctx_user_id())
   );
+
+DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_meetings.summary_mail_setting;
+CREATE POLICY mcp_sealed_closed ON ludy_meetings.summary_mail_setting AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
+  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
+
+DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_meetings.summary_mail_setting;
+CREATE POLICY member_vy_sealed_closed ON ludy_meetings.summary_mail_setting AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
+  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
 -- ----------------------------------------------------------------------------
 -- 2. Untainted briefing RLS helpers and policies
