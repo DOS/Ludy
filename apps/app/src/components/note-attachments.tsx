@@ -80,7 +80,11 @@ export interface NoteAttachmentUploader {
   uploadingName: string | null;
   uploadError: unknown;
   clearUploadError: () => void;
-  uploadFiles: (files: readonly File[], source: 'picker' | 'paste') => Promise<void>;
+  uploadFiles: (
+    files: readonly File[],
+    source: 'picker' | 'paste',
+    range?: { start: number; end: number },
+  ) => Promise<void>;
   onEditorPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
 
@@ -88,17 +92,31 @@ export function useNoteAttachmentUploader({
   noteId,
   slug,
   enabled,
+  onImageUploaded,
 }: {
   noteId: string;
   slug: string;
   enabled: boolean;
+  onImageUploaded?: (
+    attachments: readonly NoteAttachment[],
+    source: 'picker' | 'paste',
+    range?: { start: number; end: number },
+  ) => void;
 }): NoteAttachmentUploader {
   const t = useTranslations('notes.attachments');
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<unknown>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const uploadFiles = useCallback(
-    async (files: readonly File[], source: 'picker' | 'paste') => {
+    async (files: readonly File[], source: 'picker' | 'paste', range?: { start: number; end: number }) => {
       if (!enabled || files.length === 0) return;
       setUploadError(null);
       for (const file of files) {
@@ -108,21 +126,43 @@ export function useNoteAttachmentUploader({
           return;
         }
       }
+      const uploadedImages: NoteAttachment[] = [];
+      let uploadedAny = false;
+      let failed = false;
       for (const file of files) {
+        if (!mountedRef.current) return;
         setUploadingName(file.name || 'dinh-kem');
         try {
-          await uploadNoteAttachment(noteId, file, slug);
-          await refreshNotes();
+          const created = await uploadNoteAttachment(noteId, file, slug);
+          uploadedAny = true;
+          if (!mountedRef.current) return;
+          if (isSafeNoteRasterImage(created.contentType)) {
+            uploadedImages.push(created);
+          }
         } catch (err) {
+          if (!mountedRef.current) return;
           setUploadError(err);
-          setUploadingName(null);
-          return;
+          failed = true;
+          break;
         }
       }
+      if (uploadedAny) {
+        try {
+          await refreshNotes();
+        } catch {
+          // Upload already succeeded on the server; avoid blocking inline insertion or toast on a transient refetch error.
+        }
+      }
+      if (!mountedRef.current) return;
       setUploadingName(null);
-      toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+      if (uploadedImages.length > 0 && onImageUploaded) {
+        onImageUploaded(uploadedImages, source, range);
+      }
+      if (!failed) {
+        toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+      }
     },
-    [enabled, noteId, slug, t],
+    [enabled, noteId, onImageUploaded, slug, t],
   );
 
   const onEditorPaste = useCallback(
@@ -130,8 +170,12 @@ export function useNoteAttachmentUploader({
       if (!enabled) return;
       const files = extractClipboardFiles(event.clipboardData);
       if (files.length === 0) return;
+      const range = {
+        start: event.currentTarget.selectionStart ?? 0,
+        end: event.currentTarget.selectionEnd ?? 0,
+      };
       event.preventDefault();
-      void uploadFiles(files, 'paste');
+      void uploadFiles(files, 'paste', range);
     },
     [enabled, uploadFiles],
   );
@@ -143,6 +187,89 @@ export function useNoteAttachmentUploader({
     uploadFiles,
     onEditorPaste,
   };
+}
+
+/** Renders a safe org-scoped note attachment raster image via authenticated blob fetch and object URL. */
+export function NoteInlineAttachmentImage({
+  attachment,
+  alt,
+  slug,
+  eager = false,
+}: {
+  attachment: Pick<NoteAttachment, 'id' | 'filename' | 'contentType'>;
+  alt: string;
+  slug: string;
+  eager?: boolean | undefined;
+}) {
+  const t = useTranslations('notes.attachments');
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const safeType = isSafeNoteRasterImage(attachment.contentType);
+  const label = alt.trim() || attachment.filename;
+
+  useEffect(() => {
+    if (!safeType) {
+      setFailed(true);
+      setObjectUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let currentUrl: string | null = null;
+    setFailed(false);
+    setObjectUrl(null);
+    void fetchNoteAttachmentBlob(attachment.id, slug)
+      .then((blob) => {
+        if (cancelled) return;
+        const actualType = blob.type.trim().toLowerCase();
+        if (actualType && !isSafeNoteRasterImage(actualType)) {
+          setFailed(true);
+          return;
+        }
+        const typed = new Blob([blob], { type: attachment.contentType });
+        currentUrl = URL.createObjectURL(typed);
+        setObjectUrl(currentUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+    };
+  }, [attachment.id, attachment.contentType, safeType, slug]);
+
+  if (!safeType || failed) {
+    return (
+      <span
+        data-testid="note-inline-image-unavailable"
+        className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-1 text-xs text-subtle-foreground"
+      >
+        <span className="sr-only">{t('previewFailed')} </span>
+        {label}
+      </span>
+    );
+  }
+  if (!objectUrl) {
+    return (
+      <span
+        role="status"
+        data-testid="note-inline-image-loading"
+        className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
+      >
+        <span className="sr-only">{t('loadingPreview')} </span>
+        {label}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={objectUrl}
+      alt={label}
+      loading={eager ? 'eager' : 'lazy'}
+      className="my-1 max-h-96 w-auto max-w-full rounded-md border border-border object-contain"
+      data-testid="note-inline-image"
+    />
+  );
 }
 
 function ImageAttachmentPreview({
@@ -330,12 +457,16 @@ export function NoteAttachments({
   canUpload,
   canDelete,
   uploader,
+  onInsertImage,
+  onAttachmentDeleted,
 }: {
   attachments: readonly NoteAttachment[];
   slug: string;
   canUpload: boolean;
   canDelete: boolean;
   uploader: NoteAttachmentUploader;
+  onInsertImage?: ((attachment: NoteAttachment) => void) | undefined;
+  onAttachmentDeleted?: ((attachmentId: string) => void) | undefined;
 }) {
   const t = useTranslations('notes.attachments');
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -429,8 +560,9 @@ export function NoteAttachments({
 
   const removeMutation = useMutation({
     mutationFn: (attachmentId: string) => api.notes.attachments.delete({ attachmentId }),
-    onSuccess: () => {
+    onSuccess: (_data, attachmentId) => {
       setActionError(null);
+      onAttachmentDeleted?.(attachmentId);
       toast(t('deletedToast'), 'success');
       void refreshNotes();
     },
@@ -580,6 +712,19 @@ export function NoteAttachments({
                   <span className="text-xs text-subtle-foreground">{formatAttachmentBytes(att.sizeBytes, locale)}</span>
                   <ExtractStatusBadge status={att.extractStatus} />
                   <div className="ml-auto flex flex-wrap items-center gap-1">
+                    {canUpload && isSafeNoteRasterImage(att.contentType) && onInsertImage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`${t('insertImage')}: ${att.filename}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => onInsertImage(att)}
+                        data-testid="note-attachment-insert-image"
+                      >
+                        {t('insertImage')}
+                      </Button>
+                    )}
                     {isPdf && (
                       <Button
                         type="button"

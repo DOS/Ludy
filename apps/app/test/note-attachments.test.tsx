@@ -227,12 +227,23 @@ function findElements(node: ReactNode, predicate: (el: ReactElement<Record<strin
   return matches;
 }
 
-function renderStatic(attachments: readonly NoteAttachment[], locale: 'vi' | 'en' = 'vi') {
+function renderStatic(
+  attachments: readonly NoteAttachment[],
+  locale: 'vi' | 'en' = 'vi',
+  onInsertImage?: (attachment: NoteAttachment) => void,
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-        <NoteAttachments attachments={attachments} slug="demo-org" canUpload canDelete uploader={idleUploader} />
+        <NoteAttachments
+          attachments={attachments}
+          slug="demo-org"
+          canUpload
+          canDelete
+          uploader={idleUploader}
+          onInsertImage={onInsertImage}
+        />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -334,6 +345,29 @@ describe('NoteAttachments helpers and backoff schedule (#4213)', () => {
 
     const enHtml = renderStatic([makeAttachment({ extractStatus: 'pending' })], 'en');
     expect(enHtml).toContain('Waiting for attachment text extraction...');
+  });
+
+  it('shows the Insert in note action only for safe raster images when onInsertImage is provided (#13800)', () => {
+    const viHtml = renderStatic(
+      [
+        makeAttachment({ id: 'att-img', filename: 'shot.png', contentType: 'image/png', extractStatus: 'skipped' }),
+        makeAttachment({ id: 'att-svg', filename: 'evil.svg', contentType: 'image/svg+xml', extractStatus: 'skipped' }),
+        makeAttachment({ id: 'att-pdf', filename: 'doc.pdf', contentType: 'application/pdf', extractStatus: 'done' }),
+      ],
+      'vi',
+      () => undefined,
+    );
+    expect(viHtml.match(/data-testid="note-attachment-insert-image"/g)).toHaveLength(1);
+    expect(viHtml).toContain('Chèn vào ghi chú: shot.png');
+    expect(viHtml).not.toContain('Chèn vào ghi chú: evil.svg');
+    expect(viHtml).not.toContain('Chèn vào ghi chú: doc.pdf');
+
+    const enHtml = renderStatic(
+      [makeAttachment({ id: 'att-img', filename: 'shot.png', contentType: 'image/png', extractStatus: 'skipped' })],
+      'en',
+      () => undefined,
+    );
+    expect(enHtml).toContain('Insert in note: shot.png');
   });
 });
 

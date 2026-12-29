@@ -19953,6 +19953,7 @@ export const vi = {
       fileTooLarge: '{name} vượt quá giới hạn 25 MB mỗi tệp',
       download: 'Tải về',
       delete: 'Xóa tệp',
+      insertImage: 'Chèn vào ghi chú',
       previewPdf: 'Xem PDF',
       hidePdf: 'Thu gọn PDF',
       openImage: 'Xem ảnh lớn {name}',

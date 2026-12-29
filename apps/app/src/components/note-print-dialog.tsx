@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from '@ludy/ui/components/dialog';
 import { useFormat } from '../i18n/provider.tsx';
-import { Markdown, type CalloutVariant, type MarkdownEmbedBlock } from '../lib/markdown.tsx';
+import { Markdown, type CalloutVariant, type MarkdownEmbedBlock, type MarkdownImageRenderer } from '../lib/markdown.tsx';
 import { usePrintInLight } from '../lib/print.ts';
 import type { ReactNode } from 'react';
 
@@ -26,6 +26,7 @@ export interface NotePrintDialogProps {
   updatedAt: string;
   calloutLabels?: Partial<Record<CalloutVariant, string>> | undefined;
   renderEmbed?: ((embed: MarkdownEmbedBlock) => ReactNode) | undefined;
+  renderImage?: MarkdownImageRenderer | undefined;
   onPrint?: (() => void) | undefined;
 }
 
@@ -39,6 +40,7 @@ export function NotePrintDialog({
   updatedAt,
   calloutLabels,
   renderEmbed,
+  renderImage,
   onPrint,
 }: NotePrintDialogProps) {
   const t = useTranslations('notes');
@@ -120,7 +122,7 @@ export function NotePrintDialog({
               {body.trim() === '' ? (
                 <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
               ) : (
-                <Markdown text={body} calloutLabels={calloutLabels} renderEmbed={renderEmbed} />
+                <Markdown text={body} calloutLabels={calloutLabels} renderEmbed={renderEmbed} renderImage={renderImage} />
               )}
             </div>
           </article>
