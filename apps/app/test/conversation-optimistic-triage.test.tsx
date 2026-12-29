@@ -1229,7 +1229,11 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(currentSearch.kind).toBeUndefined();
       await renderScreen();
 
-      // Select visible -> InboxBulkActionBar mounts outside scroll-fade-y with ludy-bar-enter.
+      // At 0 selected, selection bar is hidden; ticking 1 checkbox reveals it, then Select visible mounts InboxBulkActionBar.
+      expect(container.querySelector('[data-testid="inbox-selection-bar"]')).toBeNull();
+      await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
@@ -1672,6 +1676,9 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
 
       await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       await act(async () => {
@@ -1722,6 +1729,9 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       });
       await flush();
 
+      await act(async () => {
+        container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });

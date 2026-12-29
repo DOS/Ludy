@@ -859,6 +859,7 @@ export const en = {
     statusNotInPlan: 'Not in plan',
     subModulesLabel: 'Modules in {name}',
     calendarShortcutLabel: 'Quick-pin Calendar',
+    mailShortcutLabel: 'Quick-pin Mail',
     aiBannerAction: 'Open AI coworkers',
   },
   aiUsagePage: {
@@ -25872,6 +25873,12 @@ export const en = {
     hideSuggested: '{sales} thinks this may be spam. You decide whether to hide it.',
     fromComment: 'Started from a post comment',
     openParentComment: 'View comment',
+    postContext: {
+      label: 'Original post',
+      openLink: 'Open original post ↗',
+      openLinkAria: 'Open original post in a new tab',
+      externalHint: 'No preview synced in Ludy yet. Open the original post to view full content.',
+    },
     marketplaceOrderShort: 'Order #{orderNo}',
     marketplaceOrderBadge: 'TikTok Shop order #{orderNo} (read-only)',
     campaignReplyBadge: 'Campaign: {name}',

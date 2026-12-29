@@ -889,6 +889,7 @@ export const vi = {
     statusNotInPlan: 'Chưa có trong gói',
     subModulesLabel: 'Phân hệ trong {name}',
     calendarShortcutLabel: 'Ghim nhanh Lịch',
+    mailShortcutLabel: 'Ghim nhanh Mail',
     aiBannerAction: 'Mở Đồng nghiệp AI',
   },
   aiUsagePage: {
@@ -25901,6 +25902,12 @@ export const vi = {
     hideSuggested: '{sales} thấy đây có thể là spam. Ẩn hay không là do bạn quyết.',
     fromComment: 'Mở từ bình luận trên bài viết',
     openParentComment: 'Xem bình luận gốc',
+    postContext: {
+      label: 'Bài viết gốc',
+      openLink: 'Mở bài viết gốc ↗',
+      openLinkAria: 'Mở bài viết gốc trong tab mới',
+      externalHint: 'Không có nội dung xem trước trong Ludy. Mở bài viết gốc để xem đầy đủ.',
+    },
     marketplaceOrderShort: 'Đơn #{orderNo}',
     marketplaceOrderBadge: 'Đơn TikTok Shop #{orderNo} (chỉ xem)',
     campaignReplyBadge: 'Chiến dịch: {name}',

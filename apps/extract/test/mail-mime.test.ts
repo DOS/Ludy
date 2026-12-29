@@ -541,4 +541,81 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
     expect(msg.attachments[0]?.isInline).toBe(false);
     expect(msg.attachments[0]?.contentId).toBe('inv-1@example.test');
   });
+
+  describe('what counts as a picture shown in the email (#13671)', () => {
+    const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
+    const part = (type: string, headers: string[], bytes: Buffer = png) => [
+      '--rel',
+      `Content-Type: ${type}`,
+      ...headers,
+      'Content-Transfer-Encoding: base64',
+      '',
+      bytes.toString('base64').replace(/(.{76})/g, '$1\r\n'),
+    ];
+    const mail = (html: string, parts: string[][]) =>
+      buildMime([
+        'From: a@example.test',
+        'To: b@example.test',
+        'Subject: Pictures',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/related; boundary="rel"',
+        '',
+        '--rel',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        html,
+        ...parts.flat(),
+        '--rel--',
+        '',
+      ]);
+    const flags = async (raw: Uint8Array) => (await readMailMime(raw)).attachments.map((a) => a.isInline);
+
+    it('lists a document sent with Content-Disposition: inline as a file', async () => {
+      const raw = mail('<p>Hoa don</p>', [
+        part('application/pdf', ['Content-Disposition: inline; filename="hoa-don.pdf"', 'Content-ID: <doc@x.test>'], Buffer.from('%PDF-1.4\n')),
+      ]);
+      const [file] = (await readMailMime(raw)).attachments;
+      expect(file).toMatchObject({ filename: 'hoa-don.pdf', isInline: false, truncated: false });
+    });
+
+    it('lists a picture the HTML does not show, and one of a type the preview cannot embed', async () => {
+      const raw = mail('<p>x</p><img src="cid:v@x.test" />', [
+        part('image/png', ['Content-Disposition: inline; filename="loose.png"', 'Content-ID: <loose@x.test>']),
+        part('image/svg+xml', ['Content-Disposition: inline; filename="v.svg"', 'Content-ID: <v@x.test>'], Buffer.from('<svg/>')),
+      ]);
+      expect(await flags(raw)).toEqual([false, false]);
+    });
+
+    it('lists a file that only claims to be a picture', async () => {
+      const raw = mail('<img src="cid:fake@x.test" />', [part('image/png', ['Content-ID: <fake@x.test>'], Buffer.from('%PDF-1.4\n'))]);
+      expect(await flags(raw)).toEqual([false]);
+    });
+
+    it('decodes the cid: URL but not the Content-ID (RFC 2392)', async () => {
+      const raw = mail('<img src="cid:photo%2541@x.test" />', [part('image/png', ['Content-ID: <photo%41@x.test>'])]);
+      expect(await flags(raw)).toEqual([true]);
+    });
+
+    it('matches a percent-encoded cid: URL, and marks only the first part of a repeated Content-ID', async () => {
+      const raw = mail('<img src="cid:Shot%401@x.test" />', [
+        part('image/png', ['Content-ID: <shot@1@x.test>']),
+        part('image/png', ['Content-ID: <shot@1@x.test>'], Buffer.concat([png, png])),
+      ]);
+      expect(await flags(raw)).toEqual([true, false]);
+    });
+
+    it('lists a picture over the preview caps as a file', async () => {
+      const sized = (bytes: number) => Buffer.concat([png, Buffer.alloc(bytes - png.byteLength)]);
+      const big = sized(EXTRACT_LIMITS.maxMailInlineImageBytes + 1);
+      expect(await flags(mail('<img src="cid:big@x.test" />', [part('image/png', ['Content-ID: <big@x.test>'], big)]))).toEqual([false]);
+
+      const each = sized(EXTRACT_LIMITS.maxMailInlineImageBytes);
+      const ids = ['a@x.test', 'b@x.test', 'c@x.test'];
+      const raw = mail(
+        ids.map((id) => `<img src="cid:${id}" />`).join(''),
+        ids.map((id) => part('image/png', [`Content-ID: <${id}>`], each)),
+      );
+      expect(await flags(raw)).toEqual([true, true, false]);
+    });
+  });
 });

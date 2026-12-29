@@ -54,6 +54,75 @@ export const CONVERSATION_BULK_MAX = 50;
 export const CONVERSATION_SEARCH_MAX = 100;
 // The posts one list asks about at most (the post page lists the threads of all its channels).
 export const CONVERSATION_POSTS_MAX = 20;
+export const CONVERSATION_POST_EXCERPT_MAX = 500;
+export const CONVERSATION_POST_PERMALINK_MAX = 2000;
+
+function hasPostControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+// Validates a social post permalink as a safe https: URL with no embedded credentials, whitespace or control chars (#13677).
+export function safeConversationPostPermalink(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > CONVERSATION_POST_PERMALINK_MAX) return null;
+  if (hasPostControlChars(trimmed) || /\s/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (!parsed.hostname) return null;
+  const normalized = parsed.toString();
+  return normalized.length <= CONVERSATION_POST_PERMALINK_MAX ? normalized : null;
+}
+
+// Picks the stored canonical https: permalink when valid; for facebook_page falls back safely to facebook.com/<encoded postId>.
+export function resolveConversationPostPermalink(args: {
+  provider: string;
+  postId: string | null | undefined;
+  storedPermalink?: string | null | undefined;
+}): string | null {
+  const canonical = safeConversationPostPermalink(args.storedPermalink);
+  if (canonical) return canonical;
+  if (args.provider !== 'facebook_page' || typeof args.postId !== 'string') return null;
+  const trimmedId = args.postId.trim();
+  if (trimmedId === '' || trimmedId.length > 300 || hasPostControlChars(trimmedId)) return null;
+  return safeConversationPostPermalink(`https://www.facebook.com/${encodeURIComponent(trimmedId)}`);
+}
+
+// Collapses whitespace and clips a post caption/excerpt without splitting surrogate pairs or exceeding UTF-16 max length.
+export function clipConversationPostExcerpt(raw: string | null | undefined, max = CONVERSATION_POST_EXCERPT_MAX): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.replace(/\s+/gu, ' ').trim();
+  if (normalized === '') return undefined;
+  if (normalized.length <= max) return normalized;
+  let out = '';
+  for (const ch of normalized) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  const clipped = out.trimEnd();
+  return clipped === '' ? undefined : clipped;
+}
+
+export const zConversationPostContext = z.strictObject({
+  excerpt: z.string().min(1).max(CONVERSATION_POST_EXCERPT_MAX).optional(),
+  permalink: z
+    .string()
+    .min(1)
+    .max(CONVERSATION_POST_PERMALINK_MAX)
+    .refine((value) => safeConversationPostPermalink(value) !== null, 'https URL only')
+    .optional(),
+});
+export type ConversationPostContext = z.infer<typeof zConversationPostContext>;
 // The posts one post-count read asks about at most: a page of the post list or a month of the calendar.
 export const CONVERSATION_POST_COUNTS_MAX = 200;
 // A message shown in a list is cut to this many characters.
@@ -1057,6 +1126,8 @@ export const zConversationDetail = z.strictObject({
     })
     .nullable()
     .optional(),
+  // Original post excerpt and safe https: permalink for comment_thread conversations (#13677).
+  postContext: zConversationPostContext.nullable().optional(),
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 

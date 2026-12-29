@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -2277,6 +2277,62 @@ function ComposingNote({ userIds, members }: { userIds: readonly string[]; membe
   );
 }
 
+// Compact original post context card rendered at the top of comment_thread timelines (#13677).
+// Shows excerpt (when synced/published via Ludy) and a validated https: link to the original post (with facebook_page fallback).
+export function ConversationPostContextCard({
+  provider,
+  postId,
+  postContext,
+}: {
+  provider: string;
+  postId: string | null;
+  postContext?: ConversationPostContext | null | undefined;
+}) {
+  const t = useTranslations('conversations.postContext');
+  const permalink = resolveConversationPostPermalink({
+    provider,
+    postId,
+    storedPermalink: postContext?.permalink,
+  });
+  const excerpt = postContext?.excerpt?.trim() || null;
+  if (!excerpt && !permalink) return null;
+  return (
+    <section
+      aria-label={t('label')}
+      data-testid="conversation-post-context"
+      className="rounded-xl border border-border/70 bg-card px-3 py-2 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-foreground">{t('label')}</span>
+        {permalink && (
+          <a
+            href={permalink}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t('openLinkAria')}
+            data-testid="conversation-post-link"
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              TOUCH_BUTTON,
+            )}
+          >
+            {t('openLink')}
+          </a>
+        )}
+      </div>
+      {excerpt ? (
+        <p className="mt-1 line-clamp-2 break-words leading-relaxed text-muted-foreground" data-testid="conversation-post-excerpt">
+          {excerpt}
+        </p>
+      ) : (
+        <p className="mt-0.5 text-muted-foreground" data-testid="conversation-post-external-hint">
+          {t('externalHint')}
+        </p>
+      )}
+    </section>
+  );
+}
+
 // Read-only context card for a Meta Lead Ads submission (#8175): shows the form and ad metadata,
 // reminds the team that form answers are external customer-typed data and that Meta Lead Ads has no reply path.
 export function LeadCard({ conversation }: { conversation: ConversationSummary }) {
@@ -2871,6 +2927,9 @@ export function ConversationThread({
                     {t('seenIt')}
                   </Button>
                 </div>
+              )}
+              {c.kind === 'comment_thread' && timelineFilter === 'all' && (
+                <ConversationPostContextCard provider={c.channel.provider} postId={c.postId} postContext={data.postContext} />
               )}
               {c.kind === 'lead' && timelineFilter === 'all' && <LeadCard conversation={c} />}
               {timelineFilter === 'notes' && filteredTimeline.length === 0 ? (
