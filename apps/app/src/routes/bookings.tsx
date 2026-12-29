@@ -872,7 +872,7 @@ export function BookingsPage() {
             onClearAll={() => setFilter(EMPTY_BOOKING_FILTER)}
             clearLabel={t('filters.clear')}
             search={
-              <div className="w-full basis-full sm:w-auto sm:basis-auto sm:min-w-56 sm:flex-1 sm:max-w-xs">
+              <div className="w-full basis-full sm:w-auto sm:min-w-56 sm:flex-1 sm:max-w-xs">
                 <Input
                   id="booking-search"
                   type="search"
@@ -886,7 +886,7 @@ export function BookingsPage() {
               </div>
             }
             filters={
-              <div className="flex w-full max-w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1">
+              <div className="flex w-full max-w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-auto">
                 <Tabs value={period} onValueChange={(value) => handlePeriodChange(value as Period)}>
                   <TabsList>
                     <TabsTrigger value="upcoming" className={cn(PHONE_TARGET, 'max-md:min-w-11')}>

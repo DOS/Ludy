@@ -663,7 +663,7 @@ describe('Wave 20 Slice 2: Decluttered Projects Workspace (#9019)', () => {
       viMessages.projects,
       viMessages.projectRetainerOps,
       viMessages.projectCashInflows,
-      viMessages.finance.cashForecast.projectInflows,
+      viMessages.financeCashForecast.projectInflows,
     ]) {
       for (const copy of collectLeafStrings(section)) {
         expect(copy).not.toMatch(/retainer/i);
