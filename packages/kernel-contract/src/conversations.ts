@@ -176,6 +176,7 @@ export interface ConversationOutboundMediaRules {
   readonly supported: boolean;
   readonly kinds: readonly ConversationOutboundMediaKind[];
   readonly maxBytes: Readonly<Record<ConversationOutboundMediaKind, number>>;
+  readonly allowedTypes?: Readonly<Record<ConversationOutboundMediaKind, readonly ConversationOutboundType[]>>;
   readonly reason: ConversationOutboundMediaUnsupportedReason | null;
 }
 const DEFAULT_OUTBOUND_MAX_BYTES: Readonly<Record<ConversationOutboundMediaKind, number>> = {
@@ -187,6 +188,11 @@ const NO_OUTBOUND_MAX_BYTES: Readonly<Record<ConversationOutboundMediaKind, numb
   image: 0,
   file: 0,
   video: 0,
+};
+const WHATSAPP_OUTBOUND_ALLOWED_TYPES: Readonly<Record<ConversationOutboundMediaKind, readonly ConversationOutboundType[]>> = {
+  image: ['image/jpeg', 'image/png'],
+  file: ['application/pdf'],
+  video: ['video/mp4', 'video/3gpp'],
 };
 const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutboundMediaRules, 'reason'>>> = {
   sandbox: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
@@ -201,6 +207,7 @@ const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutbo
     supported: true,
     kinds: ['image', 'file', 'video'],
     maxBytes: { image: CONVERSATION_IMAGE_MAX_BYTES, file: CONVERSATION_FILE_MAX_BYTES, video: CONVERSATION_WHATSAPP_VIDEO_MAX_BYTES },
+    allowedTypes: WHATSAPP_OUTBOUND_ALLOWED_TYPES,
   },
   telegram: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
   zalo_oa: {

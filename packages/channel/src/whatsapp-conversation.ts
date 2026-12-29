@@ -451,7 +451,7 @@ export class WhatsAppConversations implements ConversationAdapter {
     }
     for (let i = 0; i < attachments.length; i++) {
       const att = attachments[i]!;
-      const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+      const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
       const form = new FormData();
       form.append('messaging_product', 'whatsapp');
       form.append('type', att.contentType);

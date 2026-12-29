@@ -192,11 +192,18 @@ describe('outbound media reply adapters (#13812)', () => {
   });
 
   it('TelegramConversations sends photo/video/document with caption', async () => {
-    const call = vi.fn(async () => ({ message_id: 42 }));
-    const tg = new TelegramConversations({ client: { call } as never, sleep: async () => undefined });
+    const requests: Array<{ url: string; body: BodyInit | null | undefined }> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(input), body: init?.body });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const tg = new TelegramConversations({ fetch: fetchMock as typeof fetch, sleep: async () => undefined });
     const res = await tg.reply({
       externalAccountId: '100',
-      secret: JSON.stringify({ botToken: '12345:abcDEF_ghijKLMnopqRSTuvw' }),
+      secret: JSON.stringify({ botToken: '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11' }),
       kind: 'direct',
       threadId: '999888',
       postId: null,
@@ -206,19 +213,31 @@ describe('outbound media reply adapters (#13812)', () => {
       callKey: 'k-tg-ok',
     });
     expect(res).toEqual({ kind: 'accepted', externalId: '999888:42' });
-    const callArgs = call.mock.calls[0] as unknown as [string, string, Record<string, unknown>, Map<string, { fileName?: string }>];
-    expect(callArgs[1]).toBe('sendDocument');
-    expect(callArgs[2].caption).toBe('Caption text');
-    expect(callArgs[3].get('document')?.fileName).toBe('quote.pdf');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requests[0]?.url).toContain('/sendDocument');
+    expect(requests[0]?.body).toBeInstanceOf(FormData);
+    const form = requests[0]?.body as FormData;
+    expect(form.get('caption')).toBe('Caption text');
+    expect((form.get('document') as File | null)?.name).toBe('quote.pdf');
   });
 
   it('ZaloConversations rejects video, uploads image/file, and sends CS attachment', async () => {
-    const api = vi.fn(async (_m: string, path: string) => {
-      if (path === 'oa/upload/image') return { attachment_id: 'zalo_img_1' };
-      if (path === 'oa/upload/file') return { token: 'zalo_file_tok' };
-      return { message_id: 'zalo_msg_1' };
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('oa/upload/image')) {
+        return new Response(JSON.stringify({ error: 0, data: { attachment_id: 'zalo_img_1' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('oa/upload/file')) {
+        return new Response(JSON.stringify({ error: 0, data: { token: 'zalo_file_tok' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ error: 0, data: { message_id: 'zalo_msg_1' } }), { status: 200, headers: { 'content-type': 'application/json' } });
     });
-    const zalo = new ZaloConversations({ client: { api } as never, allowAccessToken: true });
+    const zalo = new ZaloConversations(
+      { appId: '1', secretKey: 's', redirectUri: 'https://example.test/cb', hubBacked: true } as never,
+      fetchMock as typeof fetch,
+    );
     const videoRes = await zalo.reply({
       externalAccountId: 'oa_1',
       secret: JSON.stringify({ accessToken: 'z'.repeat(20) }),
@@ -231,7 +250,7 @@ describe('outbound media reply adapters (#13812)', () => {
       callKey: 'k-zalo-video',
     });
     expect(videoRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'ZALO_VIDEO_NOT_SUPPORTED' });
-    expect(api).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
 
     const okRes = await zalo.reply({
       externalAccountId: 'oa_1',
@@ -245,6 +264,6 @@ describe('outbound media reply adapters (#13812)', () => {
       callKey: 'k-zalo-ok',
     });
     expect(okRes).toEqual({ kind: 'accepted', externalId: 'zalo_msg_1' });
-    expect(api).toHaveBeenCalledTimes(4);
+    expect(calls).toHaveLength(4);
   });
 });

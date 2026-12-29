@@ -3590,6 +3590,9 @@ export function ReplyBox({
   const activeConversationIdRef = useRef(id);
   activeConversationIdRef.current = id;
   const outboundSeqRef = useRef(0);
+  const removedOutboundIdsRef = useRef<Set<string>>(new Set());
+  const inFlightOutboundServerIdsRef = useRef<Set<string>>(new Set());
+  const unmountedRef = useRef(false);
   const [movedNote, setMovedNote] = useState(false);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
@@ -3845,12 +3848,17 @@ export function ReplyBox({
     });
   };
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       for (const item of outboundItemsRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        if (item.serverId && !inFlightOutboundServerIdsRef.current.has(item.serverId)) {
+          void deleteConversationOutboundAttachment(id, item.serverId).catch(() => undefined);
+        }
       }
     };
-  }, []);
+  }, [id]);
   const handlePickOutboundFiles = (files: File[]) => {
     const channelName = detail.conversation.channel.displayName;
     const provider = detail.conversation.channel.provider;
@@ -3885,22 +3893,22 @@ export function ReplyBox({
       setOutboundItems((prev) => [...prev, draft]);
       void uploadConversationOutboundAttachment(targetConvId, file)
         .then((uploaded) => {
-          if (activeConversationIdRef.current !== targetConvId) {
+          if (unmountedRef.current || activeConversationIdRef.current !== targetConvId || removedOutboundIdsRef.current.has(localId)) {
+            removedOutboundIdsRef.current.delete(localId);
             void deleteConversationOutboundAttachment(targetConvId, uploaded.id).catch(() => undefined);
             return;
           }
-          setOutboundItems((prev) => {
-            if (!prev.some((item) => item.localId === localId)) {
-              void deleteConversationOutboundAttachment(targetConvId, uploaded.id).catch(() => undefined);
-              return prev;
-            }
-            return prev.map((item) =>
+          setOutboundItems((prev) =>
+            prev.map((item) =>
               item.localId === localId ? { ...item, status: 'ready', serverId: uploaded.id, fileName: uploaded.fileName ?? item.fileName } : item,
-            );
-          });
+            ),
+          );
         })
         .catch((err) => {
-          if (activeConversationIdRef.current !== targetConvId) return;
+          if (unmountedRef.current || activeConversationIdRef.current !== targetConvId || removedOutboundIdsRef.current.has(localId)) {
+            removedOutboundIdsRef.current.delete(localId);
+            return;
+          }
           setOutboundItems((prev) =>
             prev.map((item) => (item.localId === localId ? { ...item, status: 'error', errorText: errorMessage(err) } : item)),
           );
@@ -3910,6 +3918,7 @@ export function ReplyBox({
   const handleRemoveOutboundItem = (localId: string) => {
     const target = outboundItemsRef.current.find((item) => item.localId === localId);
     if (!target) return;
+    removedOutboundIdsRef.current.add(localId);
     if (target.previewUrl) URL.revokeObjectURL(target.previewUrl);
     if (target.serverId) void deleteConversationOutboundAttachment(id, target.serverId).catch(() => undefined);
     setOutboundItems((prev) => prev.filter((item) => item.localId !== localId));
@@ -3917,15 +3926,10 @@ export function ReplyBox({
   const readyAttachmentIds = outboundItems.filter((item) => item.status === 'ready' && item.serverId).map((item) => item.serverId as string);
   const hasUploadingAttachments = outboundItems.some((item) => item.status === 'uploading');
   const hasErrorAttachments = outboundItems.some((item) => item.status === 'error');
-  const canSendReply =
-    detail.reply.allowed &&
-    !send.isPending &&
-    !hasUploadingAttachments &&
-    !hasErrorAttachments &&
-    (text.trim() !== '' || readyAttachmentIds.length > 0);
   const send = useMutation({
     mutationFn: () => {
       const timing = takeTiming();
+      for (const attId of readyAttachmentIds) inFlightOutboundServerIdsRef.current.add(attId);
       return client.conversations.reply({
         conversationId: id,
         body: text.trim(),
@@ -3936,7 +3940,7 @@ export function ReplyBox({
         elapsedMs: timing.elapsedMs,
       });
     },
-    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch(), sentIds: [...readyAttachmentIds] }),
     onSuccess: (done, _vars, context) => {
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       for (const item of outboundItemsRef.current) {
@@ -3955,6 +3959,9 @@ export function ReplyBox({
       refresh();
     },
     onError: async (error, _vars, context) => {
+      if (context?.sentIds) {
+        for (const attId of context.sentIds) inFlightOutboundServerIdsRef.current.delete(attId);
+      }
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       // A newer message exists: show it, and let the sender press Send again once they have read it.
       if (codeOf(error) === 'CONVERSATION_MOVED') {
@@ -3968,6 +3975,12 @@ export function ReplyBox({
       }
     },
   });
+  const canSendReply =
+    detail.reply.allowed &&
+    !send.isPending &&
+    !hasUploadingAttachments &&
+    !hasErrorAttachments &&
+    (text.trim() !== '' || readyAttachmentIds.length > 0);
   const addNote = useMutation({
     mutationFn: () =>
       client.conversations.note({
@@ -4466,6 +4479,7 @@ export function ReplyBox({
                   onClick={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
                   onSelect={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
                   onPaste={(e) => {
+                    if (send.isPending) return;
                     const pasted = extractClipboardMediaFiles(e.clipboardData);
                     if (pasted.length === 0) return;
                     e.preventDefault();
@@ -4484,7 +4498,7 @@ export function ReplyBox({
             )}
           </div>
           {activeMode === 'reply' && outboundItems.length > 0 && (
-            <OutboundAttachmentChips items={outboundItems} onRemove={handleRemoveOutboundItem} />
+            <OutboundAttachmentChips items={outboundItems} disabled={send.isPending} onRemove={handleRemoveOutboundItem} />
           )}
           {(mediaNotice || insertTooLong || slashTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
             <div className="space-y-1 px-3 pb-1">

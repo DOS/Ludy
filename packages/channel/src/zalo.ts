@@ -648,7 +648,7 @@ export class ZaloConversations implements ConversationAdapter {
       }
     }
     for (const att of attachments) {
-      const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+      const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
       const form = new FormData();
       form.append('file', new Blob([att.bytes as Uint8Array<ArrayBuffer>], { type: att.contentType }), safeName);
       let messageAttachment: Record<string, unknown>;

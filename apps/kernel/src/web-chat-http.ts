@@ -699,15 +699,31 @@ export function renderWebChatWidgetScript(): string {
               fetch(attUrl, { method: 'GET', headers: apiHeaders(session.token) })
                 .then(function (res) { return res.ok ? res.blob() : null; })
                 .then(function (blob) {
-                  if (!blob) return;
+                  if (!blob) {
+                    var errNote = document.createElement('span');
+                    errNote.textContent = labelText;
+                    errNote.style.fontSize = '12px';
+                    errNote.style.opacity = '0.8';
+                    img.replaceWith(errNote);
+                    return;
+                  }
                   var objUrl = URL.createObjectURL(blob);
+                  img.addEventListener('load', function () { URL.revokeObjectURL(objUrl); }, { once: true });
+                  img.addEventListener('error', function () { URL.revokeObjectURL(objUrl); }, { once: true });
                   img.src = objUrl;
                 })
-                .catch(function () {});
+                .catch(function () {
+                  var errNote = document.createElement('span');
+                  errNote.textContent = labelText;
+                  errNote.style.fontSize = '12px';
+                  errNote.style.opacity = '0.8';
+                  img.replaceWith(errNote);
+                });
             } else {
               var dlBtn = document.createElement('button');
               dlBtn.type = 'button';
               dlBtn.textContent = labelText;
+              dlBtn.style.minHeight = '44px';
               dlBtn.style.padding = '8px 10px';
               dlBtn.style.borderRadius = '8px';
               dlBtn.style.border = '1px solid currentColor';
@@ -721,7 +737,10 @@ export function renderWebChatWidgetScript(): string {
                 fetch(attUrl, { method: 'GET', headers: apiHeaders(session.token) })
                   .then(function (res) { return res.ok ? res.blob() : null; })
                   .then(function (blob) {
-                    if (!blob) return;
+                    if (!blob) {
+                      dlBtn.textContent = labelText + ' (!)';
+                      return;
+                    }
                     var objUrl = URL.createObjectURL(blob);
                     var a = document.createElement('a');
                     a.href = objUrl;
@@ -729,7 +748,9 @@ export function renderWebChatWidgetScript(): string {
                     a.click();
                     window.setTimeout(function () { URL.revokeObjectURL(objUrl); }, 5000);
                   })
-                  .catch(function () {});
+                  .catch(function () {
+                    dlBtn.textContent = labelText + ' (!)';
+                  });
               });
               attWrap.appendChild(dlBtn);
             }

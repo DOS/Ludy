@@ -31,9 +31,11 @@ export interface OutboundAttachmentDraft {
 
 export function OutboundAttachmentChips({
   items,
+  disabled,
   onRemove,
 }: {
   items: readonly OutboundAttachmentDraft[];
+  disabled?: boolean;
   onRemove: (localId: string) => void;
 }) {
   const t = useTranslations('conversations.outboundMedia');
@@ -83,10 +85,11 @@ export function OutboundAttachmentChips({
             {item.status === 'uploading' && <Spinner />}
             <button
               type="button"
+              disabled={disabled}
               aria-label={t('removeAria', { name: item.fileName })}
               data-testid="outbound-attachment-remove"
               className={cn(
-                'inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:min-w-11 pointer-coarse:min-w-11',
                 TOUCH_BUTTON,
               )}
               onClick={() => onRemove(item.localId)}

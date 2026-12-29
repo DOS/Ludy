@@ -2316,8 +2316,12 @@ export async function sweepConversationBlobs(deps: { workerDb: Db; store: BlobSt
   lastBlobSweep = now;
   try {
     await sql`SELECT ludy_kernel.conversation_outbound_staging_sweep(100::int)`.execute(deps.workerDb);
-  } catch {
-    // Non-fatal during rolling upgrades before migration applies.
+  } catch (error) {
+    const pgCode = (error as { code?: string } | null)?.code;
+    // Ignore only undefined_function during rolling upgrades before migration applies.
+    if (pgCode !== '42883') {
+      console.error('[conversations-worker] staging sweep failed', pgCode ?? (error instanceof Error ? error.name : 'error'));
+    }
   }
   let deleted = 0;
   for (let pass = 0; pass < 10; pass++) {

@@ -447,16 +447,18 @@ export class TelegramConversations implements ConversationAdapter {
       const att = attachments[i]!;
       const method = att.kind === 'image' ? 'sendPhoto' : att.kind === 'video' ? 'sendVideo' : 'sendDocument';
       const field = att.kind === 'image' ? 'photo' : att.kind === 'video' ? 'video' : 'document';
-      const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+      const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
       const args: Record<string, unknown> = {
         chat_id: chatId,
         ...(i === 0 && textAsCaption ? { caption: input.text } : {}),
         ...bizArgs,
       };
       const files = new Map([[field, { bytes: att.bytes, mime: att.contentType, fileName: safeName }]]);
+      const uploadTimeoutMs = Math.min(30_000 + Math.ceil(att.bytes.byteLength / (1024 * 1024)) * 10_000, 600_000);
+      const uploadClient = new TelegramClient(this.fetchImpl, uploadTimeoutMs);
       await pace();
       try {
-        const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, method, args, files);
+        const sent = await uploadClient.call<{ message_id?: unknown }>(s.botToken, method, args, files);
         const id = idText(sent?.message_id);
         if (!id) return { kind: 'unknown', code: firstExternalId ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
         if (!firstExternalId) firstExternalId = messageKey(input.threadId, id);

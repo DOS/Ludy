@@ -806,7 +806,7 @@ export class FacebookPageConversations implements ConversationAdapter {
         }
       }
       for (const att of attachments) {
-        const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+        const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
         const form = new FormData();
         form.append('recipient', JSON.stringify(messagingMeta.recipient));
         form.append('messaging_type', messagingMeta.messaging_type);
@@ -1229,7 +1229,7 @@ export class InstagramConversations implements ConversationAdapter {
         }
       }
       for (const att of attachments) {
-        const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+        const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
         const form = new FormData();
         form.append('platform', 'instagram');
         form.append('message', JSON.stringify({ attachment: { type: att.kind, payload: { is_reusable: false } } }));

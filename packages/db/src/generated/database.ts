@@ -411,6 +411,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_identity': KernelConversationIdentityTable;
   'ludy_kernel.conversation_message': KernelConversationMessageTable;
   'ludy_kernel.conversation_note': KernelConversationNoteTable;
+  'ludy_kernel.conversation_outbound_staging': KernelConversationOutboundStagingTable;
   'ludy_kernel.conversation_read': KernelConversationReadTable;
   'ludy_kernel.conversation_routing_cursor': KernelConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': KernelConversationRoutingRuleTable;
@@ -8214,6 +8215,28 @@ export interface KernelConversationAttachmentTable {
   ai_error_code: string | null;
   ai_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   ai_completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_kernel.conversation_outbound_staging */
+export interface KernelConversationOutboundStagingTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  conversation_id: ColumnType<string, NotGranted, NotGranted>;
+  channel_connection_id: ColumnType<string, NotGranted, NotGranted>;
+  kind: ColumnType<string, NotGranted, NotGranted>;
+  uploaded_by: ColumnType<string, NotGranted, NotGranted>;
+  media_kind: ColumnType<string, NotGranted, NotGranted>;
+  file_name: ColumnType<string | null, NotGranted, NotGranted>;
+  storage_key: ColumnType<string, NotGranted, NotGranted>;
+  generation: ColumnType<string, NotGranted, NotGranted>;
+  sha256: ColumnType<string, NotGranted, NotGranted>;
+  content_type: ColumnType<string, NotGranted, NotGranted>;
+  size_bytes: ColumnType<number, NotGranted, NotGranted>;
+  width: ColumnType<number | null, NotGranted, NotGranted>;
+  height: ColumnType<number | null, NotGranted, NotGranted>;
+  claimed_message_id: ColumnType<string | null, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  expires_at: ColumnType<Date, NotGranted, NotGranted>;
 }
 
 /** ludy_kernel.conversation_comment_log */

@@ -10392,10 +10392,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #13812 (graduated from Step 0 #13839): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
-  // Written and deleted only by the system context (upload/delete HTTP routes after access checks, or worker sweep);
-  // dedicated tests cover non-uploader member, lost access, MCP, and org-chart agents.
+  // Raw table INSERT/UPDATE/DELETE are revoked from ludy_tenant; API writes go exclusively through 3 sealed-context
+  // SECURITY DEFINER helpers (conversation_outbound_staging_insert, conversation_outbound_staging_delete,
+  // conversation_outbound_attachment_attach) requiring ctx_actor_type = 'user' and conversation_access(..., true),
+  // plus worker sweep in system context (#13812). Dedicated tests cover non-uploader member, lost access, MCP, and org-chart agents.
   'ludy_kernel.conversation_outbound_staging': {
-    systemWritesOnly: 'staged outbound attachments are written and deleted only by the system context',
+    systemWritesOnly: 'raw writes revoked from ludy_tenant; mutations go through sealed-context SECURITY DEFINER helpers or worker sweep',
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();

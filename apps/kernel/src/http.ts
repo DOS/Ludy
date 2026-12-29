@@ -14702,15 +14702,15 @@ export function createHttpApp(deps: HttpDeps) {
     return { start, end: Math.min(rawEnd, totalSize - 1) };
   };
 
-  app.post('/api/conversations/:id/outbound-attachments', async (c) => {
+  app.post('/api/conversations/:id/outbound-attachments', uploadSlot, async (c) => {
     try {
-      const user = c.get('user');
-      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('UNAUTHORIZED', 401, 'Bạn cần đăng nhập');
       const created = await handleConversationOutboundAttachmentUpload({
         runtime,
         store,
-        user,
-        orgId,
+        user: who.user,
+        orgId: who.orgId,
         conversationId: c.req.param('id'),
         req: c.req.raw,
       });

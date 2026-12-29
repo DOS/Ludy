@@ -113,6 +113,9 @@ DECLARE
   v_conv_kind text;
   v_msg_dir text;
   v_msg_conv uuid;
+  v_msg_state text;
+  v_msg_atts integer;
+  v_provider text;
   v_rec record;
   v_att_id uuid;
 BEGIN
@@ -127,8 +130,10 @@ BEGIN
     RAISE EXCEPTION 'ATTACHMENT_DUPLICATE_ID' USING ERRCODE = '22023';
   END IF;
 
-  SELECT c.channel_connection_id, c.kind INTO v_conv_conn, v_conv_kind
+  SELECT c.channel_connection_id, c.kind, ch.provider INTO v_conv_conn, v_conv_kind, v_provider
   FROM ludy_kernel.conversation c
+  JOIN ludy_kernel.channel_connection ch
+    ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
   WHERE c.org_id = v_org AND c.id = p_conversation_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ATTACHMENT_NOT_FOUND' USING ERRCODE = 'P0002';
@@ -137,10 +142,15 @@ BEGIN
     RAISE EXCEPTION 'ATTACHMENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
-  SELECT m.direction, m.conversation_id INTO v_msg_dir, v_msg_conv
+  SELECT m.direction, m.conversation_id, m.send_state, COALESCE(pg_catalog.cardinality(m.attachments), 0)
+    INTO v_msg_dir, v_msg_conv, v_msg_state, v_msg_atts
   FROM ludy_kernel.conversation_message m
   WHERE m.org_id = v_org AND m.id = p_message_id;
-  IF NOT FOUND OR v_msg_dir IS DISTINCT FROM 'out' OR v_msg_conv IS DISTINCT FROM p_conversation_id THEN
+  IF NOT FOUND
+     OR v_msg_dir IS DISTINCT FROM 'out'
+     OR v_msg_conv IS DISTINCT FROM p_conversation_id
+     OR NOT (v_msg_state = 'queued' OR (v_msg_state = 'sent' AND v_provider = 'web_chat'))
+     OR (v_msg_atts + v_count) > 5 THEN
     RAISE EXCEPTION 'ATTACHMENT_MESSAGE_INVALID' USING ERRCODE = '22023';
   END IF;
 
@@ -166,12 +176,16 @@ BEGIN
   FOR v_rec IN
     SELECT s.*
     FROM ludy_kernel.conversation_outbound_staging s
+    JOIN pg_catalog.unnest(p_staging_ids) WITH ORDINALITY AS u(id, ord)
+      ON u.id = s.id
     WHERE s.org_id = v_org
       AND s.conversation_id = p_conversation_id
+      AND s.channel_connection_id = v_conv_conn
+      AND s.kind = v_conv_kind
       AND s.uploaded_by = v_user
-      AND s.id = ANY (p_staging_ids)
       AND s.claimed_message_id IS NULL
-    ORDER BY s.created_at, s.id
+      AND s.expires_at > v_now
+    ORDER BY u.ord
   LOOP
     v_att_id := ludy_kernel.uuid_v7();
     INSERT INTO ludy_kernel.conversation_attachment (
@@ -205,6 +219,120 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_outbound_attachment_attach(uuid, uuid, uuid[])
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_outbound_attachment_attach(uuid, uuid, uuid[]) TO ludy_tenant;
+
+-- Insert a verified staged outbound attachment inside sealed user context (raw INSERT remains revoked from ludy_tenant).
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_outbound_staging_insert(
+  p_conversation_id uuid,
+  p_channel_connection_id uuid,
+  p_kind text,
+  p_media_kind text,
+  p_file_name text,
+  p_storage_key text,
+  p_generation text,
+  p_sha256 text,
+  p_content_type text,
+  p_size_bytes integer,
+  p_width integer,
+  p_height integer
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_now timestamptz := pg_catalog.now();
+  v_conv_conn uuid;
+  v_conv_kind text;
+  v_pending integer;
+  v_id uuid;
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    RAISE EXCEPTION 'ATTACHMENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_storage_key IS NULL OR p_storage_key NOT LIKE 'conversation/' || v_org::text || '/%' THEN
+    RAISE EXCEPTION 'ATTACHMENT_INVALID_KEY' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT c.channel_connection_id, c.kind INTO v_conv_conn, v_conv_kind
+  FROM ludy_kernel.conversation c
+  WHERE c.org_id = v_org AND c.id = p_conversation_id;
+  IF NOT FOUND OR v_conv_conn IS DISTINCT FROM p_channel_connection_id OR v_conv_kind IS DISTINCT FROM p_kind THEN
+    RAISE EXCEPTION 'ATTACHMENT_NOT_FOUND' USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT ludy_kernel.conversation_access(v_conv_kind, v_conv_conn, true) THEN
+    RAISE EXCEPTION 'ATTACHMENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('outbound_staging:' || v_org::text || ':' || p_conversation_id::text || ':' || v_user::text, 0)
+  );
+  SELECT pg_catalog.count(*)::integer INTO v_pending
+  FROM ludy_kernel.conversation_outbound_staging s
+  WHERE s.org_id = v_org
+    AND s.conversation_id = p_conversation_id
+    AND s.uploaded_by = v_user
+    AND s.claimed_message_id IS NULL
+    AND s.expires_at > v_now;
+  IF v_pending >= 20 THEN
+    RAISE EXCEPTION 'ATTACHMENT_RATE_LIMITED' USING ERRCODE = '54000';
+  END IF;
+
+  INSERT INTO ludy_kernel.conversation_outbound_staging (
+    org_id, conversation_id, channel_connection_id, kind, uploaded_by,
+    media_kind, file_name, storage_key, generation, sha256,
+    content_type, size_bytes, width, height, created_at, expires_at
+  ) VALUES (
+    v_org, p_conversation_id, v_conv_conn, v_conv_kind, v_user,
+    p_media_kind, p_file_name, p_storage_key, p_generation, p_sha256,
+    p_content_type, p_size_bytes, p_width, p_height, v_now, v_now + interval '24 hours'
+  )
+  RETURNING id INTO v_id;
+
+  RETURN v_id;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_outbound_staging_insert(uuid, uuid, text, text, text, text, text, text, text, integer, integer, integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_outbound_staging_insert(uuid, uuid, text, text, text, text, text, text, text, integer, integer, integer) TO ludy_tenant;
+
+-- Delete the caller's own unclaimed staged outbound attachment (raw DELETE remains revoked from ludy_tenant).
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_outbound_staging_delete(
+  p_conversation_id uuid,
+  p_attachment_id uuid
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_conv_conn uuid;
+  v_conv_kind text;
+  v_deleted integer := 0;
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    RAISE EXCEPTION 'ATTACHMENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT c.channel_connection_id, c.kind INTO v_conv_conn, v_conv_kind
+  FROM ludy_kernel.conversation c
+  WHERE c.org_id = v_org AND c.id = p_conversation_id;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  IF NOT ludy_kernel.conversation_access(v_conv_kind, v_conv_conn, true) THEN
+    RAISE EXCEPTION 'ATTACHMENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  DELETE FROM ludy_kernel.conversation_outbound_staging s
+  WHERE s.org_id = v_org
+    AND s.id = p_attachment_id
+    AND s.conversation_id = p_conversation_id
+    AND s.uploaded_by = v_user
+    AND s.claimed_message_id IS NULL;
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+
+  RETURN v_deleted > 0;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_outbound_staging_delete(uuid, uuid)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_outbound_staging_delete(uuid, uuid) TO ludy_tenant;
 
 -- ============================================================================
 -- 3. Worker expiry sweep for abandoned staged outbound uploads
@@ -309,7 +437,6 @@ BEGIN
 
   DELETE FROM ludy_kernel.conversation_outbound_staging s
   WHERE s.org_id = v_org
-    AND s.claimed_message_id IS NULL
     AND (
       (
         pg_catalog.cardinality(v_party_ids) > 0
@@ -1365,3 +1492,39 @@ BEGIN
 END $$;
 -- migration-lint: cross-module #13812 org_purge execute matrix grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
+
+-- ============================================================================
+-- 7. Include unclaimed staged outbound attachments in org storage quota (#13812)
+-- ============================================================================
+-- migration-lint: cross-module sum active tenant blob bytes across persistent module tables (#12738, #13812)
+CREATE OR REPLACE FUNCTION ludy_kernel.org_active_storage_bytes()
+RETURNS bigint
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE
+    WHEN ludy_kernel.ctx_org_id() IS NULL THEN 0::bigint
+    ELSE (
+      COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.file WHERE org_id = ludy_kernel.ctx_org_id() AND original_deleted_at IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.conversation_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.conversation_outbound_staging WHERE org_id = ludy_kernel.ctx_org_id() AND claimed_message_id IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.member_coworker_attachment WHERE org_id = ludy_kernel.ctx_org_id() AND deleted_at IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_notes.attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(cv_size_bytes) FROM ludy_hr.candidate WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.task_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_comms_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_deliverable_proof_revision WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(byte_size) FROM ludy_projects.project_drawing_revisions WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(byte_size) FROM ludy_projects.project_equipment_photos WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_punch_item_photos WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_site_log_photo WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_work_order_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.portal_document_request WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(photo_size_bytes) FROM ludy_projects.project_snag WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+    )::bigint
+  END;
+$$;
+REVOKE ALL ON FUNCTION ludy_kernel.org_active_storage_bytes() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;

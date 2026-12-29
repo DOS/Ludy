@@ -835,6 +835,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'Dy tainted voice-note transcript or document summary derived from a customer attachment in Hộp thư (#9833), which may repeat personal data; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
   },
+  'ludy_kernel.conversation_outbound_staging.file_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason:
+      'Member-uploaded outbound attachment filename staged in Hộp thư (#13812), which may name a person; deleted (and unclaimed blobs queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
+  },
   'ludy_kernel.inbound_drop.address_id': { kind: 'other', handling: 'not_personal', reason: 'The id of an inbound address row' },
   // The org itself.
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },

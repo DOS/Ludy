@@ -3,7 +3,6 @@
 // streaming size-capped upload, strict magic-byte MIME verification (images, PDF, short video only),
 // per-provider capability/size enforcement, per-org daily upload cap, BlobStore put/rollback, and owner delete.
 import {
-  CONVERSATION_VIDEO_MAX_BYTES,
   conversationOutboundMediaRules,
   isConversationOutboundType,
   type ConversationOutboundAttachment,
@@ -24,7 +23,6 @@ import { readAttachmentUploadRequest, sanitizeAttachmentFilename } from './attac
 import { actorOf, type AuthUser } from './auth.ts';
 import { inspectConversationAttachment } from './conversation-media.ts';
 
-const SYSTEM = { type: 'system' as const, component: 'conversations-outbound-media' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PENDING_PER_USER_CONV = 20;
 
@@ -58,13 +56,14 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
     throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
   }
 
-  const { bytes, rawName } = await readAttachmentUploadRequest(deps.req, CONVERSATION_VIDEO_MAX_BYTES);
+  const channelMaxBytes = Math.max(...rules.kinds.map((k) => rules.maxBytes[k]));
+  const { bytes, rawName } = await readAttachmentUploadRequest(deps.req, channelMaxBytes);
   if (bytes.byteLength === 0) {
     throw new DomainError('VALIDATION', 422, 'Tệp đính kèm rỗng');
   }
 
   // Classify strictly from magic bytes (never trusting Content-Type or filename extension).
-  const inspected = inspectConversationAttachment(bytes);
+  const inspected = inspectConversationAttachment(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   if (!inspected || inspected.mediaKind === 'audio' || !isConversationOutboundType(inspected.contentType)) {
     throw new DomainError('INVALID_ATTACHMENT_TYPE', 422, 'Chỉ hỗ trợ ảnh (JPG, PNG, WebP, GIF), PDF và video (MP4, MOV, WebM, 3GP)');
   }
@@ -72,6 +71,9 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
   const contentType = inspected.contentType as ConversationOutboundType;
   if (!rules.kinds.includes(mediaKind)) {
     throw new DomainError('ATTACHMENT_KIND_NOT_SUPPORTED', 422, 'Kênh này không hỗ trợ loại tệp đã chọn', { mediaKind });
+  }
+  if (rules.allowedTypes && !rules.allowedTypes[mediaKind].includes(contentType)) {
+    throw new DomainError('INVALID_ATTACHMENT_TYPE', 422, 'Kênh này không hỗ trợ định dạng tệp đã chọn', { contentType });
   }
   const maxBytes = rules.maxBytes[mediaKind];
   if (bytes.byteLength > maxBytes) {
@@ -89,7 +91,7 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
     { actor, orgId: deps.orgId },
   );
 
-  const stored = await putFile(deps.store, storageKey, bytes, contentType);
+  const generation = await putFile(deps.store, storageKey, bytes, contentType, sha256);
   try {
     const { id } = await deps.runtime.execute<{ id: string }>(
       'kernel.conversation.outbound_staging_insert',
@@ -97,18 +99,17 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
         conversationId: ctx.conversationId,
         channelConnectionId: ctx.channelConnectionId,
         kind: ctx.kind,
-        uploadedBy: deps.user.userId,
         mediaKind,
         fileName,
         storageKey,
-        generation: stored.generation,
+        generation,
         sha256,
         contentType,
         sizeBytes: bytes.byteLength,
         width: inspected.width,
         height: inspected.height,
       },
-      { actor: SYSTEM, orgId: deps.orgId },
+      { actor, orgId: deps.orgId },
     );
     return {
       id,
@@ -142,10 +143,11 @@ export async function handleConversationOutboundAttachmentDelete(deps: {
   }
   const conversationId = deps.conversationId.toLowerCase();
   const attachmentId = deps.attachmentId.toLowerCase();
+  const actor = actorOf(deps.user);
   const found = await deps.runtime.query<{ id: string } | null>(
     'kernel.conversation.outbound_staging_get',
     { conversationId, attachmentId },
-    { actor: actorOf(deps.user), orgId: deps.orgId },
+    { actor, orgId: deps.orgId },
   );
   if (!found) {
     throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
@@ -153,6 +155,6 @@ export async function handleConversationOutboundAttachmentDelete(deps: {
   return deps.runtime.execute<{ deleted: boolean }>(
     'kernel.conversation.outbound_staging_delete',
     { conversationId, attachmentId },
-    { actor: SYSTEM, orgId: deps.orgId },
+    { actor, orgId: deps.orgId },
   );
 }

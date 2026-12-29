@@ -17,6 +17,10 @@ export function outboundAcceptAttribute(provider: string, kind: ConversationKind
   const rules = conversationOutboundMediaRules(provider, kind);
   if (!rules.supported) return '';
   const parts: string[] = [];
+  if (rules.allowedTypes) {
+    for (const k of rules.kinds) parts.push(...rules.allowedTypes[k]);
+    return parts.join(',');
+  }
   if (rules.kinds.includes('image')) parts.push(...CONVERSATION_IMAGE_TYPES);
   if (rules.kinds.includes('file')) parts.push(...CONVERSATION_OUTBOUND_FILE_TYPES);
   if (rules.kinds.includes('video')) parts.push(...CONVERSATION_VIDEO_TYPES);
@@ -48,6 +52,10 @@ export function validateOutboundFileForChannel(args: {
   const mediaKind = inferOutboundMediaKind(args.file);
   if (!mediaKind || !rules.kinds.includes(mediaKind)) {
     return { ok: false, reason: 'unsupported_type', ...(mediaKind ? { mediaKind } : {}) };
+  }
+  const mime = args.file.type.trim().toLowerCase();
+  if (rules.allowedTypes && mime !== '' && !(rules.allowedTypes[mediaKind] as readonly string[]).includes(mime)) {
+    return { ok: false, reason: 'unsupported_type', mediaKind };
   }
   const maxBytes = rules.maxBytes[mediaKind];
   if (args.file.size <= 0 || args.file.size > maxBytes) {
