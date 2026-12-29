@@ -573,31 +573,47 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     expect(freqCapRes.mailedEmails).toEqual([]);
 
     // Canonical 24h cap counts old created_at rows when sent_at is recent (delayed queue delivery).
-    await admin(
-      `UPDATE ludy_kernel.mail_message
-          SET status = 'sent',
-              created_at = now() - interval '48 hours',
-              sent_at = now() - interval '1 hour'
+    const delayedSeedRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['delayed-freq@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(delayedSeedRes.queuedCount).toBe(1);
+    const delayedSeedRows = await admin<{ id: string; to_hash: string }>(
+      `SELECT id, to_hash
+         FROM ludy_kernel.mail_message
         WHERE org_id = $1::uuid
           AND source = 'email.campaign_test_external'
-          AND to_address = 'qa-ext@example.test'`,
+          AND to_address = 'delayed-freq@example.test'`,
       [owner.orgId],
     );
+    expect(delayedSeedRows).toHaveLength(1);
+    const delayedHash = delayedSeedRows[0]!.to_hash;
+    await admin(
+      'DELETE FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid',
+      [owner.orgId, delayedSeedRows[0]!.id],
+    );
+    const delayedFillerIds: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const did = randomUUID();
+      delayedFillerIds.push(did);
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, message_id_header, status, created_at, sent_at)
+         VALUES ($1::uuid, $2::uuid, 'marketing', 'email.campaign_test_external', $3::uuid, 'email.campaign_test', 'delayed-freq@example.test', $4, '[TEST] delayed', $5, 'sent', now() - interval '48 hours', now() - interval '1 hour')`,
+        [owner.orgId, did, camp.id, delayedHash, `<${did}@example.test>`],
+      );
+    }
     const delayedFreqCapRes = await api.execute<EmailCampaignTestSendResult>(
       'email.campaign.test_send',
-      { id: camp.id, memberUserIds: [], emails: ['qa-ext@example.test'] },
+      { id: camp.id, memberUserIds: [], emails: ['delayed-freq@example.test'] },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     expect(delayedFreqCapRes.queuedCount).toBe(0);
     expect(delayedFreqCapRes.skippedCount).toBe(1);
     expect(delayedFreqCapRes.mailedEmails).toEqual([]);
     await admin(
-      `UPDATE ludy_kernel.mail_message
-          SET created_at = now()
-        WHERE org_id = $1::uuid
-          AND source = 'email.campaign_test_external'
-          AND to_address = 'qa-ext@example.test'`,
-      [owner.orgId],
+      'DELETE FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = ANY($2::uuid[])',
+      [owner.orgId, delayedFillerIds],
     );
 
     // Enforce paused marketing guard on external test sends.
