@@ -669,7 +669,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           instruction:
             'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch đánh giá thử việc theo Điều 25 BLLĐ 2019 dựa trên mốc ngày còn lại. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự quyết định.',
           fallbackText:
-            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): có hồ sơ còn {{trigger.probation.daysLeft}} ngày (mốc {{trigger.probation.daysLeftBucket}}, hạn {{trigger.probation.dueDate}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
+            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): có hồ sơ đến hạn ngày {{trigger.probation.dueDate}} (mốc {{trigger.probation.daysLeftBucket}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
         },
       },
       {
@@ -723,7 +723,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           instruction:
             'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch rà soát gia hạn hợp đồng lao động theo Điều 20(2) BLLĐ 2019 dựa trên mốc ngày còn lại và thứ tự hợp đồng. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự gia hạn.',
           fallbackText:
-            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): có hợp đồng còn {{trigger.contract.daysLeft}} ngày (mốc {{trigger.contract.daysLeftBucket}}, hạn {{trigger.contract.dueDate}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
+            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): có hợp đồng đến hạn ngày {{trigger.contract.dueDate}} (mốc {{trigger.contract.daysLeftBucket}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
         },
       },
       {

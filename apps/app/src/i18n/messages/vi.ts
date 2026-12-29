@@ -65811,6 +65811,9 @@ export const vi = {
         revoke: 'Thu hồi bản ghi khen thưởng, kudos hoặc kỷ luật lao động',
         summary_audit: 'Ghi nhận một lần Ly soạn ghi chú hoặc rà soát thủ tục kỷ luật (không lưu dữ liệu cá nhân)',
       },
+      flow: {
+        lifecycle_candidates: 'Liệt kê ứng viên thử việc và hợp đồng sắp hết hạn (không chứa PII) cho Ludy Flows',
+      },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',
         brief: {

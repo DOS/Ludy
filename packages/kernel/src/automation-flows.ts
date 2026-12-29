@@ -7317,7 +7317,7 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
@@ -7503,7 +7503,7 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
@@ -7540,9 +7540,7 @@ export const flowScheduleCandidates = defineCommand({
           const bucket = isProbation
             ? probationDaysLeftBucketOf(daysLeft)
             : contractDaysLeftBucketOf(daysLeft);
-          const idempotencyKey = isProbation
-            ? `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`
-            : `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:s${row.fixed_term_sequence ?? 1}:${bucket}`;
+          const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
           if (await alreadyHasRun(idempotencyKey)) continue;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),

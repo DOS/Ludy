@@ -678,5 +678,72 @@ suite('Wave 37-4 HR probation & contract expiry Ludy Flows (#13754)', () => {
       );
       expect(empTerms[0]!.count).toBe('3');
     });
+
+    // Verify NULL fixed_term_sequence 2nd consecutive fixed-term contract excludes cleanly before LIMIT 1.
+    let nullSeqEmpId = '';
+    await admin(async (c) => {
+      nullSeqEmpId = await seedEmployee(c, {
+        orgId,
+        legalEntityId: entityA,
+        displayName: 'Null Seq Two Term Employee',
+        createdBy: owner,
+      });
+      await seedEmployment(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: nullSeqEmpId,
+        effectiveFrom: plusDays(-730),
+        contractType: 'fixed_term',
+        termMonths: 12,
+        contractEndOn: plusDays(-366),
+        fixedTermSequence: null,
+        createdBy: owner,
+      });
+      await seedEmployment(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: nullSeqEmpId,
+        effectiveFrom: plusDays(-365),
+        contractType: 'fixed_term',
+        termMonths: 12,
+        contractEndOn: plusDays(2),
+        fixedTermSequence: null,
+        createdBy: owner,
+      });
+    });
+
+    const nullSweep1 = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: contractFlow.id, limit: 1 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(nullSweep1.candidates).toHaveLength(1);
+    const nullCand = nullSweep1.candidates[0]!;
+    expect(nullCand.rawPayload.employeeId).toBe(nullSeqEmpId);
+    expect(nullCand.rawPayload.consecutiveFixedTermCount).toBe(2);
+    expect(nullCand.rawPayload.art20CapReached).toBe(true);
+
+    const nullDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: contractFlow.id,
+        triggerEventId: nullCand.triggerEventId,
+        triggerEventType: 'hr.contract.expiring_soon',
+        rawPayload: nullCand.rawPayload,
+        idempotencyKey: nullCand.idempotencyKey,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(nullDispatch.status).toBe('succeeded');
+
+    // Subsequent limit: 1 sweep MUST skip nullSeqEmpId before LIMIT and return contract1EmpId instead.
+    const nullSweep2 = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: contractFlow.id, limit: 1 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(nullSweep2.candidates).toHaveLength(1);
+    expect(nullSweep2.candidates[0]!.rawPayload.employeeId).toBe(contract1EmpId);
   });
 });

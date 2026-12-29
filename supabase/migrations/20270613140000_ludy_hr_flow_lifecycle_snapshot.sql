@@ -251,7 +251,6 @@ BEGIN
          (
            pg_catalog.lower(pg_catalog.replace(f.emp_id::text, '-', ''))
            || ':' || pg_catalog.to_char(f.target_due, 'YYYYMMDD')
-           || ':s' || COALESCE(f.f_seq::integer, 1)::text
            || ':' || f.bucket
          ) = ANY (p_exclude_run_keys)
        )

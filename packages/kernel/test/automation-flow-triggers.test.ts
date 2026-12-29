@@ -84,6 +84,7 @@ describe('normalizeTriggerEvent HR lifecycle triggers (#13754)', () => {
       daysLeft: 12,
       daysLeftBucket: 'd14',
       dueDate: '2026-12-31',
+      latestDecision: null,
     });
     expect(JSON.stringify(res)).not.toContain('Should Be Ignored');
     expect(JSON.stringify(res)).not.toContain('50000000');
@@ -111,6 +112,8 @@ describe('normalizeTriggerEvent HR lifecycle triggers (#13754)', () => {
       daysLeft: 25,
       daysLeftBucket: 'd30',
       dueDate: '2027-01-20',
+      contractType: null,
+      termMonths: null,
       fixedTermSequence: 2,
       consecutiveFixedTermCount: 2,
       art20CapReached: true,

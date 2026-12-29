@@ -65778,6 +65778,9 @@ export const en = {
         revoke: 'Revoke an employee recognition, kudos, or labor discipline record',
         summary_audit: 'Record a Ly recognition note or discipline checklist run (counts only, no personal text)',
       },
+      flow: {
+        lifecycle_candidates: 'List non-PII probation and fixed-term contract candidates for Ludy Flows',
+      },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
         brief: {
