@@ -312,10 +312,12 @@ export function MessengerPage() {
   useEffect(() => {
     if (search.channel === prevSearchChannelRef.current) return;
     prevSearchChannelRef.current = search.channel;
-    if (search.channel && search.channel !== selectedChannelIdRef.current) {
-      setSelectedChannelId(search.channel);
-      setActiveThreadId(search.thread ?? null);
-      setRightPanelMode(null);
+    if (search.channel) {
+      if (search.channel !== selectedChannelIdRef.current) {
+        setSelectedChannelId(search.channel);
+        setActiveThreadId(search.thread ?? null);
+        setRightPanelMode(null);
+      }
       setMobilePane(search.thread ? 'thread' : 'chat');
     }
   }, [search.channel, search.thread]);
@@ -899,6 +901,9 @@ export function MessengerPage() {
     unreadSnapshot.captured,
   ]);
 
+  const effectiveMobilePane: MobilePane =
+    mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
+
   // Auto-scroll to latest message on channel open, and on new messages ONLY when near bottom (or own send).
   useEffect(() => {
     if (!activeChannel || messagesQuery.isPending || messages.length === 0) return;
@@ -906,6 +911,9 @@ export function MessengerPage() {
     if (!latest) return;
 
     if (didInitialScrollChannelRef.current !== activeChannel.id) {
+      const el = timelineRef.current;
+      // Wait until the chat timeline is actually visible (e.g. mobile starts on 'channels' pane with display:none / 0x0).
+      if (!el || (el.scrollHeight === 0 && el.clientHeight === 0)) return;
       didInitialScrollChannelRef.current = activeChannel.id;
       lastSeenNewestMessageIdRef.current = latest.id;
       if (!activeJumpMessageId) {
@@ -927,7 +935,15 @@ export function MessengerPage() {
         setHasNewMessagesBelow(true);
       }
     }
-  }, [activeChannel, messages, messagesQuery.isPending, activeJumpMessageId, currentUserId, scrollTimelineToBottom]);
+  }, [
+    activeChannel,
+    messages,
+    messagesQuery.isPending,
+    activeJumpMessageId,
+    currentUserId,
+    effectiveMobilePane,
+    scrollTimelineToBottom,
+  ]);
 
   // Mark active channel read AFTER unread divider snapshot has been captured (retries only when a newer message arrives).
   const readMark = useMutation(
@@ -1229,8 +1245,6 @@ export function MessengerPage() {
   const hasChannelMenuActions = canPackageThread || canSaveNote || canManageWebhooks;
   const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
   const hasObjectFilter = Boolean(search.objectType && search.objectId);
-  const effectiveMobilePane: MobilePane =
-    mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
 
   return (
     <div

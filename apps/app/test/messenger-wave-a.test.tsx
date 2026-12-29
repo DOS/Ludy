@@ -1017,4 +1017,62 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
     expect(state.scrolledTestIds).toContain(`messenger-message-${MSG_2}`);
   });
+
+  it('defers initial mobile scroll until the chat pane becomes visible', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Old msg', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Newest msg', createdAt: '2026-12-29T10:05:00.000Z' });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [m2, m1];
+    state.search = {};
+
+    let resolveMessages!: (v: { items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }) => void;
+    state.pendingMessageList = {
+      promise: new Promise((resolve) => {
+        resolveMessages = resolve;
+      }),
+      resolve: (v) => resolveMessages(v),
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="messenger-timeline"]') !== null,
+      'timeline mounted while messages load',
+    );
+
+    const timeline = container.querySelector('[data-testid="messenger-timeline"]') as FakeDomNode;
+    // Simulate phone hidden pane (display:none -> 0x0) while messages finish loading.
+    timeline.scrollHeight = 0;
+    timeline.clientHeight = 0;
+    timeline.scrollTop = 0;
+
+    await act(async () => {
+      resolveMessages({ items: [m2, m1], nextCursor: null, hasMore: false });
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_2}"]`) !== null,
+      'messages loaded while chat pane is hidden',
+    );
+    expect(timeline.scrollTop).toBe(0);
+
+    // Now simulate tapping the channel on mobile so the chat pane becomes visible.
+    timeline.scrollHeight = 900;
+    timeline.clientHeight = 500;
+    const chBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_ID}"]`);
+    expect(chBtn).not.toBeNull();
+    await act(async () => {
+      chBtn?.click();
+      await flushAsync();
+    });
+    expect(timeline.scrollTop).toBe(900);
+  });
 });

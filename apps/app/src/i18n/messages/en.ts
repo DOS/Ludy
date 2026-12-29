@@ -80994,6 +80994,7 @@ export const en = {
       channelArchived: 'Channel archived',
       channelUnarchived: 'Channel restored',
       undoArchive: 'Undo',
+      unarchiveConflict: 'Cannot restore because an active channel with the same name or slug already exists.',
       membersHeading: 'Members',
       addMember: '+ Add',
       addAction: 'Add',

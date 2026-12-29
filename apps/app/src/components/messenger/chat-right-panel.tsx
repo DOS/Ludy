@@ -287,6 +287,7 @@ function ChannelSettingsPanelBody({
 }) {
   const t = useTranslations('messenger.settings');
   const tCh = useTranslations('messenger.channel');
+  const tCreate = useTranslations('messenger.createDialog');
   const tRoles = useTranslations('roles');
   const [addingOpen, setAddingOpen] = useState(false);
   const [addSearch, setAddSearch] = useState('');
@@ -396,7 +397,11 @@ function ChannelSettingsPanelBody({
         ) {
           return;
         }
-        toast(errorMessage(err), 'error');
+        const message =
+          (err as { code?: unknown } | null)?.code === 'CONFLICT'
+            ? tCreate('duplicateNameConflict')
+            : errorMessage(err);
+        toast(message, 'error');
       },
     }),
   );
@@ -451,7 +456,11 @@ function ChannelSettingsPanelBody({
                     ) {
                       return;
                     }
-                    toast(errorMessage(err), 'error');
+                    const message =
+                      (err as { code?: unknown } | null)?.code === 'CONFLICT'
+                        ? t('unarchiveConflict')
+                        : errorMessage(err);
+                    toast(message, 'error');
                   });
               },
             },
@@ -467,7 +476,7 @@ function ChannelSettingsPanelBody({
           await invalidateChannelQueries();
         }
       },
-      onError: (err, _vars, ctx) => {
+      onError: (err, vars, ctx) => {
         if (
           ctx &&
           (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
@@ -475,7 +484,11 @@ function ChannelSettingsPanelBody({
           return;
         }
         setConfirmArchive(false);
-        toast(errorMessage(err), 'error');
+        const message =
+          !vars.archived && (err as { code?: unknown } | null)?.code === 'CONFLICT'
+            ? t('unarchiveConflict')
+            : errorMessage(err);
+        toast(message, 'error');
         requestAnimationFrame(() => archiveTriggerRef.current?.focus({ preventScroll: true }));
       },
     }),

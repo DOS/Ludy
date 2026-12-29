@@ -81000,6 +81000,7 @@ export const vi = {
       channelArchived: 'Đã lưu trữ kênh',
       channelUnarchived: 'Đã khôi phục kênh',
       undoArchive: 'Hoàn tác',
+      unarchiveConflict: 'Không thể khôi phục vì đã có kênh đang hoạt động trùng tên hoặc đường dẫn.',
       membersHeading: 'Thành viên',
       addMember: '+ Thêm',
       addAction: 'Thêm',
