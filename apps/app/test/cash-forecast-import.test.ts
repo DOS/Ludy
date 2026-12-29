@@ -68,9 +68,34 @@ describe('heuristic column matching & PII masking (#13683)', () => {
       category: null,
       recurrence: null,
     });
+    // UI's own Vietnamese column labels: 'Loại' -> category, 'Chiều tiền' -> direction.
+    expect(guessCashForecastColumnMapping(['Tên khoản', 'Loại', 'Chiều tiền', 'Số tiền', 'Ngày'])).toEqual({
+      label: 0,
+      category: 1,
+      direction: 2,
+      amount: 3,
+      firstDate: 4,
+      recurrence: null,
+      endDate: null,
+    });
     // Short token 'han' must NOT falsely match inside 'Khách hàng', 'Thành tiền', or 'Ngân hàng'.
     const tricky = guessCashForecastColumnMapping(['Khách hàng', 'Thành tiền', 'Ngân hàng']);
     expect(tricky.firstDate).toBeNull();
+  });
+
+  it('prefers header-row delimiter over commas inside data amounts', () => {
+    const csv = [
+      'Nội dung;Số tiền;Ngày',
+      'A;1,500,000,000;2026-10-20',
+      'B;2,500,000,000;2026-10-21',
+      'C;3,500,000,000;2026-10-22',
+      'D;4,500,000,000;2026-10-23',
+    ].join('\n');
+    const res = parseScheduleCsvText(csv);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.table.headers).toEqual(['Nội dung', 'Số tiền', 'Ngày']);
+    expect(res.table.rows[0]?.[1]).toBe('1,500,000,000');
   });
 
   it('masks row 1 when a headerless CSV contains date or amount values so zero raw data leaves the browser', () => {
@@ -132,24 +157,44 @@ describe('date, amount, and row validation (#13683)', () => {
   });
 
   it('parses VND whole amounts and USD/EUR decimal amounts accurately without 1000x grouping corruption', () => {
-    expect(parseImportAmount('15.000.000 đ', 'VND')).toEqual({ amount: '15000000', negative: false });
-    expect(parseImportAmount('15,000,000', 'VND')).toEqual({ amount: '15000000', negative: false });
-    expect(parseImportAmount('-5.000.000', 'VND')).toEqual({ amount: '5000000', negative: true });
-    expect(parseImportAmount('1,250.50 USD', 'USD')).toEqual({ amount: '1250.5', negative: false });
-    expect(parseImportAmount('1.250,50', 'EUR')).toEqual({ amount: '1250.5', negative: false });
+    expect(parseImportAmount('15.000.000 đ', 'VND')).toEqual({ amount: '15000000', negative: false, explicitPositive: false });
+    expect(parseImportAmount('15,000,000', 'VND')).toEqual({ amount: '15000000', negative: false, explicitPositive: false });
+    expect(parseImportAmount('-5.000.000', 'VND')).toEqual({ amount: '5000000', negative: true, explicitPositive: false });
+    expect(parseImportAmount('+5.000.000', 'VND')).toEqual({ amount: '5000000', negative: false, explicitPositive: true });
+    expect(parseImportAmount('1,250.50 USD', 'USD')).toEqual({ amount: '1250.5', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1.250,50', 'EUR')).toEqual({ amount: '1250.5', negative: false, explicitPositive: false });
     // Single separator + 3 digits on text cells must be treated as thousands grouping (NEVER 1.5 or 25).
-    expect(parseImportAmount('1,500', 'USD', 'text')).toEqual({ amount: '1500', negative: false });
-    expect(parseImportAmount('25,000', 'USD', 'text')).toEqual({ amount: '25000', negative: false });
-    expect(parseImportAmount('1.500', 'EUR', 'text')).toEqual({ amount: '1500', negative: false });
-    // Native XLSX numeric cells always treat '.' as decimal.
-    expect(parseImportAmount('1500.5', 'USD', 'number')).toEqual({ amount: '1500.5', negative: false });
-    expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false });
+    expect(parseImportAmount('1,500', 'USD', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    expect(parseImportAmount('25,000', 'USD', 'text')).toEqual({ amount: '25000', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1.500', 'EUR', 'text')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    // Native XLSX numeric cells always treat '.' as decimal, clean IEEE-754 float noise, and expand scientific notation.
+    expect(parseImportAmount('1500.5', 'USD', 'number')).toEqual({ amount: '1500.5', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1234.5599999999999', 'USD', 'number')).toEqual({ amount: '1234.56', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1.5E7', 'VND', 'number')).toEqual({ amount: '15000000', negative: false, explicitPositive: false });
     // Ambiguous >= 4 integer digits + 3 trailing digits or zero-prefixed "0.500" on text cells are rejected.
     expect(parseImportAmount('1000.000', 'VND', 'text')).toBeNull();
     expect(parseImportAmount('0.500', 'USD', 'text')).toBeNull();
     expect(parseImportAmount('0', 'VND')).toBeNull();
     expect(parseImportAmount('100.5', 'VND')).toBeNull();
     expect(parseImportAmount('abc', 'VND')).toBeNull();
+  });
+
+  it('supports + and - direction symbols and signed schedules without a direction column', () => {
+    const withSymbols = parseScheduleCsvText('Name,Amount,Date,Direction\nReceipt,5000000,2026-10-20,+\nExpense,3000000,2026-10-21,-');
+    expect(withSymbols.ok).toBe(true);
+    if (!withSymbols.ok) return;
+    const symPreview = parseCashForecastImportRows(withSymbols.table, guessCashForecastColumnMapping(withSymbols.table.headers), { direction: 'out', category: 'other', recurrence: 'once' }, 'VND');
+    expect(symPreview.rows[0]?.payload?.direction).toBe('in');
+    expect(symPreview.rows[1]?.payload?.direction).toBe('out');
+
+    const signedOnly = parseScheduleCsvText('Name,Amount,Date\nReceipt,+5000000,2026-10-20\nUnsigned receipt,2000000,2026-10-21\nExpense,-3000000,2026-10-22');
+    expect(signedOnly.ok).toBe(true);
+    if (!signedOnly.ok) return;
+    const signedPreview = parseCashForecastImportRows(signedOnly.table, guessCashForecastColumnMapping(signedOnly.table.headers), { direction: 'out', category: 'other', recurrence: 'once' }, 'VND');
+    expect(signedPreview.rows[0]?.payload?.direction).toBe('in');
+    expect(signedPreview.rows[1]?.payload?.direction).toBe('in');
+    expect(signedPreview.rows[2]?.payload?.direction).toBe('out');
   });
 
   it('distinguishes accented Vietnamese Thuê (rent) from Thuế (tax) and rejects ambiguous unaccented thue', () => {

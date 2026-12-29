@@ -95,7 +95,26 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     });
   }
 
-  async function seedPitWithholding(o: Org, entity: string, date: string, amount: string): Promise<void> {
+  async function seedReversal(o: Org, entity: string, date: string, reversesEntryId: string, originalDebit3335: string, originalCredit3335: string): Promise<void> {
+    const entryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'Đảo bút toán TNCN', 'finance.manual_journal', $2, $4, $5)`,
+        [o.orgId, entryId, date, reversesEntryId, entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '3335', $3, $4, $5), ($1, $2, 2, '112', $4, $3, $5)`,
+        [o.orgId, entryId, originalCredit3335, originalDebit3335, entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, entryId);
+      await c.query('COMMIT');
+    });
+  }
+
+  async function seedPitWithholding(o: Org, entity: string, date: string, amount: string): Promise<string> {
     const entryId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -112,9 +131,10 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
       await syncPeriodBalanceDelta(c, o.orgId, entryId);
       await c.query('COMMIT');
     });
+    return entryId;
   }
 
-  async function seedPitPayment(o: Org, entity: string, date: string, amount: string): Promise<void> {
+  async function seedPitPayment(o: Org, entity: string, date: string, amount: string): Promise<string> {
     const entryId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -131,6 +151,7 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
       await syncPeriodBalanceDelta(c, o.orgId, entryId);
       await c.query('COMMIT');
     });
+    return entryId;
   }
 
   const forecast = (o: Org, input: Record<string, unknown> = {}) =>
@@ -227,6 +248,35 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     await seedPitPayment(o2, o2.entity, '2026-10-08', '4000000');
     const settled = await forecast(o2);
     expect(settled.taxEstimates.some((e) => e.kind === 'pit_withholding')).toBe(false);
+  });
+
+  it('handles reversals accurately: reversed post-period payment restores liability, prior-period accrual reversal reduces it, current-period accrual reversal leaves prior period unchanged', async () => {
+    const o = await setupOrg();
+    await rt.execute('kernel.org.set_vat_filing_period', { vatFilingPeriod: 'month' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    await seedOpeningCash(o, o.entity, '2026-09-01', '80000000');
+
+    const sepAccrualA = await seedPitWithholding(o, o.entity, '2026-09-20', '6000000');
+    const sepAccrualB = await seedPitWithholding(o, o.entity, '2026-09-25', '2000000');
+    const octAccrual = await seedPitWithholding(o, o.entity, '2026-10-05', '5000000');
+    const octPayment = await seedPitPayment(o, o.entity, '2026-10-06', '4000000');
+
+    // Reversal of October accrual (effective date in Oct) must NOT reduce September.
+    await seedReversal(o, o.entity, '2026-10-07', octAccrual, '0', '5000000');
+    // Reversal of October payment restores the 4M liability.
+    await seedReversal(o, o.entity, '2026-10-08', octPayment, '4000000', '0');
+    // Reversal of September 2M accrual posted in October (effective date in Sep) reduces September from 8M to 6M.
+    await seedReversal(o, o.entity, '2026-10-09', sepAccrualB, '0', '2000000');
+    expect(sepAccrualA).toBeTruthy();
+
+    const res = await forecast(o);
+    expect(res.taxEstimates).toContainEqual({
+      kind: 'pit_withholding',
+      obligation: 'pit_withholding',
+      period: '2026-09',
+      dueDate: PIT_DUE_MONTH,
+      amount: '6000000',
+      source: 'derived_tax',
+    });
   });
 
   it('skips TK 3335 PIT withholding estimate on household entities', async () => {

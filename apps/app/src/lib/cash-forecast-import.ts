@@ -147,14 +147,24 @@ function countOutsideQuotes(text: string, delimiter: string): number {
 
 export function parseScheduleCsvText(
   rawText: string,
+  forcedDelimiter?: '\t' | ',' | ';',
 ): { ok: true; table: ParsedScheduleTable } | { ok: false; error: CashForecastImportFileError } {
   const body = rawText.replace(/^\uFEFF/, '');
   if (body.trim() === '') return { ok: false, error: 'empty' };
 
-  const sample = body.split(/\r?\n/).slice(0, 20).join('\n');
-  const delimiter = [',', ';', '\t']
-    .map((d) => ({ d, n: countOutsideQuotes(sample, d) }))
-    .sort((a, b) => b.n - a.n)[0]?.d ?? ',';
+  const lines = body.split(/\r?\n/);
+  const headerLine = lines.find((l) => l.trim() !== '') ?? '';
+  const sample = lines.slice(0, 20).join('\n');
+  const delimiter =
+    forcedDelimiter ??
+    ([',', ';', '\t']
+      .map((d) => ({
+        d,
+        headerCount: countOutsideQuotes(headerLine, d),
+        sampleCount: countOutsideQuotes(sample, d),
+      }))
+      // Prefer delimiters actually present in the header row so unquoted commas inside amounts do not beat ';' or '\t'.
+      .sort((a, b) => Number(b.headerCount > 0) - Number(a.headerCount > 0) || b.headerCount - a.headerCount || b.sampleCount - a.sampleCount)[0]?.d ?? ',');
 
   const parsedRows: string[][] = [];
   const rowNumbers: number[] = [];
@@ -313,7 +323,7 @@ export async function parseScheduleFile(
   }
   if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
     if (file.size > MAX_CASH_FORECAST_CSV_BYTES) return { ok: false, error: 'too_large' };
-    return parseScheduleCsvText(await file.text());
+    return parseScheduleCsvText(await file.text(), lower.endsWith('.tsv') ? '\t' : undefined);
   }
   return { ok: false, error: 'unsupported_type' };
 }
@@ -365,8 +375,8 @@ const HEURISTIC_KEYWORDS: Readonly<Record<CashForecastImportField, readonly stri
   endDate: ['end date', 'ngay ket thuc', 'den ngay', 'until', 'ket thuc', 'stop date', 'expiry'],
   firstDate: ['first date', 'start date', 'due date', 'ngay bat dau', 'ngay du kien', 'ngay den han', 'ngay chi', 'ngay thu', 'ngay', 'date', 'han', 'schedule date'],
   amount: ['so tien', 'amount', 'gia tri', 'value', 'total', 'sotien', 'money', 'vnd', 'usd', 'tien'],
-  direction: ['thu chi', 'loai thu chi', 'chieu', 'direction', 'in out', 'flow', 'type', 'loai'],
-  category: ['danh muc', 'phan loai', 'nhom', 'category', 'group', 'khoan muc nhom'],
+  direction: ['chieu tien', 'thu chi', 'loai thu chi', 'chieu', 'direction', 'in out', 'flow'],
+  category: ['danh muc', 'phan loai', 'nhom', 'category', 'group', 'khoan muc nhom', 'loai', 'type'],
   recurrence: ['chu ky', 'tan suat', 'lap lai', 'recurrence', 'frequency', 'repeat', 'cycle', 'lap'],
   label: ['noi dung', 'dien giai', 'mo ta', 'ten khoan', 'khoan muc', 'description', 'label', 'name', 'item', 'memo', 'title', 'ten'],
 };
@@ -468,27 +478,39 @@ export function parseImportAmount(
   raw: string,
   currency: string,
   sourceKind: 'text' | 'number' = 'text',
-): { amount: string; negative: boolean } | null {
+): { amount: string; negative: boolean; explicitPositive: boolean } | null {
   const cleaned = stripControls(raw).replace(CURRENCY_SUFFIX_RE, '').replace(/\s+/g, '');
   if (cleaned === '') return null;
   let negative = false;
+  let explicitPositive = false;
   let body = cleaned;
   if (body.startsWith('-')) {
     negative = true;
     body = body.slice(1);
   } else if (body.startsWith('+')) {
+    explicitPositive = true;
     body = body.slice(1);
   }
-  if (body === '' || !/^[\d.,]+$/.test(body)) return null;
+  if (body === '') return null;
 
   const code = currency.trim().toUpperCase();
   const units = CURRENCY_MINOR_UNITS[code] ?? (code === '' ? 0 : 2);
   let canonicalText = body;
 
   if (sourceKind === 'number') {
-    // Native XLSX numeric cells always store '.' as the decimal mark and never carry thousands grouping.
-    if (!/^\d+(?:\.\d+)?$/.test(body)) return null;
+    // Native XLSX numeric cells store IEEE-754 floats (e.g. "1234.5599999999999" or "1.5E+7"):
+    // round to 15 significant digits before expanding and checking currency minor units (matches project-budget-line-import-dialog.tsx).
+    if (!/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(body)) return null;
+    try {
+      const dec = new Decimal(body);
+      if (!dec.isFinite() || dec.lessThanOrEqualTo(0)) return null;
+      const expanded = dec.toSignificantDigits(15, Decimal.ROUND_HALF_UP).toFixed();
+      canonicalText = expanded.includes('.') ? expanded.replace(/\.?0+$/, '') : expanded;
+    } catch {
+      return null;
+    }
   } else {
+    if (!/^[\d.,]+$/.test(body)) return null;
     const dots = (body.match(/\./g) ?? []).length;
     const commas = (body.match(/,/g) ?? []).length;
     if (dots > 0 && commas > 0) {
@@ -509,9 +531,9 @@ export function parseImportAmount(
     } else if (dots === 1 || commas === 1) {
       const sep = dots === 1 ? '.' : ',';
       const [intPart = '', fracPart = ''] = body.split(sep);
-      // Treat single separator followed by exactly 3 digits as thousands grouping when intPart is 1..3 digits
+      // Treat single separator followed by exactly 3 digits as thousands grouping when intPart is 1..3 non-zero digits
       // (so USD "1,500" and EUR "1.500" become 1500 instead of silently truncating to 1.5).
-      // Reject >= 4 integer digits with exactly 3 trailing digits on text cells as ambiguous (e.g. "1000.000").
+      // Reject >= 4 integer digits or zero-prefixed "0.500" on text cells as ambiguous.
       if (fracPart.length === 3) {
         if (intPart.length >= 1 && intPart.length <= 3 && !/^0+$/.test(intPart)) canonicalText = `${intPart}${fracPart}`;
         else return null;
@@ -531,14 +553,17 @@ export function parseImportAmount(
   const normalized = scaleCheckFrac === '' ? trimmedInt : `${trimmedInt}.${scaleCheckFrac}`;
   const value = new Decimal(normalized);
   if (!value.isFinite() || value.lessThanOrEqualTo(0)) return null;
-  return { amount: value.toFixed(), negative };
+  return { amount: value.toFixed(), negative, explicitPositive };
 }
 
 function parseDirection(raw: string): CashForecastEnteredDirection | null {
+  const trimmed = raw.trim();
+  if (trimmed === '+') return 'in';
+  if (trimmed === '-') return 'out';
   const f = foldHeader(raw);
   if (f === '') return null;
-  if (['in', 'inflow', 'receipt', 'thu', 'vao', 'dong tien vao', 'plus', 'income'].includes(f) || raw.trim() === '+') return 'in';
-  if (['out', 'outflow', 'payment', 'chi', 'ra', 'dong tien ra', 'minus', 'expense'].includes(f) || raw.trim() === '-') return 'out';
+  if (['in', 'inflow', 'receipt', 'thu', 'vao', 'dong tien vao', 'plus', 'income'].includes(f)) return 'in';
+  if (['out', 'outflow', 'payment', 'chi', 'ra', 'dong tien ra', 'minus', 'expense'].includes(f)) return 'out';
   return null;
 }
 
@@ -591,6 +616,16 @@ export function parseCashForecastImportRows(
   let inflowTotal = ZERO;
   let outflowTotal = ZERO;
 
+  // When direction is unmapped and the file contains any negative signed amount, treat unsigned positives as inflows
+  // so a signed bank-style schedule (+5M receipt, -3M expense) never turns receipts into outflows.
+  const hasSignedNegatives =
+    mapping.direction === null &&
+    mapping.amount !== null &&
+    table.rows.some((r, idx) => {
+      const amtKind = table.cellKinds[idx]?.[mapping.amount as number] ?? 'text';
+      return parseImportAmount(cellAt(r, mapping.amount), currency, amtKind)?.negative === true;
+    });
+
   for (let i = 0; i < table.rows.length; i++) {
     const rawRow = table.rows[i] ?? [];
     const rowNo = table.rowNumbers[i] ?? i + 2;
@@ -619,6 +654,8 @@ export function parseCashForecastImportRows(
     } else if (parsedAmount?.negative) {
       // Infer outflow on any negative amount when the direction cell is unmapped or blank so it never becomes an inflow.
       direction = 'out';
+    } else if (parsedAmount?.explicitPositive || hasSignedNegatives) {
+      direction = 'in';
     }
     if (parsedAmount?.negative && mapping.direction !== null && rawDirection !== '') {
       errors.push('invalid_amount');
