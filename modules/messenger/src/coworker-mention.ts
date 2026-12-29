@@ -308,7 +308,7 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:(?:xin\s+)?(?:chào|chao)|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|vào|vao|đến|den|tới|toi|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|ban|sếp|sep|team|nhân viên|nhan vien|nhân sự|nhan su|khách hàng|khach hang|khách|khach|đối tác|doi tac|đồng nghiệp|dong nghiep|nhà cung cấp|nha cung cap|kế toán|ke toan|cộng tác viên|cong tac vien|quản lý|quan ly|chủ nhà|chu nha|đại lý|dai ly|bên|ben|công ty|cong ty|shop|cửa hàng|cua hang|tài khoản|tai khoan|tk|stk))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|cua|từ|tu|theo|cùng|cung|vào|vao|đến|den|tới|toi|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|ban|sếp|sep|team|nhân viên|nhan vien|nhân sự|nhan su|khách hàng|khach hang|khách|khach|đối tác|doi tac|đồng nghiệp|dong nghiep|nhà cung cấp|nha cung cap|kế toán|ke toan|cộng tác viên|cong tac vien|quản lý|quan ly|chủ nhà|chu nha|đại lý|dai ly|bên|ben|công ty|cong ty|shop|cửa hàng|cua hang|tài khoản|tai khoan|tk|stk))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
@@ -434,9 +434,9 @@ const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
   /(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})/iu;
-const COORD_CONJ_NFC_RE = /(?<!\p{L})(?:và|and)(?!\p{L})/iu;
+const COORD_CONJ_NFC_RE = /(?<!\p{L})(?:và|va|and)(?!\p{L})/iu;
 const NOTIFY_HANDOFF_VERB_NFC_RE =
-  /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
+  /^(?:nhắc|nhac|nhắn|nhan|báo|bao|thông báo|thong bao|tag|bàn giao|ban giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
   /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|lien he|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|đăng ký|dang ky|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
@@ -597,7 +597,7 @@ function isGreetingOrBareVerb(text: string): boolean {
 
 const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if|khi|when|once|after)(?!\p{L})/iu;
 const SOFT_SUFFIX_CONN_NFC_RE =
-  /^\s*(?:và|and|rồi|roi|sau đó|sau do|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})\s*/iu;
+  /^\s*(?:và|va|and|rồi|roi|sau đó|sau do|tiếp theo|tiep theo|đồng thời|dong thoi|then|and then|after that|afterwards)(?!\p{L})\s*/iu;
 
 function stripLeadingContinuation(
   rawBetween: string,
@@ -632,7 +632,7 @@ function isTrivialOrClosingRemark(cleaned: string): boolean {
 }
 
 const ENDS_WITH_CONNECTOR_NFC_RE =
-  /(?<!\p{L})(?:và|and|hoặc|or|cùng|rồi|sau đó|xong|tiếp theo|đồng thời|then|after that|afterwards)$|[&+/]$/iu;
+  /(?<!\p{L})(?:và|va|and|hoặc|hoac|or|cùng|cung|rồi|roi|sau đó|sau do|xong|tiếp theo|tiep theo|đồng thời|dong thoi|then|after that|afterwards)$|[&+/]$/iu;
 
 function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   // Collapse digit separators on NFC text so formatted amounts (5.000.000đ, 5,000,000) stay intact

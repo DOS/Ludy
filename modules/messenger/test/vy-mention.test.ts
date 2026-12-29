@@ -1669,5 +1669,35 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         detectR2R3ActionIntent(extractCoworkerSegmentInfo(threeMentionTaskMsg, 'sales').classificationText),
       ).toBeNull();
     }
+
+    // Unaccented dangling connectors, notify/handoff verbs, and possessive prepositions must NOT defer R3 transfers.
+    for (const unaccentedNoDeferMsg of [
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu cho An va @Dy',
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu cho ABC roi @Dy',
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu cho ABC va nhac @Dy',
+      'Kiem tra so du @Ly, thanh toan hoa don cua @Dy',
+    ]) {
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedNoDeferMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedNoDeferMsg, 'sales').classificationText),
+      ).toBeNull();
+    }
+
+    // Unaccented soft-connector suffix clause ("va") routes the R3 transfer to the following coworker.
+    const unaccentedSoftSuffixMsg = 'Tom tat doanh thu @Vy va chuyen khoan 5 trieu @Ly';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedSoftSuffixMsg, 'gm').classificationText),
+    ).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(unaccentedSoftSuffixMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
