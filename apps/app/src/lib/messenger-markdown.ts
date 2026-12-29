@@ -86,7 +86,37 @@ function guardMaxLength(original: MessengerTextEdit, next: MessengerTextEdit, ma
   return next.value.length <= maxLength ? next : original;
 }
 
-const INLINE_LINE_PREFIX_RE = /^(?: {0,3}>\s+| {0,3}(?:[-*]|\d+\.)\s+)/;
+const INLINE_LINE_PREFIX_RE = /^(?: {0,3}>\s+| {0,3}(?:[-*]|(?:0|[1-9]\d{0,8})\.)\s+)/;
+
+function isOuterWrapped(
+  core: string,
+  marker: string,
+  kind: 'bold' | 'italic' | 'strike' | 'code',
+): boolean {
+  const len = marker.length;
+  if (kind === 'code') {
+    return (
+      core.length >= 2 &&
+      core.startsWith('`') &&
+      core.endsWith('`') &&
+      core.indexOf('`', 1) === core.length - 1
+    );
+  }
+  if (kind === 'italic') {
+    return (
+      core.length >= 2 &&
+      core.startsWith('*') &&
+      core.endsWith('*') &&
+      !(core.startsWith('**') && core.endsWith('**')) &&
+      findInlineCloseItalic(core, 1) === core.length - 1
+    );
+  }
+  if (core.length < len * 2 || !core.startsWith(marker) || !core.endsWith(marker)) {
+    return false;
+  }
+  const ch = kind === 'bold' ? '*' : '~';
+  return findInlineCloseDouble(core, len, ch) === core.length - len;
+}
 
 function wrapSingleSegment(
   segment: string,
@@ -102,15 +132,7 @@ function wrapSingleSegment(
   const trail = segment.slice(coreEnd);
   const len = marker.length;
 
-  const isWrapped =
-    kind === 'italic'
-      ? core.length >= 2 &&
-        core.startsWith('*') &&
-        core.endsWith('*') &&
-        !(core.startsWith('**') && core.endsWith('**'))
-      : core.length >= len * 2 && core.startsWith(marker) && core.endsWith(marker);
-
-  return isWrapped
+  return isOuterWrapped(core, marker, kind)
     ? `${lead}${core.slice(len, -len)}${trail}`
     : `${lead}${marker}${core}${marker}${trail}`;
 }
@@ -122,16 +144,7 @@ function isLineSegmentWrapped(
 ): boolean {
   const core = segment.trim();
   if (core.length === 0) return true;
-  const len = marker.length;
-  if (kind === 'italic') {
-    return (
-      core.length >= 2 &&
-      core.startsWith('*') &&
-      core.endsWith('*') &&
-      !(core.startsWith('**') && core.endsWith('**'))
-    );
-  }
-  return core.length >= len * 2 && core.startsWith(marker) && core.endsWith(marker);
+  return isOuterWrapped(core, marker, kind);
 }
 
 function toggleInlineWrap(
@@ -144,7 +157,7 @@ function toggleInlineWrap(
   let end = Math.max(start, Math.min(edit.end, value.length));
   while (start < end && /\s/.test(value[start] ?? '')) start += 1;
   while (end > start && /\s/.test(value[end - 1] ?? '')) end -= 1;
-  const selected = value.slice(start, end);
+  let selected = value.slice(start, end);
   const len = marker.length;
 
   // Multi-line selection: wrap or unwrap each non-empty line independently (preserving list/quote prefixes)
@@ -172,6 +185,17 @@ function toggleInlineWrap(
     };
   }
 
+  // Single-line selection starting at a line start: keep any list/quote prefix outside the inline markers
+  // (e.g. selecting "- item" and clicking Bold yields "- **item**", never "**- item**").
+  if (start === 0 || value[start - 1] === '\n') {
+    const linePrefix = selected.match(INLINE_LINE_PREFIX_RE)?.[0] ?? '';
+    if (linePrefix.length > 0) {
+      start += linePrefix.length;
+      while (start < end && /\s/.test(value[start] ?? '')) start += 1;
+      selected = value.slice(start, end);
+    }
+  }
+
   if (kind === 'italic') {
     const before = countCharBefore(value, start, '*');
     const after = countCharAfter(value, end, '*');
@@ -182,12 +206,7 @@ function toggleInlineWrap(
         end: end - 1,
       };
     }
-    if (
-      selected.length >= 2 &&
-      selected.startsWith('*') &&
-      selected.endsWith('*') &&
-      !(selected.startsWith('**') && selected.endsWith('**'))
-    ) {
+    if (isOuterWrapped(selected, marker, kind)) {
       return {
         value: value.slice(0, start) + selected.slice(1, -1) + value.slice(end),
         start,
@@ -202,7 +221,7 @@ function toggleInlineWrap(
         end: end - len,
       };
     }
-    if (selected.length >= len * 2 && selected.startsWith(marker) && selected.endsWith(marker)) {
+    if (isOuterWrapped(selected, marker, kind)) {
       return {
         value: value.slice(0, start) + selected.slice(len, -len) + value.slice(end),
         start,
@@ -390,10 +409,11 @@ export type MessengerInlineNode =
 
 const SAFE_LINK_RE = /^https?:\/\/[^\s<>()[\]"']+$/i;
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`~]*)$/;
-const QUOTE_LINE_RE = /^ {0,3}>\s?(.*)$/;
+// Match stripMarkdownCodePreservingOffsets (client + backend) so mention detection and rendering always agree on fences.
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const QUOTE_LINE_RE = /^ {0,3}>(?:\s(.*))?$/;
 const BULLET_LINE_RE = /^ {0,3}[-*]\s+(.+)$/;
-const ORDERED_LINE_RE = /^ {0,3}(\d+)\.\s+(.+)$/;
+const ORDERED_LINE_RE = /^ {0,3}(0|[1-9]\d{0,8})\.\s+(.+)$/;
 
 function stripUnsafeControls(text: string): string {
   let out = '';

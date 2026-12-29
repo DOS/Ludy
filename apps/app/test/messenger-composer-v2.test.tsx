@@ -203,8 +203,53 @@ describe('messenger-markdown pure helpers (#13701)', () => {
     expect(parseMessengerInlineNodes('2**3**4')).toEqual([{ kind: 'text', text: '2**3**4' }]);
     expect(parseMessengerInlineNodes('foo~~bar~~baz')).toEqual([{ kind: 'text', text: 'foo~~bar~~baz' }]);
 
+    // Bounded ordered-list regex keeps phone numbers / leading zeros / >9-digit numbers verbatim as paragraphs.
+    expect(parseMessengerMarkdownBlocks('0912345678. Gọi lại')).toEqual([
+      { kind: 'paragraph', lines: ['0912345678. Gọi lại'] },
+    ]);
+    expect(parseMessengerMarkdownBlocks('9999999999. Số quá lớn')).toEqual([
+      { kind: 'paragraph', lines: ['9999999999. Số quá lớn'] },
+    ]);
+
+    // Quote syntax requires whitespace or EOL after ">" so comparisons stay verbatim.
+    expect(parseMessengerMarkdownBlocks('>500k cần duyệt')).toEqual([
+      { kind: 'paragraph', lines: ['>500k cần duyệt'] },
+    ]);
+
+    // Fence opener parity with stripMarkdownCodePreservingOffsets: info strings with backticks still open a fence.
+    expect(parseMessengerMarkdownBlocks('```code``` @Ly')).toEqual([
+      { kind: 'codeBlock', code: '', lang: 'code``` @Ly' },
+    ]);
+
     const adversarial = '**a '.repeat(200) + '*b '.repeat(200) + '~~c '.repeat(200);
     expect(parseMessengerInlineNodes(adversarial).length).toBeGreaterThan(0);
+  });
+
+  it('keeps single-line list/quote prefixes outside inline markers and avoids corrupting double-span selections', () => {
+    const bulleted = applyMessengerFormat({ value: 'item', start: 0, end: 4 }, 'bulletList');
+    expect(bulleted).toEqual({ value: '- item', start: 0, end: 6 });
+    const boldBullet = applyMessengerFormat(bulleted, 'bold');
+    expect(boldBullet).toEqual({ value: '- **item**', start: 4, end: 8 });
+    expect(parseMessengerMarkdownBlocks(boldBullet.value)).toEqual([{ kind: 'ul', items: ['**item**'] }]);
+    expect(applyMessengerFormat(boldBullet, 'bold').value).toBe('- item');
+
+    const quoteItalic = applyMessengerFormat({ value: '> note', start: 0, end: 6 }, 'italic');
+    expect(quoteItalic).toEqual({ value: '> *note*', start: 3, end: 7 });
+    expect(parseMessengerMarkdownBlocks(quoteItalic.value)).toEqual([{ kind: 'quote', lines: ['*note*'] }]);
+
+    // Selecting two separate bold/strike/code/italic spans wraps the whole selection instead of stripping inner edges.
+    expect(applyMessengerFormat({ value: '**a** and **b**', start: 0, end: 15 }, 'bold').value).toBe(
+      '****a** and **b****',
+    );
+    expect(applyMessengerFormat({ value: '`a` and `b`', start: 0, end: 11 }, 'code').value).toBe(
+      '``a` and `b``',
+    );
+    expect(applyMessengerFormat({ value: '~~a~~ and ~~b~~', start: 0, end: 15 }, 'strike').value).toBe(
+      '~~~~a~~ and ~~b~~~~',
+    );
+    expect(applyMessengerFormat({ value: '*a* and *b*', start: 0, end: 11 }, 'italic').value).toBe(
+      '**a* and *b**',
+    );
   });
 
   it('wraps and unwraps multi-line selections line-by-line preserving list/quote prefixes', () => {
