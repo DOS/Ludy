@@ -371,6 +371,13 @@ describe('My work', () => {
       date: '2026-12-30',
       time: '20:45',
     });
+    // Regression: a preset picked in America/New_York stays consistent when projected into Asia/Ho_Chi_Minh
+    const nyPreset = computeReminderPreset('2026-12-30', '09:00', 'America/New_York', 15);
+    expect(nyPreset).toEqual({ date: '2026-12-30', time: '08:45', iso: '2026-12-30T13:45:00.000Z' });
+    expect(projectInstantToLocal(nyPreset!.iso, 'Asia/Ho_Chi_Minh')).toEqual({
+      date: '2026-12-30',
+      time: '20:45',
+    });
     expect(formatInstantInTimeZone('2026-12-30T13:45:00.000Z', 'America/New_York', 'en')).toContain('08:45');
     expect(formatInstantInTimeZone('2026-12-30T13:45:00.000Z', 'Asia/Ho_Chi_Minh', 'vi')).toContain('20:45');
   });

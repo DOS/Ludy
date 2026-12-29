@@ -167,6 +167,7 @@ function makeTodo(overrides: Partial<Todo> & { id: string; title: string }): Tod
 const originalWindow = globalThis.window;
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalWindow === undefined) {
     Reflect.deleteProperty(globalThis, 'window');
   } else {
@@ -425,6 +426,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
   });
 
   it('renders custom reminder mode picker, date/time fields, presets, timezone label, and mobile 44px targets (#13815)', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-29T10:00:00.000Z') });
     state.client.clear();
     const customTodo = makeTodo({
       id: 'todo-custom-remind-1',

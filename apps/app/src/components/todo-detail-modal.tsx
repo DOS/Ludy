@@ -265,6 +265,7 @@ export function TodoDetailEditor({
   const [remindCustomEdited, setRemindCustomEdited] = useState<{ date: string; time: string; presetIso: string | null } | null>(null);
   const [remindDateInvalid, setRemindDateInvalid] = useState(false);
   const [remindTimeInvalid, setRemindTimeInvalid] = useState(false);
+  const [remindInputResetKey, setRemindInputResetKey] = useState(0);
   const [remindSubmitAttempted, setRemindSubmitAttempted] = useState(false);
   const remindSectionRef = useRef<HTMLDivElement>(null);
   const remindRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -285,9 +286,21 @@ export function TodoDetailEditor({
   const activeTimeZone = effectiveTodoTimeZone(todo.timeZone, dueOn, todo.dueOn);
   const projectedInitialCustom =
     initialReminder.mode === 'custom' ? projectInstantToLocal(todo.remindAt, activeTimeZone) : { date: '', time: '' };
-  const remindCustomDate = remindCustomEdited !== null ? remindCustomEdited.date : projectedInitialCustom.date;
-  const remindCustomTime = remindCustomEdited !== null ? remindCustomEdited.time : projectedInitialCustom.time;
   const remindPresetIso = remindCustomEdited?.presetIso ?? null;
+  const projectedPreset = remindPresetIso !== null ? projectInstantToLocal(remindPresetIso, activeTimeZone) : null;
+  const remindCustomDate =
+    projectedPreset !== null
+      ? projectedPreset.date
+      : remindCustomEdited !== null
+        ? remindCustomEdited.date
+        : projectedInitialCustom.date;
+  const remindCustomTime =
+    projectedPreset !== null
+      ? projectedPreset.time
+      : remindCustomEdited !== null
+        ? remindCustomEdited.time
+        : projectedInitialCustom.time;
+  const remindFieldKey = `${remindInputResetKey}:${remindCustomEdited === null || remindPresetIso !== null ? activeTimeZone : 'manual'}`;
   const remindRawInvalid = remindMode === 'custom' && (remindDateInvalid || remindTimeInvalid);
   const reminderDirty =
     remindMode !== initialReminder.mode ||
@@ -886,6 +899,7 @@ export function TodoDetailEditor({
                   <label className="block text-xs">
                     <span className="text-subtle-foreground">{t('remindCustomDateLabel')}</span>
                     <DateInput
+                      key={`remind-date-${remindFieldKey}`}
                       value={remindCustomDate}
                       onChange={(nextDate) => {
                         setRemindCustomEdited({ date: nextDate, time: remindCustomTime, presetIso: null });
@@ -904,6 +918,7 @@ export function TodoDetailEditor({
                   <label className="block text-xs">
                     <span className="text-subtle-foreground">{t('remindCustomTimeLabel')}</span>
                     <TimeInput
+                      key={`remind-time-${remindFieldKey}`}
                       value={remindCustomTime}
                       onChange={(nextTime) => {
                         setRemindCustomEdited({ date: remindCustomDate, time: nextTime, presetIso: null });
@@ -948,6 +963,7 @@ export function TodoDetailEditor({
                               setRemindCustomEdited({ date: preset.date, time: preset.time, presetIso: preset.iso });
                               setRemindDateInvalid(false);
                               setRemindTimeInvalid(false);
+                              setRemindInputResetKey((k) => k + 1);
                               setRemindSubmitAttempted(false);
                             }}
                             className={cn(
