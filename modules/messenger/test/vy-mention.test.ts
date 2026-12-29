@@ -332,5 +332,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const greetingMultilineMsg = 'Chào team\n@Vy\n@Ly\ntóm tắt doanh thu';
     expect(extractCoworkerSegment(greetingMultilineMsg, 'gm')).toBe('Chào team; tóm tắt doanh thu');
     expect(extractCoworkerSegment(greetingMultilineMsg, 'finance')).toBe('Chào team; tóm tắt doanh thu');
+
+    // Leading R3 action splits cleanly from unlisted verbs (', ' and ' và ') and adjacent target pairs.
+    for (const sep of [', ', ' và ']) {
+      const unlistedVerbMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy cập nhật CRM`;
+      expect(extractCoworkerSegment(unlistedVerbMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(unlistedVerbMsg, 'sales')).toBe('cập nhật CRM');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedVerbMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedVerbMsg, 'sales'))).toBeNull();
+    }
+
+    const leadingThenPairMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy @Uy gửi báo giá';
+    expect(extractCoworkerSegment(leadingThenPairMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(leadingThenPairMsg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(leadingThenPairMsg, 'marketing')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingThenPairMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Bare mention without trailing punctuation still stays isolated from another coworker's R3 action.
+    const bareNoPunctMsg = '@Ly chuyển khoản 5 triệu cho @Dy';
+    expect(extractCoworkerSegment(bareNoPunctMsg, 'sales')).toBe('@Dy');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareNoPunctMsg, 'sales'))).toBeNull();
+
+    // Leading instruction followed by bare mention lines ending in a particle stays shared.
+    const leadingListWithParticleMsg = 'Tóm tắt doanh thu\n@Vy\n@Ly nhé';
+    expect(extractCoworkerSegment(leadingListWithParticleMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(leadingListWithParticleMsg, 'finance')).toBe('Tóm tắt doanh thu');
   });
 });

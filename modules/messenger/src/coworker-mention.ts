@@ -340,6 +340,9 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
   return 1;
 }
 
+const CONTINUATION_TAIL_RE =
+  /^(?:ngay|gap|som|luon|hom nay|truoc|sau|cho\b|to\b|for\b|bang\b|qua\b|tai\b|vao\b|tu\b|cua\b|nhung\b|chi\b|neu\b|khi\b|sau khi\b|truoc khi\b|but\b|only\b|if\b|after\b|before\b|unless\b|\d)/i;
+
 function isLeadingInstruction(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return true;
   const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
@@ -348,10 +351,18 @@ function isLeadingInstruction(text: string): boolean {
   return !isTrivialTrailingText(norm.replace(READ_OR_DRAFT_ONLY_RE, '').trim());
 }
 
-function isIndependentTrailingAction(text: string): boolean {
-  if (detectR2R3ActionIntent(text) !== null) return true;
-  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
-  return READ_OR_DRAFT_ONLY_RE.test(norm);
+function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): string {
+  let runEnd = startIdx;
+  while (runEnd + 1 < allSpans.length) {
+    const gap = nfc.slice(allSpans[runEnd]!.end, allSpans[runEnd + 1]!.start);
+    if (isConnectorOnlyGap(cleanSegmentText(gap))) {
+      runEnd += 1;
+      continue;
+    }
+    break;
+  }
+  const after = allSpans[runEnd + 1];
+  return cleanSegmentText(nfc.slice(allSpans[runEnd]!.end, after ? after.start : nfc.length));
 }
 
 /**
@@ -376,6 +387,7 @@ export function extractCoworkerSegment(
 
   const segments: string[] = [];
   let otherGroupClaimed = false;
+  let sawBareGroup = false;
   let trivialLocalFallback: string | null = null;
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
@@ -388,27 +400,31 @@ export function extractCoworkerSegment(
     let groupEndIdx = groupStartIdx;
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
-      // Do not merge across ';' or newline when the leading group already has an action instruction.
-      if (leadingIsAction && /[;\n]/.test(gap)) {
+      const cleanedGap = cleanSegmentText(gap);
+      if (!isConnectorOnlyGap(cleanedGap)) {
         break;
       }
-      if (isConnectorOnlyGap(cleanSegmentText(gap))) {
-        // When both the leading instruction and the text after the next mention are independent actions,
-        // stop the group so e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá" does not bleed.
-        if (leadingIsAction) {
-          const nextAfter = allSpans[groupEndIdx + 2];
-          const nextTrailing = cleanSegmentText(
-            nfc.slice(allSpans[groupEndIdx + 1]!.end, nextAfter ? nextAfter.start : nfc.length),
-          );
-          if (isIndependentTrailingAction(nextTrailing)) {
+      if (leadingIsAction) {
+        const runTrailing = getAdjacentRunTrailing(nfc, allSpans, groupEndIdx + 1);
+        const runHasText = !isTrivialTrailingText(runTrailing);
+        // Break across ';' or newline only when the following run has its own instruction
+        // (so "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stays shared).
+        if (/[;\n]/.test(gap)) {
+          if (runHasText) break;
+        } else {
+          // Break across an explicit ',', 'và', or 'and' separator when the following run carries a
+          // non-continuation clause (so "Chuyển khoản 5 triệu @Ly, @Dy cập nhật CRM" and
+          // "Chuyển khoản 5 triệu @Ly, @Dy @Uy gửi báo giá" split cleanly).
+          const gapNorm = stripDiacritics(gap).toLowerCase();
+          const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
+          const runNorm = stripDiacritics(runTrailing).toLowerCase();
+          if (hasExplicitSep && runHasText && !CONTINUATION_TAIL_RE.test(runNorm)) {
             break;
           }
         }
-        groupEndIdx += 1;
-        groupKeys.add(allSpans[groupEndIdx]!.key);
-        continue;
       }
-      break;
+      groupEndIdx += 1;
+      groupKeys.add(allSpans[groupEndIdx]!.key);
     }
 
     const lastSpan = allSpans[groupEndIdx]!;
@@ -434,8 +450,11 @@ export function extractCoworkerSegment(
         segments.push(leadingText);
       } else if (hasTrailing) {
         segments.push(trailingText);
-      } else if (trailingText.length > 0 && trivialLocalFallback === null) {
-        trivialLocalFallback = trailingText;
+      } else if (groupStartIdx > 0 || trailingText.length > 0) {
+        sawBareGroup = true;
+        if (trailingText.length > 0 && trivialLocalFallback === null) {
+          trivialLocalFallback = trailingText;
+        }
       }
     } else if (hasLeading || hasTrailing) {
       otherGroupClaimed = true;
@@ -450,9 +469,11 @@ export function extractCoworkerSegment(
     return segments.join('; ').trim();
   }
 
-  // Keep a bare coworker's own punctuation/particle tail instead of inheriting another group's instruction.
-  if (trivialLocalFallback !== null && otherGroupClaimed) {
-    return trivialLocalFallback;
+  // Keep a bare coworker's own punctuation/particle tail (or @<name>) instead of inheriting another group's action.
+  if (sawBareGroup && otherGroupClaimed) {
+    if (trivialLocalFallback !== null) return trivialLocalFallback;
+    const mentionLabel = customNames?.[coworkerKey]?.trim() || COWORKER_ROSTER[coworkerKey];
+    return `@${mentionLabel}`;
   }
 
   // Fallback when no non-trivial clause matched any mention group for this coworker.
