@@ -692,7 +692,18 @@ export const dyCskhTriageSave = defineCommand({
       existing.last_seq > normalizedTriage.lastSeq ||
       (stored !== null && stored.triage.lastSeq > normalizedTriage.lastSeq)
     ) {
-      return stored?.triage ?? normalizedTriage;
+      if (
+        stored === null ||
+        (stored.triage.lastSeq === normalizedTriage.lastSeq &&
+          stored.triage.triagedAt === normalizedTriage.triagedAt)
+      ) {
+        throw new DomainError(
+          'CONVERSATION_TRIAGE_STALE',
+          409,
+          'Nội dung hội thoại vừa thay đổi, vui lòng thử lại',
+        );
+      }
+      return stored.triage;
     }
 
     const currentInbound = await readVisibleInboundMessages(ctx, input.conversationId);

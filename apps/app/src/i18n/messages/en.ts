@@ -26212,6 +26212,7 @@ export const en = {
         internalOnlyNote: 'Internal tagging and lead scoring only; no message is ever sent to the customer automatically.',
         refresh: 'Re-run triage',
         refreshed: 'Conversation triage updated',
+        staleNotice: 'The conversation changed before the new triage could be saved. Please try again.',
         hotLead: 'Hot lead',
         intent: {
           support: 'Support',
