@@ -588,9 +588,15 @@ export function extractCoworkerSegment(
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
       // For suffix-style instructions separated by '.' or ',' (e.g. "Tóm tắt doanh thu @Vy. Chuyển khoản 5 triệu @Ly"),
-      // if this group already has leading text and the next group has no trailing text of its own, bind the
-      // intervening clause to the next group instead of bleeding it into this one.
-      if (gHasUnclaimedLeading && gHasTrailing && gNext && /^\s*[.,]/.test(gTrailingRaw)) {
+      // only when this group already has its own independent leading action, bind the intervening clause to the next
+      // group if the next group has no independent trailing action of its own.
+      if (
+        gHasUnclaimedLeading &&
+        gHasTrailing &&
+        gNext &&
+        /^\s*[.,]/.test(gTrailingRaw) &&
+        isSplittableLeadingAction(joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]))
+      ) {
         let nextEnd = gEnd + 1;
         while (nextEnd + 1 < clauseSpans.length) {
           const nextGap = nfc.slice(clauseSpans[nextEnd]!.end, clauseSpans[nextEnd + 1]!.start);
@@ -603,8 +609,12 @@ export function extractCoworkerSegment(
         const nextLast = clauseSpans[nextEnd]!;
         const nextAfter = clauseSpans[nextEnd + 1];
         const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clause.end));
-        if (isTrivialTrailingText(nextTrailing)) {
-          deferredTrailing = gTrailing.replace(/^[.,\s]+/, '').trim();
+        const strippedTrailing = gTrailing.replace(/^[.,\s]+/, '').trim();
+        if (
+          isTrivialTrailingText(nextTrailing) ||
+          (isIndependentActionClause(strippedTrailing) && !isIndependentActionClause(nextTrailing))
+        ) {
+          deferredTrailing = strippedTrailing;
           gTrailing = '';
           gHasTrailing = false;
         }
@@ -709,7 +719,10 @@ export function extractCoworkerSegment(
   }
 
   if (droppedBareMentions.has(coworkerKey)) {
-    return droppedBareMentions.get(coworkerKey) ?? '';
+    const local = droppedBareMentions.get(coworkerKey) ?? '';
+    if (local.length > 0) return local;
+    const mentionLabel = customNames?.[coworkerKey]?.trim() || COWORKER_ROSTER[coworkerKey];
+    return `@${mentionLabel}`;
   }
 
   // No clause matched any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.

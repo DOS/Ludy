@@ -617,5 +617,38 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const textAfterFenceMsg = '@Vy xem code:\n```\nx\n```\nrồi giải thích\n@Dy gửi báo giá';
     expect(extractCoworkerSegment(textAfterFenceMsg, 'gm')).toBe('xem code\n```\nx\n```\nrồi giải thích');
     expect(extractCoworkerSegment(textAfterFenceMsg, 'sales')).toBe('gửi báo giá');
+
+    // Suffix deferral also applies when the final mention has a short non-action tail like "ngay nhé".
+    const suffixWithTailMsg = 'Tóm tắt doanh thu @Vy. Chuyển khoản 5 triệu cho ABC @Ly ngay nhé';
+    expect(extractCoworkerSegment(suffixWithTailMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixWithTailMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC; ngay nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixWithTailMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixWithTailMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Greeting/preface before the addressed coworker must NOT defer its instruction to a later referenced coworker.
+    const greetingAddressedR3Msg = 'Chào @Ly, chuyển khoản 5 triệu cho ABC rồi báo @Vy nhé';
+    expect(extractCoworkerSegment(greetingAddressedR3Msg, 'finance')).toBe(
+      'Chào; chuyển khoản 5 triệu cho ABC rồi báo',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingAddressedR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const prefaceAddressedR2Msg = 'Nhờ @Dy, gửi báo giá cho khách rồi báo @Vy';
+    expect(extractCoworkerSegment(prefaceAddressedR2Msg, 'sales')).toBe('Nhờ; gửi báo giá cho khách rồi báo');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceAddressedR2Msg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // A dropped bare mention with empty local text returns its own non-empty, intent-free mention token.
+    const droppedEmptyLocalMsg = '@Vy\n@Ly. @Dy gửi báo giá';
+    expect(extractCoworkerSegment(droppedEmptyLocalMsg, 'gm')).toBe('@Vy');
+    expect(extractCoworkerSegment(droppedEmptyLocalMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(droppedEmptyLocalMsg, 'gm'))).toBeNull();
   });
 });
