@@ -21,6 +21,7 @@ import {
   MailThreadList,
   MailThreadReader,
   MailWorkspace,
+  differentReplyTo,
   formatAttachmentSize,
   formatMailAddress,
   formatMailTimestamp,
@@ -1599,6 +1600,37 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+
+    // 5b. An email with a Reply-To is answered there, and the open email says so before anything is sent (#13785).
+    await domHarness.teardownScopedDom();
+    const { container: replyToContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [
+            {
+              ...SAMPLE_MESSAGE_HTML,
+              from: { address: 'noreply@forms.example', name: 'Website' },
+              replyTo: [{ address: 'lan@customer.example', name: 'Lan' }],
+            },
+          ],
+        }}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    expect(replyToContainer.querySelector('[data-testid="mail-message-reply-to-msg-1"]')?.textContent).toContain(
+      'Lan <lan@customer.example>',
+    );
+    await act(async () => {
+      clickNode(replyToContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-to-lan@customer.example"]')).not.toBeNull();
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-to-noreply@forms.example"]')).toBeNull();
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+    expect(differentReplyTo({ from: { address: 'a@x.test', name: null }, replyTo: [{ address: 'A@x.test', name: null }] })).toEqual([]);
 
     // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
     await domHarness.teardownScopedDom();

@@ -366,6 +366,10 @@ export const mailSyncApply = defineCommand({
               : {
                   sanitized_html_key: msg.sanitizedHtmlKey ?? null,
                   has_remote_images: msg.hasRemoteImages,
+                  // Emails stored before the column existed get theirs when they are read again (#13785).
+                  ...(msg.replyToAddresses.length > 0
+                    ? { reply_to_addresses: JSON.stringify(msg.replyToAddresses) }
+                    : {}),
                 }),
             ...(reconciledPendingSend
               ? {
@@ -419,6 +423,7 @@ export const mailSyncApply = defineCommand({
             to_addresses: JSON.stringify(msg.toAddresses),
             cc_addresses: JSON.stringify(msg.ccAddresses),
             bcc_addresses: JSON.stringify(msg.bccAddresses),
+            reply_to_addresses: JSON.stringify(msg.replyToAddresses),
             subject: msg.subject.slice(0, 1000),
             body_text: msg.bodyText.slice(0, 200_000),
             sanitized_html_key: msg.sanitizedHtmlKey ?? null,

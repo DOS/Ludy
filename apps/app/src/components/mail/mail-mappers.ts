@@ -158,6 +158,7 @@ export function mapMessageToUi(
     to: msg.toAddresses.map(mapAddressToUi),
     cc: msg.ccAddresses.map(mapAddressToUi),
     bcc: msg.bccAddresses.map(mapAddressToUi),
+    replyTo: (msg.replyToAddresses ?? []).map(mapAddressToUi),
     subject: msg.subject,
     sentAt: msg.sentAt ?? msg.createdAt,
     bodyText: msg.bodyText,

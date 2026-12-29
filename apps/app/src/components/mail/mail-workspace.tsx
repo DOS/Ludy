@@ -7,6 +7,7 @@
 // - aria-live="polite" region announcing navigation, sync, remote-image, and composer state changes.
 // - 100% functional with AI off; zero coworker chatbots or separate AI chat drawers.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { resolveMailReplyRecipients } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
@@ -180,16 +181,17 @@ function buildReplyDraft(
   const ccSet = new Set<string>();
 
   if (mode !== 'forward') {
-    const latestFrom = latestMessage?.from.address.trim().toLowerCase() ?? '';
-    const isSelfSent = Boolean(
-      latestMessage && (latestMessage.direction === 'outbound' || (selfEmail && latestFrom === selfEmail)),
-    );
-
-    if (latestMessage && isSelfSent) {
-      for (const addr of latestMessage.to) {
-        const lower = addr.address.trim().toLowerCase();
-        if (lower && lower !== selfEmail) toSet.add(lower);
-      }
+    if (latestMessage) {
+      const recipients = resolveMailReplyRecipients({
+        direction: latestMessage.direction,
+        from: { email: latestMessage.from.address },
+        to: latestMessage.to.map((addr) => ({ email: addr.address })),
+        cc: latestMessage.cc.map((addr) => ({ email: addr.address })),
+        replyTo: (latestMessage.replyTo ?? []).map((addr) => ({ email: addr.address })),
+        selfEmail,
+        replyAll: mode === 'reply_all',
+      });
+      for (const addr of recipients.to) toSet.add(addr.email);
       if (toSet.size === 0) {
         const fallback =
           threadSummary?.participants.find((p) => {
@@ -197,26 +199,11 @@ function buildReplyDraft(
             return lower && lower !== selfEmail;
           })?.address ??
           latestMessage.to[0]?.address ??
-          latestFrom;
+          latestMessage.from.address;
         if (fallback) toSet.add(fallback.trim().toLowerCase());
       }
-      if (mode === 'reply_all') {
-        for (const addr of latestMessage.cc) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
-      }
-    } else if (latestMessage) {
-      if (latestFrom) toSet.add(latestFrom);
-      if (mode === 'reply_all') {
-        for (const addr of latestMessage.to) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
-        for (const addr of latestMessage.cc) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
+      for (const addr of recipients.cc) {
+        if (!toSet.has(addr.email)) ccSet.add(addr.email);
       }
     } else if (threadSummary?.participants.length) {
       const nonSelf = threadSummary.participants

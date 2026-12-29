@@ -236,6 +236,13 @@ export function formatMailAddress(entry: MailAddress): string {
   return entry.address;
 }
 
+/** The addresses answers go to when the sender asks for others than its own (Reply-To), else an empty list. */
+export function differentReplyTo(message: { from: MailAddress; replyTo?: MailAddress[] | undefined }): MailAddress[] {
+  const replyTo = message.replyTo ?? [];
+  const from = message.from.address.trim().toLowerCase();
+  return replyTo.some((entry) => entry.address.trim().toLowerCase() !== from) ? replyTo : [];
+}
+
 export function formatParticipantLabel(participants: MailAddress[]): string {
   if (participants.length === 0) return 'Không rõ người gửi';
   const names = participants.slice(0, 2).map((p) => p.name?.trim() || p.address);

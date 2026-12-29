@@ -13,6 +13,7 @@ export {
   MAIL_MAX_RECIPIENTS,
   MAIL_SANDBOX_POLICY,
   MAIL_SHORTCUTS,
+  differentReplyTo,
   formatAttachmentSize,
   formatMailAddress,
   formatMailTimestamp,

@@ -26,6 +26,7 @@ import {
 import { MailMessageFrame } from './mail-message-frame.tsx';
 import {
   MAIL_AI_CATEGORY_LABELS,
+  differentReplyTo,
   formatMailAddress,
   formatMailTimestamp,
 } from './mail-utils.ts';
@@ -758,6 +759,7 @@ export function MailThreadReader({
           {thread.messages.map((message) => {
             const expanded = isMessageExpanded(message.id);
             const attachmentCount = message.attachments.filter((att) => !att.isInline).length;
+            const replyTo = differentReplyTo(message);
 
             return (
               <article
@@ -793,6 +795,14 @@ export function MailThreadReader({
                         <span>Đến: {message.to.map(formatMailAddress).join(', ') || '(trống)'}</span>
                         {message.cc.length > 0 && (
                           <span>Cc: {message.cc.map(formatMailAddress).join(', ')}</span>
+                        )}
+                        {replyTo.length > 0 && (
+                          <span
+                            className="min-w-0 font-medium break-words text-foreground"
+                            data-testid={`mail-message-reply-to-${message.id}`}
+                          >
+                            Trả lời sẽ gửi đến: {replyTo.map(formatMailAddress).join(', ')}
+                          </span>
                         )}
                       </div>
                     )}

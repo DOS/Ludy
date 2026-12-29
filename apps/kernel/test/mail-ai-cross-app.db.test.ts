@@ -444,6 +444,78 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(detail.thread.aiTainted).toBe(true);
   });
 
+  it('keeps Reply-To, answers it in the reply Vy drafts, and erases it with the person (#13785)', async () => {
+    const message = {
+      providerMessageId: 'flow-reply-to-1',
+      providerThreadId: 'flow-thread-reply-to-1',
+      providerFolderIds: ['INBOX'],
+      direction: 'inbound' as const,
+      fromAddress: 'noreply@forms.test',
+      fromName: 'Website',
+      toAddresses: [{ email: 'support@flow.test', name: null }],
+      subject: 'Lien he moi',
+      bodyText: 'Co khach de lai loi nhan.',
+      sentAt: '2026-12-29T03:00:00.000Z',
+    };
+    const sync = (replyToAddresses: Array<{ email: string; name: string | null }>) =>
+      workerRuntime.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: sharedBox.id,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+          messages: [{ ...message, replyToAddresses }],
+        },
+        { actor: SYSTEM_SYNC, orgId },
+      );
+    const threadId = async () =>
+      withAdmin(async (c) => {
+        const { rows } = await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'flow-reply-to-1'`,
+          [orgId],
+        );
+        return rows[0]!.thread_id;
+      });
+    const replyTo = async () => {
+      const detail = await api.query<MailThreadDetailView>(
+        'mail.thread.get',
+        { threadId: await threadId() },
+        { actor: asOwner(), orgId },
+      );
+      return detail.messages.find((m) => m.status === 'received')?.replyToAddresses;
+    };
+
+    // Stored without one (as before the column existed), then read again from the provider.
+    await sync([]);
+    expect(await replyTo()).toEqual([]);
+    await sync([{ email: 'lan.replyto@customer.test', name: 'Lan' }]);
+    expect(await replyTo()).toEqual([{ email: 'lan.replyto@customer.test', name: 'Lan' }]);
+    // A later read that could not parse the email does not clear it.
+    await sync([]);
+    expect(await replyTo()).toHaveLength(1);
+
+    const draft = await draftMailReplyInteractive(
+      { runtime: api, aiPort: null, aiEnabled: false, meter: memberMeter(api, asOwner(), {}), budget: new DraftBudget() },
+      orgId,
+      asOwner(),
+      { threadId: await threadId(), language: 'vi', tone: 'concise', replyAll: false },
+    );
+    expect(draft.draft.message.toAddresses.map((a) => a.email)).toEqual(['lan.replyto@customer.test']);
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: 'lan.replyto@customer.test' },
+      {
+        actor: { ...asOwner(), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) },
+        orgId,
+        idempotencyKey: randomUUID(),
+      },
+    );
+    expect(JSON.stringify(await replyTo())).not.toContain('lan.replyto@customer.test');
+    // Reading the email again never brings an erased address back.
+    await sync([{ email: 'lan.replyto@customer.test', name: 'Lan' }]);
+    expect(JSON.stringify(await replyTo())).not.toContain('lan.replyto@customer.test');
+  });
+
   it('does not trigger 409 MAIL_THREAD_CHANGED when marking a thread read or flagged mid-LLM call (#13578)', async () => {
     await workerRuntime.execute(
       'mail.sync.apply',

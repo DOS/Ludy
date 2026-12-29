@@ -363,6 +363,8 @@ export const zMailMessageView = z.strictObject({
   toAddresses: z.array(zMailAddress),
   ccAddresses: z.array(zMailAddress),
   bccAddresses: z.array(zMailAddress),
+  /** Where the sender asks answers to go (Reply-To, #13785). Empty: answer the sender. */
+  replyToAddresses: z.array(zMailAddress).optional(),
   subject: z.string(),
   bodyText: z.string(),
   hasSanitizedHtml: z.boolean(),
@@ -377,6 +379,41 @@ export const zMailMessageView = z.strictObject({
   updatedAt: z.iso.datetime(),
 });
 export type MailMessageView = z.infer<typeof zMailMessageView>;
+
+/**
+ * Who an answer to an email goes to (#13785), for the composer and for the reply Vy drafts:
+ * - a received email: its Reply-To addresses, else the sender;
+ * - an email this mailbox sent: the people it was sent to. A website form often mails the mailbox from its own
+ *   address, so when nobody else is in To, its Reply-To is used.
+ * The mailbox's own address never gets the answer. `to` is empty when nobody else is known.
+ */
+export function resolveMailReplyRecipients(input: {
+  direction: MailMessageDirection;
+  from: MailAddress;
+  to: readonly MailAddress[];
+  cc: readonly MailAddress[];
+  replyTo: readonly MailAddress[];
+  selfEmail: string;
+  replyAll: boolean;
+}): { to: MailAddress[]; cc: MailAddress[] } {
+  const self = input.selfEmail.trim().toLowerCase();
+  const seen = new Set<string>(self ? [self] : []);
+  const take = (list: readonly MailAddress[]): MailAddress[] => {
+    const out: MailAddress[] = [];
+    for (const entry of list) {
+      const email = entry.email.trim().toLowerCase();
+      if (!email || seen.has(email)) continue;
+      seen.add(email);
+      out.push({ email, name: entry.name ?? null });
+    }
+    return out;
+  };
+
+  const selfSent = input.direction === 'outbound' || input.from.email.trim().toLowerCase() === self;
+  let to = take(selfSent ? input.to : input.replyTo);
+  if (to.length === 0) to = take(selfSent ? input.replyTo : [input.from]);
+  return { to, cc: input.replyAll ? take([...input.to, ...input.cc]) : [] };
+}
 
 export const zMailThreadGetInput = z.strictObject({
   threadId: zId,
@@ -612,6 +649,9 @@ export const zMailSyncAttachmentItem = z.strictObject({
   invoiceCandidate: z.boolean().default(false),
 });
 
+/** The sender chooses this list, so only a few of its addresses are kept: it becomes the recipients of an answer. */
+export const MAIL_REPLY_TO_MAX = 20;
+
 export const zMailSyncMessageItem = z.strictObject({
   providerMessageId: z.string().min(1).max(256),
   providerThreadId: z.string().min(1).max(256),
@@ -626,6 +666,7 @@ export const zMailSyncMessageItem = z.strictObject({
   toAddresses: z.array(zMailAddress).max(200).default([]),
   ccAddresses: z.array(zMailAddress).max(200).default([]),
   bccAddresses: z.array(zMailAddress).max(200).default([]),
+  replyToAddresses: z.array(zMailAddress).max(MAIL_REPLY_TO_MAX).default([]),
   subject: z.string().max(1000).default(''),
   bodyText: z.string().max(200_000).default(''),
   sanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable().optional(),

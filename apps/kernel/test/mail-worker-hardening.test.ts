@@ -706,7 +706,11 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
                 { address: 'valid-cc@example.com', name: null },
               ],
               bcc: [{ address: oversizedAddr, name: null }],
-              replyTo: [],
+              replyTo: [
+                { address: 'x@', name: null },
+                { address: 'Customer@Example.com', name: 'Customer' },
+                ...Array.from({ length: 30 }, (_, i) => ({ address: `extra${i}@example.com`, name: null })),
+              ],
               subject: 'Oversized From',
               messageId: '<oversized@evil.test>',
               inReplyTo: null,
@@ -810,6 +814,9 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
     expect(first?.toAddresses[0]?.name?.isWellFormed()).toBe(true);
     expect(first?.ccAddresses).toEqual([{ email: 'valid-cc@example.com', name: null }]);
     expect(first?.bccAddresses).toEqual([]);
+    // Reply-To is kept, cleaned and capped, since it becomes the recipients of an answer (#13785).
+    expect(first?.replyToAddresses[0]).toEqual({ email: 'customer@example.com', name: 'Customer' });
+    expect(first?.replyToAddresses).toHaveLength(20);
     expect(first?.sentAt).toBe('2026-12-28T10:00:00.000Z');
     expect(first?.attachments[0]?.contentId?.length).toBe(255);
     expect(first?.labels[0]?.length).toBe(100);
