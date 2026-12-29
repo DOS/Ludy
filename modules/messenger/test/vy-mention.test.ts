@@ -1065,5 +1065,38 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
     }
+
+    // Never defer an R3 transfer across ';' when the next mention has its own task (including "tư vấn").
+    const transferBeforeConsultMsg = 'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC; @Dy tư vấn khách XYZ';
+    expect(extractCoworkerSegment(transferBeforeConsultMsg, 'finance')).toBe(
+      'Kiểm tra số dư; chuyển khoản 5 triệu cho ABC',
+    );
+    expect(extractCoworkerSegment(transferBeforeConsultMsg, 'sales')).toBe('tư vấn khách XYZ');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(transferBeforeConsultMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(transferBeforeConsultMsg, 'sales'))).toBeNull();
+
+    // Split a leading shared run at the strongest last separator rather than the first plain-space gap.
+    const spaceThenSemiMsg = 'Tóm tắt doanh thu @Vy @Dy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(spaceThenSemiMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(spaceThenSemiMsg, 'sales')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(spaceThenSemiMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceThenSemiMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceThenSemiMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const spaceThenCommaMsg = 'Tóm tắt doanh thu @Vy @Ly, @Dy gửi báo giá';
+    expect(extractCoworkerSegment(spaceThenCommaMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(spaceThenCommaMsg, 'finance')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(spaceThenCommaMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceThenCommaMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceThenCommaMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
   });
 });
