@@ -369,7 +369,7 @@ export const zHrJourneyListResult = z.object({
   employeeId: zId,
   journeyKind: z.enum(HR_JOURNEY_KINDS),
   todayIso: z.string(),
-  anchorDate: z.string(),
+  anchorDate: z.string().nullable(),
   total: z.number().int().min(0),
   completed: z.number().int().min(0),
   overdue: z.number().int().min(0),

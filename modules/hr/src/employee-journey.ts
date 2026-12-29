@@ -154,7 +154,7 @@ function buildJourneyListResult(
   employeeId: string,
   journeyKind: HrJourneyKind,
   todayIso: string,
-  anchorDate: string,
+  anchorDate: string | null,
   rows: RawJourneyRow[],
 ): HrJourneyListResult {
   const items = rows.map((row) => mapJourneyItem(row, todayIso));
@@ -196,9 +196,9 @@ async function resolveDefaultAnchorDate(
   emp: { id: string; ended_on: Date | string | null },
   journeyKind: HrJourneyKind,
   todayIso: string,
-): Promise<string> {
+): Promise<string | null> {
   if (journeyKind === 'exit') {
-    return emp.ended_on !== null ? iso(emp.ended_on) : todayIso;
+    return emp.ended_on !== null ? iso(emp.ended_on) : null;
   }
   const firstEmployment = await ctx.trx
     .selectFrom('ludy_hr.payroll_employment')
@@ -310,7 +310,9 @@ export const journeySelfList = defineQuery({
       .executeTakeFirst();
     const anchorDate = empRow
       ? await resolveDefaultAnchorDate(ctx, empRow, input.journeyKind, todayIso)
-      : todayIso;
+      : input.journeyKind === 'exit'
+        ? null
+        : todayIso;
     // Double defense-in-depth with RLS employee_journey_item_select (is_sensitive = false).
     const rows = await loadJourneyRows(ctx, emp.id, input.journeyKind, true);
     return buildJourneyListResult(emp.id, input.journeyKind, todayIso, anchorDate, rows);
@@ -334,11 +336,7 @@ export const journeyCreateFromTemplate = defineCommand({
     const todayIso = vietnamDay(ctx.now);
     const anchorDate =
       input.anchorDate ??
-      (input.journeyKind === 'exit'
-        ? emp.ended_on !== null
-          ? iso(emp.ended_on)
-          : null
-        : await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
+      (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
 
     const templates = HR_JOURNEY_CLOSED_CATALOG.filter((entry) => entry.journeyKind === input.journeyKind);
     const existingRows = await ctx.trx

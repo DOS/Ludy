@@ -116,6 +116,12 @@ export function HrEmployeeJourneyPanel({
       }),
     onSuccess: async (res) => {
       await invalidate();
+      if (
+        res.employeeId !== scopeRef.current.employeeId ||
+        res.journeyKind !== scopeRef.current.journeyKind
+      ) {
+        return;
+      }
       setAuditResult(null);
       toast(
         res.insertedCount > 0
@@ -132,8 +138,14 @@ export function HrEmployeeJourneyPanel({
       item.status === 'completed'
         ? client.hr.journey.reopenItem({ itemId: item.id })
         : client.hr.journey.completeItem({ itemId: item.id }),
-    onSuccess: async (res) => {
+    onSuccess: async (res, item) => {
       await invalidate();
+      if (
+        item.employeeId !== scopeRef.current.employeeId ||
+        item.journeyKind !== scopeRef.current.journeyKind
+      ) {
+        return;
+      }
       setAuditResult(null);
       toast(res.status === 'completed' ? t('toast.completed') : t('toast.reopened'), 'success');
     },
@@ -141,9 +153,15 @@ export function HrEmployeeJourneyPanel({
   });
 
   const removeMutation = useMutation({
-    mutationFn: (itemId: string) => client.hr.journey.removeItem({ itemId }),
-    onSuccess: async () => {
+    mutationFn: (item: HrJourneyItemView) => client.hr.journey.removeItem({ itemId: item.id }),
+    onSuccess: async (_res, item) => {
       await invalidate();
+      if (
+        item.employeeId !== scopeRef.current.employeeId ||
+        item.journeyKind !== scopeRef.current.journeyKind
+      ) {
+        return;
+      }
       setAuditResult(null);
       toast(t('toast.removed'), 'success');
     },
@@ -173,8 +191,14 @@ export function HrEmployeeJourneyPanel({
         ...(payload.templateKey ? { templateKey: payload.templateKey } : {}),
         isSensitive: payload.isSensitive,
       }),
-    onSuccess: async () => {
+    onSuccess: async (added) => {
       await invalidate();
+      if (
+        added.employeeId !== scopeRef.current.employeeId ||
+        added.journeyKind !== scopeRef.current.journeyKind
+      ) {
+        return;
+      }
       setNewTitle('');
       setNewDescription('');
       setNewDueOn('');
@@ -222,13 +246,17 @@ export function HrEmployeeJourneyPanel({
 
   const approveProposalMutation = useMutation({
     mutationFn: (proposal: HrJourneyProposalView) => {
-      const baseIso =
-        journeyQuery.data?.anchorDate ??
-        (journeyKind === 'exit' &&
+      const anchorFromQuery = journeyQuery.data?.anchorDate ?? null;
+      const fallbackExitDate =
+        journeyKind === 'exit' &&
         defaultExitDate &&
         /^\d{4}-\d{2}-\d{2}$/.test(defaultExitDate)
           ? defaultExitDate
-          : journeyQuery.data?.todayIso);
+          : null;
+      const baseIso =
+        journeyKind === 'exit'
+          ? (anchorFromQuery ?? fallbackExitDate)
+          : (anchorFromQuery ?? journeyQuery.data?.todayIso ?? null);
       return client.hr.journey.addItem({
         employeeId,
         journeyKind,
@@ -242,11 +270,11 @@ export function HrEmployeeJourneyPanel({
         templateKey: proposal.templateKey,
       });
     },
-    onSuccess: async (_added, proposal) => {
+    onSuccess: async (added, proposal) => {
       await invalidate();
       if (
-        scopeRef.current.employeeId !== employeeId ||
-        scopeRef.current.journeyKind !== journeyKind
+        added.employeeId !== scopeRef.current.employeeId ||
+        added.journeyKind !== scopeRef.current.journeyKind
       ) {
         return;
       }
@@ -616,7 +644,7 @@ export function HrEmployeeJourneyPanel({
                           variant="ghost"
                           className={`${PHONE_TARGET} shrink-0 min-h-11 text-muted-foreground hover:text-destructive sm:min-h-9`}
                           disabled={removeMutation.isPending}
-                          onClick={() => removeMutation.mutate(item.id)}
+                          onClick={() => removeMutation.mutate(item)}
                           aria-label={t('actions.removeItem', { title: item.title })}
                         >
                           {t('actions.remove')}
