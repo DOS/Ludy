@@ -14,9 +14,12 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   MailArchiveIcon,
   MailComposeIcon,
+  MailInboxIcon,
   MailPaperclipIcon,
+  MailSpamIcon,
   MailStarIcon,
   MailTrashIcon,
+  MailUnreadIcon,
 } from './mail-icons.tsx';
 import {
   MAIL_AI_CATEGORY_LABELS,
@@ -44,6 +47,9 @@ export interface MailThreadListProps {
   onBulkArchive?: ((threadIds: string[]) => void) | undefined;
   onBulkTrash?: ((threadIds: string[]) => void) | undefined;
   onBulkMarkRead?: ((threadIds: string[]) => void) | undefined;
+  onBulkMarkUnread?: ((threadIds: string[]) => void) | undefined;
+  onBulkRestore?: ((threadIds: string[]) => void) | undefined;
+  onBulkSpam?: ((threadIds: string[]) => void) | undefined;
   onOpenFolders?: (() => void) | undefined;
   onCompose?: (() => void) | undefined;
   loading?: boolean | undefined;
@@ -155,6 +161,9 @@ export function MailThreadList({
   onBulkArchive,
   onBulkTrash,
   onBulkMarkRead,
+  onBulkMarkUnread,
+  onBulkRestore,
+  onBulkSpam,
   onOpenFolders,
   onCompose,
   loading = false,
@@ -277,7 +286,21 @@ export function MailThreadList({
             data-testid="mail-bulk-bar"
           >
             <span className="font-medium text-foreground">Đã chọn {selectedIds.length} hội thoại</span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {onBulkRestore && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Chuyển về hộp thư đến các hội thoại đã chọn"
+                  onClick={() => onBulkRestore(selectedIds)}
+                  data-testid="mail-bulk-restore-btn"
+                  className="max-md:min-h-11"
+                >
+                  <MailInboxIcon className="size-3.5" />
+                  <span>Về hộp thư đến</span>
+                </Button>
+              )}
               {onBulkMarkRead && (
                 <Button
                   type="button"
@@ -285,8 +308,23 @@ export function MailThreadList({
                   variant="ghost"
                   onClick={() => onBulkMarkRead(selectedIds)}
                   data-testid="mail-bulk-read-btn"
+                  className="max-md:min-h-11"
                 >
                   Đánh dấu đã đọc
+                </Button>
+              )}
+              {onBulkMarkUnread && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Đánh dấu chưa đọc các hội thoại đã chọn"
+                  onClick={() => onBulkMarkUnread(selectedIds)}
+                  data-testid="mail-bulk-unread-btn"
+                  className="max-md:min-h-11"
+                >
+                  <MailUnreadIcon className="size-3.5" />
+                  <span>Chưa đọc</span>
                 </Button>
               )}
               {onBulkArchive && (
@@ -297,9 +335,24 @@ export function MailThreadList({
                   aria-label="Lưu trữ các hội thoại đã chọn"
                   onClick={() => onBulkArchive(selectedIds)}
                   data-testid="mail-bulk-archive-btn"
+                  className="max-md:min-h-11"
                 >
                   <MailArchiveIcon className="size-3.5" />
                   <span>Lưu trữ</span>
+                </Button>
+              )}
+              {onBulkSpam && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Chuyển vào thư rác các hội thoại đã chọn"
+                  onClick={() => onBulkSpam(selectedIds)}
+                  data-testid="mail-bulk-spam-btn"
+                  className="max-md:min-h-11"
+                >
+                  <MailSpamIcon className="size-3.5" />
+                  <span>Thư rác</span>
                 </Button>
               )}
               {onBulkTrash && (
@@ -310,6 +363,7 @@ export function MailThreadList({
                   aria-label="Chuyển vào thùng rác"
                   onClick={() => onBulkTrash(selectedIds)}
                   data-testid="mail-bulk-trash-btn"
+                  className="max-md:min-h-11"
                 >
                   <MailTrashIcon className="size-3.5" />
                   <span>Xóa</span>

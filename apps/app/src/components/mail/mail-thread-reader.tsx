@@ -15,10 +15,13 @@ import {
   MailArchiveIcon,
   MailArrowLeftIcon,
   MailForwardIcon,
+  MailInboxIcon,
   MailPaperclipIcon,
   MailReplyIcon,
+  MailSpamIcon,
   MailStarIcon,
   MailTrashIcon,
+  MailUnreadIcon,
 } from './mail-icons.tsx';
 import { MailMessageFrame } from './mail-message-frame.tsx';
 import {
@@ -65,6 +68,9 @@ export interface MailThreadReaderProps {
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onArchiveThread?: ((threadId: string) => void) | undefined;
   onTrashThread?: ((threadId: string) => void) | undefined;
+  onRestoreThread?: ((threadId: string) => void) | undefined;
+  onSpamThread?: ((threadId: string) => void) | undefined;
+  onMarkThreadUnread?: ((threadId: string) => void) | undefined;
   onForwardToChat?: ((threadId: string) => void) | undefined;
   onCreateTask?: ((threadId: string, actionItem?: MailAiActionItem) => void) | undefined;
   onLinkCrm?: ((threadId: string) => void) | undefined;
@@ -113,6 +119,9 @@ export function MailThreadReader({
   onToggleStar,
   onArchiveThread,
   onTrashThread,
+  onRestoreThread,
+  onSpamThread,
+  onMarkThreadUnread,
   onForwardToChat,
   onCreateTask,
   onLinkCrm,
@@ -259,6 +268,34 @@ export function MailThreadReader({
                 <MailStarIcon filled={thread.isFlagged} />
               </Button>
             )}
+            {canSend && onRestoreThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Chuyển hội thoại về hộp thư đến"
+                onClick={() => onRestoreThread(thread.id)}
+                data-testid="mail-reader-restore-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailInboxIcon />
+                <span className="hidden sm:inline">Về hộp thư đến</span>
+              </Button>
+            )}
+            {canSend && onMarkThreadUnread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Đánh dấu hội thoại chưa đọc"
+                onClick={() => onMarkThreadUnread(thread.id)}
+                data-testid="mail-reader-unread-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailUnreadIcon />
+                <span className="hidden sm:inline">Chưa đọc</span>
+              </Button>
+            )}
             {canSend && onArchiveThread && (
               <Button
                 type="button"
@@ -267,9 +304,24 @@ export function MailThreadReader({
                 aria-label="Lưu trữ hội thoại"
                 onClick={() => onArchiveThread(thread.id)}
                 data-testid="mail-reader-archive-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailArchiveIcon />
                 <span className="hidden sm:inline">Lưu trữ</span>
+              </Button>
+            )}
+            {canSend && onSpamThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Chuyển hội thoại vào thư rác"
+                onClick={() => onSpamThread(thread.id)}
+                data-testid="mail-reader-spam-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailSpamIcon />
+                <span className="hidden sm:inline">Thư rác</span>
               </Button>
             )}
             {canSend && onTrashThread && (
@@ -280,6 +332,7 @@ export function MailThreadReader({
                 aria-label="Xóa hội thoại vào thùng rác"
                 onClick={() => onTrashThread(thread.id)}
                 data-testid="mail-reader-trash-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailTrashIcon />
                 <span className="hidden sm:inline">Xóa</span>
