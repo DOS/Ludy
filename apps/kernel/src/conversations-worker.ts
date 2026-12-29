@@ -2468,10 +2468,19 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
   }
   await record(
     answer.kind === 'accepted'
-      ? { kind: 'accepted', externalId: answer.externalId, ...(answer.recipientId ? { recipientId: answer.recipientId } : {}) }
+      ? {
+          kind: 'accepted',
+          externalId: answer.externalId,
+          ...(answer.externalIds ? { externalIds: [...answer.externalIds] } : {}),
+          ...(answer.recipientId ? { recipientId: answer.recipientId } : {}),
+        }
       : answer.kind === 'rejected'
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
-        : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
+        : {
+            kind: 'unknown',
+            ...(answer.code ? { code: answer.code } : {}),
+            ...(answer.externalIds ? { externalIds: [...answer.externalIds] } : {}),
+          },
   );
   if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   return answer.kind;

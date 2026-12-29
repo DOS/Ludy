@@ -3727,6 +3727,8 @@ async function ingestEvent(
         .where('send_state', 'in', ['sending', 'unknown'])
         .where('body', '=', event.text)
         .where('external_message_id', 'is', null)
+        // Multi-part outbound media replies must wait for reply_record so a text echo cannot mask a partial media failure (#13812).
+        .where(sql<boolean>`pg_catalog.cardinality(attachments) = 0`)
         .where('received_at', '<=', new Date(sentAt.getTime() + 5 * 60_000))
         .where('received_at', '>=', new Date(sentAt.getTime() - 24 * HOUR_MS))
         .orderBy('received_at')
@@ -6372,6 +6374,15 @@ export const conversationReplyRecord = defineCommand({
           .execute();
         return { state: 'failed' };
       }
+      if (result.kind === 'accepted' && result.externalIds && result.externalIds.length > 1) {
+        const allIds = [...new Set([result.externalId, ...result.externalIds])].slice(0, 6);
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ external_message_ids: allIds })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+      }
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now, ...(result.kind === 'accepted' ? { external_ref: callRefOf(ownChannel?.provider, result.externalId) } : {}) })
@@ -6380,6 +6391,19 @@ export const conversationReplyRecord = defineCommand({
         .where('state', 'in', ['started', 'ambiguous'])
         .execute();
       return { state: 'sent' };
+    }
+    // A worker slower than the stale limit may report *_PARTIAL_MEDIA after WORKER_LOST: upgrade the code and persist any
+    // collected part IDs so the no-resend guard and echo dedupe still hold (#13812).
+    if (message.send_state === 'unknown' && result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
+      const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
+      const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({ send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', message.id)
+        .execute();
+      return { state: 'unknown' };
     }
     // A worker slower than the stale limit may answer after its message was marked unclear: an accepted answer for the current call
     // still means it went out, so a person is not asked to send it again.

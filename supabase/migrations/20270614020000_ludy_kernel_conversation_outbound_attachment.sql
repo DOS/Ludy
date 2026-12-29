@@ -1534,6 +1534,7 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;
 -- ============================================================================
 ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS external_message_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+GRANT UPDATE (external_message_ids) ON ludy_kernel.conversation_message TO ludy_tenant;
 DO $$
 BEGIN
   IF NOT EXISTS (

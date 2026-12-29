@@ -431,6 +431,7 @@ export class TelegramConversations implements ConversationAdapter {
       }
     }
     const externalIds: string[] = [];
+    const sendDeadline = this.now() + 480_000; // Keep total multi-part upload time under the 10-minute stale-send limit.
     const textAsCaption = hasText && input.text.length <= 1024;
     if (hasText && !textAsCaption) {
       await pace();
@@ -454,7 +455,13 @@ export class TelegramConversations implements ConversationAdapter {
         ...bizArgs,
       };
       const files = new Map([[field, { bytes: att.bytes, mime: att.contentType, fileName: safeName }]]);
-      const uploadTimeoutMs = Math.min(30_000 + Math.ceil(att.bytes.byteLength / (1024 * 1024)) * 10_000, 600_000);
+      const remainingMs = sendDeadline - this.now();
+      if (remainingMs < 5_000) {
+        return externalIds.length > 0
+          ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds }
+          : { kind: 'rejected', error: 'transient', code: 'TELEGRAM_UPLOAD_TIMEOUT' };
+      }
+      const uploadTimeoutMs = Math.min(30_000 + Math.ceil(att.bytes.byteLength / (1024 * 1024)) * 10_000, 180_000, remainingMs);
       const uploadClient = new TelegramClient(this.fetchImpl, uploadTimeoutMs);
       await pace();
       try {

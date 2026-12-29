@@ -487,5 +487,53 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
         { actor: asUser(fbComment.owner), orgId: fbComment.orgId },
       ),
     ).rejects.toMatchObject({ code: 'ATTACHMENTS_NOT_SUPPORTED', status: 409 });
+
+    // Real worker-sent multi-part reply: verifies UPDATE grant on external_message_ids, secondary-ID echo dedupe,
+    // and clearing external_message_ids on reply_settle(mark_sent).
+    const fbDm = await seedOrgAndThread('facebook_page', 'direct');
+    const fbImg = await stageFile({ orgId: fbDm.orgId, convId: fbDm.convId, connectionId: fbDm.connectionId, kind: 'direct', uploadedBy: fbDm.owner, fileName: 'dm.png' });
+    const fbReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      { conversationId: fbDm.convId, body: 'See image', attachmentIds: [fbImg.id], lastSeenSeq: 1 },
+      { actor: asUser(fbDm.owner), orgId: fbDm.orgId },
+    );
+    const began = await workerRt.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.reply_begin',
+      { messageId: fbReply.messageId },
+      { actor: SYSTEM, orgId: fbDm.orgId },
+    );
+    expect(began.action).toBe('call');
+    await workerRt.execute(
+      'kernel.conversation.reply_record',
+      {
+        messageId: fbReply.messageId,
+        callKey: began.callKey!,
+        result: { kind: 'accepted', externalId: 'mid.part1', externalIds: ['mid.part1', 'mid.part2'] },
+      },
+      { actor: SYSTEM, orgId: fbDm.orgId },
+    );
+    await admin(async (c) => {
+      const stored = await c.query<{ external_message_id: string; external_message_ids: string[] }>(
+        `SELECT external_message_id, external_message_ids FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [fbDm.orgId, fbReply.messageId],
+      );
+      expect(stored.rows[0]).toEqual({ external_message_id: 'mid.part1', external_message_ids: ['mid.part1', 'mid.part2'] });
+    });
+    // Simulate late delivery failure on part 2 -> transitions sent -> failed with WA_PARTIAL_MEDIA,
+    // and mark_sent clears both external_message_id and external_message_ids.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.conversation_message SET send_state = 'failed', send_error_code = 'WA_PARTIAL_MEDIA' WHERE org_id = $1 AND id = $2`, [fbDm.orgId, fbReply.messageId]),
+    );
+    await expect(
+      rt.execute('kernel.conversation.reply_settle', { messageId: fbReply.messageId, action: 'retry' }, { actor: asUser(fbDm.owner), orgId: fbDm.orgId }),
+    ).rejects.toMatchObject({ code: 'SEND_UNKNOWN_NO_RESEND', status: 409 });
+    await rt.execute('kernel.conversation.reply_settle', { messageId: fbReply.messageId, action: 'mark_sent' }, { actor: asUser(fbDm.owner), orgId: fbDm.orgId });
+    await admin(async (c) => {
+      const cleared = await c.query<{ external_message_id: string | null; external_message_ids: string[] }>(
+        `SELECT external_message_id, external_message_ids FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [fbDm.orgId, fbReply.messageId],
+      );
+      expect(cleared.rows[0]).toEqual({ external_message_id: null, external_message_ids: [] });
+    });
   });
 });
