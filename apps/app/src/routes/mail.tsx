@@ -58,6 +58,7 @@ import {
   resolveServerDraftMode,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
+  shouldAutoMarkRead,
   type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
@@ -224,6 +225,8 @@ export function MailPage() {
     async () => undefined,
   );
   const autoMarkedReadRef = useRef<Map<string, string>>(new Map());
+  // Threads the user marked unread: not marked read again by themselves until the user opens them again.
+  const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<string>>(new Set());
   const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
   composerConflictRef.current = composerConflict;
 
@@ -688,6 +691,31 @@ export function MailPage() {
     onError: (err) => setActionError(errorMessage(err)),
   });
 
+  const releaseHeldUnread = useCallback((threadIds: string[]) => {
+    setHeldUnreadIds((prev) =>
+      threadIds.some((id) => prev.has(id)) ? new Set([...prev].filter((id) => !threadIds.includes(id))) : prev,
+    );
+  }, []);
+
+  const markUnreadMutation = useMutation({
+    mutationFn: (threadIds: string[]) =>
+      Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: false }))),
+    onMutate: (threadIds) => {
+      setHeldUnreadIds((prev) => new Set([...prev, ...threadIds]));
+      // The counts can come back equal to the last automatic mark, which would then skip the next opening.
+      for (const id of threadIds) autoMarkedReadRef.current.delete(id);
+    },
+    onSuccess: (rows) => {
+      for (const row of rows) patchHeldThreads([row.id], { unreadCount: row.unreadCount });
+      invalidateMailQueries();
+    },
+    onError: (err, threadIds) => {
+      releaseHeldUnread(threadIds);
+      setActionError(errorMessage(err));
+      invalidateMailQueries();
+    },
+  });
+
   const markReadMutation = useMutation({
     mutationFn: async (threadIds: string[]) => {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: true })));
@@ -700,7 +728,7 @@ export function MailPage() {
   });
 
   const moveThreadsMutation = useMutation({
-    mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'archive' | 'trash' }) => {
+    mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash' }) => {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind })));
     },
     onSuccess: (_, { threadIds }) => {
@@ -868,7 +896,8 @@ export function MailPage() {
   // (explicitly selected via search.thread or desktop >= 1024px split view).
   useEffect(() => {
     const thread = threadDetailQuery.data?.thread;
-    if (!thread || thread.unreadCount === 0) return;
+    if (!thread) return;
+    if (!shouldAutoMarkRead({ thread, heldUnreadIds, lastMarkKey: autoMarkedReadRef.current.get(thread.id) })) return;
     if (!activeMailbox || activeMailbox.callerRole === 'viewer') return;
     const isDesktopReaderVisible =
       typeof window !== 'undefined' &&
@@ -876,7 +905,6 @@ export function MailPage() {
       window.matchMedia('(min-width: 1024px)').matches;
     if (!isDesktopReaderVisible && search.thread !== thread.id) return;
     const markKey = buildAutoMarkReadKey(thread);
-    if (autoMarkedReadRef.current.get(thread.id) === markKey) return;
     autoMarkedReadRef.current.set(thread.id, markKey);
     void client.mail
       .threadMarkRead({ threadId: thread.id, read: true })
@@ -889,7 +917,7 @@ export function MailPage() {
           autoMarkedReadRef.current.delete(thread.id);
         }
       });
-  }, [activeMailbox, invalidateMailQueries, patchHeldThreads, search.thread, threadDetailQuery.data?.thread]);
+  }, [activeMailbox, heldUnreadIds, invalidateMailQueries, patchHeldThreads, search.thread, threadDetailQuery.data?.thread]);
 
   const recordSessionDraftState = useCallback(
     (
@@ -1881,6 +1909,7 @@ export function MailPage() {
           onSelectThread={(threadId) => {
             flushComposerDraftEdits();
             setDirectOpenThreadId(null);
+            releaseHeldUnread([threadId]);
             keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
             updateSearch({ thread: threadId, view: undefined });
           }}
@@ -1888,7 +1917,19 @@ export function MailPage() {
             toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
           }}
           onMarkThreadsRead={(threadIds) => {
+            releaseHeldUnread(threadIds);
             markReadMutation.mutate(threadIds);
+          }}
+          onMarkThreadsUnread={(threadIds) => {
+            markUnreadMutation.mutate(threadIds);
+          }}
+          onRestoreThreads={(threadIds) => {
+            flushComposerDraftEdits();
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'inbox' });
+          }}
+          onSpamThreads={(threadIds) => {
+            flushComposerDraftEdits();
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'spam' });
           }}
           onArchiveThreads={(threadIds) => {
             flushComposerDraftEdits();
@@ -2058,6 +2099,7 @@ export function MailPage() {
                 onOpenThread={(threadId) => {
                   flushComposerDraftEdits();
                   setDirectOpenThreadId(threadId);
+                  releaseHeldUnread([threadId]);
                   updateSearch({ thread: threadId, view: undefined });
                 }}
                 onDownload={(item) => void handleDownloadAttachment(item)}

@@ -734,6 +734,16 @@ export function buildAutoMarkReadKey(
   return `${thread.id}:${thread.lastMessageAt}:${thread.messageCount}:${thread.unreadCount}`;
 }
 
+/** An open unread thread is marked read once per new state, and never while the user keeps it unread. */
+export function shouldAutoMarkRead(input: {
+  thread: Pick<ContractMailThreadSummaryView, 'id' | 'lastMessageAt' | 'messageCount' | 'unreadCount'>;
+  heldUnreadIds: ReadonlySet<string>;
+  lastMarkKey: string | undefined;
+}): boolean {
+  const { thread, heldUnreadIds, lastMarkKey } = input;
+  return thread.unreadCount > 0 && !heldUnreadIds.has(thread.id) && lastMarkKey !== buildAutoMarkReadKey(thread);
+}
+
 export function resolveReplyThreadingHeaders(input: {
   mode: MailComposerDraft['mode'];
   draftId: string | null | undefined;

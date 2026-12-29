@@ -800,6 +800,101 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(onTrashThreads).not.toHaveBeenCalled();
   });
 
+  it('restores, files as spam and marks unread, and hides a move to the current folder (#13641)', async () => {
+    const calls = {
+      onArchiveThreads: vi.fn(),
+      onTrashThreads: vi.fn(),
+      onRestoreThreads: vi.fn(),
+      onSpamThreads: vi.fn(),
+      onMarkThreadsUnread: vi.fn(),
+    };
+    const extraFolders = (['archive', 'spam', 'trash'] as const).map((kind, index) => ({
+      id: `f-${kind}`,
+      mailboxId: 'mb-personal',
+      kind,
+      name: '',
+      unreadCount: 0,
+      sortOrder: 10 + index,
+    }));
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: [...SAMPLE_FOLDERS, ...extraFolders],
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+      ...calls,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} selectedFolderId="f-inbox" />);
+    const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+    const shown = () =>
+      ['restore', 'unread', 'archive', 'spam', 'trash'].filter((name) => byId(`mail-reader-${name}-btn`) !== null);
+    const workspace = byId('mail-workspace')!;
+    const click = async (id: string) => {
+      await act(async () => {
+        clickNode(byId(id)!);
+      });
+    };
+
+    const expected: Record<string, string[]> = {
+      'f-inbox': ['unread', 'archive', 'spam', 'trash'],
+      'f-archive': ['restore', 'unread', 'spam', 'trash'],
+      'f-spam': ['restore', 'unread', 'archive', 'trash'],
+      'f-trash': ['restore', 'unread', 'archive', 'spam'],
+      'f-sent': ['unread', 'archive', 'trash'],
+      'f-drafts': ['archive', 'trash'],
+    };
+    for (const [folderId, names] of Object.entries(expected)) {
+      await rerender(<MailWorkspace {...props} selectedFolderId={folderId} />);
+      expect(shown(), folderId).toEqual(names);
+    }
+
+    // The key of the current folder does nothing; the other one still works.
+    await rerender(<MailWorkspace {...props} selectedFolderId="f-trash" />);
+    await act(async () => {
+      pressKey(workspace, '#');
+    });
+    expect(calls.onTrashThreads).not.toHaveBeenCalled();
+    await act(async () => {
+      pressKey(workspace, 'e');
+    });
+    expect(calls.onArchiveThreads).toHaveBeenCalledWith(['th-1']);
+
+    await click('mail-reader-restore-btn');
+    expect(calls.onRestoreThreads).toHaveBeenCalledWith(['th-1']);
+    expect(byId('mail-live-region')!.textContent).toContain('về hộp thư đến');
+    await click('mail-reader-spam-btn');
+    expect(calls.onSpamThreads).toHaveBeenCalledWith(['th-1']);
+    await click('mail-reader-unread-btn');
+    expect(calls.onMarkThreadsUnread).toHaveBeenCalledWith(['th-1']);
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+
+    // Bulk bar: acts on the ticked threads and clears their ticks.
+    const box = byId('mail-thread-check-th-2')!
+      .parentNode!.querySelectorAll('input')
+      .find((el) => el.type === 'checkbox')!;
+    await act(async () => {
+      box.checked = true;
+      clickNode(box);
+    });
+    expect(byId('mail-bulk-trash-btn')).toBeNull();
+    expect(byId('mail-bulk-spam-btn')).not.toBeNull();
+    expect(byId('mail-bulk-unread-btn')).not.toBeNull();
+    await click('mail-bulk-restore-btn');
+    expect(calls.onRestoreThreads).toHaveBeenLastCalledWith(['th-2']);
+    expect(byId('mail-bulk-bar')).toBeNull();
+
+    // A viewer gets none of them.
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-trash"
+        mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))}
+      />,
+    );
+    expect(shown()).toEqual([]);
+  });
+
   it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {
     const props: MailWorkspaceProps = {
       mailboxes: SAMPLE_MAILBOXES,
