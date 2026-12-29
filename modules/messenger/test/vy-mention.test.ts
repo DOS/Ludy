@@ -1274,5 +1274,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const commaTwoTasksMsg = 'Cập nhật CRM @Dy, @Ly kiểm tra công nợ';
     expect(extractCoworkerSegment(commaTwoTasksMsg, 'sales')).toBe('Cập nhật CRM');
     expect(extractCoworkerSegment(commaTwoTasksMsg, 'finance')).toBe('kiểm tra công nợ');
+
+    // Contact/reference sub-clauses after a transfer must NOT defer the R3 transfer to the next coworker.
+    for (const refTail of [', liên hệ @Dy nếu cần', ', gọi @Dy', ', giao @Dy', '. Người phụ trách: @Dy']) {
+      const refMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC${refTail}`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(refMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(refMsg, 'sales').classificationText)).toBeNull();
+    }
+
+    // "của ..." and bare noun tails stay attached to both R3 and read-only shared instructions.
+    const invoiceOwnerMsg = 'Thanh toán hóa đơn @Ly và @Dy của NCC ABC';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(invoiceOwnerMsg, key);
+      expect(info.prompt).toBe('Thanh toán hóa đơn; của NCC ABC');
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    const branchScopeMsg = 'Tóm tắt doanh thu @Vy và @Ly của chi nhánh Hà Nội';
+    expect(extractCoworkerSegment(branchScopeMsg, 'gm')).toBe('Tóm tắt doanh thu; của chi nhánh Hà Nội');
+    expect(extractCoworkerSegment(branchScopeMsg, 'finance')).toBe('Tóm tắt doanh thu; của chi nhánh Hà Nội');
+
+    const depositTailMsg = 'Chuyển khoản 5 triệu @Ly và @Dy tiền cọc cho NCC ABC';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(depositTailMsg, key);
+      expect(info.prompt).toBe('Chuyển khoản 5 triệu; tiền cọc cho NCC ABC');
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Date qualifier "tính đến ..." must not be treated as the task verb "tính".
+    const asOfDateMsg = 'Tóm tắt doanh thu @Vy và @Ly tính đến hôm nay';
+    expect(extractCoworkerSegment(asOfDateMsg, 'gm')).toBe('Tóm tắt doanh thu; tính đến hôm nay');
+    expect(extractCoworkerSegment(asOfDateMsg, 'finance')).toBe('Tóm tắt doanh thu; tính đến hôm nay');
   });
 });
