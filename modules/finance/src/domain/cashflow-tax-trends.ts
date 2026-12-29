@@ -395,13 +395,16 @@ export function analyzeCashflowTaxTrends(input: {
   // 2. Negative cashflow streaks & negative ending cash.
   let runNeg = 0;
   let maxNegStreak = 0;
+  let maxNegStreakEndIdx = -1;
   let maxNegStreakEndPeriod = windowEndPeriod;
   let currentNegStreak = 0;
-  for (const s of series) {
+  for (let i = 0; i < series.length; i += 1) {
+    const s = series[i]!;
     if (s.netCashflow !== null && toDec(s.netCashflow).isNegative() && !toDec(s.netCashflow).isZero()) {
       runNeg += 1;
       if (runNeg > maxNegStreak) {
         maxNegStreak = runNeg;
+        maxNegStreakEndIdx = i;
         maxNegStreakEndPeriod = s.period;
       }
     } else {
@@ -417,6 +420,10 @@ export function analyzeCashflowTaxTrends(input: {
       break;
     }
   }
+  // Treat a streak as recovered ONLY when a later period has a non-null, non-negative netCashflow.
+  const hasRecoveryAfterMaxStreak =
+    maxNegStreakEndIdx >= 0 &&
+    series.slice(maxNegStreakEndIdx + 1).some((s) => s.netCashflow !== null && !toDec(s.netCashflow).isNegative());
   if (currentNegStreak >= opts.negStreakMedium) {
     const sev: CashflowTaxAlertSeverity = currentNegStreak >= opts.negStreakHigh ? 'high' : 'medium';
     alerts.push({
@@ -432,6 +439,22 @@ export function analyzeCashflowTaxTrends(input: {
       metricValue: String(currentNegStreak),
       baselineValue: String(opts.negStreakMedium),
     });
+  } else if (maxNegStreak >= opts.negStreakMedium && !hasRecoveryAfterMaxStreak) {
+    // Later month(s) have missing cash data: do NOT report recovery.
+    const sev: CashflowTaxAlertSeverity = maxNegStreak >= opts.negStreakHigh ? 'high' : 'medium';
+    alerts.push({
+      id: `neg_cf_streak_stale_${maxNegStreakEndPeriod}`,
+      code: 'NEGATIVE_CASHFLOW_STREAK',
+      category: 'cashflow',
+      severity: sev,
+      period: maxNegStreakEndPeriod,
+      titleVi: `Dòng tiền thuần âm ${maxNegStreak} tháng liên tiếp (đến kỳ ${maxNegStreakEndPeriod})`,
+      titleEn: `Negative net cashflow streak (${maxNegStreak} months through ${maxNegStreakEndPeriod})`,
+      detailVi: `Chuỗi âm kéo dài ${maxNegStreak} tháng tính đến kỳ có dữ liệu gần nhất (${maxNegStreakEndPeriod}); các kỳ sau chưa có dữ liệu dòng tiền nên chưa xác nhận hồi phục.`,
+      detailEn: `Negative cashflow ran for ${maxNegStreak} consecutive months through the latest populated period (${maxNegStreakEndPeriod}); subsequent periods lack cash data so recovery is unconfirmed.`,
+      metricValue: String(maxNegStreak),
+      baselineValue: String(opts.negStreakMedium),
+    });
   } else if (maxNegStreak >= opts.negStreakMedium) {
     alerts.push({
       id: `neg_cf_streak_past_${maxNegStreakEndPeriod}`,
@@ -441,8 +464,8 @@ export function analyzeCashflowTaxTrends(input: {
       period: maxNegStreakEndPeriod,
       titleVi: `Chuỗi dòng tiền thuần âm trước đó (${maxNegStreak} tháng, đã hồi phục)`,
       titleEn: `Prior negative net cashflow streak (${maxNegStreak} months, recovered)`,
-      detailVi: `Ghi nhận chuỗi âm ${maxNegStreak} tháng kết thúc tại kỳ ${maxNegStreakEndPeriod}; dòng tiền kỳ gần nhất đã cải thiện.`,
-      detailEn: `A prior negative net cashflow streak of ${maxNegStreak} months ended in ${maxNegStreakEndPeriod}; recent cashflow has recovered.`,
+      detailVi: `Ghi nhận chuỗi âm ${maxNegStreak} tháng kết thúc tại kỳ ${maxNegStreakEndPeriod}; dòng tiền kỳ sau đã cải thiện.`,
+      detailEn: `A prior negative net cashflow streak of ${maxNegStreak} months ended in ${maxNegStreakEndPeriod}; subsequent cashflow turned non-negative.`,
       metricValue: String(maxNegStreak),
       baselineValue: String(opts.negStreakMedium),
     });

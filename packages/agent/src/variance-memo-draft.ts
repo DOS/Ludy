@@ -114,12 +114,26 @@ function canonicalizeNumberToken(raw: string): string[] {
   return [...candidates];
 }
 
-function buildAllowedNumberSet(facts: VarianceMemoDraftFacts): Set<string> {
-  const allowed = new Set<string>();
-  const add = (val: string) => {
-    for (const c of canonicalizeNumberToken(val)) allowed.add(c);
+const NUMBER_TOKEN_RE = /(?<![\p{L}\p{N}])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu;
+// Reject scaled/spelled-out money expressions (aligned with cit-evidence-summary.ts).
+const SCALED_MONEY_WORDS =
+  /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand|tr\b|ty\b|k\b|m\b|b\b)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
+// Reject ASCII letters directly attached to digits (e.g., 500M, 500tr, VND500, VND500,000,000).
+const DIGIT_ATTACHED_LETTER_RE = /(?:[A-Za-z]\d|\d[A-Za-z])/;
+// Detect currency-attached numeric tokens so counts/account codes never pass as money amounts.
+const CURRENCY_ADJACENT_NUMBER_RE =
+  /(?:(?:vnđ|vnd|usd|eur|gbp|jpy|₫|\$)\s*[+-]?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)|(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(?:vnđ|vnd|usd|eur|gbp|jpy|đồng|₫|đ(?![\p{L}])|%))/giu;
+
+function buildAllowedNumberSets(facts: VarianceMemoDraftFacts): {
+  moneyAllowed: Set<string>;
+  metaAllowed: Set<string>;
+} {
+  const moneyAllowed = new Set<string>();
+  const metaAllowed = new Set<string>();
+  const add = (set: Set<string>, val: string) => {
+    for (const c of canonicalizeNumberToken(val)) set.add(c);
   };
-  for (const tok of facts.allowedNumericTokens) add(tok);
+  for (const tok of facts.allowedNumericTokens) add(moneyAllowed, tok);
   for (const n of [
     facts.materialCount,
     facts.moderateCount,
@@ -127,27 +141,40 @@ function buildAllowedNumberSet(facts: VarianceMemoDraftFacts): Set<string> {
     facts.zeroBaselineCount,
     facts.missingSourceCount,
   ]) {
-    add(String(n));
+    add(metaAllowed, String(n));
   }
-  // Allow period year/month tokens (e.g. 2026, 12).
   const [y, m] = facts.period.split('-');
-  if (y) add(y);
-  if (m) add(m);
-  // Common account code labels safe to reference if already discussed in context.
+  if (y) add(metaAllowed, y);
+  if (m) add(metaAllowed, m);
   for (const code of ['112', '133', '511', '3331', '3334', '3335']) {
-    add(code);
+    add(metaAllowed, code);
   }
-  return allowed;
+  return { moneyAllowed, metaAllowed };
 }
 
-const NUMBER_TOKEN_RE = /(?<![A-Za-z0-9])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?![A-Za-z0-9])|(?<![A-Za-z0-9])\d+(?:[.,]\d+)?(?![A-Za-z0-9])/g;
-
-function hasUngroundedNumber(text: string, allowed: ReadonlySet<string>): boolean {
+function hasUngroundedNumber(
+  text: string,
+  sets: { moneyAllowed: ReadonlySet<string>; metaAllowed: ReadonlySet<string> },
+): boolean {
+  if (SCALED_MONEY_WORDS.test(text) || DIGIT_ATTACHED_LETTER_RE.test(text)) {
+    return true;
+  }
+  // Every currency- or percent-adjacent figure must strictly match server-computed money/pct facts.
+  CURRENCY_ADJACENT_NUMBER_RE.lastIndex = 0;
+  let cm: RegExpExecArray | null;
+  while ((cm = CURRENCY_ADJACENT_NUMBER_RE.exec(text)) !== null) {
+    const raw = cm[1] ?? cm[2];
+    if (!raw) continue;
+    const forms = canonicalizeNumberToken(raw);
+    if (!forms.some((f) => sets.moneyAllowed.has(f))) {
+      return true;
+    }
+  }
   const matches = text.match(NUMBER_TOKEN_RE);
   if (!matches) return false;
   for (const token of matches) {
     const forms = canonicalizeNumberToken(token);
-    if (!forms.some((f) => allowed.has(f))) {
+    if (!forms.some((f) => sets.moneyAllowed.has(f) || sets.metaAllowed.has(f))) {
       return true;
     }
   }
@@ -227,7 +254,7 @@ export function checkVarianceMemoDraftOutput(
   const hedgeRe = facts.language === 'en' ? EN_HEDGE : VI_HEDGE;
   if (!hedgeRe.test(normalized)) return { kind: 'none', code: 'UNHEDGED' };
 
-  const allowed = buildAllowedNumberSet(facts);
+  const allowed = buildAllowedNumberSets(facts);
   if (hasUngroundedNumber(normalized, allowed)) {
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }

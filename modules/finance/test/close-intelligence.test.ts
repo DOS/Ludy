@@ -343,6 +343,85 @@ describe('cashflow-tax-trends domain', () => {
     expect(res.summary.currentNegativeNetStreak).toBe(0);
     expect(res.alerts.some((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK')).toBe(false);
   });
+
+  it('does not falsely report recovery when trailing month lacks cash data', () => {
+    const res = analyzeCashflowTaxTrends({
+      legalEntityId: ENTITY,
+      endPeriod: '2026-06',
+      lookbackMonths: 4,
+      points: [
+        {
+          period: '2026-03',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '10000000',
+          bankOutflow: '20000000',
+          endingCash: '10000000',
+          revenue: null,
+          cogsOrExpense: null,
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+        {
+          period: '2026-04',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '10000000',
+          bankOutflow: '20000000',
+          endingCash: '5000000',
+          revenue: null,
+          cogsOrExpense: null,
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+        {
+          period: '2026-05',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '10000000',
+          bankOutflow: '20000000',
+          endingCash: '0',
+          revenue: null,
+          cogsOrExpense: null,
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+        {
+          period: '2026-06',
+          hasJournalEntries: false,
+          hasBankFlows: false,
+          hasVatActivity: false,
+          bankInflow: null,
+          bankOutflow: null,
+          endingCash: null,
+          revenue: null,
+          cogsOrExpense: null,
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+      ],
+    });
+    const streak = res.alerts.find((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK');
+    expect(streak?.severity).toBe('high');
+    expect(streak?.period).toBe('2026-05');
+    expect(streak?.titleVi).not.toContain('hồi phục');
+    expect(streak?.titleEn).not.toContain('recovered');
+  });
 });
 
 describe('close-summary-draft domain', () => {

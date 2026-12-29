@@ -67,12 +67,20 @@ describe('variance-memo-draft AI helper', () => {
       }).kind,
     ).toBe('prose');
 
-    // Fabricated figure MUST be rejected.
-    expect(
-      checkVarianceMemoDraftOutput(FACTS, {
-        prose: 'Cần rà soát chênh lệch 9.500.000 VND trên TK 133.',
-      }),
-    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    // Fabricated figure MUST be rejected (including compact/scaled/letter-attached forms).
+    for (const bad of [
+      'Cần rà soát chênh lệch 9.500.000 VND trên TK 133.',
+      'Cần rà soát chênh lệch 500M trên TK 133.',
+      'Cần rà soát chênh lệch 500tr trên TK 133.',
+      'Cần rà soát chênh lệch VND500,000,000 trên TK 133.',
+      'Cần rà soát chênh lệch 1 tỷ trên TK 133.',
+      'Cần rà soát chênh lệch 511 triệu trên TK 133.',
+    ]) {
+      expect(checkVarianceMemoDraftOutput(FACTS, { prose: bad })).toEqual({
+        kind: 'none',
+        code: 'UNGROUNDED_NUMBER',
+      });
+    }
 
     expect(
       checkVarianceMemoDraftOutput(FACTS, {

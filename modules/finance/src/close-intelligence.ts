@@ -87,6 +87,7 @@ interface CloseIntelAccountMap {
   readonly pit: readonly string[];
   readonly cit: readonly string[];
   readonly fct: readonly string[];
+  readonly pnlSummary: string;
 }
 
 function accountMapFor(regime: Parameters<typeof cashFlowPrefixesFor>[0]): CloseIntelAccountMap {
@@ -106,6 +107,7 @@ function accountMapFor(regime: Parameters<typeof cashFlowPrefixesFor>[0]): Close
       pit: [],
       cit: [],
       fct: [],
+      pnlSummary: accountFor(regime, 'pnl_summary'),
     };
   }
   return {
@@ -122,6 +124,7 @@ function accountMapFor(regime: Parameters<typeof cashFlowPrefixesFor>[0]): Close
     pit: ['3335'],
     cit: ['3334'],
     fct: ['33382'],
+    pnlSummary: accountFor(regime, 'pnl_summary'),
   };
 }
 
@@ -196,6 +199,25 @@ async function readPeriodMovements(
     WHERE e.org_id = ${ctx.orgId}::uuid
       AND e.legal_entity_id = ${entity}::uuid
       AND ${dateRangeCond}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_line cl
+        WHERE cl.org_id = e.org_id
+          AND cl.entry_id = e.id
+          AND cl.legal_entity_id = e.legal_entity_id
+          AND ${prefixConditionSql(sql.ref('cl.account_code'), map.pnlSummary)}
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_entry orig
+        JOIN ludy_finance.journal_line cl
+          ON cl.org_id = orig.org_id
+          AND cl.entry_id = orig.id
+          AND cl.legal_entity_id = orig.legal_entity_id
+          AND ${prefixConditionSql(sql.ref('cl.account_code'), map.pnlSummary)}
+        WHERE orig.org_id = e.org_id
+          AND orig.id = e.reverses_entry_id
+      )
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_voucher jv
         WHERE jv.org_id = e.org_id
@@ -665,6 +687,7 @@ export async function computeVarianceMemo(
       hasBankStatement,
       hasPitData,
       hasCitData,
+      citApplicable: isQuarterEndMonth,
       hasPriorMonth,
       hasPriorYear,
     },
@@ -687,6 +710,15 @@ export async function computeVarianceMemo(
       citLedger3334: isQuarterEndMonth && hasAnyEntries ? citStandingCredit3334 : null,
       bankStatementEnding,
       bankLedger112Closing: bankLedgerMatchedClosing,
+      ...(hasBankStatement
+        ? {
+            bankAccounts: bankChecks.map((c) => ({
+              bankAccount: c.bankAccount,
+              statementBalance: c.statementBalance,
+              ledgerBalance: c.ledgerBalance,
+            })),
+          }
+        : {}),
     },
     flux,
   });

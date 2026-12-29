@@ -49,8 +49,15 @@ export interface VarianceMemoSourcesPresent {
   readonly hasBankStatement: boolean;
   readonly hasPitData: boolean;
   readonly hasCitData: boolean;
+  readonly citApplicable?: boolean;
   readonly hasPriorMonth: boolean;
   readonly hasPriorYear: boolean;
+}
+
+export interface VarianceMemoBankAccountItem {
+  readonly bankAccount: string;
+  readonly statementBalance: string;
+  readonly ledgerBalance: string;
 }
 
 export interface VarianceMemoTaxGlInput {
@@ -66,6 +73,7 @@ export interface VarianceMemoTaxGlInput {
   readonly citLedger3334: string | null;
   readonly bankStatementEnding: string | null;
   readonly bankLedger112Closing: string | null;
+  readonly bankAccounts?: readonly VarianceMemoBankAccountItem[];
 }
 
 export interface VarianceMemoFluxInput {
@@ -430,7 +438,8 @@ export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoRe
       reasonEn: 'No bank statement with an ending balance imported for this period.',
     });
   }
-  if (!sp.hasCitData) {
+  const citApplicable = sp.citApplicable !== false;
+  if (citApplicable && !sp.hasCitData) {
     missingSources.push({
       key: 'cit_data',
       labelVi: 'Thuế TNDN tạm tính (3334)',
@@ -502,22 +511,37 @@ export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoRe
           },
         ]
       : []),
-    {
-      id: 'cit_3334',
-      category: 'cit',
-      labelVi: 'Thuế TNDN tạm tính vs TK 3334',
-      labelEn: 'Provisional CIT vs GL 3334',
-      baseline: normOrNull(input.taxGl.citEstimatedPayable),
-      current: normOrNull(input.taxGl.citLedger3334),
-    },
-    {
-      id: 'bank_cash_112',
-      category: 'bank_cash',
-      labelVi: 'Số dư ngân hàng (Sao kê vs TK 112)',
-      labelEn: 'Bank Balance (Statement vs GL 112)',
-      baseline: normOrNull(input.taxGl.bankStatementEnding),
-      current: normOrNull(input.taxGl.bankLedger112Closing),
-    },
+    ...(citApplicable
+      ? [
+          {
+            id: 'cit_3334',
+            category: 'cit' as VarianceMemoCategory,
+            labelVi: 'Thuế TNDN tạm tính vs TK 3334',
+            labelEn: 'Provisional CIT vs GL 3334',
+            baseline: normOrNull(input.taxGl.citEstimatedPayable),
+            current: normOrNull(input.taxGl.citLedger3334),
+          },
+        ]
+      : []),
+    ...(input.taxGl.bankAccounts && input.taxGl.bankAccounts.length > 0
+      ? input.taxGl.bankAccounts.map((ba) => ({
+          id: `bank_cash_${sanitizeText(ba.bankAccount, 32)}`,
+          category: 'bank_cash' as VarianceMemoCategory,
+          labelVi: `Số dư ngân hàng TK ${sanitizeText(ba.bankAccount, 32)} (Sao kê vs Sổ cái)`,
+          labelEn: `Bank Balance GL ${sanitizeText(ba.bankAccount, 32)} (Statement vs GL)`,
+          baseline: normOrNull(ba.statementBalance),
+          current: normOrNull(ba.ledgerBalance),
+        }))
+      : [
+          {
+            id: 'bank_cash_112',
+            category: 'bank_cash' as VarianceMemoCategory,
+            labelVi: 'Số dư ngân hàng (Sao kê vs TK 112)',
+            labelEn: 'Bank Balance (Statement vs GL 112)',
+            baseline: normOrNull(input.taxGl.bankStatementEnding),
+            current: normOrNull(input.taxGl.bankLedger112Closing),
+          },
+        ]),
   ];
 
   const taxGlItems: VarianceMemoItem[] = taxGlSpecs.map((spec) => {
