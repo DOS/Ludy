@@ -84,6 +84,9 @@ vi.mock('@ludy/ui/components/dialog', () => ({
       {children}
     </div>
   ),
+  DialogHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <h2 {...rest}>{children}</h2>,
+  DialogDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <p {...rest}>{children}</p>,
 }));
 
 vi.mock('@tanstack/react-router', async () => {

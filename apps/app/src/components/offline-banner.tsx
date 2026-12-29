@@ -33,7 +33,7 @@ export function OfflineBannerView({ state }: OfflineBannerViewProps) {
     >
       <div
         className={cn(
-          'pointer-events-auto inline-flex max-w-md items-center gap-2 rounded-full border bg-background/95 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm',
+          'pointer-events-auto inline-flex max-w-md items-center gap-2 rounded-full border bg-background/95 px-3.5 py-1.5 text-xs font-medium text-foreground backdrop-blur-sm',
           offline ? 'border-warning/60' : 'border-success/60',
         )}
       >

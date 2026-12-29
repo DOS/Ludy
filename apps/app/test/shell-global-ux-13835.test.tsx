@@ -149,7 +149,7 @@ describe('GlobalShortcutsLegend', () => {
     expect(enHtml).toContain('?');
     expect(enHtml).toContain('Alt');
     expect(enHtml).toContain('Q');
-    expect(enHtml).toContain(enMessages.nav.shortcutsDialog.commandPalette);
+    expect(enHtml).toContain(enMessages.nav.shortcutsDialog.commandPalette.replaceAll('&', '&amp;'));
 
     const viHtml = renderShortcuts({ isMac: false, notesEnabled: true, hasSecondary: true, vyEnabled: true, gmName: 'Vy' }, 'vi');
     expect(viHtml).toContain('Ctrl');
