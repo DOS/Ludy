@@ -407,13 +407,25 @@ export function extractCoworkerSegment(
 
   const segments: string[] = [];
   let prevGroupHasTrailing = false;
-  for (const group of groups) {
+  for (let groupIdx = 0; groupIdx < groups.length; groupIdx += 1) {
+    const group = groups[groupIdx]!;
     const trailingRaw = nfc.slice(group.lastSpanEnd, group.nextGroupStart);
     const trailingCleaned = cleanSegmentText(trailingRaw);
     const hasTrailing = !isTrivialTrailingText(trailingCleaned);
 
     if (group.keys.has(coworkerKey)) {
-      if (hasTrailing) {
+      if (groupIdx === 0) {
+        // Always keep any non-trivial leading instruction before the first mention group even when
+        // trailing text (such as "ngay nhé", "gấp", or "xử lý ngay") follows it.
+        const leadingRaw = nfc.slice(0, group.firstSpanStart);
+        const leadingCleaned = cleanSegmentText(leadingRaw);
+        if (!isTrivialTrailingText(leadingCleaned)) {
+          segments.push(leadingCleaned);
+        }
+        if (hasTrailing) {
+          segments.push(trailingCleaned);
+        }
+      } else if (hasTrailing) {
         segments.push(trailingCleaned);
       } else if (!prevGroupHasTrailing) {
         const leadingRaw = nfc.slice(group.prevGroupEnd, group.firstSpanStart);

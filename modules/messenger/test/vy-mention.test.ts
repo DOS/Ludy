@@ -294,5 +294,39 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(dotBoundedMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
     expect(extractCoworkerSegment(dotBoundedMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
     expect(extractCoworkerSegment(dotBoundedMsg, 'sales')).toBe('gửi báo giá');
+
+    // Leading instruction before the first mention group is preserved even with non-particle trailing text.
+    const urgentTailMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly ngay nhé';
+    expect(extractCoworkerSegment(urgentTailMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC; ngay nhé');
+    expect(extractCoworkerSegment(urgentTailMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC; ngay nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(urgentTailMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(urgentTailMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const leadingAndTrailingThenOtherMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly xử lý ngay; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; xử lý ngay',
+    );
+    expect(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; xử lý ngay',
+    );
+    expect(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingAndTrailingThenOtherMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
   });
 });
