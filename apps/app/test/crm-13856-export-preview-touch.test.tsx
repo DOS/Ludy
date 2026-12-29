@@ -43,6 +43,15 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <a {...rest}>{children}</a>,
 }));
 
+vi.mock('../src/components/view-tabs.tsx', () => ({
+  ViewTabs: () => <div data-testid="stub-view-tabs" />,
+}));
+
+vi.mock('../src/components/deal-next-steps.tsx', () => ({
+  DealNextSteps: () => <div data-testid="stub-deal-next-steps" />,
+  useNextStepCount: () => 0,
+}));
+
 vi.mock('@ludy/ui/components/dialog', async () => {
   const { createElement: h } = await import('react');
   return {
@@ -155,7 +164,8 @@ vi.mock('../src/lib/api.ts', async () => {
                   if (route === 'org.get') return { role: 'owner', baseCurrency: 'VND', members: [] };
                   if (route === 'crm.deals.board') return testState.board;
                   if (route === 'crm.pipeline.stages') return testState.stages;
-                  if (route === 'crm.pipeline.list') return { items: [] };
+                  if (route === 'crm.pipeline.list') return [];
+                  if (route === 'crm.nextSteps.list') return { items: [], counts: { mine: 0, all: 0 } };
                   if (route === 'crm.crmCustomFields.list') return [];
                   if (route === 'crm.contacts.hygieneBatch') return { items: [] };
                   return {};

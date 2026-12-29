@@ -558,7 +558,8 @@ export function DealsPage() {
     const runId = exportRunIdRef.current + 1;
     exportRunIdRef.current = runId;
     const orgClient = clientForOrg(slug);
-    const exportPipelineId = view === 'board' ? boardPipelineId : listOrAnalyticsPipelineId;
+    const exportPipelineId =
+      view === 'board' ? (boardPipelineId ?? plainBoard.data?.pipelineId) : listOrAnalyticsPipelineId;
     const exportScope = exportPipelineId ? { pipelineId: exportPipelineId } : {};
     const exportFilters = applied;
     const exportSort = sort;

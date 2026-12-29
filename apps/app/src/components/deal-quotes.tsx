@@ -2259,9 +2259,6 @@ export function DealQuotes({
     setSentFor(null);
     setPreviewQuote(null);
   }, [deal.id, validInitialQuoteId]);
-  useEffect(() => {
-    setPreviewQuote(null);
-  }, [slug]);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [kickoffQuote, setKickoffQuote] = useState<QuoteKickoffSource | null>(null);
   const [recentAcceptedOrders, setRecentAcceptedOrders] = useState<Readonly<Record<string, { id: string; number: string }>>>({});
@@ -2273,6 +2270,9 @@ export function DealQuotes({
   const kpi = useMemo(() => summarizeDealQuotesByCurrency(quotes.data ?? [], dealCurrency), [quotes.data, dealCurrency]);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
+  useEffect(() => {
+    setPreviewQuote(null);
+  }, [slug]);
   // The letterhead is the org's, set once in Settings (#3645); here a hint while there is neither a logo nor a phone or email to print.
   const letterhead = useQuery({ ...orpc.crm.quotes.setting.queryOptions({ input: {} }), enabled: canManage });
   const bare = canManage && letterhead.data !== undefined && letterhead.data.logoFileId === null && !letterhead.data.phone && !letterhead.data.email;
