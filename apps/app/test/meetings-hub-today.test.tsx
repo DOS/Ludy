@@ -129,7 +129,41 @@ describe('Meetings home Today helpers', () => {
     expect(buildHubTodayMeetings([item({ joinUrl: 'javascript:alert(1)' })], NOW).meetings[0]?.joinUrl).toBeNull();
     expect(buildHubTodayMeetings([item({ title: 'Sự kiện cá nhân', meta: { kind: 'manual', untitled: true } })], NOW).meetings[0]?.title).toBe('');
     expect(buildHubTodayMeetings([item({ startsAt: 'not-a-date' })], NOW).meetings).toHaveLength(0);
+    expect(buildHubTodayMeetings([item({ startsAt: '2026-12-29T05:00:00.000Z', endsAt: '2026-12-29T04:00:00.000Z' })], NOW).meetings).toHaveLength(0);
     expect(buildHubTodayMeetings(undefined, NOW)).toEqual({ meetings: [], more: 0 });
+  });
+
+  it('collapses an overlapping calendar_event duplicate of an external_agenda link while keeping non-overlapping meetings on the same room', () => {
+    const shared = 'https://meet.google.com/abc-defg-hij';
+    const result = buildHubTodayMeetings(
+      [
+        item({
+          id: 'ext:1',
+          source: 'external_agenda',
+          layer: 'meetings',
+          startsAt: '2026-12-29T03:00:00.000Z',
+          endsAt: '2026-12-29T04:00:00.000Z',
+          joinUrl: shared,
+        }),
+        item({
+          id: 'ev:dup',
+          source: 'calendar_event',
+          startsAt: '2026-12-29T03:15:00.000Z',
+          endsAt: '2026-12-29T04:15:00.000Z',
+          joinUrl: shared,
+        }),
+        item({
+          id: 'ev:later-same-room',
+          source: 'calendar_event',
+          startsAt: '2026-12-29T06:00:00.000Z',
+          endsAt: '2026-12-29T07:00:00.000Z',
+          joinUrl: shared,
+        }),
+      ],
+      NOW,
+    );
+    expect(result.meetings.map((m) => m.id)).toEqual(['ext:1', 'ev:later-same-room']);
+    expect(result.more).toBe(0);
   });
 });
 
@@ -169,6 +203,14 @@ describe('MeetingsHubTodayPanel', () => {
     const html = render(<MeetingsHubTodayPanel slug="acme" onSchedule={null} nowMs={NOW} />);
     expect(html).toContain('data-testid="meetings-hub-today-loading"');
     expect(html).not.toContain(viMessages.meetings.hub.today.emptyReadOnly);
+  });
+
+  it('shows the overflow count when more than five meetings remain today', () => {
+    seed(Array.from({ length: 7 }, (_, i) => item({ id: `ev:overflow-${i}` })));
+    const html = render(<MeetingsHubTodayPanel slug="acme" onSchedule={() => undefined} nowMs={NOW} />, 'en');
+    expect(html.match(/data-testid="meetings-hub-today-item"/g)).toHaveLength(5);
+    expect(html).toContain('data-testid="meetings-hub-today-more"');
+    expect(html).toContain('2 more meetings today');
   });
 });
 

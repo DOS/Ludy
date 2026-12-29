@@ -6,6 +6,7 @@ import {
   DEFAULT_TIME_ZONE,
   joinServiceFromUrl,
   safeCalendarJoinUrl,
+  safeJoinUrl,
   zonedInstant,
   type CalendarGridItem,
   type CalendarLayerId,
@@ -59,6 +60,10 @@ function isMeetingToAttend(item: CalendarGridItem): boolean {
   return item.source === 'calendar_event' && (item.meta?.kind === 'manual' || item.meta?.kind === 'booking');
 }
 
+function safeJoinForItem(item: CalendarGridItem): string | null {
+  return item.source === 'calendar_event' ? safeCalendarJoinUrl(item.joinUrl) : safeJoinUrl(item.joinUrl);
+}
+
 /** Meetings running now or still to come, soonest first, at most `max` of them. */
 export function buildHubTodayMeetings(
   items: readonly CalendarGridItem[] | null | undefined,
@@ -66,22 +71,44 @@ export function buildHubTodayMeetings(
   max: number = HUB_TODAY_MAX,
 ): HubTodayList {
   if (!Array.isArray(items)) return { meetings: [], more: 0 };
-  const left = (items as readonly CalendarGridItem[])
-    .filter((item) => isMeetingToAttend(item) && Number.isFinite(Date.parse(item.startsAt)) && Date.parse(item.endsAt) > nowMs)
-    .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
-  const meetings = left.slice(0, max).map((item): HubTodayMeeting => {
-    const joinUrl = safeCalendarJoinUrl(item.joinUrl);
-    return {
-      id: item.id,
-      // The server fills an untitled event with a Vietnamese default; the panel says it in the member's language.
-      title: item.meta?.untitled === true ? '' : item.title.trim(),
-      startsAt: item.startsAt,
-      endsAt: item.endsAt,
-      joinUrl,
-      service: joinServiceFromUrl(joinUrl),
-      status: getAgendaTimeStatus(item.startsAt, item.endsAt, nowMs),
-      booking: item.source === 'calendar_event' && item.meta?.kind === 'booking',
-    };
-  });
+  const candidates = (items as readonly CalendarGridItem[])
+    .map((item) => ({
+      item,
+      startMs: Date.parse(item.startsAt),
+      endMs: Date.parse(item.endsAt),
+      joinUrl: safeJoinForItem(item),
+    }))
+    .filter(
+      (entry) =>
+        isMeetingToAttend(entry.item) &&
+        Number.isFinite(entry.startMs) &&
+        Number.isFinite(entry.endMs) &&
+        entry.endMs > entry.startMs &&
+        entry.endMs > nowMs,
+    );
+
+  // Joining an outside Google/Outlook event via "Join by link" creates a manual calendar_event with the same link;
+  // collapse that duplicate when the time ranges overlap while keeping non-overlapping recurring room meetings.
+  const externalWithLinks = candidates.filter((entry) => entry.item.source === 'external_agenda' && entry.joinUrl !== null);
+  const left = candidates
+    .filter((entry) => {
+      if (entry.item.source !== 'calendar_event' || entry.joinUrl === null) return true;
+      return !externalWithLinks.some(
+        (ext) => ext.joinUrl === entry.joinUrl && entry.startMs < ext.endMs && ext.startMs < entry.endMs,
+      );
+    })
+    .sort((a, b) => a.startMs - b.startMs || a.item.id.localeCompare(b.item.id));
+
+  const meetings = left.slice(0, max).map(({ item, joinUrl }): HubTodayMeeting => ({
+    id: item.id,
+    // The server fills an untitled event with a Vietnamese default; the panel says it in the member's language.
+    title: item.meta?.untitled === true ? '' : item.title.trim(),
+    startsAt: item.startsAt,
+    endsAt: item.endsAt,
+    joinUrl,
+    service: joinServiceFromUrl(joinUrl),
+    status: getAgendaTimeStatus(item.startsAt, item.endsAt, nowMs),
+    booking: item.source === 'calendar_event' && item.meta?.kind === 'booking',
+  }));
   return { meetings, more: left.length - meetings.length };
 }
