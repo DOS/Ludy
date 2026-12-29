@@ -964,6 +964,20 @@
     --scroll-fade-b: var(--scroll-fade-b-size, var(--scroll-fade-size, min(12%, 2.5rem)));
   }
 }
+/* Prevent Chromium UA/base-select duplicate caret icons and multi-line wrapping inside NativeSelect (#13621). */
+[data-slot='native-select'] {
+  -webkit-appearance: none;
+  appearance: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-slot='native-select']::picker-icon,
+[data-slot='native-select']::-ms-expand {
+  display: none;
+}
+
 ::view-transition-group(.ludy-list-item) {
   animation-duration: 220ms;
   animation-timing-function: var(--ease-out-expo);

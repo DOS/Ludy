@@ -356,4 +356,25 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
       expect(viText.toLowerCase()).not.toContain('trợ lý');
     }
   });
+
+  it('shows read-only empty custom template copy when user cannot manage templates (#13621)', async () => {
+    data['exportTemplates.list'] = { presets: [], templates: [] };
+
+    const readOnlyHtml = await renderInOrgRoute(
+      <ExportTemplateDrawer open onOpenChange={() => undefined} voucherKind="purchase" canManage={false} />,
+      '/demo/vouchers',
+    );
+    expect(readOnlyHtml).toContain(viMessages.exportTemplates.emptyCustomReadOnly);
+    expect(readOnlyHtml).not.toContain(viMessages.exportTemplates.emptyCustom);
+    expect(readOnlyHtml.toLowerCase()).not.toContain('nhân bản');
+
+    const managerHtml = await renderInOrgRoute(
+      <ExportTemplateDrawer open onOpenChange={() => undefined} voucherKind="purchase" canManage />,
+      '/demo/vouchers',
+    );
+    expect(managerHtml).toContain(viMessages.exportTemplates.emptyCustom);
+
+    expect(enMessages.exportTemplates.emptyCustomReadOnly).toBe('No custom templates yet.');
+    expect(enMessages.exportTemplates.emptyCustomReadOnly.toLowerCase()).not.toContain('clone');
+  });
 });

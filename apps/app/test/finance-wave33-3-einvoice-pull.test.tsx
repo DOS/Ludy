@@ -482,6 +482,34 @@ describe('Wave 33-3 read-only VN e-invoice pull preview panel (#13540)', () => {
     expect(html).toContain('data-testid="einvoice-pull-truncated-note"');
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly|Nhờ Ly/i);
   });
+
+  it('stacks header vertically on mobile 375px and keeps status badges single-line (#13621)', () => {
+    const html = render(
+      <EinvoicePullPreviewView
+        slug="acme"
+        canManage={false}
+        provider="misa_meinvoice"
+        direction="purchase"
+        fromDate="2026-12-01"
+        toDate="2026-12-31"
+        initialProviders={makeProviders(['misa_meinvoice'])}
+      />,
+      'en',
+    );
+    expect(html).toContain('flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between');
+    expect(html).toContain('lg:grid-cols-[minmax(12rem,1.6fr)_minmax(9.5rem,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]');
+    const readOnlyBadge = /<span[^>]*data-testid="einvoice-pull-readonly-badge"[^>]*>/.exec(html)?.[0] ?? '';
+    const statusBadge = /<span[^>]*data-testid="einvoice-pull-selected-provider-status"[^>]*>/.exec(html)?.[0] ?? '';
+    for (const [label, tag] of [
+      ['readonly badge', readOnlyBadge],
+      ['provider status badge', statusBadge],
+    ] as const) {
+      expect(tag, label).toContain('shrink-0');
+      expect(tag, label).toContain('self-start');
+      expect(tag, label).toContain('whitespace-nowrap');
+      expect(tag, label).not.toContain('whitespace-normal');
+    }
+  });
 });
 
 describe('Wave 33-3 EN/VI copy parity and chunk manifest (#13540)', () => {
