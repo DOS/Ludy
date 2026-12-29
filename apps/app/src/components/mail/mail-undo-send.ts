@@ -81,36 +81,61 @@ export function removeFailedUndoSend<TMeta>(
   return list.filter((item) => item.id !== id);
 }
 
-// In-memory store keyed by orgSlug so a send that fails after leaving Mail (or switching orgs)
-// is never discarded silently and reappears immediately when the user returns to that org's Mail.
+// In-memory store keyed by userId + orgSlug so a send that fails after leaving Mail (or switching orgs)
+// is never discarded silently, never leaks across users on SPA sign-out/re-login, and reappears immediately
+// when the same user returns to that org's Mail.
 let nextUndoSendRecordId = 1;
-const failedUndoSendsByOrg = new Map<string, FailedUndoSendRecord<unknown>[]>();
+const failedUndoSendsByScope = new Map<string, FailedUndoSendRecord<unknown>[]>();
 const failedUndoSendListeners = new Set<() => void>();
 
 export function allocateUndoSendRecordId(): number {
   return nextUndoSendRecordId++;
 }
 
+function makeScopeKey(userId: string | null | undefined, orgSlug: string): string | null {
+  const uid = userId?.trim();
+  const slug = orgSlug.trim();
+  if (!uid || !slug) return null;
+  return `${uid}\0${slug}`;
+}
+
 function emitFailedUndoSends(): void {
   for (const listener of failedUndoSendListeners) listener();
 }
 
-export function getFailedUndoSendsForOrg<TMeta>(orgSlug: string): FailedUndoSendRecord<TMeta>[] {
-  return (failedUndoSendsByOrg.get(orgSlug) ?? []) as FailedUndoSendRecord<TMeta>[];
+export function getFailedUndoSendsForOrg<TMeta>(
+  userId: string | null | undefined,
+  orgSlug: string,
+): FailedUndoSendRecord<TMeta>[] {
+  const key = makeScopeKey(userId, orgSlug);
+  if (!key) return [];
+  return (failedUndoSendsByScope.get(key) ?? []) as FailedUndoSendRecord<TMeta>[];
 }
 
-export function saveFailedUndoSendForOrg<TMeta>(orgSlug: string, entry: FailedUndoSendRecord<TMeta>): void {
-  const current = getFailedUndoSendsForOrg<TMeta>(orgSlug);
-  failedUndoSendsByOrg.set(orgSlug, upsertFailedUndoSend(current, entry) as FailedUndoSendRecord<unknown>[]);
+export function saveFailedUndoSendForOrg<TMeta>(
+  userId: string | null | undefined,
+  orgSlug: string,
+  entry: FailedUndoSendRecord<TMeta>,
+): void {
+  const key = makeScopeKey(userId, orgSlug);
+  if (!key) return;
+  const current = (failedUndoSendsByScope.get(key) ?? []) as FailedUndoSendRecord<TMeta>[];
+  failedUndoSendsByScope.set(key, upsertFailedUndoSend(current, entry) as FailedUndoSendRecord<unknown>[]);
   emitFailedUndoSends();
 }
 
-export function deleteFailedUndoSendForOrg(orgSlug: string, id: number): void {
-  const current = failedUndoSendsByOrg.get(orgSlug);
+export function deleteFailedUndoSendForOrg(
+  userId: string | null | undefined,
+  orgSlug: string,
+  id: number,
+): void {
+  const key = makeScopeKey(userId, orgSlug);
+  if (!key) return;
+  const current = failedUndoSendsByScope.get(key);
   if (!current) return;
   const next = removeFailedUndoSend(current, id);
-  if (next.length === 0) failedUndoSendsByOrg.delete(orgSlug);
-  else failedUndoSendsByOrg.set(orgSlug, next);
+  if (next.length === 0) failedUndoSendsByScope.delete(key);
+  else failedUndoSendsByScope.set(key, next);
   emitFailedUndoSends();
 }
 

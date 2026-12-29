@@ -355,18 +355,20 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
     list = removeFailedUndoSend(list, 10);
     expect(list.map((i) => i.id)).toEqual([11]);
 
-    // Org-scoped persistent store isolates org A vs org B across route unmounts.
-    saveFailedUndoSendForOrg('org-a', {
+    // User+org scoped persistent store isolates org A vs org B AND user 1 vs user 2 across route unmounts.
+    saveFailedUndoSendForOrg('user-1', 'org-a', {
       id: 99,
       mailboxId: 'mb-a',
       subject: 'Org A invoice',
       errorMessage: 'Offline',
       meta: { draft: EMPTY_DRAFT },
     });
-    expect(getFailedUndoSendsForOrg('org-a').map((i) => i.id)).toEqual([99]);
-    expect(getFailedUndoSendsForOrg('org-b')).toEqual([]);
-    deleteFailedUndoSendForOrg('org-a', 99);
-    expect(getFailedUndoSendsForOrg('org-a')).toEqual([]);
+    expect(getFailedUndoSendsForOrg('user-1', 'org-a').map((i) => i.id)).toEqual([99]);
+    expect(getFailedUndoSendsForOrg('user-2', 'org-a')).toEqual([]);
+    expect(getFailedUndoSendsForOrg('user-1', 'org-b')).toEqual([]);
+    expect(getFailedUndoSendsForOrg(null, 'org-a')).toEqual([]);
+    deleteFailedUndoSendForOrg('user-1', 'org-a', 99);
+    expect(getFailedUndoSendsForOrg('user-1', 'org-a')).toEqual([]);
   });
 });
 

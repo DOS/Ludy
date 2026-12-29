@@ -147,6 +147,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 interface QueuedUndoSend {
   recordId: number;
+  userId: string | null;
   orgSlug: string;
   payload: MailComposerSendPayload;
   draftSnapshot: MailComposerDraft;
@@ -251,7 +252,7 @@ export function MailPage() {
       chainToken: number | null;
       conflict: MailDraftConflict | null;
     }>[]
-  >(() => getFailedUndoSendsForOrg(slug));
+  >([]);
   const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
     Record<
       string,
@@ -377,6 +378,9 @@ export function MailPage() {
   });
 
   const activeOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const currentUserId = meQuery.data?.userId ?? null;
+  const currentUserIdRef = useRef<string | null>(currentUserId);
+  currentUserIdRef.current = currentUserId;
   const railOrgKey = activeOrg ? slug : null;
   const { hiddenSet: railHiddenSet, toggle: toggleRailHidden } = useAppRailHidden(railOrgKey);
   const isPinned = !railHiddenSet.has('mail');
@@ -2366,7 +2370,7 @@ export function MailPage() {
         return;
       }
 
-      saveFailedUndoSendForOrg(queued.orgSlug, {
+      saveFailedUndoSendForOrg(queued.userId, queued.orgSlug, {
         id: queued.recordId,
         mailboxId: queued.originMailboxId,
         subject: subjectText,
@@ -2576,6 +2580,7 @@ export function MailPage() {
         })();
       const queued: QueuedUndoSend = {
         recordId: allocateUndoSendRecordId(),
+        userId: currentUserIdRef.current,
         orgSlug: slug,
         payload: pending.payload,
         draftSnapshot,
@@ -2645,7 +2650,7 @@ export function MailPage() {
           setUndoSendUi(null);
           const mergedDraft = mergeQueuedDraftWithLatest(entry);
           if (activeMailboxIdRef.current !== entry.originMailboxId || latestDraftRef.current) {
-            saveFailedUndoSendForOrg(entry.orgSlug, {
+            saveFailedUndoSendForOrg(entry.userId, entry.orgSlug, {
               id: entry.recordId,
               mailboxId: entry.originMailboxId,
               subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
@@ -2697,13 +2702,13 @@ export function MailPage() {
     ],
   );
 
-  // Keep failedUndoSends synchronized with the org-scoped in-memory store across route unmounts and org switches.
+  // Keep failedUndoSends synchronized with the user+org scoped in-memory store across route unmounts and org switches.
   useEffect(() => {
-    setFailedUndoSends(getFailedUndoSendsForOrg(slug));
+    setFailedUndoSends(getFailedUndoSendsForOrg(currentUserId, slug));
     return subscribeFailedUndoSends(() => {
-      setFailedUndoSends(getFailedUndoSendsForOrg(slug));
+      setFailedUndoSends(getFailedUndoSendsForOrg(currentUserId, slug));
     });
-  }, [slug]);
+  }, [currentUserId, slug]);
 
   // Tick visible Undo Send countdown every 250ms while active.
   useEffect(() => {
@@ -3000,7 +3005,7 @@ export function MailPage() {
                 data-testid={`mail-failed-undo-reopen-${item.id}`}
                 onClick={() => {
                   if (latestDraftRef.current) return;
-                  deleteFailedUndoSendForOrg(slug, item.id);
+                  deleteFailedUndoSendForOrg(currentUserId, slug, item.id);
                   restoreDraftIntoComposer({
                     draft: item.meta.draft,
                     replyContext: item.meta.replyContext,
@@ -3018,7 +3023,7 @@ export function MailPage() {
                 variant="ghost"
                 className="max-md:min-h-11"
                 data-testid={`mail-failed-undo-dismiss-${item.id}`}
-                onClick={() => deleteFailedUndoSendForOrg(slug, item.id)}
+                onClick={() => deleteFailedUndoSendForOrg(currentUserId, slug, item.id)}
               >
                 {t('undoSendFailedDismiss')}
               </Button>
