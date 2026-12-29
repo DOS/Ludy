@@ -1205,7 +1205,10 @@ export function resolveEventMoveRange(params: {
             Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
           ),
         );
-  const nextStartMs = localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+  const nextStartMs =
+    deltaMin === 0 && targetYmd === startParts.ymd
+      ? safeStartMs
+      : localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
   const nextEndMs = nextStartMs + durationMs;
   const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(targetYmd, timeZone);
   const resolvedStartParts = zonedPartsOf(new Date(nextStartMs), timeZone);
