@@ -11113,12 +11113,16 @@ export function createRpcHandler(
           let sawReauthError = false;
           let succeededAny = false;
           for (const grant of grants) {
+            const isGrantor = grant.grantorUserId === actor.userId;
             try {
               const discovery = await connector.discoverFacebookGrant(grant.hubConnectionId);
               succeededAny = true;
               const hasCommentsScope = hasFacebookInboxScopes(discovery.scopes);
               for (const account of discovery.accounts) {
                 const current = existingByAccountId.get(account.externalAccountId);
+                // Non-grantor admins may only see Pages this org already connected; unshared Pages stay private
+                // to the original grantor (#13678).
+                if (!current && !isGrantor) continue;
                 const status: 'connected' | 'expired' | 'error' | 'not_connected' =
                   current?.status === 'active'
                     ? 'connected'
@@ -11249,6 +11253,10 @@ export function createRpcHandler(
           let sawReauthError = false;
           let sawProviderError = false;
           for (const grant of grants) {
+            // Only the original grantor may connect a brand-new (not_connected) Page from a Hub grant (#13678).
+            if (!existingTarget && grant.grantorUserId !== actor.userId) {
+              continue;
+            }
             let discovery: Awaited<ReturnType<SocialOAuthHubConnector['discoverFacebookGrant']>>;
             try {
               discovery = await connector.discoverFacebookGrant(grant.hubConnectionId, {

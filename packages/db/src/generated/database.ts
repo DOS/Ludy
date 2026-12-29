@@ -8115,6 +8115,7 @@ export interface KernelChannelConnectionTable {
   oauth_hub_revoke_pending: Generated<boolean>;
   oauth_hub_revoke_attempts: Generated<number>;
   oauth_hub_revoke_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  oauth_hub_grantor_id: string | null;
 }
 
 /** ludy_kernel.contact_point */

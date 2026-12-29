@@ -1840,6 +1840,55 @@ suite('channel connections through the API (ADR-0025)', () => {
       } finally {
         await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [adminMember.userId]));
       }
+
+      // 12. Two-admin grantor isolation: another admin in the org may reconnect an existing connected Page,
+      // MUST NOT see or connect unshared not_connected Pages from the first admin's Hub grant, and reconnecting
+      // an existing Page never overwrites oauth_hub_grantor_id.
+      const orgF = await createTestOrg(owner, 'FB Hub Two Admins');
+      const hubIdF = fbHubState.hubId;
+      const invAdminF = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgF.slug });
+      expect(invAdminF.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdminF.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      const adminTok = await tokenFor(adminMember);
+      const sharedConn = await connectChannel(orgF.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20001',
+        displayName: 'Page Active',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdF },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: sharedConn.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgF.orgId },
+      );
+      const adminListBefore = await rpc('channels/facebookHubPages', adminTok, {}, { app: 'fbHub', slug: orgF.slug });
+      expect(adminListBefore.status).toBe(200);
+      expect((adminListBefore.body as { pages: Array<{ externalAccountId: string }> }).pages.map((p) => p.externalAccountId)).toEqual(['20001']);
+      const adminAddAttempt = await rpc(
+        'channels/facebookHubConnect',
+        adminTok,
+        { externalAccountId: '20003' },
+        { app: 'fbHub', slug: orgF.slug },
+      );
+      expect(adminAddAttempt.status).toBe(200);
+      expect(adminAddAttempt.body).toEqual({ status: 'fallback_oauth', reason: 'page_not_in_grant' });
+      const adminReconnectShared = await rpc(
+        'channels/facebookHubConnect',
+        adminTok,
+        { externalAccountId: '20001', sourceConnectionId: sharedConn.connectionId },
+        { app: 'fbHub', slug: orgF.slug },
+      );
+      expect(adminReconnectShared.status).toBe(200);
+      expect(adminReconnectShared.body).toMatchObject({ status: 'connected', connectionId: sharedConn.connectionId, reconnected: true });
+      const { rows: grantorRows } = await admin((c) =>
+        c.query<{ oauth_hub_grantor_id: string | null }>('SELECT oauth_hub_grantor_id FROM ludy_kernel.channel_connection WHERE id = $1', [sharedConn.connectionId]),
+      );
+      expect(grantorRows[0]?.oauth_hub_grantor_id).toBe(owner.userId);
+      const adminListAfter = await rpc('channels/facebookHubPages', adminTok, {}, { app: 'fbHub', slug: orgF.slug });
+      expect((adminListAfter.body as { pages: Array<{ externalAccountId: string }> }).pages.map((p) => p.externalAccountId)).toEqual(['20001']);
     });
   });
 });

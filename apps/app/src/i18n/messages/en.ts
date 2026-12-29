@@ -62024,6 +62024,7 @@ export const en = {
       SLOT_NOT_IN_QUEUE: "This time is no longer a slot of the channel's queue; reload the calendar",
       SLOT_KEPT_FOR_LABEL: 'This time slot is kept for posts with a label of their own; add that label to the post or pick another slot',
       CHANNEL_NOT_FOUND: 'This connected channel was not found',
+      CHANNEL_HUB_GRANT_NOT_FOUND: 'No valid Facebook OAuth Hub connection was found in this organization',
       CHANNEL_NOT_ACTIVE: 'This channel is no longer active; reconnect it',
       CHANNEL_NOT_CONVERSATIONAL: 'This connection is not a channel customers write to, so it has no conversations to delete',
       CHANNEL_OWNER_LEFT: 'The person who connected this channel can no longer manage it; reconnect it',

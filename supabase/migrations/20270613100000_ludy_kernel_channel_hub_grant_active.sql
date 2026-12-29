@@ -1,8 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Active non-disabled owner/admin membership check for OAuth Hub Facebook grant reuse (#13678).
+-- Active non-disabled owner/admin membership check and immutable grantor column for OAuth Hub Facebook grant reuse (#13678).
 -- Matches ludy_kernel.credential_get's connected_by rule without granting tenant code direct SELECT
 -- on the control-plane user_account table. Idempotent.
 SET LOCAL lock_timeout = '2s';
+
+ALTER TABLE ludy_kernel.channel_connection
+  ADD COLUMN IF NOT EXISTS oauth_hub_grantor_id uuid;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.channel_hub_grant_active_user_ids(p_user_ids uuid[])
 RETURNS SETOF uuid
