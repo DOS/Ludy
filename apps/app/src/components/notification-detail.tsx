@@ -292,6 +292,13 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         if (reason === 'consecutive_failures') return t('text.flow_paused_consecutive_failures');
         return t('text.flow_paused_other');
       }
+      case 'kernel.flow_rate_limited': {
+        const cap = n.detail.cap;
+        if (cap === 'org_active') return t('text.flow_rate_limited_concurrency');
+        if (cap === 'flow_hour' || cap === 'flow_day') return t('text.flow_rate_limited_flow_quota');
+        if (cap === 'org_hour' || cap === 'org_day') return t('text.flow_rate_limited_org_quota');
+        return t('text.flow_rate_limited_other');
+      }
       case 'email.guard_paused':
         return t('text.email_guard_paused');
       case 'email.api_guard_paused':
@@ -395,6 +402,8 @@ export function useNotificationTitle() {
         return titles('kernel_flow_notice');
       case 'kernel.flow_paused':
         return titles('kernel_flow_paused');
+      case 'kernel.flow_rate_limited':
+        return titles('kernel_flow_rate_limited');
       case 'email.guard_paused':
         return titles('email_guard_paused');
       case 'email.api_guard_paused':

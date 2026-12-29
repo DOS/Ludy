@@ -182,24 +182,33 @@ describe('notificationKinds', () => {
       expect(messages.notifications.text.ads_autopilot_escalated_other).toBeTruthy();
     }
 
-    // Ludy Flows notifications (#13408, #13542): kernel.flow_notice is toggleable; kernel.flow_paused is required (never muted); both open /$slug/ai-flows under the AI app filter.
+    // Ludy Flows notifications (#13408, #13542, #13610): kernel.flow_notice is toggleable; kernel.flow_paused and kernel.flow_rate_limited are required (never muted); all open /$slug/ai-flows under the AI app filter.
     expect(isKnownKind('kernel.flow_notice')).toBe(true);
     expect(isKnownKind('kernel.flow_paused')).toBe(true);
+    expect(isKnownKind('kernel.flow_rate_limited')).toBe(true);
     expect(notificationKinds(['finance'])).toContain('kernel.flow_notice');
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.flow_paused');
+    expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.flow_rate_limited');
     expect(notificationApp('kernel.flow_notice')).toBe('ai');
     expect(notificationApp('kernel.flow_paused')).toBe('ai');
+    expect(notificationApp('kernel.flow_rate_limited')).toBe('ai');
     expect(notificationTarget({ kind: 'kernel.flow_notice', subjectId: '00000000-0000-4000-8000-000000000001', detail: {} })).toEqual({ to: 'aiFlows' });
     expect(notificationTarget({ kind: 'kernel.flow_paused', subjectId: '00000000-0000-4000-8000-000000000001', detail: { reason: 'consecutive_failures' } })).toEqual({ to: 'aiFlows' });
+    expect(notificationTarget({ kind: 'kernel.flow_rate_limited', subjectId: '00000000-0000-4000-8000-000000000001', detail: { cap: 'org_active' } })).toEqual({ to: 'aiFlows' });
     for (const messages of [en, vi]) {
       expect(messages.notifications.kinds.kernel_flow_notice).toBeTruthy();
       expect(messages.notifications.detail.titles.kernel_flow_notice).toBeTruthy();
       expect(messages.notifications.detail.titles.kernel_flow_paused).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_flow_rate_limited).toBeTruthy();
       expect(messages.notifications.detail.actions.aiFlows).toBeTruthy();
       expect(messages.notifications.text.flow_notice).toBeTruthy();
       expect(messages.notifications.text.flow_paused_permission_lost).toBeTruthy();
       expect(messages.notifications.text.flow_paused_consecutive_failures).toBeTruthy();
       expect(messages.notifications.text.flow_paused_other).toBeTruthy();
+      expect(messages.notifications.text.flow_rate_limited_concurrency).toBeTruthy();
+      expect(messages.notifications.text.flow_rate_limited_flow_quota).toBeTruthy();
+      expect(messages.notifications.text.flow_rate_limited_org_quota).toBeTruthy();
+      expect(messages.notifications.text.flow_rate_limited_other).toBeTruthy();
     }
   });
 });

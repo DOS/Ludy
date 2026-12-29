@@ -70,6 +70,8 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.quota_warning',
   // An automation flow was auto-paused after consecutive failures or lost actor permissions (#13408, #13542): told to owners and admins, never muted.
   'kernel.flow_paused',
+  // An automation flow dropped events because a rate or concurrency cap was reached (#13610): told once per flow per Vietnam day to owners and admins, never muted.
+  'kernel.flow_rate_limited',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.api_guard_paused',
@@ -337,9 +339,10 @@ export function notificationTarget(item: {
     // The Engage reads notice (#4069) opens the AI connections screen, where each connected app is listed and can be disconnected.
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
-    // Automation flow notices and auto-pause alerts (#13408, #13542) open Ludy Flows so members or admins can review the rule and trace.
+    // Automation flow notices, auto-pause alerts, and rate-limit alerts (#13408, #13542, #13610) open Ludy Flows so members or admins can review the rule and trace.
     case 'kernel.flow_notice':
     case 'kernel.flow_paused':
+    case 'kernel.flow_rate_limited':
       return { to: 'aiFlows' };
     case 'email.guard_paused':
     case 'email.api_guard_paused':
@@ -455,7 +458,14 @@ const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_un
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
 const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
 const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.api_guard_paused', 'email.domain_failing']);
-const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck', 'kernel.flow_notice', 'kernel.flow_paused']);
+const AI_KERNEL_KINDS = new Set([
+  'kernel.ai_budget',
+  'kernel.mcp_engage_reads',
+  'kernel.coworker_provision_stuck',
+  'kernel.flow_notice',
+  'kernel.flow_paused',
+  'kernel.flow_rate_limited',
+]);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */
 export function notificationApp(kind: string): NotificationAppFilter {

@@ -3,7 +3,11 @@
 // and 90-day retention sweeps (#13408, #13534, Refs #13365, docs/plan/ludy-flows.md §§2.6, 5.2, 6, 9).
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { FLOW_LIMITS, type FlowTriggerEvent } from '@ludy/kernel-contract';
+import {
+  FLOW_LIMITS,
+  FLOW_SCHEDULE_TRIGGER_EVENTS,
+  type FlowTriggerEvent,
+} from '@ludy/kernel-contract';
 import type { FlowDispatchResult, FlowScheduleCandidatesResult } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
 
@@ -19,6 +23,10 @@ const DEFAULT_RETENTION_DAYS = 90;
 const DEFAULT_RETENTION_BATCH_SIZE = 500;
 const DEFAULT_RETENTION_MAX_BATCHES = 20;
 
+// Bounded deferral backoff when an org hits MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG (#13610):
+// 5 delayed re-enqueues covering 210s (> 120s LEASE_SECONDS) before failing closed as RATE_LIMITED.
+export const FLOW_CONCURRENCY_DEFER_DELAYS_SECONDS = [15, 30, 45, 60, 60] as const;
+
 export interface AutomationFlowRunJob {
   readonly orgId: string;
   readonly flowId: string;
@@ -27,12 +35,55 @@ export interface AutomationFlowRunJob {
   readonly rawPayload: Record<string, unknown>;
   readonly triggerActorUserId?: string | null;
   readonly idempotencyKey?: string;
+  readonly deferAttempt?: number;
+  readonly deferOnConcurrencyCap?: boolean;
+}
+
+export interface AutomationFlowDeferral {
+  readonly data: AutomationFlowRunJob;
+  readonly keyTail: string;
+  readonly startAfterSeconds: number;
+}
+
+function normalizeFlowDeferAttempt(raw: unknown): number {
+  if (typeof raw !== 'number' || Number.isNaN(raw) || raw <= 0) return 0;
+  if (!Number.isFinite(raw)) return FLOW_CONCURRENCY_DEFER_DELAYS_SECONDS.length;
+  return Math.floor(raw);
+}
+
+function isScheduledFlowTrigger(triggerEventType: FlowTriggerEvent): boolean {
+  return (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEventType);
+}
+
+export function nextAutomationFlowDeferral(
+  job: AutomationFlowRunJob,
+  res: FlowDispatchResult,
+): AutomationFlowDeferral | null {
+  if (res.deferredConcurrency !== true) return null;
+  if (job.deferOnConcurrencyCap === false || isScheduledFlowTrigger(job.triggerEventType)) {
+    return null;
+  }
+  const currentAttempt = normalizeFlowDeferAttempt(job.deferAttempt);
+  const delaySeconds = FLOW_CONCURRENCY_DEFER_DELAYS_SECONDS[currentAttempt];
+  if (delaySeconds === undefined) return null;
+  const nextAttempt = currentAttempt + 1;
+  const baseKey = job.idempotencyKey ?? job.triggerEventId;
+  return {
+    data: { ...job, deferAttempt: nextAttempt },
+    keyTail: `${job.flowId}:${baseKey}:defer:${nextAttempt}`,
+    startAfterSeconds: delaySeconds,
+  };
 }
 
 export async function runAutomationFlowJob(
   deps: { readonly runtime: Runtime },
   job: AutomationFlowRunJob,
 ): Promise<FlowDispatchResult> {
+  const deferAttempt = normalizeFlowDeferAttempt(job.deferAttempt);
+  const deferOnConcurrencyCap =
+    job.deferOnConcurrencyCap !== false &&
+    !isScheduledFlowTrigger(job.triggerEventType) &&
+    deferAttempt < FLOW_CONCURRENCY_DEFER_DELAYS_SECONDS.length;
   return deps.runtime.execute<FlowDispatchResult>(
     'kernel.flow.dispatch',
     {
@@ -43,6 +94,7 @@ export async function runAutomationFlowJob(
       ...(job.triggerActorUserId ? { triggerActorUserId: job.triggerActorUserId } : {}),
       ...(job.idempotencyKey ? { idempotencyKey: job.idempotencyKey } : {}),
       deferAiSteps: true,
+      deferOnConcurrencyCap,
     },
     { actor: ACTOR, orgId: job.orgId },
   );
@@ -153,6 +205,7 @@ export async function sweepAutomationFlowSchedules(
                 triggerEventType: candidate.triggerEventType,
                 rawPayload: candidate.rawPayload,
                 idempotencyKey: candidate.idempotencyKey,
+                deferOnConcurrencyCap: false,
               });
               orgUsedSlots += 1;
               orgEnqueuedThisTick += 1;
