@@ -22,7 +22,7 @@ import {
   type CashForecastImportField,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
-import { MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from './xlsx.ts';
+import { isXlsxDate1904, MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from './xlsx.ts';
 
 export const MAX_CASH_FORECAST_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_CASH_FORECAST_IMPORT_ROWS = 1_000;
@@ -44,6 +44,8 @@ export interface ParsedScheduleTable {
   rowNumbers: number[];
   // Per-cell origin ('number' for native XLSX numeric cells, 'text' for CSV and string cells).
   cellKinds: Array<Array<'text' | 'number'>>;
+  // True when an .xlsx workbook uses Excel's 1904 date system (serials shifted by +1462 days).
+  date1904?: boolean | undefined;
   truncated: boolean;
 }
 
@@ -103,7 +105,13 @@ const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
 const ISO_DATE_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/;
 const DMY_DATE_RE = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/;
 const EXCEL_SERIAL_RE = /^\d{5}(?:\.\d+)?$/;
-const CURRENCY_SUFFIX_RE = /\s*(?:₫|đ|vnd|usd|eur|gbp|sgd|jpy|krw|aud|cad|chf)\s*$/iu;
+const CURRENCY_SUFFIX_RE = /\s*(₫|đ|vnd|usd|eur|gbp|sgd|jpy|krw|aud|cad|chf)\s*$/iu;
+
+function suffixMatchesCurrency(rawMarker: string, targetCurrency: string): boolean {
+  const token = rawMarker.trim().toUpperCase();
+  if (token === 'Đ' || token === '₫') return targetCurrency === 'VND';
+  return token === targetCurrency;
+}
 
 export function emptyColumnMapping(): CashForecastColumnMapping {
   return {
@@ -307,11 +315,15 @@ export async function parseScheduleFile(
   if (lower.endsWith('.xlsx')) {
     if (file.size > MAX_XLSX_BYTES) return { ok: false, error: 'too_large' };
     try {
-      const sheet = await readFirstSheet(new Uint8Array(await file.arrayBuffer()), {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sheet = await readFirstSheet(bytes, {
         refuseMacros: true,
         refuseFormulas: true,
       });
-      return sheetRowsToScheduleTable(sheet);
+      const date1904 = await isXlsxDate1904(bytes);
+      const parsed = sheetRowsToScheduleTable(sheet);
+      if (parsed.ok && date1904) parsed.table.date1904 = true;
+      return parsed;
     } catch (err: unknown) {
       if (err instanceof XlsxError) {
         if (err.reason === 'too_large') return { ok: false, error: 'too_large' };
@@ -457,7 +469,9 @@ function isValidCalendarDate(year: number, month: number, day: number): string |
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-export function parseImportDate(raw: string): string | null {
+const EXCEL_1904_OFFSET_DAYS = 1462;
+
+export function parseImportDate(raw: string, date1904 = false): string | null {
   const s = stripControls(raw);
   if (s === '') return null;
   const iso = ISO_DATE_RE.exec(s);
@@ -465,7 +479,7 @@ export function parseImportDate(raw: string): string | null {
   const dmy = DMY_DATE_RE.exec(s);
   if (dmy) return isValidCalendarDate(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
   if (EXCEL_SERIAL_RE.test(s)) {
-    const days = Math.floor(Number(s));
+    const days = Math.floor(Number(s)) + (date1904 ? EXCEL_1904_OFFSET_DAYS : 0);
     if (days >= 36526 && days <= 73415) {
       const d = new Date(EXCEL_EPOCH_UTC + days * DAY_MS);
       return d.toISOString().slice(0, 10);
@@ -479,7 +493,11 @@ export function parseImportAmount(
   currency: string,
   sourceKind: 'text' | 'number' = 'text',
 ): { amount: string; negative: boolean; explicitPositive: boolean } | null {
-  const cleaned = stripControls(raw).replace(CURRENCY_SUFFIX_RE, '').replace(/\s+/g, '');
+  const code = currency.trim().toUpperCase() || 'VND';
+  const rawTrimmed = stripControls(raw);
+  const suffixMatch = CURRENCY_SUFFIX_RE.exec(rawTrimmed);
+  if (suffixMatch?.[1] && !suffixMatchesCurrency(suffixMatch[1], code)) return null;
+  const cleaned = (suffixMatch ? rawTrimmed.slice(0, rawTrimmed.length - suffixMatch[0].length) : rawTrimmed).replace(/\s+/g, '');
   if (cleaned === '') return null;
   let negative = false;
   let explicitPositive = false;
@@ -493,8 +511,7 @@ export function parseImportAmount(
   }
   if (body === '') return null;
 
-  const code = currency.trim().toUpperCase();
-  const units = CURRENCY_MINOR_UNITS[code] ?? (code === '' ? 0 : 2);
+  const units = CURRENCY_MINOR_UNITS[code] ?? 2;
   let canonicalText = body;
 
   if (sourceKind === 'number') {
@@ -514,12 +531,14 @@ export function parseImportAmount(
     const dots = (body.match(/\./g) ?? []).length;
     const commas = (body.match(/,/g) ?? []).length;
     if (dots > 0 && commas > 0) {
-      // Whichever separator appears last is the decimal mark; the other is thousands grouping.
+      // Whichever separator appears last is the decimal mark; validate strict 3-digit grouping on the other separator.
       const lastDot = body.lastIndexOf('.');
       const lastComma = body.lastIndexOf(',');
       if (lastComma > lastDot) {
+        if (!/^\d{1,3}(?:\.\d{3})+,\d+$/.test(body)) return null;
         canonicalText = body.replaceAll('.', '').replace(',', '.');
       } else {
+        if (!/^\d{1,3}(?:,\d{3})+\.\d+$/.test(body)) return null;
         canonicalText = body.replaceAll(',', '');
       }
     } else if (dots > 1) {
@@ -675,7 +694,7 @@ export function parseCashForecastImportRows(
       else recurrence = parsedRec;
     }
 
-    const firstDate = parseImportDate(rawFirstDate);
+    const firstDate = parseImportDate(rawFirstDate, table.date1904 === true);
     if (!firstDate) errors.push('invalid_date');
     else if (firstDate < CASH_FORECAST_ITEM_FIRST_DAY || firstDate > CASH_FORECAST_ITEM_LAST_DAY) {
       errors.push('date_out_of_range');
@@ -683,7 +702,7 @@ export function parseCashForecastImportRows(
 
     let endDate: string | null = null;
     if (recurrence !== 'once' && mapping.endDate !== null && rawEndDate !== '') {
-      const parsedEnd = parseImportDate(rawEndDate);
+      const parsedEnd = parseImportDate(rawEndDate, table.date1904 === true);
       if (!parsedEnd) errors.push('invalid_end_date');
       else if (parsedEnd < CASH_FORECAST_ITEM_FIRST_DAY || parsedEnd > CASH_FORECAST_ITEM_LAST_DAY) {
         errors.push('date_out_of_range');

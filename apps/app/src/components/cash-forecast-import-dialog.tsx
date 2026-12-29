@@ -80,6 +80,7 @@ export function CashForecastImportDialog({
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileParseSeqRef = useRef(0);
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileError, setFileError] = useState<CashForecastImportFileError | null>(null);
@@ -208,6 +209,7 @@ export function CashForecastImportDialog({
   const isBusy = saveSelected.isPending || suggestColumns.isPending;
 
   const handleFileChange = async (file: File | undefined) => {
+    const seq = ++fileParseSeqRef.current;
     setFileError(null);
     setAiStatus(null);
     setAiAppliedCount(0);
@@ -222,6 +224,8 @@ export function CashForecastImportDialog({
     }
     setFileName(file.name);
     const parsed = await parseScheduleFile(file);
+    // Ignore stale async parse results when a newer file was chosen before this read finished.
+    if (fileParseSeqRef.current !== seq) return;
     if (!parsed.ok) {
       setTable(null);
       setFileError(parsed.error);

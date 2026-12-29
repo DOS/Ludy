@@ -150,8 +150,9 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(parseImportDate('2026-10-20')).toBe('2026-10-20');
     expect(parseImportDate('20/10/2026')).toBe('2026-10-20');
     expect(parseImportDate('05-11-2026')).toBe('2026-11-05');
-    // Excel serial 46315 = 2026-10-20
+    // Excel serial 46315 = 2026-10-20 (1900 date system); 44853 = 2026-10-20 (1904 Mac Excel date system).
     expect(parseImportDate('46315')).toBe('2026-10-20');
+    expect(parseImportDate('44853', true)).toBe('2026-10-20');
     expect(parseImportDate('2026-02-30')).toBeNull();
     expect(parseImportDate('32/01/2026')).toBeNull();
   });
@@ -172,6 +173,12 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
     expect(parseImportAmount('1234.5599999999999', 'USD', 'number')).toEqual({ amount: '1234.56', negative: false, explicitPositive: false });
     expect(parseImportAmount('1.5E7', 'VND', 'number')).toEqual({ amount: '15000000', negative: false, explicitPositive: false });
+    // Reject explicit currency suffixes that disagree with the org's book currency.
+    expect(parseImportAmount('1,500 USD', 'VND', 'text')).toBeNull();
+    expect(parseImportAmount('15.000.000 đ', 'USD', 'text')).toBeNull();
+    // Reject malformed mixed-separator grouping.
+    expect(parseImportAmount('12,34.56', 'USD', 'text')).toBeNull();
+    expect(parseImportAmount('12.34,56', 'EUR', 'text')).toBeNull();
     // Ambiguous >= 4 integer digits + 3 trailing digits or zero-prefixed "0.500" on text cells are rejected.
     expect(parseImportAmount('1000.000', 'VND', 'text')).toBeNull();
     expect(parseImportAmount('0.500', 'USD', 'text')).toBeNull();
