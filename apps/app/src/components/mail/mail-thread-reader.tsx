@@ -304,6 +304,7 @@ export function MailThreadReader({
                 aria-label="Lưu trữ hội thoại"
                 onClick={() => onArchiveThread(thread.id)}
                 data-testid="mail-reader-archive-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailArchiveIcon />
                 <span className="hidden sm:inline">Lưu trữ</span>
@@ -331,6 +332,7 @@ export function MailThreadReader({
                 aria-label="Xóa hội thoại vào thùng rác"
                 onClick={() => onTrashThread(thread.id)}
                 data-testid="mail-reader-trash-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailTrashIcon />
                 <span className="hidden sm:inline">Xóa</span>

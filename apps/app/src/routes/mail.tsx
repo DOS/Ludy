@@ -699,19 +699,22 @@ export function MailPage() {
 
   const markUnreadMutation = useMutation({
     mutationFn: (threadIds: string[]) =>
-      Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: false }))),
+      Promise.allSettled(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: false }))),
     onMutate: (threadIds) => {
       setHeldUnreadIds((prev) => new Set([...prev, ...threadIds]));
       // The counts can come back equal to the last automatic mark, which would then skip the next opening.
       for (const id of threadIds) autoMarkedReadRef.current.delete(id);
     },
-    onSuccess: (rows) => {
-      for (const row of rows) patchHeldThreads([row.id], { unreadCount: row.unreadCount });
-      invalidateMailQueries();
-    },
-    onError: (err, threadIds) => {
-      releaseHeldUnread(threadIds);
-      setActionError(errorMessage(err));
+    onSuccess: (results, threadIds) => {
+      // One failure must not undo the threads that were marked: release only the failed ones.
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          patchHeldThreads([result.value.id], { unreadCount: result.value.unreadCount });
+          return;
+        }
+        releaseHeldUnread([threadIds[index]!]);
+        setActionError(errorMessage(result.reason));
+      });
       invalidateMailQueries();
     },
   });
@@ -735,8 +738,8 @@ export function MailPage() {
       const idSet = new Set(threadIds);
       setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
       setKeptThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
-      // A filtered list keeps an unlisted thread open, so close the moved one here.
-      if (quickFilter !== 'all' && search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
+      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
+      if (search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),

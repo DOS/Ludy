@@ -951,10 +951,12 @@ export function MailWorkspace({
           onOpenAiDraft={handleOpenAiDraft}
           onRequestAiSummary={onRequestAiSummary}
           onToggleStar={canSend ? onToggleStar : undefined}
+          // On a phone the reader covers the list: go back to it, so a second tap cannot hit the next thread.
           onArchiveThread={
             canArchive && onArchiveThreads
               ? (id) => {
                   onArchiveThreads([id]);
+                  setMobilePane('list');
                   setAnnouncement('Đã lưu trữ hội thoại.');
                 }
               : undefined
@@ -963,17 +965,31 @@ export function MailWorkspace({
             canTrash && onTrashThreads
               ? (id) => {
                   onTrashThreads([id]);
+                  setMobilePane('list');
                   setAnnouncement('Đã chuyển hội thoại vào thùng rác.');
                 }
               : undefined
           }
-          onRestoreThread={canRestore ? (id) => handleRestore([id]) : undefined}
-          onSpamThread={canMarkSpam ? (id) => handleSpam([id]) : undefined}
+          onRestoreThread={
+            canRestore
+              ? (id) => {
+                  handleRestore([id]);
+                  setMobilePane('list');
+                }
+              : undefined
+          }
+          onSpamThread={
+            canMarkSpam
+              ? (id) => {
+                  handleSpam([id]);
+                  setMobilePane('list');
+                }
+              : undefined
+          }
           onMarkThreadUnread={
             canMarkUnread
               ? (id) => {
                   handleMarkUnread([id]);
-                  // On a phone the reader covers the list, so go back to where the unread mark shows.
                   setMobilePane('list');
                 }
               : undefined

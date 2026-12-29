@@ -862,6 +862,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
 
     await click('mail-reader-restore-btn');
     expect(calls.onRestoreThreads).toHaveBeenCalledWith(['th-1']);
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
     expect(byId('mail-live-region')!.textContent).toContain('về hộp thư đến');
     await click('mail-reader-spam-btn');
     expect(calls.onSpamThreads).toHaveBeenCalledWith(['th-1']);
