@@ -387,13 +387,8 @@ const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 // `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857), and `kernel.mcp.today:ludy.read` / `kernel.mcp.proposals:ludy.read` / `kernel.mcp.tasks:ludy.read` (#13268, Step 0 #13270) graduated into REACHABLE in Step 1.
 const KERNEL_READS_PENDING: readonly string[] = [];
 
-// Step 0 two-step allowance (#13753, Wave 37-3): strictly read-only, PDPL-safe HRM company-grant MCP reads (counts, masked aliases, and day buckets only; zero salary/ID/bank/contact PII, zero sensitive or pre-exit undisclosed journey items, zero HR write tools).
-// Optional before Step 1 registers them; graduates into REACHABLE in Step 1.
-const HR_READS: readonly string[] = [
-  'hr.mcp.pending_approvals:ludy.read',
-  'hr.mcp.lifecycle_alerts:ludy.read',
-  'hr.mcp.journey_gaps:ludy.read',
-];
+// Graduated into REACHABLE in Step 1 (#13753, Wave 37-3; Step 0 was #13759); the list stays, empty, as the other graduated lists do.
+const HR_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
