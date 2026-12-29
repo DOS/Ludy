@@ -9,7 +9,7 @@ import {
   type CalendarTeammateOverlay,
 } from '@ludy/kernel-contract';
 import { fingerprintUserId } from '../../lib/shell-cache.ts';
-import { zonePlace } from '../../lib/booking.ts';
+import { VIETNAM_ZONE, isVietnamZone, zonePlace } from '../../lib/booking.ts';
 
 export type CalendarViewMode = 'day' | 'week' | 'month';
 
@@ -935,27 +935,53 @@ export function writeCalendarSecondaryTzPref(
   }
 }
 
+const LEGACY_TZ_ALIASES: Readonly<Record<string, string>> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+};
+
+/**
+ * Canonicalizes legacy IANA zone aliases (e.g. Asia/Saigon -> Asia/Ho_Chi_Minh, Asia/Calcutta -> Asia/Kolkata)
+ * so duplicate or no-op secondary time zones are never offered or rendered.
+ */
+export function canonicalTimeZone(timeZone: string): string {
+  if (isVietnamZone(timeZone)) return VIETNAM_ZONE;
+  return LEGACY_TZ_ALIASES[timeZone] ?? timeZone;
+}
+
+export function areSameTimeZone(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return canonicalTimeZone(a) === canonicalTimeZone(b);
+}
+
 export function listAvailableTimeZones(
   current?: string | null,
   exclude?: string | null,
 ): { readonly curated: readonly string[]; readonly others: readonly string[] } {
-  const excluded = exclude && isValidIanaTimeZone(exclude) ? exclude : null;
-  const seen = new Set<string>();
+  const excludedCanonical = exclude && isValidIanaTimeZone(exclude) ? canonicalTimeZone(exclude) : null;
+  const seenCanonical = new Set<string>();
   const curated: string[] = [];
   for (const tz of CURATED_SECONDARY_TIMEZONES) {
-    if (tz === excluded || !isValidIanaTimeZone(tz) || seen.has(tz)) continue;
-    seen.add(tz);
+    const canon = canonicalTimeZone(tz);
+    if (canon === excludedCanonical || !isValidIanaTimeZone(tz) || seenCanonical.has(canon)) continue;
+    seenCanonical.add(canon);
     curated.push(tz);
   }
   const others: string[] = [];
   const { list: supported } = getSupportedTimeZones();
   for (const tz of supported) {
-    if (tz === excluded || seen.has(tz) || !isValidIanaTimeZone(tz)) continue;
-    seen.add(tz);
+    const canon = canonicalTimeZone(tz);
+    if (canon === excludedCanonical || seenCanonical.has(canon) || !isValidIanaTimeZone(tz)) continue;
+    seenCanonical.add(canon);
     others.push(tz);
   }
-  if (current && current !== excluded && isValidIanaTimeZone(current) && !seen.has(current)) {
-    others.unshift(current);
+  if (current && isValidIanaTimeZone(current)) {
+    const currentCanon = canonicalTimeZone(current);
+    if (currentCanon !== excludedCanonical && !seenCanonical.has(currentCanon)) {
+      others.unshift(current);
+    }
   }
   return { curated, others };
 }
@@ -1063,7 +1089,7 @@ function isEditableShortcutTarget(target: EventTarget | null | undefined): boole
   }
   if (typeof el.closest === 'function') {
     const blockedAncestor = el.closest(
-      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="listbox"], [role="dialog"], [aria-modal="true"]',
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="listbox"], [role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
     );
     if (blockedAncestor) return true;
   }

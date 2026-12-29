@@ -84025,6 +84025,7 @@ export const vi = {
       columnAria: 'Múi giờ thứ hai: {zone}',
       primaryAria: 'Múi giờ chính: {zone}',
       dayShift: '{offset} ngày',
+      dstChangeAria: 'Độ lệch đổi trong tuần này ({range}); cột giờ hiển thị theo ngày {anchorDate}',
     },
     teammates: {
       heading: 'Đồng nghiệp',

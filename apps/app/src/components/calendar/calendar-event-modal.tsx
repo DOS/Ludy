@@ -145,6 +145,7 @@ export function CalendarEventModal({
   const [joinUrl, setJoinUrl] = useState('');
   const [syncExternal, setSyncExternal] = useState(false);
   const [conference, setConference] = useState(false);
+  const [syncAutoEnabledByMeet, setSyncAutoEnabledByMeet] = useState(false);
   const [attendeeIds, setAttendeeIds] = useState<string[]>([]);
   const [memberFilter, setMemberFilter] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -163,6 +164,7 @@ export function CalendarEventModal({
     setJoinUrl(fields.joinUrl);
     setSyncExternal(fields.syncExternal);
     setConference(false);
+    setSyncAutoEnabledByMeet(false);
     setAttendeeIds(fields.attendeeUserIds);
     setMemberFilter('');
     setErrorText(null);
@@ -439,7 +441,13 @@ export function CalendarEventModal({
                   onChange={(e) => {
                     const nextUrl = e.target.value;
                     setJoinUrl(nextUrl);
-                    if (nextUrl.trim().length > 0) setConference(false);
+                    if (nextUrl.trim().length > 0 && conference) {
+                      setConference(false);
+                      if (syncAutoEnabledByMeet) {
+                        setSyncExternal(false);
+                        setSyncAutoEnabledByMeet(false);
+                      }
+                    }
                   }}
                   placeholder={t('modal.joinUrlPlaceholder')}
                   maxLength={2048}
@@ -480,7 +488,15 @@ export function CalendarEventModal({
                     disabled={!canRequestConference}
                     onCheckedChange={(checked) => {
                       setConference(checked);
-                      if (checked) setSyncExternal(true);
+                      if (checked) {
+                        if (!syncExternal) {
+                          setSyncExternal(true);
+                          setSyncAutoEnabledByMeet(true);
+                        }
+                      } else if (syncAutoEnabledByMeet) {
+                        setSyncExternal(false);
+                        setSyncAutoEnabledByMeet(false);
+                      }
                     }}
                     data-testid="calendar-event-conference-switch"
                   />
@@ -579,6 +595,7 @@ export function CalendarEventModal({
                     disabled={!hasWritableExternalConnection && !syncExternal}
                     onCheckedChange={(checked) => {
                       setSyncExternal(checked);
+                      setSyncAutoEnabledByMeet(false);
                       if (!checked) setConference(false);
                     }}
                     data-testid="calendar-event-sync-external-switch"

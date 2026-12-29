@@ -36,6 +36,7 @@ import {
 import { CalendarGrid, type CalendarCreateRangeSelection } from '../components/calendar/calendar-grid.tsx';
 import {
   addDaysYmd,
+  areSameTimeZone,
   hasOverlappingTimedItems,
   indexItemsByDay,
   isValidIanaTimeZone,
@@ -197,7 +198,7 @@ export function CalendarPage() {
 
   const effectiveSecondaryTz = useMemo(
     () =>
-      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && secondaryTimeZone !== timeZone
+      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && !areSameTimeZone(secondaryTimeZone, timeZone)
         ? secondaryTimeZone
         : null,
     [secondaryTimeZone, timeZone],
@@ -548,7 +549,7 @@ export function CalendarPage() {
 
   const handleSecondaryTzChange = (nextValue: string) => {
     const trimmed = nextValue.trim();
-    const nextTz = trimmed.length > 0 && isValidIanaTimeZone(trimmed) && trimmed !== timeZone ? trimmed : null;
+    const nextTz = trimmed.length > 0 && isValidIanaTimeZone(trimmed) && !areSameTimeZone(trimmed, timeZone) ? trimmed : null;
     setSecondaryTimeZone(nextTz);
     writeCalendarSecondaryTzPref(prefsScope, nextTz);
   };
@@ -559,7 +560,7 @@ export function CalendarPage() {
     const domDialogOpen =
       typeof document !== 'undefined' &&
       typeof document.querySelector === 'function' &&
-      Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+      Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"]'));
     const action = resolveCalendarShortcut(event, {
       canCreateEvent: canEditCalendar,
       hasOpenDialog: eventModalDraft !== null || selectedItem !== null || mobileFiltersOpen || domDialogOpen,

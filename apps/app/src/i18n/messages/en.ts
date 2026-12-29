@@ -84019,6 +84019,7 @@ export const en = {
       columnAria: 'Secondary time zone: {zone}',
       primaryAria: 'Primary time zone: {zone}',
       dayShift: '{offset} day',
+      dstChangeAria: 'Offset changes during this week ({range}); gutter shows {anchorDate}',
     },
     teammates: {
       heading: 'Teammates',

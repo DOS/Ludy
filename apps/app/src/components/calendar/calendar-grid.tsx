@@ -14,6 +14,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   CALENDAR_LAYER_VISUALS,
   addDaysYmd,
+  areSameTimeZone,
   formatMinuteClock,
   formatSecondaryHourLabel,
   indexItemsByDay,
@@ -268,7 +269,7 @@ export function CalendarGrid({
 
   const activeSecondaryTz = useMemo(
     () =>
-      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && secondaryTimeZone !== timeZone
+      secondaryTimeZone && isValidIanaTimeZone(secondaryTimeZone) && !areSameTimeZone(secondaryTimeZone, timeZone)
         ? secondaryTimeZone
         : null,
     [secondaryTimeZone, timeZone],
@@ -279,13 +280,23 @@ export function CalendarGrid({
   );
   const tzHeaderMeta = useMemo(() => {
     if (!activeSecondaryTz) return null;
+    const firstDay = days[0] ?? anchorYmd;
+    const lastDay = days[days.length - 1] ?? anchorYmd;
+    const firstMs = localWallTimeUtcMs(firstDay, 12 * 60, timeZone);
+    const lastMs = localWallTimeUtcMs(lastDay, 12 * 60, timeZone);
+    const secStart = secondaryZoneShortOffset(activeSecondaryTz, firstMs);
+    const secEnd = secondaryZoneShortOffset(activeSecondaryTz, lastMs);
+    const priStart = secondaryZoneShortOffset(timeZone, firstMs);
+    const priEnd = secondaryZoneShortOffset(timeZone, lastMs);
+    const dstDiffers = secStart !== secEnd || priStart !== priEnd;
     return {
-      secondaryShort: secondaryZoneShortOffset(activeSecondaryTz, referenceMs),
+      secondaryShort: secStart === secEnd ? secStart : `${secStart}/${secEnd}`,
       secondaryFull: secondaryZoneLabel(activeSecondaryTz, referenceMs),
-      primaryShort: secondaryZoneShortOffset(timeZone, referenceMs),
+      primaryShort: priStart === priEnd ? priStart : `${priStart}/${priEnd}`,
       primaryFull: secondaryZoneLabel(timeZone, referenceMs),
+      dstRange: dstDiffers ? `${secStart} -> ${secEnd}` : null,
     };
-  }, [activeSecondaryTz, timeZone, referenceMs]);
+  }, [activeSecondaryTz, anchorYmd, days, timeZone, referenceMs]);
   const secondaryHourLabels = useMemo(
     () =>
       activeSecondaryTz
@@ -670,7 +681,12 @@ export function CalendarGrid({
             <div className="grid grid-cols-[72px_56px] border-r border-border/60">
               <div
                 className="flex items-end justify-end border-r border-border/40 px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
-                aria-label={t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })}
+                aria-label={
+                  tzHeaderMeta.dstRange
+                    ? `${t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })}. ${t('secondaryTz.dstChangeAria', { range: tzHeaderMeta.dstRange, anchorDate: anchorYmd })}`
+                    : t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })
+                }
+                data-dst-varies={tzHeaderMeta.dstRange ? 'true' : undefined}
                 data-testid="calendar-secondary-tz-header"
               >
                 <span className="truncate">{tzHeaderMeta.secondaryShort}</span>

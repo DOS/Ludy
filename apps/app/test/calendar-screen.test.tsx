@@ -24,6 +24,7 @@ import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import {
   CALENDAR_LAYER_PREFS_PREFIX,
   CALENDAR_SECONDARY_TZ_PREFS_PREFIX,
+  areSameTimeZone,
   formatSecondaryHourLabel,
   hasOverlappingTimedItems,
   isValidIanaTimeZone,
@@ -518,6 +519,14 @@ describe('calendar-layout pure helpers (#13243)', () => {
     const list = listAvailableTimeZones('Asia/Kolkata', 'Asia/Ho_Chi_Minh');
     expect(list.curated).toContain('Asia/Kolkata');
     expect(list.curated).not.toContain('Asia/Ho_Chi_Minh');
+
+    // Legacy alias deduplication (Asia/Saigon === Asia/Ho_Chi_Minh, Asia/Calcutta === Asia/Kolkata)
+    expect(areSameTimeZone('Asia/Saigon', 'Asia/Ho_Chi_Minh')).toBe(true);
+    expect(areSameTimeZone('Asia/Calcutta', 'Asia/Kolkata')).toBe(true);
+    const saigonList = listAvailableTimeZones('Asia/Calcutta', 'Asia/Saigon');
+    expect(saigonList.curated).not.toContain('Asia/Ho_Chi_Minh');
+    expect(saigonList.others).not.toContain('Asia/Calcutta');
+    expect(saigonList.curated.includes('Asia/Kolkata')).toBe(true);
   });
 
   it('computes secondary timezone hour labels across DST, negative/positive offsets, and half-hour zones (#13837)', () => {
@@ -578,6 +587,30 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(resolveCalendarShortcut({ key: 'w', target: { tagName: 'TEXTAREA' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
     expect(resolveCalendarShortcut({ key: 'm', target: { tagName: 'SELECT' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
     expect(resolveCalendarShortcut({ key: 'c', target: { tagName: 'DIV', isContentEditable: true } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(
+      resolveCalendarShortcut(
+        {
+          key: 'd',
+          target: {
+            tagName: 'BUTTON',
+            closest: (sel: string) => (sel.includes('[role="menu"]') ? {} : null),
+          } as unknown as EventTarget,
+        },
+        { canCreateEvent: true, hasOpenDialog: false },
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarShortcut(
+        {
+          key: 'm',
+          target: {
+            tagName: 'BUTTON',
+            closest: (sel: string) => (sel.includes('[role="alertdialog"]') ? {} : null),
+          } as unknown as EventTarget,
+        },
+        { canCreateEvent: true, hasOpenDialog: false },
+      ),
+    ).toBeNull();
 
     // Safe meeting link check before copying
     expect(safeCalendarJoinUrl('https://meet.google.com/abc-defg-hij')).toBe('https://meet.google.com/abc-defg-hij');
@@ -1480,6 +1513,22 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(meetSwitch?.getAttribute('disabled')).toBeNull();
     expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
 
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('true');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('true');
+
+    // Turning Meet back off restores syncExternal to false when it was auto-enabled by Meet
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('false');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
+
+    // Re-enable Meet so submit sends both syncExternal: true and conference: true
     await act(async () => {
       clickNode(meetSwitch!);
       await new Promise((r) => setTimeout(r, 10));
