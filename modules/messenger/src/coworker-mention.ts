@@ -322,6 +322,14 @@ const ENDS_WITH_REFERENCE_RE =
   /\b(?:roi bao|bao cho|gui cho|bao lai|nhan|gui|nhac|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
+const RAW_CONDITIONAL_NEU_RE = /^nêu\b/iu;
+
+function isConditionalPrefix(text: string): boolean {
+  const trimmed = text.trim();
+  // Distinguish Vietnamese "nêu" (state/list) from "nếu" (if).
+  if (RAW_CONDITIONAL_NEU_RE.test(trimmed)) return false;
+  return CONDITIONAL_PREFIX_RE.test(stripDiacritics(trimmed).toLowerCase());
+}
 const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and|roi|sau do|then)(?=[\s,:]|$))/;
 const LEADING_CONJ_STRIP_RE = /^(?:và|va|and|rồi|roi|sau đó|sau do|then)(?=[\s,:]|$)[,:\s]*/i;
 const EXTRA_ACTION_VERB_RE =
@@ -339,9 +347,9 @@ function cleanSegmentText(text: string): string {
 }
 
 function isIndependentActionClause(text: string): boolean {
-  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
-  if (CONDITIONAL_PREFIX_RE.test(norm)) return false;
+  if (isConditionalPrefix(text)) return false;
   if (detectR2R3ActionIntent(text) !== null) return true;
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
   return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
@@ -349,7 +357,7 @@ function isTrailingSplitAction(text: string): boolean {
   const trimmed = text.trim();
   const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
   if (
-    CONDITIONAL_PREFIX_RE.test(norm) ||
+    isConditionalPrefix(trimmed) ||
     RAW_NON_ACTION_PREFIX_RE.test(trimmed) ||
     /^(?:luu y|ghi chu|chu y|note\s*:)/i.test(norm)
   ) {
@@ -570,7 +578,7 @@ export function extractCoworkerSegment(
       const normStripped = stripDiacritics(stripped).toLowerCase();
       if (
         !isIndependentActionClause(stripped) ||
-        CONDITIONAL_PREFIX_RE.test(normStripped) ||
+        isConditionalPrefix(stripped) ||
         ENDS_WITH_REFERENCE_RE.test(normStripped)
       ) {
         return false;
@@ -708,7 +716,7 @@ export function extractCoworkerSegment(
         gHasUnclaimedLeading &&
         gHasTrailing &&
         gNext &&
-        isSplittableLeadingAction(joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading])) &&
+        isSplittableLeadingAction(joinCoworkerSegments([...pendingText, gLeading])) &&
         canDeferAt(clauseSpans, clause.end, gEnd)
       ) {
         deferredTrailing = gTrailing.replace(/^[.,\s]+/, '').replace(LEADING_CONJ_STRIP_RE, '').trim();
@@ -716,7 +724,7 @@ export function extractCoworkerSegment(
         gHasTrailing = false;
       }
 
-      const leadingForSplit = joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]);
+      const leadingForSplit = joinCoworkerSegments([...pendingText, gLeading]);
       const trailingIsSplittable =
         isIndependentActionClause(gTrailing) ||
         (detectR2R3ActionIntent(leadingForSplit) !== null && isTrailingSplitAction(gTrailing));
@@ -730,7 +738,8 @@ export function extractCoworkerSegment(
           : -1;
 
       // Check thank-you comma split independently of gHasUnclaimedLeading so forms like
-      // "Cảm ơn @Vy và @Dy, @Ly chuyển khoản 5 triệu" and "Cảm ơn em @Vy, @Ly chuyển khoản 5 triệu" are isolated.
+      // "Cảm ơn @Vy và @Dy, @Ly chuyển khoản 5 triệu", "Cảm ơn @Vy, @Dy, @Ly ...", and
+      // "Cảm ơn em @Vy, @Ly chuyển khoản 5 triệu" are all isolated.
       let thanksCommaIdx = -1;
       if (
         gStart === 0 &&
@@ -744,29 +753,24 @@ export function extractCoworkerSegment(
             commaIndices.push(i + 1);
           }
         }
-        if (commaIndices.length === 1) thanksCommaIdx = commaIndices[0]!;
+        if (commaIndices.length >= 1) thanksCommaIdx = commaIndices[commaIndices.length - 1]!;
       }
 
       if (
         gStart === 0 &&
         gHasUnclaimedLeading &&
+        !gHasTrailing &&
         lastActiveKeys.size > 0 &&
-        CONDITIONAL_PREFIX_RE.test(stripDiacritics(gLeading).toLowerCase())
+        isConditionalPrefix(gLeading) &&
+        ENDS_WITH_REFERENCE_RE.test(stripDiacritics(gLeading).toLowerCase())
       ) {
-        // Keep a condition on a new line or after ';' attached to the payment/task it restricts
+        // Keep a pure conditional reference on a new line or after ';' attached to the payment/task it restricts
         // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi hỏi @Vy").
         addFor(lastActiveKeys, gLeading);
-        if (gHasTrailing) {
-          const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
-          resolvePendingMentionsOnClaim(targetKeys);
-          addFor(targetKeys, gTrailing);
-          lastActiveKeys = targetKeys;
-        } else {
-          resolvePendingMentionsOnClaim(null);
-          for (const k of groupKeys) {
-            if (!droppedBareMentions.has(k)) {
-              droppedBareMentions.set(k, gTrailing);
-            }
+        resolvePendingMentionsOnClaim(null);
+        for (const k of groupKeys) {
+          if (!droppedBareMentions.has(k)) {
+            droppedBareMentions.set(k, gTrailing);
           }
         }
         lastLeadingOnlyText = null;
@@ -814,7 +818,7 @@ export function extractCoworkerSegment(
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
         resolvePendingMentionsOnClaim(gStart === 0 ? targetKeys : null);
         const consumedPending: string[] = [];
-        if (gStart === 0 && pendingText.length > 0) {
+        if (pendingText.length > 0) {
           consumedPending.push(...pendingText);
           pendingText = [];
         }

@@ -971,5 +971,57 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Conditional clause belonging to its own coworker (with action or "nêu") stays with that coworker.
+    const condThenR3Msg = '@Dy gửi báo giá; sau khi khách duyệt, xuất hóa đơn @Ly';
+    expect(extractCoworkerSegment(condThenR3Msg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(condThenR3Msg, 'finance')).toBe('sau khi khách duyệt, xuất hóa đơn');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condThenR3Msg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condThenR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const condThenTrailingActionMsg = '@Ly chuyển khoản 5 triệu cho ABC\nNếu khách đồng ý thì @Dy gửi báo giá';
+    expect(extractCoworkerSegment(condThenTrailingActionMsg, 'finance')).toBe('chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(condThenTrailingActionMsg, 'sales')).toBe(
+      'Nếu khách đồng ý thì; gửi báo giá',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condThenTrailingActionMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const neuVerbNotIfMsg = '@Ly chuyển khoản 5 triệu\nNêu các rủi ro @Vy';
+    expect(extractCoworkerSegment(neuVerbNotIfMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(neuVerbNotIfMsg, 'gm')).toBe('Nêu các rủi ro');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(neuVerbNotIfMsg, 'gm'))).toBeNull();
+
+    // Pending leading money line survives a thank-you followed by '.' before the next coworker group.
+    const pendingMoneyBeforeThanksDotMsg = 'Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy. @Ly kiểm tra số dư';
+    expect(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'gm')).toBe('Cảm ơn .');
+    expect(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; kiểm tra số dư',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Multiple comma-separated thanked coworkers before a money instruction are all isolated.
+    const multiCommaThanksMsg = 'Cảm ơn @Vy, @Dy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(multiCommaThanksMsg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(multiCommaThanksMsg, 'sales')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(multiCommaThanksMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiCommaThanksMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiCommaThanksMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiCommaThanksMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
