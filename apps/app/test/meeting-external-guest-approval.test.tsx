@@ -333,4 +333,46 @@ describe('MeetingExternalGuestApproval (#13619)', () => {
     expect(statusText).toContain('1 địa chỉ');
     expect(byTestId(container, 'external-guest-approve-send')?.disabled).toBe(true);
   });
+
+  it('hides cleanly instead of rendering a 0-guest card when minutes change after all guests are sent (#13694)', async () => {
+    const guest = { id: ID_3, email: 'ok@example.net', name: 'Khách OK', kind: 'party' as const, external: true, alreadySent: false };
+    let currentDraft = makeDraft([guest], { stage: 'published', factsKey: 'e'.repeat(64) });
+    state.qc.clear();
+    state.draftFetcher = async () => currentDraft;
+    state.sendImpl = async () => {
+      currentDraft = makeDraft([{ ...guest, alreadySent: true }], { stage: 'published', factsKey: 'e'.repeat(64) });
+      return { queued: 1, suppressed: 0 };
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+            <MeetingExternalGuestApproval meetingId={MEETING_ID} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await clickNode(byTestId(container, 'external-guest-approve-send'));
+    expect(byTestId(container, 'external-guest-sent-status')).not.toBeNull();
+
+    // Minutes updated (new factsKey) with zero unsent guests left: hide the card instead of rendering 0-guest button.
+    await act(async () => {
+      state.qc.setQueryData(
+        ['meetings', 'followup', 'draft'],
+        makeDraft([{ ...guest, alreadySent: true }], { stage: 'published', factsKey: 'f'.repeat(64) }),
+      );
+      await Promise.resolve();
+    });
+    expect(byTestId(container, 'meeting-external-guest-approval')).toBeNull();
+  });
 });

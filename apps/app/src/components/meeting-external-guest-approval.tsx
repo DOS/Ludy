@@ -138,7 +138,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
     (activeOutcome.queued === 0 || externalGuests.length <= activeOutcome.suppressed);
 
   if (draftQuery.isPending || draftQuery.error || !draft) return null;
-  if (externalGuests.length === 0 && sendOutcome === null) return null;
+  if (externalGuests.length === 0 && activeOutcome === null) return null;
 
   const subjectPreview = sanitizeFollowupDisplayInline(draft.words.subject);
   const greetingPreview = sanitizeFollowupDisplayInline(draft.words.greeting);

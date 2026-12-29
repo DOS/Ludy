@@ -1072,6 +1072,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       hasUnsavedEdits: true,
       inFlightSaveToken: null,
       chainToken: 1,
+      sendSessionId: null,
       saveError: null,
     });
     expect(toBConflict.restoredDraft).toBeNull();
@@ -1143,7 +1144,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(cleanSwitch.saveDraftOnSwitch).toBe(false);
     expect(cleanSwitch.parkedToStore).toBeNull();
 
-    // In-flight send: park without firing a duplicate save.
+    // In-flight send: park with original sendSessionId without firing a duplicate save; re-parking keeps that sendSessionId.
     const sendSwitch = planMailboxSwitchDraftTransition({
       previousMailboxId: mbA,
       nextMailboxId: mbB,
@@ -1153,11 +1154,50 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       edits: { sessionId: 6, revision: 1, savedRevision: 1 },
       sessionId: 6,
       sendInFlight: true,
+      sendSessionId: 6,
       parkedByMailbox: new Map(),
       nextSaveToken: 9,
     });
     expect(sendSwitch.saveDraftOnSwitch).toBe(false);
     expect(sendSwitch.parkedToStore?.inFlightSaveToken).toBe(9);
+    expect(sendSwitch.parkedToStore?.sendSessionId).toBe(6);
+
+    const sendRepark = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: sendSwitch.parkedToStore?.chainToken,
+      edits: { sessionId: 8, revision: 1, savedRevision: 0 },
+      sessionId: 8,
+      sendInFlight: true,
+      sendSessionId: 6,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 11,
+    });
+    expect(sendRepark.saveDraftOnSwitch).toBe(false);
+    expect(sendRepark.parkedToStore?.inFlightSaveToken).toBe(11);
+    expect(sendRepark.parkedToStore?.sendSessionId).toBe(6);
+    expect(sendRepark.parkedToStore?.chainToken).toBe(9);
+
+    // Writing on mailbox B while mailbox A is still sending takes the normal save path (sendInFlight: false).
+    const otherMailboxDraft = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbB,
+      nextMailboxId: mbA,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 7, revision: 2, savedRevision: 0 },
+      sessionId: 7,
+      sendInFlight: false,
+      sendSessionId: null,
+      parkedByMailbox: new Map([[mbA, sendSwitch.parkedToStore!]]),
+      nextSaveToken: 12,
+    });
+    expect(otherMailboxDraft.saveDraftOnSwitch).toBe(true);
+    expect(otherMailboxDraft.parkedToStore?.sendSessionId).toBeNull();
+    expect(otherMailboxDraft.restoredDraft?.sendSessionId).toBe(6);
   });
 
   it('resolves reader folder kind from real thread_folder ids and releases held unread on Back (#13694)', () => {
@@ -1194,6 +1234,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         prevActiveThreadId: 'th-1',
         nextActiveThreadId: 'th-1',
         wideLayout: false,
+        isHistoryPop: false,
       }),
     ).toBeNull();
     expect(
@@ -1203,9 +1244,10 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         prevActiveThreadId: null,
         nextActiveThreadId: 'th-1',
         wideLayout: false,
+        isHistoryPop: true,
       }),
     ).toBe('th-1');
-    // Desktop Back from th-2 to unfiltered default th-1 releases th-1; staying on th-1 keeps it held.
+    // Desktop Back from th-2 to unfiltered default th-1 releases th-1; app-driven close (archiving th-2) keeps th-1 held.
     expect(
       threadIdToReleaseFromHeldUnread({
         prevSearchThread: 'th-2',
@@ -1213,8 +1255,19 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         prevActiveThreadId: 'th-2',
         nextActiveThreadId: 'th-1',
         wideLayout: true,
+        isHistoryPop: true,
       }),
     ).toBe('th-1');
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-2',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-2',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: false,
+      }),
+    ).toBeNull();
     expect(
       threadIdToReleaseFromHeldUnread({
         prevSearchThread: 'th-1',
@@ -1222,6 +1275,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         prevActiveThreadId: 'th-1',
         nextActiveThreadId: 'th-1',
         wideLayout: true,
+        isHistoryPop: true,
       }),
     ).toBeNull();
   });

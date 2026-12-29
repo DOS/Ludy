@@ -202,6 +202,14 @@ suite('weekly sales summary: customer care (#13654)', () => {
       { dir: 'in', at: '2026-12-02T11:35:00Z' },
     ]);
     expect(await o.support()).toEqual({ inquiries: 8, answered: 5, waiting: 3, medianReplyMinutes: 30, partial: false });
+    // Late-synced reply dated between two earlier messages does not hide a newer unanswered turn (#13694).
+    await o.thread(o.facebook, [
+      { dir: 'in', at: '2026-12-02T12:00:00Z' },
+      { dir: 'in', at: '2026-12-02T12:05:00Z' },
+      { dir: 'out', at: '2026-12-02T12:03:00Z' },
+      { dir: 'in', at: '2026-12-02T12:06:00Z' },
+    ]);
+    expect(await o.support()).toEqual({ inquiries: 10, answered: 6, waiting: 4, medianReplyMinutes: 30, partial: false });
   }, 60_000);
 
   it('keeps to the Vietnam week, and an answer after it still counts', async () => {

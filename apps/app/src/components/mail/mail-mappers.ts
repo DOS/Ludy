@@ -910,6 +910,8 @@ export interface ParkedMailDraft {
   inFlightSaveToken: number | null;
   /** Shared across A->B->A->B cycles for the same logical draft so queued saves see prior saved metadata. */
   chainToken?: number | undefined;
+  /** Original send mutation session id when this draft is actively sending in the background. */
+  sendSessionId?: number | null | undefined;
   saveError: string | null;
 }
 
@@ -928,6 +930,7 @@ export function planMailboxSwitchDraftTransition(input: {
   edits: MailDraftEdits;
   sessionId: number;
   sendInFlight: boolean;
+  sendSessionId?: number | null | undefined;
   parkedByMailbox: ReadonlyMap<string, ParkedMailDraft>;
   nextSaveToken: number;
 }): {
@@ -945,6 +948,7 @@ export function planMailboxSwitchDraftTransition(input: {
     edits,
     sessionId,
     sendInFlight,
+    sendSessionId,
     parkedByMailbox,
     nextSaveToken,
   } = input;
@@ -980,6 +984,7 @@ export function planMailboxSwitchDraftTransition(input: {
           hasUnsavedEdits,
           inFlightSaveToken: saveDraftOnSwitch || sendInFlight ? nextSaveToken : null,
           chainToken: currentChainToken ?? nextSaveToken,
+          sendSessionId: sendInFlight ? (sendSessionId ?? sessionId) : null,
           saveError: null,
         }
       : null;
@@ -989,7 +994,7 @@ export function planMailboxSwitchDraftTransition(input: {
 
 /**
  * Returns the thread id to release from `heldUnreadIds` when browser Back/Forward returns to a
- * thread the user previously marked unread, without clearing it on mobile when merely closing to list.
+ * thread the user previously marked unread, without clearing it on app-driven closes or mobile close-to-list.
  */
 export function threadIdToReleaseFromHeldUnread(input: {
   prevSearchThread: string | undefined;
@@ -997,12 +1002,14 @@ export function threadIdToReleaseFromHeldUnread(input: {
   prevActiveThreadId: string | null;
   nextActiveThreadId: string | null;
   wideLayout: boolean;
+  isHistoryPop: boolean;
 }): string | null {
   if (input.nextSearchThread && input.nextSearchThread !== input.prevSearchThread) {
     return input.nextSearchThread;
   }
   if (
     input.wideLayout &&
+    input.isHistoryPop &&
     input.prevSearchThread !== undefined &&
     input.nextSearchThread === undefined &&
     input.nextActiveThreadId &&
