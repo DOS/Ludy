@@ -15,6 +15,8 @@ export interface ZipEntrySpec {
   size?: number;
   // Point this entry's local header offset at another entry's (by index): overlapping data.
   sameDataAs?: number;
+  // The Unix file mode (0o120777 is a symbolic link).
+  unixMode?: number;
 }
 
 export interface ZipSpec {
@@ -63,6 +65,7 @@ export function buildZip(entries: ZipEntrySpec[], spec: ZipSpec = {}): Uint8Arra
     central.writeUInt32LE(body.byteLength, 20);
     central.writeUInt32LE(size, 24);
     central.writeUInt16LE(name.byteLength, 28);
+    central.writeUInt32LE(((entry.unixMode ?? 0) << 16) >>> 0, 38);
     central.writeUInt32LE(localOffset, 42);
     centrals.push(central, name);
   });

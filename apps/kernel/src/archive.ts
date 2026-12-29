@@ -90,8 +90,8 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T
 }
 
 // An entry's bytes and type when it is a document Ludy files, or why it is not. The sandbox's answer is untrusted, so
-// the size is checked again and the content, not the name, decides the type, as for an upload; an archive inside the
-// archive is never opened.
+// the size is checked again and the content, not the name, decides the type, as for an upload; an archive that the
+// sandbox did not open (it opens a ZIP in the ZIP one level deep, #13830) is never opened here.
 function entryDocument(entry: ArchiveEntry): { content: Uint8Array; contentType: string } | { reason: ArchiveEntryReason } {
   if (entry.rejected !== null || entry.content === null) return { reason: entry.rejected ?? 'corrupt' };
   // A copy of its own: a small Buffer is a view of Node's shared pool, whose other bytes must not travel with it.
