@@ -638,7 +638,7 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   const nfcCollapsed = cleanedBetween
     .normalize('NFC')
     .replace(/(\d)[.,:](?=\d)/g, '$1')
-    .replace(/\s+/g, ' ')
+    .replace(/[^\S\n]+/g, ' ')
     .trim();
   if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed) || ENDS_WITH_CONNECTOR_NFC_RE.test(nfcCollapsed)) {
     return true;
@@ -824,6 +824,7 @@ export function extractCoworkerSegmentInfo(
       if (endsWithNonInstructionClause(cleanedBetween)) {
         // Keep earlier valid links deferable; only this failing link caches false.
         if (curEnd > fromEndIdx) {
+          visited.pop();
           canDeferCache.set(curKey, false);
           result = true;
         }

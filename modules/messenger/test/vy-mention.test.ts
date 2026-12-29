@@ -1551,5 +1551,30 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcChainMsg, 'sales').classificationText)).toBeNull();
+
+    // Failing final cc link MUST stay cached as false so an R3 transfer never moves to the cc'd coworker.
+    const trailingCcR3ChainMsg = 'Tóm tắt doanh thu @Vy; kiểm tra số dư @Ly; chuyển khoản 5 triệu cho ABC, cc @Dy';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcR3ChainMsg, 'gm').classificationText),
+    ).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcR3ChainMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcR3ChainMsg, 'sales').classificationText),
+    ).toBeNull();
+
+    // Newline before a non-instruction reference line must still block deferral of the R3 transfer.
+    const newlineOwnerRefMsg = 'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC\nNgười phụ trách @Dy';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(newlineOwnerRefMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(newlineOwnerRefMsg, 'sales').classificationText)).toBeNull();
   });
 });
