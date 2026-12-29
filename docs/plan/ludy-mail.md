@@ -200,6 +200,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
    - Otherwise writes `ludy_kernel.external_call` (`mail_send:<message_id>:<attempt>`, state `started`) and commits before contacting Gmail/Graph/SMTP.
    - Dispatches message with stable `Message-ID`, `In-Reply-To`, and `References` headers so remote threads stay grouped.
    - Records `sent` (with `provider_message_id`) or `failed` (permanent 4xx/5xx rejection) via `mail.message.record_send` (`runsWhenOff: 'Records the outcome of an in-flight mail send started before Mail was toggled off'`, allowlisted in `app-gate-keeping.test.ts`).
+   - A `failed` message is final. `Soạn lại` in Pane 3 opens a new draft with its recipients, text and files, in the same conversation; the person reviews it and presses `Gửi` as usual (#13690).
    - On network timeout or ambiguous transport drop, marks the message `ambiguous` and surfaces a clear Vietnamese status banner in Pane 3 (`aria-live="polite"`); never silently double-sends.
 
 ### 5.3 Cross-App Superpowers (Slice 4)

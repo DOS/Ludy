@@ -764,6 +764,94 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(container.querySelector('[data-testid="mail-composer-attachment-att-2"]')).not.toBeNull();
   });
 
+  it('offers to write a failed email again, without replacing an open composer (#13690)', async () => {
+    const onReopenFailed = vi.fn();
+    const failed = {
+      ...SAMPLE_MESSAGE_HTML,
+      id: 'msg-failed',
+      direction: 'outbound' as const,
+      status: 'failed' as const,
+      errorCode: 'MAILBOX_AUTH_FAILED',
+    };
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: { ...SAMPLE_THREAD_DETAIL, messages: [SAMPLE_MESSAGE_HTML, failed] },
+      initialMobilePane: 'reader',
+      composerDraft: null,
+      onReopenFailed,
+      onSendEmail: vi.fn(),
+    };
+    const reopenSelector = '[data-testid="mail-reopen-failed-msg-failed"]';
+    const laterSelector = '[data-testid="mail-failed-later-sent-msg-failed"]';
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    expect(container.querySelector(laterSelector)).toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector(reopenSelector)!);
+    });
+    expect(onReopenFailed).toHaveBeenCalledExactlyOnceWith('msg-failed');
+    expect(props.onSendEmail).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Email chưa được gửi');
+
+    // Sent again since: the failed one stays listed, so say it before it goes out twice.
+    await rerender(
+      <MailWorkspace
+        {...props}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [SAMPLE_MESSAGE_HTML, failed, { ...failed, id: 'msg-again', status: 'sent', errorCode: null }],
+        }}
+      />,
+    );
+    expect(container.querySelector(laterSelector)).not.toBeNull();
+    // An unconfirmed second try may have been delivered too.
+    await rerender(
+      <MailWorkspace
+        {...props}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [SAMPLE_MESSAGE_HTML, failed, { ...failed, id: 'msg-again', status: 'ambiguous' }],
+        }}
+      />,
+    );
+    expect(container.querySelector(laterSelector)).not.toBeNull();
+
+    // A viewer has no button, and the notice does not mention it.
+    await rerender(
+      <MailWorkspace {...props} mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))} />,
+    );
+    expect(container.querySelector(reopenSelector)).toBeNull();
+    const alert = container.querySelector('[data-testid="mail-delivery-alert-msg-failed"]')!;
+    expect(alert.textContent).toContain('MAILBOX_AUTH_FAILED');
+    expect(alert.textContent).not.toContain('Soạn lại');
+
+    // The button is off while a reply composer is open in the thread.
+    const openReplyDraft: MailComposerDraft = {
+      draftId: null,
+      threadId: 'th-1',
+      mode: 'reply',
+      replyToMessageId: SAMPLE_MESSAGE_HTML.id,
+      to: [],
+      cc: [],
+      bcc: [],
+      subject: '',
+      bodyText: 'Đang viết dở',
+      attachments: [],
+      signatureId: null,
+      draftVersion: 1,
+      draftContentHash: '',
+      visibility: 'author_only',
+    };
+    const openReply = renderToStaticMarkup(<MailWorkspace {...props} composerDraft={openReplyDraft} />);
+    expect(openReply).toMatch(/<button[^>]*disabled=""[^>]*data-testid="mail-reopen-failed-msg-failed"|<button[^>]*data-testid="mail-reopen-failed-msg-failed"[^>]*disabled=""/);
+
+    // A new-email composer hides the thread reader and its reopen button.
+    const openNew = renderToStaticMarkup(<MailWorkspace {...props} composerDraft={{ ...openReplyDraft, threadId: null, mode: 'new', replyToMessageId: null }} />);
+    expect(openNew).not.toContain('data-testid="mail-reopen-failed-msg-failed"');
+  });
+
   it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
     const onArchiveThreads = vi.fn();
     const onTrashThreads = vi.fn();
