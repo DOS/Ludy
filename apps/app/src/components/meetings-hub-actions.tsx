@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Meetings Hub Slice 2 quick-action bar & dialogs (Start Instant Meeting, Schedule Meeting,
-// Join by Link; Epic #13354, Refs #13501). Displays live provider connection badges
+// Meetings Hub quick-action grid & dialogs (Start Instant Meeting, Schedule Meeting, Join by Link,
+// AI Minutes; Epic #13354, Refs #13501). Displays live provider connection badges
 // (Google Meet, Zoom, Microsoft Teams, Manual link, and Sandbox when enabled), auto-generates
 // real conference links for connected providers, and offers 1-click OAuth connect/reconnect or
 // manual-link / Ludy calendar card fallback with zero errors under defaults.
 // Preserves the Vy-only conversational boundary (DESIGN.md 1.1) and works 100% with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CALENDAR_EVENT_MAX_ATTENDEES,
@@ -71,6 +71,20 @@ export interface MeetingsHubQuickActionsBarProps {
   readonly orgRole?: string | undefined;
   readonly currentUserId?: string | null | undefined;
   readonly members?: readonly MeetingsHubMemberOption[] | undefined;
+  /** What sits beside the grid. It gets the opener of the schedule dialog, or null for a member who may only read. */
+  readonly aside?: ((openSchedule: (() => void) | null) => ReactNode) | undefined;
+}
+
+// The look of one tile of the grid: a full-width outline button with its label over one line of help.
+const TILE_CLASS = 'h-auto max-md:min-h-11 w-full flex-col items-start justify-start gap-0.5 whitespace-normal px-3 py-2.5 text-left';
+
+function TileText({ label, hint }: { label: string; hint: string }) {
+  return (
+    <>
+      <span className="block">{label}</span>
+      <span className="block text-xs font-normal text-muted-foreground">{hint}</span>
+    </>
+  );
 }
 
 type HubDialogMode = 'instant' | 'schedule' | 'join' | null;
@@ -448,6 +462,7 @@ export function MeetingsHubQuickActionsBar({
   orgRole,
   currentUserId,
   members = [],
+  aside,
 }: MeetingsHubQuickActionsBarProps) {
   const t = useTranslations('meetings.hub');
   const locale = useLocale();
@@ -880,7 +895,9 @@ export function MeetingsHubQuickActionsBar({
     [members, currentUserId],
   );
 
-  if (!meetingsOn || !canCreate) return null;
+  if (!meetingsOn) return null;
+  // Nothing until the role is known, so a member never sees the read-only panel first.
+  if (!canCreate) return aside && orgRole !== undefined ? <>{aside(null)}</> : null;
 
   const currentProviderForError =
     activeDialog === 'instant'
@@ -897,42 +914,50 @@ export function MeetingsHubQuickActionsBar({
 
   return (
     <>
-      <div
-        role="group"
-        aria-label={t('quickActionsLabel')}
-        data-testid="meetings-hub-quick-actions"
-        className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card/60 px-3 py-2.5"
-      >
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => openDialog('instant')}
-          data-testid="meetings-hub-start-instant"
-          className="max-md:min-h-11"
+      <div className={aside ? 'grid items-start gap-3 lg:grid-cols-2' : undefined}>
+        <div
+          role="group"
+          aria-label={t('quickActionsLabel')}
+          data-testid="meetings-hub-quick-actions"
+          className="grid min-w-0 gap-2 sm:grid-cols-2"
         >
-          {t('startInstant')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => openDialog('schedule')}
-          data-testid="meetings-hub-schedule"
-          className="max-md:min-h-11"
-        >
-          {t('scheduleMeeting')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => openDialog('join')}
-          data-testid="meetings-hub-join-by-link"
-          className="max-md:min-h-11"
-        >
-          {t('joinByLink')}
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => openDialog('instant')}
+            data-testid="meetings-hub-start-instant"
+            className={TILE_CLASS}
+          >
+            <TileText label={t('startInstant')} hint={t('tileHints.startInstant')} />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => openDialog('join')}
+            data-testid="meetings-hub-join-by-link"
+            className={TILE_CLASS}
+          >
+            <TileText label={t('joinByLink')} hint={t('tileHints.joinByLink')} />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => openDialog('schedule')}
+            data-testid="meetings-hub-schedule"
+            className={TILE_CLASS}
+          >
+            <TileText label={t('scheduleMeeting')} hint={t('tileHints.scheduleMeeting')} />
+          </Button>
+          <Link
+            to="/$slug/meetings/record"
+            params={{ slug }}
+            data-testid="meetings-hub-ai-minutes"
+            className={buttonVariants({ variant: 'outline', className: TILE_CLASS })}
+          >
+            <TileText label={t('aiMinutes')} hint={t('tileHints.aiMinutes')} />
+          </Link>
+        </div>
+        {aside?.(() => openDialog('schedule'))}
       </div>
 
       {/* Start Instant Meeting Dialog */}
