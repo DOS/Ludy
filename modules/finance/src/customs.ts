@@ -6,6 +6,7 @@
 // - finance.customs.stage_proposal: stages an unposted R3 journal voucher proposal via kernel.proposal.request
 //   with advisory-lock duplicate guards and shortfall checks (zero auto-posting).
 // Strictly respects ADR-0036 O3 (zero GDT password/CAPTCHA handling) and leaves 05/QTT-TNCN out of scope.
+import { inflateRawSync } from 'node:zlib';
 import { sql } from 'kysely';
 import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
@@ -169,7 +170,9 @@ async function loadCustomsLedgerSnapshot(
       AND NOT EXISTS (
         SELECT 1
         FROM ludy_finance.journal_entry r
-        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        WHERE r.org_id = e.org_id
+          AND r.reverses_entry_id = e.id
+          AND r.entry_date <= ${to}::date
       )
     GROUP BY account_group`.execute(ctx.trx);
 
@@ -195,7 +198,9 @@ async function loadCustomsLedgerSnapshot(
       AND NOT EXISTS (
         SELECT 1
         FROM ludy_finance.journal_entry r
-        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        WHERE r.org_id = e.org_id
+          AND r.reverses_entry_id = e.id
+          AND r.entry_date <= ${to}::date
       )
     GROUP BY e.entry_date, tag_date`.execute(ctx.trx);
 
@@ -456,6 +461,7 @@ export const customsParseQuery = defineQuery({
         outOfPeriodPolicy: input.outOfPeriodPolicy,
         ...(input.sheetName ? { sheetName: input.sheetName } : {}),
         ...(input.sheetIndex !== undefined ? { sheetIndex: input.sheetIndex } : {}),
+        inflateRaw: inflateRawSync,
       });
       return {
         period: input.period,
@@ -556,7 +562,7 @@ export const customsXmlPreviewQuery = defineQuery({
 
     const entity = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['tax_code', 'name', 'address', 'is_default'])
+      .select(['tax_code', 'name', 'is_default'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', legalEntityId)
       .executeTakeFirst();
@@ -585,11 +591,7 @@ export const customsXmlPreviewQuery = defineQuery({
       : useTenantFallback
         ? (org?.name ?? entity?.name ?? '')
         : (entity?.name ?? '');
-    const taxpayerAddress = entity?.tax_code
-      ? (entity.address ?? null)
-      : useTenantFallback
-        ? (org?.address ?? entity?.address ?? null)
-        : (entity?.address ?? null);
+    const taxpayerAddress = useTenantFallback ? (org?.address ?? null) : null;
     if (!taxpayerTaxCode) {
       throw new DomainError('TAX_CODE_REQUIRED', 422, 'Selected legal entity has no tax code. Configure its MST before exporting 01/GTGT XML.');
     }

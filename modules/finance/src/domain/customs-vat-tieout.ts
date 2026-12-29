@@ -81,8 +81,8 @@ function cmpCodeUnits(a: string, b: string): number {
 }
 
 function assertScope(
-  expected: { orgId: string; legalEntityId?: string; period: string },
-  actual: { orgId: string; legalEntityId?: string; period: string },
+  expected: { orgId: string; legalEntityId?: string | undefined; period: string },
+  actual: { orgId: string; legalEntityId?: string | undefined; period: string },
   label: string,
 ): void {
   if (actual.orgId !== expected.orgId) {
@@ -145,6 +145,30 @@ export function sortCustomsGntReceipts(receipts: readonly CustomsGntReceipt[]): 
 }
 
 /**
+ * Computes verified deductible import VAT [24a] from import declarations and matched GNT 1702
+ * receipts: declaration-linked receipts cap ONLY their referenced declaration (never spilling
+ * excess onto unrelated declarations), and unlinked GNT 1702 receipts cover only remaining
+ * unverified import VAT across the period.
+ */
+function computeVerifiedImportVat(
+  importDecls: readonly VnaccsDeclaration[],
+  gntVatByDecl: ReadonlyMap<string, DecimalValue>,
+  gntVatUnlinked: DecimalValue,
+): DecimalValue {
+  let verifiedLinked = new Decimal(0);
+  let remainingUnverified = new Decimal(0);
+  for (const decl of importDecls) {
+    const declVat = roundVnd(new Decimal(decl.importVatVnd));
+    const key = canonicalVnaccsDeclarationKey(decl.declarationNo);
+    const linked = roundVnd(gntVatByDecl.get(key) ?? new Decimal(0));
+    const covered = Decimal.min(declVat, linked);
+    verifiedLinked = verifiedLinked.plus(covered);
+    remainingUnverified = remainingUnverified.plus(declVat.minus(covered));
+  }
+  return verifiedLinked.plus(Decimal.min(remainingUnverified, roundVnd(gntVatUnlinked)));
+}
+
+/**
  * Computes conservative 01/GTGT [23a]/[24a] auto-defaults from period-scoped import declarations
  * and optional GNT 1702 payment receipts. When GNT receipts are present, [24a] is capped at
  * min(vnaccsImportVatVnd, gntImportVatPaidVnd) so unpaid import VAT is never over-claimed.
@@ -161,6 +185,7 @@ export function computeCustomsVat01Defaults(params: {
   let count = 0;
   let ct23a = new Decimal(0);
   let declVat = new Decimal(0);
+  const importDecls: VnaccsDeclaration[] = [];
   const knownDeclNos = new Set<string>();
   const seenDeclNos = new Set<string>();
 
@@ -177,6 +202,7 @@ export function computeCustomsVat01Defaults(params: {
     if (decl.direction !== 'import') continue;
     if (decl.clearanceDate < periodInfo.from || decl.clearanceDate > periodInfo.to) continue;
     count += 1;
+    importDecls.push(decl);
     knownDeclNos.add(declKey);
     ct23a = ct23a
       .plus(decl.cifVnd)
@@ -189,7 +215,8 @@ export function computeCustomsVat01Defaults(params: {
   if (count === 0) return undefined;
 
   if (params.gntReceipts !== undefined) {
-    let gntImportVat = new Decimal(0);
+    const gntVatByDecl = new Map<string, DecimalValue>();
+    let gntVatUnlinked = new Decimal(0);
     let sawMatchedImportVatReceipt = false;
     const seenReceiptNos = new Set<string>();
     for (const receipt of params.gntReceipts) {
@@ -201,19 +228,20 @@ export function computeCustomsVat01Defaults(params: {
       seenReceiptNos.add(receiptKey);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       if (classifyCustomsGntReceipt(receipt, knownDeclNos) === 'import_vat') {
-        if (receipt.declarationNo && !knownDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))) {
-          continue;
+        if (receipt.declarationNo) {
+          const rKey = canonicalVnaccsDeclarationKey(receipt.declarationNo);
+          if (!knownDeclNos.has(rKey)) continue;
+          gntVatByDecl.set(rKey, (gntVatByDecl.get(rKey) ?? new Decimal(0)).plus(receipt.amount));
+        } else {
+          gntVatUnlinked = gntVatUnlinked.plus(receipt.amount);
         }
         sawMatchedImportVatReceipt = true;
-        gntImportVat = gntImportVat.plus(receipt.amount);
       }
     }
     if (sawMatchedImportVatReceipt) {
-      const roundedDeclVat = roundVnd(declVat);
-      const roundedGntVat = roundVnd(gntImportVat);
       return {
         importedGoodsValue: canonical(roundVnd(ct23a)),
-        importedGoodsVat: canonical(Decimal.min(roundedDeclVat, roundedGntVat)),
+        importedGoodsVat: canonical(computeVerifiedImportVat(importDecls, gntVatByDecl, gntVatUnlinked)),
         basis: 'gnt_verified_min',
         declarationCount: count,
       };
@@ -458,6 +486,8 @@ export function reconcileCustomsImportVat(input: {
   let hasAnyRelevantGnt = false;
   const unmatchedLinkedReceipts: CustomsGntReceipt[] = [];
   const matchedVatByDate = new Map<string, DecimalValue>();
+  const gntVatByDecl = new Map<string, DecimalValue>();
+  let gntVatUnlinked = new Decimal(0);
   const seenReceiptNos = new Set<string>();
 
   if (input.gntReceipts !== undefined) {
@@ -479,9 +509,15 @@ export function reconcileCustomsImportVat(input: {
       }
       hasAnyRelevantGnt = true;
       if (kind === 'import_vat') {
-        if (receipt.declarationNo && !knownImportDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))) {
-          unmatchedLinkedReceipts.push(receipt);
-          continue;
+        if (receipt.declarationNo) {
+          const rKey = canonicalVnaccsDeclarationKey(receipt.declarationNo);
+          if (!knownImportDeclNos.has(rKey)) {
+            unmatchedLinkedReceipts.push(receipt);
+            continue;
+          }
+          gntVatByDecl.set(rKey, (gntVatByDecl.get(rKey) ?? new Decimal(0)).plus(receipt.amount));
+        } else {
+          gntVatUnlinked = gntVatUnlinked.plus(receipt.amount);
         }
         hasGntImportVatReceipt = true;
         matchedVatByDate.set(receipt.paymentDate, (matchedVatByDate.get(receipt.paymentDate) ?? new Decimal(0)).plus(receipt.amount));
@@ -521,7 +557,7 @@ export function reconcileCustomsImportVat(input: {
   if (hasDeclarations) {
     if (hasGntReceipts) {
       ct24aBasis = 'gnt_verified_min';
-      ct24aComputed = canonical(Decimal.min(roundVnd(vnaccsVat), roundVnd(gntVat)));
+      ct24aComputed = canonical(computeVerifiedImportVat(importDecls, gntVatByDecl, gntVatUnlinked));
     } else {
       ct24aBasis = 'declarations_only';
       ct24aComputed = canonical(roundVnd(vnaccsVat));

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure TypeScript VNACCS customs declaration parser (.xml, .xlsx, .csv, structured).
 // Zero external XML/ZIP libraries: uses a strict single-pass non-XXE XML scanner and a
-// bounded central-directory ZIP reader over node:zlib.inflateRawSync to safely handle
+// bounded central-directory ZIP reader (via caller-supplied inflateRaw) to safely handle
 // untrusted uploads. All money math uses decimal.js, never JS numbers (Refs #13836).
 import { createHash } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
 import {
   CUSTOMS_MAX_DECLARATIONS,
   CUSTOMS_MAX_FILE_BYTES,
@@ -151,6 +150,7 @@ export interface ParseVnaccsCustomsOptions {
   readonly sheetName?: string | undefined;
   readonly sheetIndex?: number | undefined;
   readonly maxBytes?: number | undefined;
+  readonly inflateRaw?: ((data: Uint8Array, options: { maxOutputLength: number }) => Uint8Array) | undefined;
 }
 
 export interface VnaccsCustomsParseResult {
@@ -792,7 +792,11 @@ function readSafeZipEntries(bytes: Uint8Array, maxBytes: number): Map<string, Zi
   return entries;
 }
 
-function readZipEntryBytes(archive: Uint8Array, entry: ZipEntry): Uint8Array {
+function readZipEntryBytes(
+  archive: Uint8Array,
+  entry: ZipEntry,
+  inflateRaw?: (data: Uint8Array, options: { maxOutputLength: number }) => Uint8Array,
+): Uint8Array {
   const lh = entry.localHeaderOffset;
   if (lh + 30 > archive.byteLength || readU32(archive, lh) !== 0x04034b50) {
     throw new CustomsParseError('ZIP_SECURITY_VIOLATION', `Invalid local header for "${entry.name}"`);
@@ -815,9 +819,12 @@ function readZipEntryBytes(archive: Uint8Array, entry: ZipEntry): Uint8Array {
     }
     return raw;
   }
+  if (!inflateRaw) {
+    throw new CustomsParseError('ZIP_SECURITY_VIOLATION', 'Deflated XLSX decompression requires an inflateRaw handler');
+  }
   const cap = Math.min(VNACCS_MAX_ZIP_ENTRY_BYTES, Math.max(entry.uncompressedSize + 1024, 65_536));
   try {
-    const inflated = inflateRawSync(raw, { maxOutputLength: cap });
+    const inflated = inflateRaw(raw, { maxOutputLength: cap });
     return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
   } catch (error) {
     throw new CustomsParseError(
@@ -882,7 +889,12 @@ function isPercentNumFmt(numFmtId: number, fmtCode: string | undefined): boolean
 
 function readXlsxRows(
   bytes: Uint8Array,
-  options: { maxBytes: number; sheetName?: string | undefined; sheetIndex?: number | undefined },
+  options: {
+    maxBytes: number;
+    sheetName?: string | undefined;
+    sheetIndex?: number | undefined;
+    inflateRaw?: ((data: Uint8Array, options: { maxOutputLength: number }) => Uint8Array) | undefined;
+  },
 ): TabularCell[][] {
   const entries = readSafeZipEntries(bytes, options.maxBytes);
   const decoder = new TextDecoder('utf-8');
@@ -890,7 +902,7 @@ function readXlsxRows(
   const readXml = (path: string): XmlNode | undefined => {
     const entry = entries.get(path);
     if (!entry) return undefined;
-    return parseSafeXml(decoder.decode(readZipEntryBytes(bytes, entry)));
+    return parseSafeXml(decoder.decode(readZipEntryBytes(bytes, entry, options.inflateRaw)));
   };
 
   // Shared strings
@@ -1923,7 +1935,12 @@ export function parseVnaccsCustomsDeclarations(
         throw new CustomsParseError('ZIP_SECURITY_VIOLATION', 'File claims .xlsx extension but is not a valid ZIP archive');
       }
       sourceFormat = 'xlsx';
-      const rows = readXlsxRows(bytes, { maxBytes, sheetName: options.sheetName, sheetIndex: options.sheetIndex });
+      const rows = readXlsxRows(bytes, {
+        maxBytes,
+        sheetName: options.sheetName,
+        sheetIndex: options.sheetIndex,
+        inflateRaw: options.inflateRaw,
+      });
       rawDeclarations = rowsToStructured(rows);
     } else if (lowerName.endsWith('.xml')) {
       sourceFormat = 'xml';

@@ -4,7 +4,15 @@ import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/lib/api-base.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/api-base.ts')>()),
+  resolveApiBase: () => 'http://localhost',
+  serverOrigin: () => 'http://localhost',
+  apiUrl: (path: string) => `http://localhost${path}`,
+}));
+
 import { CustomsReconcilePanel } from '../src/components/finance/customs-reconcile-panel.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';

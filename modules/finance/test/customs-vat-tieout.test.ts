@@ -112,7 +112,50 @@ describe('customs-vat-tieout', () => {
     expect(res.vat01GtgtSummary.ct23aComputed).toBe('105000000');
     expect(res.vat01GtgtSummary.ct24aComputed).toBe('10500000');
     expect(res.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
-    expect(res.draftVouchers.length).toBeGreaterThanOrEqual(2);
+    // Fully booked period emits no shortfall draft vouchers.
+    expect(res.draftVouchers).toHaveLength(0);
+
+    // Unbooked period emits accrual, payment, and duty drafts.
+    const unbooked = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl()],
+      gntReceipts: [gnt()],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(unbooked.draftVouchers.length).toBeGreaterThanOrEqual(2);
+
+    // Per-declaration GNT cap: a 10M receipt linked only to decl A (1M VAT) must NOT verify decl B (9M VAT).
+    const perDeclCap = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [
+        decl({ id: 'cd_a', declarationNo: '105002223330', importVatVnd: '1000000' }),
+        decl({ id: 'cd_b', declarationNo: '105004445550', importVatVnd: '9000000' }),
+      ],
+      gntReceipts: [gnt({ id: 'gnt_a', receiptNo: 'GNT-A', declarationNo: '105002223330', amount: '10000000' })],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(perDeclCap.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
+    expect(perDeclCap.vat01GtgtSummary.ct24aComputed).toBe('1000000');
+
+    const perDeclDefaults = computeCustomsVat01Defaults({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      declarations: [
+        decl({ id: 'cd_a', declarationNo: '105002223330', importVatVnd: '1000000' }),
+        decl({ id: 'cd_b', declarationNo: '105004445550', importVatVnd: '9000000' }),
+      ],
+      gntReceipts: [gnt({ id: 'gnt_a', receiptNo: 'GNT-A', declarationNo: '105002223330', amount: '10000000' })],
+    });
+    expect(perDeclDefaults?.importedGoodsVat).toBe('1000000');
   });
 
   it('keeps [24a] unverified when only non-VAT GNT (1901) or unmatched declaration GNT (1702) is present', () => {

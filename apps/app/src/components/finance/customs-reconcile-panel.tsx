@@ -56,7 +56,7 @@ export interface CustomsReconcilePanelProps {
   slug: string;
   period: string;
   periodTo: string;
-  legalEntityId?: string | null;
+  legalEntityId?: string | null | undefined;
   canStage: boolean;
   ready: boolean;
   carriedForward?: string | null;
@@ -523,7 +523,7 @@ export function CustomsReconcilePanel({
       <Card className="p-4 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">
-            {t('declarationsTitle', { count: declarations.length })}
+            {t('declarationsTitle', { count: String(declarations.length) })}
           </h3>
           {declarations.length > 0 && (
             <Button
@@ -585,7 +585,7 @@ export function CustomsReconcilePanel({
       <Card className="p-4 sm:p-5">
         <div className="mb-3 space-y-1">
           <h3 className="text-sm font-semibold text-foreground">
-            {t('gnt.title', { count: gntReceipts.length })}
+            {t('gnt.title', { count: String(gntReceipts.length) })}
           </h3>
           <p className="text-xs text-muted-foreground break-words">{t('gnt.subtitle')}</p>
         </div>
@@ -805,12 +805,12 @@ export function CustomsReconcilePanel({
               <h3 className="text-sm font-semibold text-foreground">{t('tieout.title')}</h3>
               {reconciled.totals.excludedDomesticGntCount > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  {t('tieout.excludedDomestic', { count: reconciled.totals.excludedDomesticGntCount })}
+                  {t('tieout.excludedDomestic', { count: String(reconciled.totals.excludedDomesticGntCount) })}
                 </p>
               )}
               {reconciled.totals.excludedExportCount > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  {t('tieout.excludedExports', { count: reconciled.totals.excludedExportCount })}
+                  {t('tieout.excludedExports', { count: String(reconciled.totals.excludedExportCount) })}
                 </p>
               )}
             </div>
@@ -855,7 +855,7 @@ export function CustomsReconcilePanel({
               {reconciled.findings.length > 0 && (
                 <div className="space-y-2 border-t border-border pt-4" data-testid="customs-findings-section">
                   <h4 className="text-sm font-semibold text-foreground">
-                    {t('tieout.findingsTitle', { count: reconciled.findings.length })}
+                    {t('tieout.findingsTitle', { count: String(reconciled.findings.length) })}
                   </h4>
                   <ul className="space-y-2">
                     {reconciled.findings.map((finding) => (

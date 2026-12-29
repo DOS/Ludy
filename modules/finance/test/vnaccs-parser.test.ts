@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for VNACCS customs declaration parser (.xml, .xlsx, .csv, structured) (Refs #13836).
-import { deflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { CustomsParseError, parseVnaccsCustomsDeclarations, sanitizeCustomsText } from '../src/domain/vnaccs-parser.ts';
 
@@ -192,7 +192,7 @@ describe('vnaccs-parser', () => {
     const xlsxBytes = buildMinimalXlsx();
     const result = parseVnaccsCustomsDeclarations(
       { kind: 'file', filename: 'vnaccs-sep.xlsx', content: xlsxBytes },
-      { orgId: 'org-1', period: '2026-09' },
+      { orgId: 'org-1', period: '2026-09', inflateRaw: inflateRawSync },
     );
 
     expect(result.declarations).toHaveLength(1);
@@ -217,7 +217,7 @@ describe('vnaccs-parser', () => {
     expect(() =>
       parseVnaccsCustomsDeclarations(
         { kind: 'file', filename: 'bad.xlsx', content: traversalZip },
-        { orgId: 'org-1', period: '2026-09' },
+        { orgId: 'org-1', period: '2026-09', inflateRaw: inflateRawSync },
       ),
     ).toThrow(expect.objectContaining({ code: 'ZIP_SECURITY_VIOLATION' }));
 
@@ -353,7 +353,7 @@ describe('vnaccs-parser', () => {
     ]);
     const parsedVn = parseVnaccsCustomsDeclarations(
       { kind: 'file', filename: 'vn-text.xlsx', content: vnXlsx },
-      { orgId: 'org-1', period: '2026-09', numberLocale: 'auto' },
+      { orgId: 'org-1', period: '2026-09', numberLocale: 'auto', inflateRaw: inflateRawSync },
     );
     expect(parsedVn.declarations[0]?.customsExchangeRate).toBe('25450');
     expect(parsedVn.declarations[0]?.importVatVnd).toBe('500000');
@@ -402,9 +402,9 @@ describe('vnaccs-parser', () => {
     expect(() =>
       parseVnaccsCustomsDeclarations(
         { kind: 'file', filename: 'big-sst.xlsx', content: bigXlsx },
-        { orgId: 'org-1', period: '2026-09' },
+        { orgId: 'org-1', period: '2026-09', inflateRaw: inflateRawSync },
       ),
-    ).not.toThrow();
+    ).toThrow(expect.objectContaining({ code: 'EMPTY_DECLARATION' }));
     expect(Date.now() - bigStart).toBeLessThan(1500);
 
     const vnCsv = [
