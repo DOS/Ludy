@@ -103,7 +103,9 @@ export function ClosingDossierPdfCardContent({
         ? t('risk.needs_review')
         : riskBand === 'high_risk'
           ? t('risk.high_risk')
-          : riskBand;
+          : riskBand === 'no_data'
+            ? t('risk.no_data')
+            : riskBand;
 
   return (
     <article
@@ -243,7 +245,10 @@ export function ClosingDossierPdfCardContent({
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant={closingDossierRiskBadgeVariant(riskBand)}>
-                {t('meta.riskScore', { score: String(preview.crossAudit.score), band: riskLabel })}
+                {t('meta.riskScore', {
+                  score: riskBand === 'no_data' ? '--' : String(preview.crossAudit.score),
+                  band: riskLabel,
+                })}
               </Badge>
               <Badge variant="outline">
                 {t('meta.lockedThrough', { date: preview.lockedThrough })}

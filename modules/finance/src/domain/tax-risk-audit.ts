@@ -46,7 +46,7 @@ export type TaxRiskPairKey = (typeof TAX_RISK_PAIR_KEYS)[number];
 export const TAX_RISK_SEVERITIES = ['high', 'medium', 'low'] as const;
 export type TaxRiskSeverity = (typeof TAX_RISK_SEVERITIES)[number];
 
-export const TAX_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk'] as const;
+export const TAX_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk', 'no_data'] as const;
 export type TaxRiskBand = (typeof TAX_RISK_BANDS)[number];
 
 export const TAX_RISK_PAIR_STATUSES = ['clean', 'finding', 'not_applicable'] as const;
@@ -125,6 +125,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   month: string;
   legalEntityId: string;
   regime: StatementsRegime;
+  hasData?: boolean | undefined;
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
   supplierRisk?: SupplierRiskScanResult | undefined;
@@ -533,6 +534,7 @@ export interface TaxRiskAuditFacts {
   month: string;
   legalEntityId: string;
   regime: StatementsRegime;
+  hasData?: boolean | undefined;
   pair1InvoicesVat: {
     portalListUploaded: boolean;
     missingPortalCount: number;
@@ -606,7 +608,72 @@ function summarizePair(key: TaxRiskPairKey, findings: TaxRiskFinding[], notAppli
   };
 }
 
+function hasHardBlockerFact(facts: TaxRiskAuditFacts): boolean {
+  if (
+    facts.pair1InvoicesVat.missingPortalCount + facts.pair1InvoicesVat.amountMismatchCount > 0 ||
+    facts.pair1InvoicesVat.supplementarySalesCount > 0
+  ) {
+    return true;
+  }
+  if (
+    !facts.pair2VatLedger.explainedByMarketplaceOrOpening &&
+    (!money(facts.pair2VatLedger.inputDifference).isZero() ||
+      !money(facts.pair2VatLedger.outputDifference).isZero())
+  ) {
+    return true;
+  }
+  if (
+    facts.pair3BankCashArAp.bankMismatchCount > 0 ||
+    facts.pair3BankCashArAp.negativeCashDays > 0 ||
+    facts.pair3BankCashArAp.balanceBreakCount > 0
+  ) {
+    return true;
+  }
+  if (
+    money(facts.pair4PayrollLedger.account334NetDebit).greaterThan(0) ||
+    money(facts.pair4PayrollLedger.account338NetDebit).greaterThan(0) ||
+    facts.pair4PayrollLedger.reversedUnreplacedPayrollRuns > 0
+  ) {
+    return true;
+  }
+  if (
+    facts.pair5StockLedger.stockCloseOpen ||
+    facts.pair5StockLedger.negativeClosingItems > 0 ||
+    (facts.pair5StockLedger.stockPeriodClosed &&
+      !money(facts.pair5StockLedger.inventory156Difference).isZero())
+  ) {
+    return true;
+  }
+  if (
+    facts.pair6CashThresholdUnusual.unresolvedNonCashInvoices > 0 ||
+    facts.pair6CashThresholdUnusual.cashVouchersAboveThreshold > 0 ||
+    facts.pair6CashThresholdUnusual.unreviewedDuplicateInvoices > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditReport {
+  if (facts.hasData === false && !hasHardBlockerFact(facts)) {
+    return {
+      month: facts.month,
+      legalEntityId: facts.legalEntityId,
+      regime: facts.regime,
+      hasData: false,
+      score: 0,
+      riskBand: 'no_data',
+      counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+      pairs: TAX_RISK_PAIR_KEYS.map((key) => ({
+        key,
+        status: 'not_applicable' as const,
+        highestSeverity: null,
+        findings: [],
+      })),
+      findings: [],
+    };
+  }
+
   // Pair 1: Invoices <-> VAT Return (01/GTGT)
   const p1: TaxRiskFinding[] = [];
   const portalMismatchTotal = facts.pair1InvoicesVat.missingPortalCount + facts.pair1InvoicesVat.amountMismatchCount;
@@ -1160,6 +1227,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     month: facts.month,
     legalEntityId: facts.legalEntityId,
     regime: facts.regime,
+    hasData: true,
     ...scored,
     pairs,
     findings,

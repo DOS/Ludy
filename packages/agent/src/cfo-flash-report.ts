@@ -21,7 +21,7 @@ export interface CfoFlashPolishFacts {
   readonly hasPayables: boolean;
   readonly hasTaxPayable: boolean;
   readonly missingSourceCount: number;
-  readonly riskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'unknown';
+  readonly riskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'no_data' | 'unknown';
   readonly hasHardBlockers: boolean;
 }
 
@@ -70,7 +70,9 @@ export function deterministicCfoFlashPolishFallback(facts: CfoFlashPolishFacts):
         ? 'Có mục đối chiếu cần rà soát trước khi duyệt bản nháp.'
         : facts.riskBand === 'low_risk'
           ? 'Đối chiếu hiện ở mức rủi ro thấp, có thể xem xét duyệt gửi bản nháp.'
-          : 'Chưa có kết quả đối chiếu thuế nên cần kiểm tra thủ công trước khi gửi.';
+          : facts.riskBand === 'no_data'
+            ? 'Chưa có dữ liệu kế toán để đối chiếu thuế nên cần kiểm tra thủ công trước khi gửi.'
+            : 'Chưa có kết quả đối chiếu thuế nên cần kiểm tra thủ công trước khi gửi.';
   return `${missingPart} ${riskPart}`.slice(0, CFO_FLASH_POLISH_MAX).trim();
 }
 

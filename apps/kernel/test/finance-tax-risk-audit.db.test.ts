@@ -373,4 +373,140 @@ suite('tax risk audit Pair 6 cash threshold and exact unusual-entry counts (#835
       count: 7,
     });
   });
+
+  it('returns no_data with zero findings and all 7 pairs not_applicable on an empty legal entity', async () => {
+    const emptyEntityId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhanh Rong', 'company', $3)`,
+        [orgId, emptyEntityId, owner],
+      );
+    });
+
+    const emptyReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: emptyEntityId },
+      { actor: asUser(member), orgId },
+    );
+
+    expect(emptyReport.hasData).toBe(false);
+    expect(emptyReport.score).toBe(0);
+    expect(emptyReport.riskBand).toBe('no_data');
+    expect(emptyReport.findings).toEqual([]);
+    expect(emptyReport.counts).toEqual({ high: 0, medium: 0, low: 0, hardBlockers: 0 });
+    expect(emptyReport.pairs).toHaveLength(7);
+    expect(emptyReport.pairs.every((p) => p.status === 'not_applicable')).toBe(true);
+  });
+
+  it('never masks prior-month bank mismatch or open stock move hard blockers as no_data', async () => {
+    const entityBank = randomUUID();
+    const entityStock = randomUUID();
+    const importId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh Bank Carry', 'company', $4),
+                ($1, $3, 'Chi nhanh Stock Carry', 'company', $4)`,
+        [orgId, entityBank, entityStock, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, running_balance, description)
+         VALUES ($1, $2, '1121', $3, 1, '2026-06-20', '1500000', '1500000', 'Sao ke thang truoc')`,
+        [orgId, entityBank, importId],
+      );
+      const itemRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+         VALUES ($1, $2, 'SKU-PRIOR', 'Prior Move Item', 'pcs', '156') RETURNING id`,
+        [orgId, entityStock],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+         VALUES ($1, $2, $3, '2026-06-15', 5, 'manual')`,
+        [orgId, entityStock, itemRes.rows[0]!.id],
+      );
+    });
+
+    const bankReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityBank },
+      { actor: asUser(member), orgId },
+    );
+    expect(bankReport.hasData).toBe(true);
+    expect(bankReport.riskBand).not.toBe('no_data');
+    expect(bankReport.counts.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(bankReport.findings.some((f) => f.code === 'bank_112_balance_mismatch')).toBe(true);
+
+    const brief = await rt.query<{ risk: { requiredRiskLevel: string; hardBlockers: number } }>(
+      'finance.tax_brief.period',
+      { period: '2026-07', legalEntityId: entityBank },
+      { actor: asUser(owner), orgId },
+    );
+    expect(brief.risk.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(brief.risk.requiredRiskLevel).toBe('R3');
+
+    const stockReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityStock },
+      { actor: asUser(member), orgId },
+    );
+    expect(stockReport.hasData).toBe(true);
+    expect(stockReport.riskBand).not.toBe('no_data');
+    expect(stockReport.counts.hardBlockers).toBeGreaterThanOrEqual(1);
+    expect(stockReport.findings.some((f) => f.code === 'stock_close_open')).toBe(true);
+  });
+
+  it('keeps no_data when an entity has only a failed portal upload or a bare document request', async () => {
+    const entityFailedPortal = randomUUID();
+    const entityDocReq = randomUUID();
+    const fileId = randomUUID();
+    const sha = randomUUID().replaceAll('-', '').repeat(2);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh Failed Portal', 'company', $4),
+                ($1, $3, 'Chi nhanh DocReq Only', 'company', $4)`,
+        [orgId, entityFailedPortal, entityDocReq, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
+         VALUES ($1, $2, $3, $4, 'failed.xlsx', 'application/octet-stream', 10, 'upload')`,
+        [orgId, fileId, sha, `org/${orgId}/${sha}`],
+      );
+      const failedListRow = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.portal_invoice_list (org_id, legal_entity_id, period, file_id, filename, direction)
+           VALUES ($1, $2, '2026-07', $3, 'failed.xlsx', 'purchase') RETURNING id`,
+          [orgId, entityFailedPortal, fileId],
+        )
+      ).rows[0]!;
+      await c.query(
+        `UPDATE ludy_finance.portal_invoice_list SET status = 'failed', recorded_at = pg_catalog.now(), error = 'parse error' WHERE id = $1`,
+        [failedListRow.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.document_request (org_id, legal_entity_id, recipient_name, channel, status, due_date, created_by)
+         VALUES ($1, $2, 'NCC Rong', 'link', 'draft', '2026-08-15', $3)`,
+        [orgId, entityDocReq, owner],
+      );
+    });
+
+    const failedPortalReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityFailedPortal },
+      { actor: asUser(member), orgId },
+    );
+    expect(failedPortalReport.hasData).toBe(false);
+    expect(failedPortalReport.riskBand).toBe('no_data');
+    expect(failedPortalReport.findings).toEqual([]);
+
+    const docReqOnlyReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityDocReq },
+      { actor: asUser(member), orgId },
+    );
+    expect(docReqOnlyReport.hasData).toBe(false);
+    expect(docReqOnlyReport.riskBand).toBe('no_data');
+    expect(docReqOnlyReport.findings).toEqual([]);
+  });
 });

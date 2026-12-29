@@ -114,7 +114,7 @@ export interface CfoFlashReportInput {
   readonly receivables: string | null;
   readonly payables: string | null;
   readonly taxPayable: string | null;
-  readonly crossAuditRiskBand: 'low_risk' | 'needs_review' | 'high_risk' | null;
+  readonly crossAuditRiskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'no_data' | null;
   readonly hardBlockers: number | null;
   readonly aiNote?: string | null;
 }
@@ -167,7 +167,7 @@ function normMoneyOrNull(raw: string | null | undefined): string | null {
   return canonical(money(trimmed));
 }
 
-function riskBandVi(band: 'low_risk' | 'needs_review' | 'high_risk'): string {
+function riskBandVi(band: 'low_risk' | 'needs_review' | 'high_risk' | 'no_data'): string {
   switch (band) {
     case 'low_risk':
       return 'rủi ro thấp';
@@ -175,6 +175,8 @@ function riskBandVi(band: 'low_risk' | 'needs_review' | 'high_risk'): string {
       return 'cần rà soát';
     case 'high_risk':
       return 'rủi ro cao';
+    case 'no_data':
+      return 'chưa có dữ liệu';
   }
 }
 
