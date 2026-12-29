@@ -370,7 +370,7 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
 }
 
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls))?[.!?\s]*$/iu;
+  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,2}[.!?\s]*$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -454,8 +454,15 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   // Fail closed when a strict sequencing connector ("rồi", "sau đó", "then") precedes a trailing part
   // that is not itself a full instruction (e.g. "rồi nhắc @Dy", "rồi tag @Dy", "rồi bàn giao @Dy").
   const seqParts = nfcCollapsed.split(STRICT_SEQ_CONNECTOR_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
-  if (seqParts.length > 1 && !isLeadingInstruction(seqParts[seqParts.length - 1]!)) {
-    return true;
+  if (seqParts.length > 1) {
+    const lastSeq = seqParts[seqParts.length - 1]!;
+    if (
+      !isLeadingInstruction(lastSeq) ||
+      NON_DEFERRABLE_TAIL_NFC_RE.test(lastSeq) ||
+      NOTIFY_HANDOFF_VERB_NFC_RE.test(lastSeq)
+    ) {
+      return true;
+    }
   }
   // For "và"/"and", only block on notify/handoff verbs so noun lists like "cho An và Bình @Ly" still defer.
   const conjParts = nfcCollapsed.split(COORD_CONJ_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
@@ -544,9 +551,10 @@ export function extractCoworkerSegment(
         if (betweenIsAction) {
           const tailAfterNext = runTrailingFrom(nextEnd + 1);
           const gapNorm = stripDiacritics(gap).toLowerCase();
-          const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
+          const hasExplicitSep =
+            gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
-            !isTrivialTrailingText(tailAfterNext) &&
+            !isTrivialOrClosingRemark(tailAfterNext.replace(/^[.!?\s]+/, '')) &&
             ((hasExplicitSep && !isContinuationTail(tailAfterNext)) ||
               detectR2R3ActionIntent(tailAfterNext) !== null)
           ) {
@@ -557,7 +565,10 @@ export function extractCoworkerSegment(
       }
       const nextAfter = allSpans[nextEnd + 1];
       const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
-      if (isTrivialOrClosingRemark(nextTrailing) || (!nextAfter && isContinuationTail(nextTrailing))) {
+      if (
+        isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, '')) ||
+        (!nextAfter && isContinuationTail(nextTrailing))
+      ) {
         result = true;
         break;
       }
@@ -596,7 +607,7 @@ export function extractCoworkerSegment(
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
     const cachedRunTrailing = runTrailingFrom(groupStartIdx);
-    const cachedRunHasText = !isTrivialTrailingText(cachedRunTrailing);
+    const cachedRunHasText = !isTrivialOrClosingRemark(cachedRunTrailing.replace(/^[.!?\s]+/, ''));
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
       const cleanedGap = cleanSegmentText(gap);
@@ -607,12 +618,13 @@ export function extractCoworkerSegment(
         // Break across ';' or newline whenever the leading text is not a greeting/bare verb/shared context line
         // and the following run has its own instruction.
         if (/[;\n]/.test(gap)) {
-          if (cachedRunHasText) break;
+          if (cachedRunHasText && !isContinuationTail(cachedRunTrailing)) break;
         } else {
-          // Break across an explicit ',', 'và', 'and' separator (or ANY separator when the leading instruction is
-          // an action and the following run carries an R2/R3 action) when the tail is not a continuation modifier.
+          // Break across an explicit ',', '&', '/', '+', '-', 'và', 'and' separator (or ANY separator when the leading
+          // instruction is an action and the following run carries an R2/R3 action) when the tail is not a continuation modifier.
           const gapNorm = stripDiacritics(gap).toLowerCase();
-          const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
+          const hasExplicitSep =
+            gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
             cachedRunHasText &&
             ((hasExplicitSep &&

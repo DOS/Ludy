@@ -542,6 +542,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         'rồi báo cáo @Vy',
         'rồi báo lại @Vy',
         'rồi báo cáo lại @Vy',
+        'rồi báo cáo chị @Vy',
         'rồi báo cho em @Vy',
         'báo chị @Vy',
         ', cảm ơn @Vy',
@@ -770,5 +771,42 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Shared leading instructions stay attached to the last coworker when followed by ordinary tails.
+    const sharedPeriodTailMsg = 'Tóm tắt doanh thu @Vy và @Ly tuần này';
+    expect(extractCoworkerSegment(sharedPeriodTailMsg, 'gm')).toBe('Tóm tắt doanh thu; tuần này');
+    expect(extractCoworkerSegment(sharedPeriodTailMsg, 'finance')).toBe('Tóm tắt doanh thu; tuần này');
+
+    const sharedPoliteTailMsg = 'Tóm tắt doanh thu @Vy và @Ly nhé em';
+    expect(extractCoworkerSegment(sharedPoliteTailMsg, 'gm')).toBe('Tóm tắt doanh thu; nhé em');
+    expect(extractCoworkerSegment(sharedPoliteTailMsg, 'finance')).toBe('Tóm tắt doanh thu; nhé em');
+
+    const sharedThanksLineMsg = 'Tóm tắt doanh thu\n@Vy\n@Ly\nCảm ơn';
+    expect(extractCoworkerSegment(sharedThanksLineMsg, 'gm')).toBe('Tóm tắt doanh thu; Cảm ơn');
+    expect(extractCoworkerSegment(sharedThanksLineMsg, 'finance')).toBe('Tóm tắt doanh thu; Cảm ơn');
+
+    const sharedTransferHelpMsg = 'Chuyển khoản 5 triệu cho ABC @Dy và @Ly giúp anh';
+    expect(extractCoworkerSegment(sharedTransferHelpMsg, 'sales')).toBe('Chuyển khoản 5 triệu cho ABC; giúp anh');
+    expect(extractCoworkerSegment(sharedTransferHelpMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC; giúp anh');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedTransferHelpMsg, 'sales'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedTransferHelpMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Unlisted leading verb separated by '&' (or '/', '+', '-') splits cleanly from a following R3 action.
+    for (const sep of [' & ', ' / ', ' + ', ' - ']) {
+      const unlistedSepMsg = `Cập nhật CRM @Dy${sep}@Ly chuyển khoản 5 triệu`;
+      expect(extractCoworkerSegment(unlistedSepMsg, 'sales')).toBe('Cập nhật CRM');
+      expect(extractCoworkerSegment(unlistedSepMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedSepMsg, 'sales'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedSepMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
   });
 });
