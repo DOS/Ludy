@@ -330,12 +330,15 @@ function ChannelSettingsPanelBody({
   const removeMember = useMutation(
     orpc.messenger.memberRemove.mutationOptions({
       onSuccess: async (_res, vars) => {
-        await invalidateMembers();
         if (currentUserId && vars.userId.toLowerCase() === currentUserId.toLowerCase()) {
           setConfirmLeave(false);
           toast(t('leftChannel'), 'success');
           onLeftChannel();
+          void queryClient.invalidateQueries({
+            predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelList',
+          });
         } else {
+          await invalidateMembers();
           toast(t('memberRemoved'), 'success');
         }
       },
@@ -797,6 +800,7 @@ export interface MessengerChatRightPanelProps {
   aiMeter?: AiMeterData | undefined;
   todayItems?: readonly TodayItem[] | undefined;
   todayLoading?: boolean | undefined;
+  todayError?: boolean | undefined;
   canApprove: boolean;
   isOrgAdmin: boolean;
   canParticipate: boolean;
@@ -845,6 +849,7 @@ export function MessengerChatRightPanel({
   aiMeter,
   todayItems = [],
   todayLoading = false,
+  todayError = false,
   canApprove,
   isOrgAdmin,
   canParticipate,
@@ -1007,6 +1012,7 @@ export function MessengerChatRightPanel({
                 aiMeter={aiMeter}
                 todayItems={todayItems}
                 todayLoading={todayLoading}
+                todayError={todayError}
                 role={role}
                 modules={modules}
                 canApproveFinance={canApprove}
@@ -1029,6 +1035,7 @@ export function MessengerChatRightPanel({
                 />
               ) : panel.kind === 'settings' ? (
                 <ChannelSettingsPanelBody
+                  key={channel.id}
                   channel={channel}
                   members={members}
                   memberNames={memberNames}

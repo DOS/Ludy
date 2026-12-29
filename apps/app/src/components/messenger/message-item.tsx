@@ -4,7 +4,7 @@
 // clickable avatar/name mini profile popover, row hover highlight + floating icon-only pill toolbar,
 // @mention pills, unhired coworker notice card, inline Approval Card, reactions, edit, and confirm delete.
 import { Link } from '@tanstack/react-router';
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
@@ -330,6 +330,13 @@ export function MessengerMessageItem({
   const [showPicker, setShowPicker] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (confirmingDelete) {
+      cancelDeleteRef.current?.focus({ preventScroll: true });
+    }
+  }, [confirmingDelete]);
 
   const optimistic = isOptimisticMessageId(message.id);
   const isDeleted = message.deletedAt !== null;
@@ -397,7 +404,7 @@ export function MessengerMessageItem({
         id: message.authorUserId,
         displayName: senderLabel,
         isMe: isOwn,
-        canDirectMessage: !isOwn && Boolean(onStartDm),
+        canDirectMessage: false,
       };
     }
     return null;
@@ -659,8 +666,11 @@ export function MessengerMessageItem({
             />
           )}
 
-          {compact && message.editedAt && !isDeleted && !editing ? (
-            <span className="text-[11px] text-muted-foreground">({t('edited')})</span>
+          {compact && !isDeleted && !editing && (message.editedAt || optimistic) ? (
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              {message.editedAt ? <span>({t('edited')})</span> : null}
+              {optimistic ? <span>{t('sending')}</span> : null}
+            </div>
           ) : null}
 
           {confirmingDelete && canDelete ? (
@@ -691,6 +701,7 @@ export function MessengerMessageItem({
                 {t('delete')}
               </Button>
               <Button
+                ref={cancelDeleteRef}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -841,9 +852,9 @@ export function MessengerMessageItem({
               aria-label={t('moreActions')}
               data-testid={`messenger-hover-toolbar-${message.id}`}
               className={cn(
-                'flex items-center gap-0.5 rounded-lg border border-border/80 bg-popover p-0.5 shadow-md transition-opacity duration-100 motion-reduce:transition-none',
-                'md:absolute md:top-[-14px] md:right-3 md:z-10',
-                '[@media(hover:none)]:static [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:mt-1.5 [@media(hover:none)]:w-fit [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none',
+                'flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border/80 bg-popover p-0.5 shadow-md transition-opacity duration-100 motion-reduce:transition-none',
+                'md:flex-nowrap md:absolute md:top-[-14px] md:right-3 md:z-10',
+                '[@media(hover:none)]:static [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:mt-1.5 [@media(hover:none)]:w-fit [@media(hover:none)]:max-w-full [@media(hover:none)]:flex-wrap [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none',
                 toolbarPinned
                   ? 'opacity-100 pointer-events-auto'
                   : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
@@ -857,7 +868,7 @@ export function MessengerMessageItem({
                       type="button"
                       onClick={() => onToggleReaction(message.id, emoji)}
                       aria-label={t('reactWith', { emoji })}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:min-w-7 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:min-w-7 [@media(hover:none)]:hidden"
                     >
                       {emoji}
                     </button>

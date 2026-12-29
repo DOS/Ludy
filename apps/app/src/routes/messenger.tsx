@@ -223,6 +223,7 @@ export function MessengerPage() {
     if (search.channel) {
       setSelectedChannelId(search.channel);
       setActiveThreadId(search.thread ?? null);
+      setRightPanelMode(null);
       setMobilePane(search.thread ? 'thread' : 'chat');
     }
   }, [search.channel, search.thread]);
@@ -1348,6 +1349,7 @@ export function MessengerPage() {
             aiMeter={aiMeterQuery.data}
             todayItems={vyTodayQuery.data?.items ?? []}
             todayLoading={vyTodayQuery.isPending}
+            todayError={vyTodayQuery.isError}
             canApprove={canApproveFinance}
             isOrgAdmin={isOrgAdmin}
             canParticipate={canParticipate}
