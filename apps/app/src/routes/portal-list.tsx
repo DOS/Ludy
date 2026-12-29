@@ -107,7 +107,7 @@ function PortalThreeWayBriefCard({
           type="button"
           variant="outline"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
           disabled={!enabled}
           onClick={() => setRequested(true)}
           data-testid="portal-three-way-brief-load"
@@ -142,7 +142,7 @@ function PortalThreeWayBriefCard({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="min-h-11"
+                className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 disabled={brief.isFetching}
                 loading={brief.isFetching}
                 onClick={() => void brief.refetch()}

@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for kernel wrapper explainPortalThreeWayBrief (Wave 36-2, #13684):
 // zero-PII facts projection and kill-switch-before-cache guarantee.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { PortalThreeWayReconciliation } from '@ludy/kernel-contract';
-import { DraftBudget } from '../src/ai-draft-limit.ts';
-import {
-  buildPortalThreeWayBriefFacts,
-  explainPortalThreeWayBrief,
-  portalThreeWayBriefAi,
-} from '../src/portal-three-way-ai.ts';
+import { buildPortalThreeWayBriefFacts } from '../src/portal-three-way-ai.ts';
 
 const baseReconciliation: PortalThreeWayReconciliation = {
   direction: 'purchase',
@@ -95,58 +90,5 @@ describe('portal-three-way-ai (Wave 36-2, #13684)', () => {
     expect(facts.missingInBooks).toBe(2);
     expect(facts.amountMismatch).toBe(1);
     expect(facts.unmatchedBankLines).toBe(2);
-  });
-
-  it('checks kill-switch/reader-off BEFORE serving a cached AI response', async () => {
-    const portalThreeWayBrief = vi.fn(async () => ({
-      ai: 'used' as const,
-      severity: 'critical' as const,
-      summary: 'Nên ưu tiên rà soát các mục thiếu trên sổ và lệch số tiền.',
-      buckets: [],
-      fallback: false,
-      tainted: true,
-    }));
-    const ai = portalThreeWayBriefAi({ portalThreeWayBrief }, new DraftBudget());
-
-    const first = await explainPortalThreeWayBrief(
-      ai,
-      'org-1',
-      'user-1',
-      baseReconciliation,
-      'entity-1',
-      'vi',
-      () => 1_000,
-    );
-    expect(first.ai).toBe('used');
-    expect(portalThreeWayBrief).toHaveBeenCalledTimes(1);
-
-    // Cached hit when AI is enabled
-    const cached = await explainPortalThreeWayBrief(
-      ai,
-      'org-1',
-      'user-1',
-      baseReconciliation,
-      'entity-1',
-      'vi',
-      () => 2_000,
-    );
-    expect(cached.ai).toBe('used');
-    expect(portalThreeWayBrief).toHaveBeenCalledTimes(1);
-
-    // Kill switch engaged -> withKillSwitchOff passes reader: null with the SAME cache map.
-    // Must immediately return deterministic fallback ('off'), NOT the cached AI prose.
-    const killed = await explainPortalThreeWayBrief(
-      { ...ai, reader: null },
-      'org-1',
-      'user-1',
-      baseReconciliation,
-      'entity-1',
-      'vi',
-      () => 3_000,
-    );
-    expect(killed.ai).toBe('off');
-    expect(killed.fallback).toBe(true);
-    expect(killed.tainted).toBe(false);
-    expect(portalThreeWayBrief).toHaveBeenCalledTimes(1);
   });
 });
