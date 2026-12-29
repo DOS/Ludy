@@ -883,5 +883,38 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const multiPoliteTailMsg = 'Tóm tắt doanh thu @Vy và @Ly trong tuần này giúp em nhé';
     expect(extractCoworkerSegment(multiPoliteTailMsg, 'gm')).toBe('Tóm tắt doanh thu; trong tuần này giúp em nhé');
     expect(extractCoworkerSegment(multiPoliteTailMsg, 'finance')).toBe('Tóm tắt doanh thu; trong tuần này giúp em nhé');
+
+    // Shared R3 instructions keep payee and approval-condition tails attached on every coworker.
+    const payeeTailMsg = 'Chuyển khoản 5 triệu @Ly @Dy cho nhà cung cấp ABC';
+    expect(extractCoworkerSegment(payeeTailMsg, 'finance')).toBe('Chuyển khoản 5 triệu; cho nhà cung cấp ABC');
+    expect(extractCoworkerSegment(payeeTailMsg, 'sales')).toBe('Chuyển khoản 5 triệu; cho nhà cung cấp ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(payeeTailMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const conditionTailMsg = 'Chuyển khoản 5 triệu cho ABC @Ly và @Dy nếu hóa đơn đã duyệt';
+    expect(extractCoworkerSegment(conditionTailMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; nếu hóa đơn đã duyệt',
+    );
+    expect(extractCoworkerSegment(conditionTailMsg, 'sales')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; nếu hóa đơn đã duyệt',
+    );
+
+    // Declarative statements containing money keywords are treated as context, never R3 commands.
+    const paidContextSplitMsg = 'Khách ABC đã thanh toán. @Ly kiểm tra công nợ, @Dy gửi email cảm ơn';
+    expect(extractCoworkerSegment(paidContextSplitMsg, 'finance')).toBe('kiểm tra công nợ');
+    expect(extractCoworkerSegment(paidContextSplitMsg, 'sales')).toBe('gửi email cảm ơn');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSplitMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSplitMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const paidContextSharedMsg = 'Khách ABC đã thanh toán. @Ly và @Dy kiểm tra công nợ';
+    expect(extractCoworkerSegment(paidContextSharedMsg, 'finance')).toBe('kiểm tra công nợ');
+    expect(extractCoworkerSegment(paidContextSharedMsg, 'sales')).toBe('kiểm tra công nợ');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSharedMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSharedMsg, 'sales'))).toBeNull();
   });
 });

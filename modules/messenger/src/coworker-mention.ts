@@ -404,10 +404,20 @@ const COORD_CONJ_NFC_RE = /(?<!\p{L})(?:và|and)(?!\p{L})/iu;
 const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
+const PAYEE_TAIL_NFC_RE =
+  /^cho\s+(?!.*(?<!\p{L})(?:xem|gửi|gui|kiểm tra|cập nhật|chuyển|thanh toán|ký|duyệt|gọi|nhắn|báo|hỏi|liên hệ|xử lý|biết|check|review|send|update|sign|approve|call|contact|pay|transfer)(?!\p{L}))[^\n,;]+[.!?\s]*$/iu;
+const COND_ONLY_TAIL_NFC_RE =
+  /^(?:nếu|khi|sau khi|if|when|after)(?!\p{L})(?!.*(?<!\p{L})(?:thì|thi|then)(?!\p{L}))[^\n,;]+[.!?\s]*$/iu;
+
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
   const trimmed = text.trim();
-  return MODIFIER_ONLY_TAIL_NFC_RE.test(trimmed) || RESTRICTED_TAIL_NFC_RE.test(trimmed);
+  return (
+    MODIFIER_ONLY_TAIL_NFC_RE.test(trimmed) ||
+    RESTRICTED_TAIL_NFC_RE.test(trimmed) ||
+    PAYEE_TAIL_NFC_RE.test(trimmed) ||
+    COND_ONLY_TAIL_NFC_RE.test(trimmed)
+  );
 }
 
 function stripGreetingPrefix(text: string): string {
@@ -419,6 +429,13 @@ function stripGreetingPrefix(text: string): string {
     cur = next;
   }
   return stripDiacritics(cur).replace(/\s+/g, ' ').trim();
+}
+
+function leadingStartsWithImperative(text: string): boolean {
+  const norm = stripGreetingPrefix(text);
+  if (norm.length === 0) return false;
+  const noPolite = norm.replace(POLITE_LEAD_IN_RE, '');
+  return IMPERATIVE_START_RE.test(noPolite) || READ_OR_DRAFT_ONLY_RE.test(noPolite);
 }
 
 function isLeadingInstruction(text: string): boolean {
@@ -634,7 +651,14 @@ export function extractCoworkerSegment(
     const hadDeferredLeading = deferredLeading !== null;
     deferredLeading = null;
     const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
-    const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
+    const leadingEndsSentence =
+      groupStartIdx === 0 && (leadingFollowedByNewline || /[.!?]$/.test(rawLeading));
+    // For a leading sentence ending in '.', '!', '?' or a newline, require an imperative start so
+    // completed-event statements like "Khách ABC đã thanh toán." are treated as context, not R3 commands.
+    const leadingIsAction =
+      hasLeading &&
+      isLeadingInstruction(leadingText) &&
+      (!leadingEndsSentence || hadDeferredLeading || leadingStartsWithImperative(leadingText));
     const leadingIsNonGreeting =
       hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
     // Treat non-action text on a preceding line or ending in a clause terminator directly before the first
@@ -702,23 +726,29 @@ export function extractCoworkerSegment(
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
-        const semiJoined = `${effectiveLeading}; ${trailingText}`;
-        const spaceJoined = `${effectiveLeading} ${trailingText}`;
-        const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
-        const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
-        const isSplitReadVerbObject =
-          !/^\s*[,;:\n]/.test(rawTrailing) &&
-          BARE_READ_VERB_RE.test(stripDiacritics(effectiveLeading).trim()) &&
-          !IMPERATIVE_START_RE.test(trailingNoPolite) &&
-          (!trailingHasRisk ||
-            (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
-        const chosen =
-          isSplitReadVerbObject ||
-          actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
-            actionIntentRank(detectR2R3ActionIntent(semiJoined))
-            ? spaceJoined
-            : semiJoined;
-        segments.push(chosen);
+        // Omit declarative context sentences containing R2/R3 keywords when the coworker has its own trailing
+        // instruction (e.g. "Khách ABC đã thanh toán. @Ly kiểm tra công nợ" must not trigger an R3 proposal).
+        if (leadingIsSharedContext && leadingEndsSentence && detectR2R3ActionIntent(effectiveLeading) !== null) {
+          segments.push(trailingText);
+        } else {
+          const semiJoined = `${effectiveLeading}; ${trailingText}`;
+          const spaceJoined = `${effectiveLeading} ${trailingText}`;
+          const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
+          const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
+          const isSplitReadVerbObject =
+            !/^\s*[,;:\n]/.test(rawTrailing) &&
+            BARE_READ_VERB_RE.test(stripDiacritics(effectiveLeading).trim()) &&
+            !IMPERATIVE_START_RE.test(trailingNoPolite) &&
+            (!trailingHasRisk ||
+              (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
+          const chosen =
+            isSplitReadVerbObject ||
+            actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
+              actionIntentRank(detectR2R3ActionIntent(semiJoined))
+              ? spaceJoined
+              : semiJoined;
+          segments.push(chosen);
+        }
       } else if (hasLeading) {
         segments.push(effectiveLeading);
       } else if (hasTrailing) {
