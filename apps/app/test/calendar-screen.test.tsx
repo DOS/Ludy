@@ -30,6 +30,7 @@ import {
   isCalendarItemEditableForDrag,
   isValidIanaTimeZone,
   listAvailableTimeZones,
+  localWallTimeUtcIso,
   nonWorkingBandsForDay,
   packDayOverlaps,
   packTeammateBusyForDay,
@@ -46,6 +47,7 @@ import {
   writeCalendarSecondaryTzPref,
 } from '../src/components/calendar/calendar-layout.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
+import { browserTimeZone } from '../src/lib/my-work.ts';
 import { currentToasts } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -2133,5 +2135,78 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     ) as FakeDomNode | null;
     expect(viewerCard?.getAttribute('data-editable')).toBe('false');
     expect(container.querySelector(`[data-testid="calendar-event-resize-handle-ev:${editableId}"]`)).toBeNull();
+  });
+
+  it('commits clamped keyboard resize steps (20->15m and 23:55->24:00) without double-rounding (#13875)', async () => {
+    const tz = browserTimeZone();
+    const shortId = '00000000-0000-4000-8000-0000000000d2';
+    const lateId = '00000000-0000-4000-8000-0000000000d3';
+    state.items = [
+      makeItem({
+        id: `ev:${shortId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Quick Check-in',
+        startsAt: localWallTimeUtcIso('2026-06-10', 9 * 60, tz),
+        endsAt: localWallTimeUtcIso('2026-06-10', 9 * 60 + 20, tz),
+        editable: true,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: `ev:${lateId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Late Wrap',
+        startsAt: localWallTimeUtcIso('2026-06-10', 23 * 60, tz),
+        endsAt: localWallTimeUtcIso('2026-06-10', 23 * 60 + 55, tz),
+        editable: true,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Shrink 20-min event via ArrowUp -> must commit 15 min (not discard -5m clamp)
+    const shortHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${shortId}"]`,
+    ) as FakeDomNode | null;
+    expect(shortHandle).not.toBeNull();
+    await act(async () => {
+      shortHandle!.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      shortHandle!.dispatchEvent({ type: 'keyup', key: 'ArrowUp', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(1);
+    expect(Date.parse(String(state.updateEventCalls[0]!.endsAt)) - Date.parse(String(state.updateEventCalls[0]!.startsAt))).toBe(15 * 60_000);
+
+    // Extend 23:00-23:55 event via ArrowDown -> clamps to 24:00 (60 min, never discarded)
+    const lateHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${lateId}"]`,
+    ) as FakeDomNode | null;
+    expect(lateHandle).not.toBeNull();
+    await act(async () => {
+      lateHandle!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      lateHandle!.dispatchEvent({ type: 'keyup', key: 'ArrowDown', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    const lateDurationMin =
+      (Date.parse(String(state.updateEventCalls[1]!.endsAt)) -
+        Date.parse(String(state.updateEventCalls[1]!.startsAt))) /
+      60_000;
+    expect(lateDurationMin).toBe(60);
   });
 });

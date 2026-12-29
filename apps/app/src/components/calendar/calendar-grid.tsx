@@ -134,6 +134,9 @@ export function CalendarGrid({
     readonly pointerId: number;
     readonly startClientX: number;
     readonly startClientY: number;
+    readonly startScrollTop: number;
+    lastClientX: number;
+    lastClientY: number;
     readonly moved: boolean;
     readonly preview: EventDragTimeResult;
     readonly captureEl: HTMLElement | null;
@@ -142,10 +145,12 @@ export function CalendarGrid({
   const eventDragRef = useRef<ActiveEventDrag | null>(null);
   const suppressClickForIdRef = useRef<string | null>(null);
   const suppressClickTimerRef = useRef<number | null>(null);
+  const suppressedReleaseCleanupRef = useRef<(() => void) | null>(null);
   const kbResizeDraftRef = useRef<{
     readonly item: CalendarGridItem;
     readonly dayYmd: string;
     readonly deltaMinutes: number;
+    readonly preview: EventDragTimeResult;
   } | null>(null);
   const [kbResizePreview, setKbResizePreview] = useState<{
     readonly item: CalendarGridItem;
@@ -162,12 +167,35 @@ export function CalendarGrid({
     }, 300);
   };
 
+  const armSuppressClickUntilRelease = (itemId: string, pointerId: number) => {
+    suppressedReleaseCleanupRef.current?.();
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+    suppressClickForIdRef.current = itemId;
+    const onRelease = (ev: PointerEvent) => {
+      if (typeof ev.pointerId === 'number' && ev.pointerId !== pointerId) return;
+      suppressedReleaseCleanupRef.current?.();
+      suppressedReleaseCleanupRef.current = null;
+      scheduleClearSuppressClick();
+    };
+    window.addEventListener('pointerup', onRelease, true);
+    window.addEventListener('pointercancel', onRelease, true);
+    suppressedReleaseCleanupRef.current = () => {
+      window.removeEventListener('pointerup', onRelease, true);
+      window.removeEventListener('pointercancel', onRelease, true);
+    };
+  };
+
   useEffect(() => {
     return () => {
       if (suppressClickTimerRef.current !== null) {
         window.clearTimeout(suppressClickTimerRef.current);
         suppressClickTimerRef.current = null;
       }
+      suppressedReleaseCleanupRef.current?.();
+      suppressedReleaseCleanupRef.current = null;
     };
   }, []);
 
@@ -200,12 +228,44 @@ export function CalendarGrid({
     if (!active) return;
     releaseActiveEventCapture(active);
     if (suppressClick && active.moved) {
-      suppressClickForIdRef.current = active.item.id;
-      scheduleClearSuppressClick();
+      armSuppressClickUntilRelease(active.item.id, active.pointerId);
     }
     eventDragRef.current = null;
     setEventDragState(null);
   };
+
+  const computeDragPreview = (
+    active: ActiveEventDrag,
+    clientX: number,
+    clientY: number,
+  ): { readonly dx: number; readonly dy: number; readonly preview: EventDragTimeResult } => {
+    const currentScrollTop = scrollRef.current?.scrollTop ?? active.startScrollTop;
+    const dx = clientX - active.startClientX;
+    const dy = (clientY - active.startClientY) + (currentScrollTop - active.startScrollTop);
+    const preview =
+      active.mode === 'move'
+        ? resolveEventMoveRange({
+            item: active.item,
+            targetYmd:
+              Math.abs(dx) >= EVENT_DRAG_THRESHOLD_PX
+                ? dayColumnYmdAt(clientX, active.originYmd)
+                : active.originYmd,
+            timeZone,
+            deltaY: dy,
+            hourHeightPx: HOUR_HEIGHT_PX,
+          })
+        : resolveEventResizeRange({
+            item: active.item,
+            dayYmd: active.originYmd,
+            timeZone,
+            deltaMinutes: (dy / HOUR_HEIGHT_PX) * 60,
+          });
+    return { dx, dy, preview };
+  };
+  const computeDragPreviewRef = useRef(computeDragPreview);
+  useEffect(() => {
+    computeDragPreviewRef.current = computeDragPreview;
+  });
 
   const cancelActiveEventDragRef = useRef<(suppressClick: boolean) => void>(() => undefined);
   useEffect(() => {
@@ -238,8 +298,28 @@ export function CalendarGrid({
       event.stopPropagation();
       cancelActiveEventDragRef.current(true);
     };
+    const scrollEl = scrollRef.current;
+    const onScroll = () => {
+      const active = eventDragRef.current;
+      if (!active || !active.moved) return;
+      const { preview } = computeDragPreviewRef.current(active, active.lastClientX, active.lastClientY);
+      if (
+        preview.targetYmd === active.preview.targetYmd &&
+        preview.startsAt === active.preview.startsAt &&
+        preview.endsAt === active.preview.endsAt
+      ) {
+        return;
+      }
+      const next: ActiveEventDrag = { ...active, preview };
+      eventDragRef.current = next;
+      setEventDragState(next);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    scrollEl?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      scrollEl?.removeEventListener('scroll', onScroll);
+    };
   }, [eventDragState]);
 
   const handleEventPointerDown = (
@@ -282,6 +362,9 @@ export function CalendarGrid({
       pointerId,
       startClientX,
       startClientY,
+      startScrollTop: scrollRef.current?.scrollTop ?? 0,
+      lastClientX: startClientX,
+      lastClientY: startClientY,
       moved: false,
       preview: initialPreview,
       captureEl,
@@ -301,30 +384,15 @@ export function CalendarGrid({
     event.stopPropagation();
     const clientX = Number.isFinite(event.clientX) ? event.clientX : active.startClientX;
     const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
-    const dx = clientX - active.startClientX;
-    const dy = clientY - active.startClientY;
+    active.lastClientX = clientX;
+    active.lastClientY = clientY;
+    const { dx, dy, preview } = computeDragPreview(active, clientX, clientY);
     const moved =
       active.moved ||
       (active.mode === 'move'
         ? Math.hypot(dx, dy) >= EVENT_DRAG_THRESHOLD_PX
         : Math.abs(dy) >= EVENT_DRAG_THRESHOLD_PX);
     if (!moved) return;
-
-    const preview =
-      active.mode === 'move'
-        ? resolveEventMoveRange({
-            item: active.item,
-            targetYmd: Math.abs(dx) >= EVENT_DRAG_THRESHOLD_PX ? dayColumnYmdAt(clientX, active.originYmd) : active.originYmd,
-            timeZone,
-            deltaY: dy,
-            hourHeightPx: HOUR_HEIGHT_PX,
-          })
-        : resolveEventResizeRange({
-            item: active.item,
-            dayYmd: active.originYmd,
-            timeZone,
-            deltaMinutes: (dy / HOUR_HEIGHT_PX) * 60,
-          });
 
     if (
       active.moved &&
@@ -347,8 +415,7 @@ export function CalendarGrid({
     event.stopPropagation();
     const clientX = Number.isFinite(event.clientX) ? event.clientX : active.startClientX;
     const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
-    const dx = clientX - active.startClientX;
-    const dy = clientY - active.startClientY;
+    const { dx, dy, preview: finalPreview } = computeDragPreview(active, clientX, clientY);
     const didMove =
       active.moved ||
       (active.mode === 'move'
@@ -363,22 +430,6 @@ export function CalendarGrid({
 
     suppressClickForIdRef.current = active.item.id;
     scheduleClearSuppressClick();
-
-    const finalPreview =
-      active.mode === 'move'
-        ? resolveEventMoveRange({
-            item: active.item,
-            targetYmd: Math.abs(dx) >= EVENT_DRAG_THRESHOLD_PX ? dayColumnYmdAt(clientX, active.originYmd) : active.originYmd,
-            timeZone,
-            deltaY: dy,
-            hourHeightPx: HOUR_HEIGHT_PX,
-          })
-        : resolveEventResizeRange({
-            item: active.item,
-            dayYmd: active.originYmd,
-            timeZone,
-            deltaMinutes: (dy / HOUR_HEIGHT_PX) * 60,
-          });
 
     const changed =
       Date.parse(finalPreview.startsAt) !== Date.parse(active.item.startsAt) ||
@@ -419,14 +470,9 @@ export function CalendarGrid({
     kbResizeDraftRef.current = null;
     setKbResizePreview(null);
     if (!onResizeItem || !isCalendarItemEditableForDrag(draft.item, canEditEvent)) return;
-    const next = resolveEventResizeRange({
-      item: draft.item,
-      dayYmd: draft.dayYmd,
-      timeZone,
-      deltaMinutes: draft.deltaMinutes,
-    });
-    if (Date.parse(next.endsAt) !== Date.parse(draft.item.endsAt)) {
-      onResizeItem(draft.item, { startsAt: next.startsAt, endsAt: next.endsAt });
+    // Commit the resolved preview directly so clamped sub-7.5m steps (e.g. 20->15m, 23:55->24:00) are not rounded back to 0.
+    if (Date.parse(draft.preview.endsAt) !== Date.parse(draft.item.endsAt)) {
+      onResizeItem(draft.item, { startsAt: draft.preview.startsAt, endsAt: draft.preview.endsAt });
     }
   };
 
@@ -469,6 +515,7 @@ export function CalendarGrid({
       item: baseItem,
       dayYmd,
       deltaMinutes: clampedDeltaMinutes,
+      preview,
     };
     setKbResizePreview({ item: baseItem, preview });
   };
