@@ -1031,9 +1031,9 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
 
 -- ============================================================================
--- 7. Include unclaimed staged outbound attachments in org storage quota (#13812)
+-- 7. Include Messenger attachments (drafts & bound) in org storage quota (#13802)
 -- ============================================================================
--- migration-lint: cross-module sum active tenant blob bytes across persistent module tables (#12738, #13812)
+-- migration-lint: cross-module sum active tenant blob bytes across persistent module tables (#12738, #13802)
 CREATE OR REPLACE FUNCTION ludy_kernel.org_active_storage_bytes()
 RETURNS bigint
 LANGUAGE sql
@@ -1049,6 +1049,7 @@ AS $$
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.conversation_outbound_staging WHERE org_id = ludy_kernel.ctx_org_id() AND claimed_message_id IS NULL), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.member_coworker_attachment WHERE org_id = ludy_kernel.ctx_org_id() AND deleted_at IS NULL), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_notes.attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_messenger.message_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
       + COALESCE((SELECT pg_catalog.sum(cv_size_bytes) FROM ludy_hr.candidate WHERE org_id = ludy_kernel.ctx_org_id()), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.task_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.project_comms_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
@@ -1065,22 +1066,3 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION ludy_kernel.org_active_storage_bytes() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;
-
--- ============================================================================
--- 8. Multi-part outbound platform message IDs for echo dedupe & partial delivery failure (#13812)
--- ============================================================================
-ALTER TABLE ludy_kernel.conversation_message
-  ADD COLUMN IF NOT EXISTS external_message_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
-GRANT UPDATE (external_message_ids) ON ludy_kernel.conversation_message TO ludy_tenant;
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_constraint
-    WHERE conrelid = 'ludy_kernel.conversation_message'::regclass
-      AND conname = 'conversation_message_external_ids_cap'
-  ) THEN
-    ALTER TABLE ludy_kernel.conversation_message
-      ADD CONSTRAINT conversation_message_external_ids_cap
-      CHECK (pg_catalog.cardinality(external_message_ids) <= 6) NOT VALID;
-  END IF;
-END $$;

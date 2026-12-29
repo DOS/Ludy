@@ -969,8 +969,12 @@ export const messengerMessageSend = defineCommand({
 
     const existing = await findExistingByKey();
     if (existing) {
+      const existingAtts =
+        existing.has_attachments && existing.deleted_at === null
+          ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [existing.id])).get(existing.id) ?? []
+          : [];
       return {
-        message: toMessageView(existing, [], null),
+        message: toMessageView(existing, [], null, existingAtts),
         deduplicated: true,
         vyDispatch: { status: 'none', replyMessageId: null, note: null },
       };
@@ -1157,8 +1161,12 @@ export const messengerMessageSend = defineCommand({
     if (!inserted) {
       const raced = await findExistingByKey();
       if (raced) {
+        const racedAtts =
+          raced.has_attachments && raced.deleted_at === null
+            ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [raced.id])).get(raced.id) ?? []
+            : [];
         return {
-          message: toMessageView(raced, [], approvalCard),
+          message: toMessageView(raced, [], approvalCard, racedAtts),
           deduplicated: true,
           vyDispatch: { status: 'none', replyMessageId: null, note: null },
         };
@@ -1392,22 +1400,6 @@ export const messengerMessageVyReply = defineCommand({
     }
     const row = inserted;
 
-    if (attachmentFileIds.length > 0) {
-      const bound = await ctx.trx
-        .updateTable('ludy_messenger.message_attachment')
-        .set({ message_id: row.id })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', attachmentFileIds)
-        .where('channel_id', '=', channel.id)
-        .where('message_id', 'is', null)
-        .where('author_user_id', '=', userId)
-        .returning('id')
-        .execute();
-      if (bound.length !== attachmentFileIds.length) {
-        throw new DomainError('CONFLICT', 409, 'One or more attachments could not be bound to this message');
-      }
-    }
-
     ctx.audit({
       channelId: channel.id,
       messageId: row.id,
@@ -1476,8 +1468,12 @@ export const messengerMessageEdit = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Deleted messages cannot be edited');
     }
 
+    const editedAtts =
+      updated.has_attachments && updated.deleted_at === null
+        ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [updated.id])).get(updated.id) ?? []
+        : [];
     ctx.audit({ channelId: updated.channel_id, messageId: updated.id });
-    return toMessageView(updated, [], null);
+    return toMessageView(updated, [], null, editedAtts);
   },
 });
 
@@ -1552,8 +1548,12 @@ export const messengerMessageDelete = defineCommand({
       .returning(MESSAGE_COLUMNS)
       .executeTakeFirstOrThrow()) as MessageRow;
 
+    const editedAtts =
+      updated.has_attachments && updated.deleted_at === null
+        ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [updated.id])).get(updated.id) ?? []
+        : [];
     ctx.audit({ channelId: updated.channel_id, messageId: updated.id });
-    return toMessageView(updated, [], null);
+    return toMessageView(updated, [], null, editedAtts);
   },
 });
 

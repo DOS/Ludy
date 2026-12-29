@@ -389,13 +389,10 @@ export function MessengerComposer({
 
   const handleRemoveDraftAttachment = useCallback(
     (id: string) => {
-      let draftToDelete: string | null = null;
+      const target = draftAttachmentsRef.current.find((entry) => entry.id === id);
+      const draftToDelete = target?.status === 'ready' && target.uploaded ? target.uploaded.fileId : null;
+      if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
       setDraftAttachments((prev) => {
-        const target = prev.find((entry) => entry.id === id);
-        if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
-        if (target?.status === 'ready' && target.uploaded) {
-          draftToDelete = target.uploaded.fileId;
-        }
         const next = prev.filter((entry) => entry.id !== id);
         reservedCountRef.current = next.length;
         return next;
