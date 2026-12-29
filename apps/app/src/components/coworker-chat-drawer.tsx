@@ -255,6 +255,8 @@ export interface CoworkerChatPanelProps {
   embedded?: boolean | undefined;
   layout?: 'drawer' | 'workspace' | undefined;
   starterPrompts?: readonly CoworkerChatStarterPrompt[] | undefined;
+  /** Optional controlled active channel ID to scope thread listing and newly created threads (#13588). */
+  channelId?: string | null | undefined;
   /** Optional controlled active thread ID (pass null for a fresh draft, omit for uncontrolled mode). */
   activeThreadId?: string | null | undefined;
   /** Optional controlled draft-new-thread flag paired with activeThreadId. */
@@ -263,6 +265,8 @@ export interface CoworkerChatPanelProps {
   newThreadNonce?: number | undefined;
   /** Notified when a thread is selected, auto-selected, or newly created. */
   onSelectThread?: ((threadId: string | null) => void) | undefined;
+  /** Notified when a new thread is created by this panel. */
+  onThreadCreated?: ((thread: CoworkerThreadView) => void) | undefined;
   /** Notified when the user starts a new conversation from inside the panel. */
   onNewThread?: (() => void) | undefined;
   /** Notified when the panel's thread list or loading/error state changes (for external sidebars). */
@@ -297,10 +301,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   layout = 'drawer',
   starterPrompts,
   hideComposer = false,
+  channelId = null,
   activeThreadId: controlledActiveThreadId,
   draftNewThread: controlledDraftNewThread,
   newThreadNonce = 0,
   onSelectThread,
+  onThreadCreated,
   onNewThread,
   onThreadsChange,
   hideThreadBar = false,
@@ -401,6 +407,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onChatActivityRef.current = onChatActivity;
   const onSelectThreadRef = useRef(onSelectThread);
   onSelectThreadRef.current = onSelectThread;
+  const onThreadCreatedRef = useRef(onThreadCreated);
+  onThreadCreatedRef.current = onThreadCreated;
+  const activeChannelIdRef = useRef<string | null>(channelId ?? null);
+  activeChannelIdRef.current = channelId ?? null;
   const onNewThreadRef = useRef(onNewThread);
   onNewThreadRef.current = onNewThread;
   const onThreadsChangeRef = useRef(onThreadsChange);
@@ -588,9 +598,26 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     (status === 'ready' || status === 'loading') &&
     (!hasCoworkersData || (coworkersQuery.data.enabled === true && Boolean(selectedEntitlement)));
 
+  const activeChannelId = channelId ?? null;
+  const threadsQueryKey = useMemo(
+    () =>
+      activeChannelId
+        ? (['coworker-chat', 'threads', orgId, VY_COWORKER_KEY, activeChannelId] as const)
+        : (['coworker-chat', 'threads', orgId, VY_COWORKER_KEY] as const),
+    [orgId, activeChannelId],
+  );
+
   const threadsQuery = useQuery({
-    queryKey: ['coworker-chat', 'threads', orgId, VY_COWORKER_KEY],
-    queryFn: ({ signal }) => listThreads({ orgId, orgSlug: slug, coworkerKey: VY_COWORKER_KEY, limit: THREAD_LIST_LIMIT, signal }),
+    queryKey: threadsQueryKey,
+    queryFn: ({ signal }) =>
+      listThreads({
+        orgId,
+        orgSlug: slug,
+        coworkerKey: VY_COWORKER_KEY,
+        ...(activeChannelId ? { channelId: activeChannelId } : {}),
+        limit: THREAD_LIST_LIMIT,
+        signal,
+      }),
     enabled: canQueryChatData,
     staleTime: 30_000,
     retry: false,
@@ -634,23 +661,23 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     // Wait for threadsQuery to resolve (or cached threads to exist) before overwriting a remembered thread ID.
     if (!threadsQuery.isSuccess && threads.length === 0) return;
     if (activeThreadId && threads.some((th) => th.id === activeThreadId)) {
-      writeLastActiveVyThreadId(orgId, activeThreadId);
+      if (!activeChannelId) writeLastActiveVyThreadId(orgId, activeThreadId);
       return;
     }
     // Keep the currently open thread when the bounded thread list is full (e.g. >= 20 pinned threads pushing a
     // newer unpinned thread past the limit) unless the active thread itself returned NOT_FOUND.
     if (activeThreadId && threads.length >= THREAD_LIST_LIMIT) {
-      writeLastActiveVyThreadId(orgId, activeThreadId);
+      if (!activeChannelId) writeLastActiveVyThreadId(orgId, activeThreadId);
       return;
     }
     let fallbackId = threads[0]?.id ?? null;
-    if (activeThreadId === null && !isControlledThread) {
+    if (activeThreadId === null && !isControlledThread && !activeChannelId) {
       const remembered = readLastActiveVyThreadId(orgId);
       if (remembered && (threads.length >= THREAD_LIST_LIMIT || threads.some((th) => th.id === remembered))) {
         fallbackId = remembered;
       }
     }
-    writeLastActiveVyThreadId(orgId, fallbackId);
+    if (!activeChannelId) writeLastActiveVyThreadId(orgId, fallbackId);
     if (fallbackId === activeThreadId) return;
     lastSyncedThreadIdRef.current = fallbackId;
     if (isControlledThread) {
@@ -658,7 +685,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     } else {
       setInternalActiveThreadId(fallbackId);
     }
-  }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isControlledThread]);
+  }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isControlledThread, activeChannelId]);
 
   // Synchronize external controlled thread selection / new-thread triggers from VyLeftSidebar.
   useEffect(() => {
@@ -693,7 +720,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setInterruptedNotice(false);
 
     if (controlledActiveThreadId !== null && !draftNewThread) {
-      writeLastActiveVyThreadId(orgId, controlledActiveThreadId);
+      if (!activeChannelIdRef.current) {
+        writeLastActiveVyThreadId(orgId, controlledActiveThreadId);
+      }
       threadSelectedAtRef.current = Date.now();
       void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, controlledActiveThreadId] });
     } else if (draftNewThread) {
@@ -1044,6 +1073,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const createThreadMutation = useMutation({
     mutationFn: (input: {
       title?: string | null | undefined;
+      channelId?: string | null | undefined;
       orgId: string;
       coworkerKey: ChatCoworkerKey;
       signal: AbortSignal;
@@ -1055,6 +1085,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         coworkerKey: input.coworkerKey,
         signal: input.signal,
         ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.channelId ? { channelId: input.channelId } : {}),
       }),
     onSuccess: ({ thread }, variables) => {
       if (
@@ -1071,6 +1102,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           threads: [thread, ...(prev?.threads ?? []).filter((item) => item.id !== thread.id)],
         }),
       );
+      if (variables.channelId) {
+        queryClient.setQueryData<{ threads: CoworkerThreadView[] }>(
+          ['coworker-chat', 'threads', variables.orgId, variables.coworkerKey, variables.channelId],
+          (prev) => ({
+            threads: [thread, ...(prev?.threads ?? []).filter((item) => item.id !== thread.id)],
+          }),
+        );
+      }
       hydratedThreadRef.current = thread.id;
       minEventsUpdateCountRef.current = null;
       appliedEventsRef.current = null;
@@ -1078,12 +1117,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       activeThreadIdRef.current = thread.id;
       lastSyncedThreadIdRef.current = thread.id;
       lastSyncedDraftNewRef.current = false;
-      writeLastActiveVyThreadId(variables.orgId, thread.id);
+      if (!variables.channelId) {
+        writeLastActiveVyThreadId(variables.orgId, thread.id);
+      }
       if (!isControlledThread) {
         setInternalDraftNewThread(false);
         setInternalActiveThreadId(thread.id);
       }
       onSelectThreadRef.current?.(thread.id);
+      onThreadCreatedRef.current?.(thread);
       setChatState(createInitialChatState());
       setChatScope({ orgId: variables.orgId, threadId: thread.id });
       setActionError(null);
@@ -1207,6 +1249,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       const promise = createThreadMutation
         .mutateAsync({
           title: initialTitle.slice(0, 80),
+          ...(activeChannelIdRef.current ? { channelId: activeChannelIdRef.current } : {}),
           orgId,
           coworkerKey: VY_COWORKER_KEY,
           signal: controller.signal,
@@ -1624,6 +1667,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       if (!threadId) {
         const created = await createThreadMutation.mutateAsync({
           title: (trimmed || sentPills[0]?.filename || '').slice(0, 80),
+          ...(activeChannelIdRef.current ? { channelId: activeChannelIdRef.current } : {}),
           orgId: submitOrgId,
           coworkerKey: submitCoworkerKey,
           signal: controller.signal,
@@ -1638,7 +1682,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }
 
       submittedThreadId = threadId;
-      writeLastActiveVyThreadId(submitOrgId, threadId);
+      if (!activeChannelIdRef.current) {
+        writeLastActiveVyThreadId(submitOrgId, threadId);
+      }
       const eventsQueryKey = ['coworker-chat', 'events', submitOrgId, submitCoworkerKey, threadId] as const;
       hadServerHydration = createdNewThread || hydratedThreadRef.current === threadId;
       if (!hadServerHydration) {

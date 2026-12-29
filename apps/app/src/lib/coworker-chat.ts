@@ -58,6 +58,7 @@ export interface CoworkerThreadView {
   pinnedAt?: string | null | undefined;
   taskId?: string | null | undefined;
   proposalId?: string | null | undefined;
+  channelId?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -506,6 +507,7 @@ export async function listThreads(
     includeArchived?: boolean | undefined;
     taskId?: string | undefined;
     proposalId?: string | undefined;
+    channelId?: string | undefined;
     limit?: number | undefined;
   },
 ): Promise<{ threads: CoworkerThreadView[] }> {
@@ -513,6 +515,7 @@ export async function listThreads(
   if (opts.includeArchived) params.set('includeArchived', 'true');
   if (opts.taskId !== undefined) params.set('taskId', opts.taskId);
   if (opts.proposalId !== undefined) params.set('proposalId', opts.proposalId);
+  if (opts.channelId !== undefined) params.set('channelId', opts.channelId);
   if (opts.limit !== undefined) params.set('limit', String(opts.limit));
   const qs = params.toString();
   const basePath = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`;
@@ -526,12 +529,14 @@ export async function createThread(
     title?: string | null | undefined;
     taskId?: string | null | undefined;
     proposalId?: string | null | undefined;
+    channelId?: string | null | undefined;
   },
 ): Promise<{ thread: CoworkerThreadView }> {
   const body: Record<string, unknown> = {
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}),
     ...(opts.proposalId !== undefined ? { proposalId: opts.proposalId } : {}),
+    ...(opts.channelId !== undefined ? { channelId: opts.channelId } : {}),
   };
   const response = await authorizedFetch(
     `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`,
@@ -554,6 +559,7 @@ export async function updateThread(
     pinned?: boolean | undefined;
     taskId?: string | null | undefined;
     proposalId?: string | null | undefined;
+    channelId?: string | null | undefined;
   },
 ): Promise<{ thread: CoworkerThreadView }> {
   const body: Record<string, unknown> = {
@@ -562,6 +568,7 @@ export async function updateThread(
     ...(opts.pinned !== undefined ? { pinned: opts.pinned } : {}),
     ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}),
     ...(opts.proposalId !== undefined ? { proposalId: opts.proposalId } : {}),
+    ...(opts.channelId !== undefined ? { channelId: opts.channelId } : {}),
   };
   const response = await authorizedFetch(
     `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}`,

@@ -6,8 +6,11 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
+import type { VyChannelView } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
@@ -43,6 +46,18 @@ export interface VyLeftSidebarProps {
   onTogglePinThread: (threadId: string) => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
+  /** Personal topic channels / workstreams (#13588). */
+  channels?: readonly VyChannelView[] | undefined;
+  channelsLoading?: boolean | undefined;
+  channelsError?: unknown;
+  activeChannelId?: string | null | undefined;
+  canManageChannels?: boolean | undefined;
+  projectNamesById?: ReadonlyMap<string, string> | undefined;
+  onSelectChannel?: ((channelId: string | null) => void) | undefined;
+  onCreateChannel?: (() => void) | undefined;
+  onRenameChannel?: ((channel: VyChannelView) => void) | undefined;
+  onArchiveChannel?: ((channel: VyChannelView) => void) | undefined;
+  onAssignThreadChannel?: ((threadId: string, channelId: string | null) => Promise<void> | void) | undefined;
   /** Desktop collapsed state (when true, desktop aside is hidden and expand trigger appears in center strip). */
   collapsed: boolean;
   onToggleCollapsed: () => void;
@@ -68,10 +83,23 @@ interface SidebarContentProps {
   onTogglePinThread: (threadId: string) => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
+  channels: readonly VyChannelView[];
+  channelsLoading: boolean;
+  channelsError: unknown;
+  activeChannelId: string | null;
+  canManageChannels: boolean;
+  projectNamesById?: ReadonlyMap<string, string> | undefined;
+  onSelectChannel?: ((channelId: string | null) => void) | undefined;
+  onCreateChannel?: (() => void) | undefined;
+  onRenameChannel?: ((channel: VyChannelView) => void) | undefined;
+  onArchiveChannel?: ((channel: VyChannelView) => void) | undefined;
+  onAssignThreadChannel?: ((threadId: string, channelId: string | null) => Promise<void> | void) | undefined;
   onCollapseDesktop?: (() => void) | undefined;
   onCloseMobile?: (() => void) | undefined;
   closeLabel?: string | undefined;
 }
+
+const EMPTY_CHANNELS: readonly VyChannelView[] = [];
 
 function VyLeftSidebarContent({
   slug,
@@ -90,14 +118,37 @@ function VyLeftSidebarContent({
   onTogglePinThread,
   onSelectThread,
   onNewThread,
+  channels,
+  channelsLoading,
+  channelsError,
+  activeChannelId,
+  canManageChannels,
+  projectNamesById,
+  onSelectChannel,
+  onCreateChannel,
+  onRenameChannel,
+  onArchiveChannel,
+  onAssignThreadChannel,
   onCollapseDesktop,
   onCloseMobile,
   closeLabel,
 }: SidebarContentProps) {
   const t = useTranslations('vyWorkspace.sidebar');
+  const tChannels = useTranslations('vyWorkspace.channels');
   const tcChat = useTranslations('coworkerChat');
   const [searchQuery, setSearchQuery] = useState('');
+  const [assigningThreadId, setAssigningThreadId] = useState<string | null>(null);
+  const [assignBusyThreadId, setAssignBusyThreadId] = useState<string | null>(null);
   const threadListContainerRef = useRef<HTMLDivElement>(null);
+  const channelListContainerRef = useRef<HTMLDivElement>(null);
+
+  const channelsById = useMemo(() => {
+    const map = new Map<string, VyChannelView>();
+    for (const ch of channels) map.set(ch.id, ch);
+    return map;
+  }, [channels]);
+
+  const activeChannel = activeChannelId ? channelsById.get(activeChannelId) ?? null : null;
 
   const threadIndexMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -161,45 +212,161 @@ function VyLeftSidebarContent({
     buttons[nextIndex]?.focus();
   };
 
+  const handleChannelListKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const container = channelListContainerRef.current;
+    if (!container) return;
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-vy-channel-item="true"]'),
+    );
+    if (buttons.length === 0) return;
+    const currentIndex = buttons.indexOf(event.currentTarget);
+    if (currentIndex === -1) return;
+
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % buttons.length;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = buttons.length - 1;
+    }
+    event.preventDefault();
+    buttons[nextIndex]?.focus();
+  };
+
+  const resolveScopeBadge = (channel: VyChannelView): string | null => {
+    if (channel.scopeProjectId) {
+      return projectNamesById?.get(channel.scopeProjectId) ?? tChannels('scopeProjectBadge');
+    }
+    if (channel.scopeApp) {
+      return tChannels(`scopeApps.${channel.scopeApp}`);
+    }
+    return null;
+  };
+
+  const handleAssignThreadChange = async (threadId: string, nextValue: string) => {
+    if (!onAssignThreadChannel || assignBusyThreadId !== null) return;
+    setAssignBusyThreadId(threadId);
+    try {
+      await onAssignThreadChannel(threadId, nextValue || null);
+      setAssigningThreadId(null);
+    } finally {
+      setAssignBusyThreadId((cur) => (cur === threadId ? null : cur));
+    }
+  };
+
   const renderThreadRow = (thread: CoworkerThreadView, isPinned: boolean) => {
     const selected = !draftNewThread && activeThreadId === thread.id;
     const index = threadIndexMap.get(thread.id) ?? 1;
     const label = thread.title?.trim() || tcChat('untitledThread', { index: String(index) });
+    const assignedChannel = thread.channelId ? channelsById.get(thread.channelId) ?? null : null;
+    const canAssign = Boolean(canManageChannels && onAssignThreadChannel && channels.length > 0);
+    const isAssignOpen = assigningThreadId === thread.id;
+
     return (
-      <li key={thread.id} className="group flex items-center gap-0.5 rounded-xl">
-        <button
-          type="button"
-          data-vy-thread-item="true"
-          data-testid={`vy-sidebar-thread-${thread.id}`}
-          aria-current={selected ? 'true' : undefined}
-          onClick={() => {
-            onSelectThread(thread.id);
-            onCloseMobile?.();
-          }}
-          onKeyDown={handleThreadListKeyDown}
-          className={cn(
-            'flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-            PHONE_TARGET,
-            selected
-              ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
-              : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
-          )}
-        >
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={isPinned}
-          aria-label={isPinned ? t('unpinThread', { title: label }) : t('pinThread', { title: label })}
-          data-testid={`vy-sidebar-pin-${thread.id}`}
-          onClick={() => onTogglePinThread(thread.id)}
-          className={cn(
-            'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-opacity motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-lg:opacity-100 max-md:min-h-11 max-md:min-w-11',
-            isPinned ? 'opacity-100 text-primary' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-          )}
-        >
-          <ProjectIcon name={isPinned ? 'pinOff' : 'pin'} className="size-3.5" />
-        </button>
+      <li key={thread.id} className="group flex flex-col gap-1 rounded-xl">
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            data-vy-thread-item="true"
+            data-testid={`vy-sidebar-thread-${thread.id}`}
+            aria-current={selected ? 'true' : undefined}
+            onClick={() => {
+              onSelectThread(thread.id);
+              onCloseMobile?.();
+            }}
+            onKeyDown={handleThreadListKeyDown}
+            className={cn(
+              'flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              PHONE_TARGET,
+              selected
+                ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+                : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {!activeChannelId && assignedChannel ? (
+              <span
+                data-testid={`vy-thread-channel-tag-${thread.id}`}
+                className="max-w-20 shrink-0 truncate rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+              >
+                #{assignedChannel.name}
+              </span>
+            ) : null}
+          </button>
+          {canAssign ? (
+            <button
+              type="button"
+              aria-expanded={isAssignOpen}
+              aria-label={tChannels('assignThreadLabel', { title: label })}
+              data-testid={`vy-sidebar-assign-channel-${thread.id}`}
+              onClick={() => setAssigningThreadId((cur) => (cur === thread.id ? null : thread.id))}
+              className={cn(
+                'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-opacity motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-lg:opacity-100 max-md:min-h-11 max-md:min-w-11',
+                isAssignOpen || assignedChannel
+                  ? 'opacity-100 text-primary'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+              )}
+            >
+              <ProjectIcon name="tag" className="size-3.5" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-pressed={isPinned}
+            aria-label={isPinned ? t('unpinThread', { title: label }) : t('pinThread', { title: label })}
+            data-testid={`vy-sidebar-pin-${thread.id}`}
+            onClick={() => onTogglePinThread(thread.id)}
+            className={cn(
+              'inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-opacity motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-lg:opacity-100 max-md:min-h-11 max-md:min-w-11',
+              isPinned ? 'opacity-100 text-primary' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+            )}
+          >
+            <ProjectIcon name={isPinned ? 'pinOff' : 'pin'} className="size-3.5" />
+          </button>
+        </div>
+
+        {isAssignOpen && canAssign ? (
+          <div className="px-2 pb-1" data-testid={`vy-thread-channel-picker-${thread.id}`}>
+            <NativeSelect
+              size="sm"
+              autoFocus
+              aria-label={tChannels('assignThreadSelectLabel', { title: label })}
+              value={thread.channelId ?? ''}
+              disabled={assignBusyThreadId === thread.id}
+              onChange={(event) => void handleAssignThreadChange(thread.id, event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation();
+                  setAssigningThreadId(null);
+                  const trigger = threadListContainerRef.current?.querySelector<HTMLButtonElement>(
+                    `[data-testid="vy-sidebar-assign-channel-${thread.id}"]`,
+                  );
+                  globalThis.setTimeout(() => trigger?.focus(), 0);
+                }
+              }}
+              data-testid={`vy-thread-channel-select-${thread.id}`}
+              className="w-full"
+            >
+              <NativeSelectOption value="">{tChannels('unassignedOption')}</NativeSelectOption>
+              {channels.map((ch) => (
+                <NativeSelectOption key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        ) : null}
       </li>
     );
   };
@@ -355,6 +522,177 @@ function VyLeftSidebarContent({
           ) : null}
         </nav>
 
+        {/* Personal Topic Channels / Workstreams (#13588) */}
+        {onSelectChannel ? (
+          <section
+            ref={channelListContainerRef}
+            aria-label={tChannels('heading')}
+            data-testid="vy-sidebar-channels"
+            className="space-y-0.5 px-1"
+          >
+            <div className="flex items-center justify-between gap-1 px-2 py-1">
+              <p className="truncate text-xs font-medium text-subtle-foreground">
+                {tChannels('heading')}
+              </p>
+              {canManageChannels && onCreateChannel ? (
+                <button
+                  type="button"
+                  onClick={onCreateChannel}
+                  aria-label={tChannels('create')}
+                  data-testid="vy-sidebar-create-channel"
+                  className={cn(
+                    'inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11',
+                  )}
+                >
+                  <NavIcon name="add" className="size-3.5" />
+                </button>
+              ) : null}
+            </div>
+
+            {channelsError ? (
+              <div className="px-2" data-testid="vy-sidebar-channels-error">
+                <ErrorText>{errorMessage(channelsError)}</ErrorText>
+              </div>
+            ) : null}
+
+            {channelsLoading ? (
+              <div aria-busy="true" data-testid="vy-sidebar-channels-loading" className="space-y-1.5 px-2">
+                <Skeleton className="h-7 w-full rounded-xl" />
+                <Skeleton className="h-7 w-4/5 rounded-xl" />
+              </div>
+            ) : channels.length > 0 || activeChannelId !== null ? (
+              <ul className="space-y-0.5">
+                <li>
+                  <button
+                    type="button"
+                    data-vy-channel-item="true"
+                    data-testid="vy-channel-reset-all"
+                    aria-pressed={activeChannelId === null}
+                    onClick={() => {
+                      onSelectChannel(null);
+                      onCloseMobile?.();
+                    }}
+                    onKeyDown={handleChannelListKeyDown}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      PHONE_TARGET,
+                      activeChannelId === null
+                        ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+                        : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
+                    )}
+                  >
+                    <span className="truncate">{tChannels('viewAll')}</span>
+                  </button>
+                </li>
+                {channels.map((channel) => {
+                  const selected = activeChannelId === channel.id;
+                  const scopeBadge = resolveScopeBadge(channel);
+                  return (
+                    <li key={channel.id} className="group flex items-center gap-0.5 rounded-xl">
+                      <button
+                        type="button"
+                        data-vy-channel-item="true"
+                        data-testid={`vy-sidebar-channel-${channel.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onSelectChannel(selected ? null : channel.id);
+                          onCloseMobile?.();
+                        }}
+                        onKeyDown={handleChannelListKeyDown}
+                        className={cn(
+                          'flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          PHONE_TARGET,
+                          selected
+                            ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+                            : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
+                        )}
+                      >
+                        <span aria-hidden="true" className="shrink-0 text-muted-foreground">#</span>
+                        <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                        {scopeBadge ? (
+                          <Badge
+                            variant="secondary"
+                            data-testid={`vy-channel-scope-${channel.id}`}
+                            className="max-w-20 shrink-0 truncate px-1.5 text-xs"
+                          >
+                            {scopeBadge}
+                          </Badge>
+                        ) : null}
+                        {channel.threadCount > 0 ? (
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                            {channel.threadCount}
+                          </span>
+                        ) : null}
+                      </button>
+
+                      {canManageChannels && onRenameChannel ? (
+                        <button
+                          type="button"
+                          aria-label={tChannels('renameLabel', { name: channel.name })}
+                          data-testid={`vy-channel-rename-${channel.id}`}
+                          onClick={() => onRenameChannel(channel)}
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-opacity motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100 max-lg:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                        >
+                          <ProjectIcon name="edit" className="size-3.5" />
+                        </button>
+                      ) : null}
+
+                      {canManageChannels && onArchiveChannel ? (
+                        <button
+                          type="button"
+                          aria-label={tChannels('archiveLabel', { name: channel.name })}
+                          data-testid={`vy-channel-archive-${channel.id}`}
+                          onClick={() => onArchiveChannel(channel)}
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-opacity motion-reduce:transition-none hover:bg-muted hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100 max-lg:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                        >
+                          <ProjectIcon name="archive" className="size-3.5" />
+                        </button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : canManageChannels && onCreateChannel ? (
+              <button
+                type="button"
+                onClick={onCreateChannel}
+                data-testid="vy-sidebar-create-channel-empty"
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                  PHONE_TARGET,
+                )}
+              >
+                <NavIcon name="add" className="size-3.5" />
+                <span className="truncate">{tChannels('create')}</span>
+              </button>
+            ) : null}
+          </section>
+        ) : null}
+
+        {/* Active channel scope chip above thread list */}
+        {activeChannel && onSelectChannel ? (
+          <div
+            data-testid="vy-sidebar-active-channel-chip"
+            className="mx-1 flex items-center justify-between gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1 text-xs text-primary dark:bg-foreground/10 dark:text-foreground"
+          >
+            <span className="min-w-0 truncate font-medium">
+              <span aria-hidden="true" className="mr-0.5">#</span>
+              {activeChannel.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectChannel(null)}
+              data-testid="vy-sidebar-channel-chip-reset"
+              className={cn(
+                'shrink-0 rounded px-1.5 py-0.5 text-xs font-medium underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                PHONE_TARGET,
+              )}
+            >
+              {tChannels('viewAll')}
+            </button>
+          </div>
+        ) : null}
+
         {/* Thread search filter when threads exist */}
         {threads.length > 0 ? (
           <div className="px-1">
@@ -444,6 +782,17 @@ export function VyLeftSidebar({
   onTogglePinThread,
   onSelectThread,
   onNewThread,
+  channels = EMPTY_CHANNELS,
+  channelsLoading = false,
+  channelsError = null,
+  activeChannelId = null,
+  canManageChannels = false,
+  projectNamesById,
+  onSelectChannel,
+  onCreateChannel,
+  onRenameChannel,
+  onArchiveChannel,
+  onAssignThreadChannel,
   collapsed,
   onToggleCollapsed,
   mobileOpen,
@@ -478,6 +827,17 @@ export function VyLeftSidebar({
             onTogglePinThread={onTogglePinThread}
             onSelectThread={onSelectThread}
             onNewThread={onNewThread}
+            channels={channels}
+            channelsLoading={channelsLoading}
+            channelsError={channelsError}
+            activeChannelId={activeChannelId}
+            canManageChannels={canManageChannels}
+            projectNamesById={projectNamesById}
+            onSelectChannel={onSelectChannel}
+            onCreateChannel={onCreateChannel}
+            onRenameChannel={onRenameChannel}
+            onArchiveChannel={onArchiveChannel}
+            onAssignThreadChannel={onAssignThreadChannel}
             onCollapseDesktop={onToggleCollapsed}
           />
         </aside>
@@ -512,6 +872,17 @@ export function VyLeftSidebar({
             onTogglePinThread={onTogglePinThread}
             onSelectThread={onSelectThread}
             onNewThread={onNewThread}
+            channels={channels}
+            channelsLoading={channelsLoading}
+            channelsError={channelsError}
+            activeChannelId={activeChannelId}
+            canManageChannels={canManageChannels}
+            projectNamesById={projectNamesById}
+            onSelectChannel={onSelectChannel}
+            onCreateChannel={onCreateChannel}
+            onRenameChannel={onRenameChannel}
+            onArchiveChannel={onArchiveChannel}
+            onAssignThreadChannel={onAssignThreadChannel}
             onCloseMobile={() => onMobileOpenChange(false)}
             closeLabel={tc('close')}
           />
