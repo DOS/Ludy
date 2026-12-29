@@ -349,22 +349,22 @@ describe('note Markdown (#1671)', () => {
     expect(resolveNoteImageFocusAction(false, false)).toBe('focus-and-select');
     expect(resolveNoteImageFocusAction(false, true)).toBe('focus-and-select');
 
-    // Manual insert in Preview mode (no mounted textarea) ignores stale non-collapsed saved selection.
-    expect(resolveManualImageSelection(false, false, null, false, { start: 2, end: 9 })).toBeNull();
-    // Manual insert in unfocused Write mode preserves saved selection.
-    expect(resolveManualImageSelection(true, false, null, false, { start: 4, end: 4 })).toEqual({ start: 4, end: 4 });
+    // Manual insert in Preview mode (no mounted textarea) returns null so inserts append safely.
+    expect(resolveManualImageSelection(false, false, null, false)).toBeNull();
+    // Manual insert in unfocused Write mode uses the textarea DOM selection rather than stale React state.
+    expect(resolveManualImageSelection(true, false, { start: 4, end: 4 }, false)).toEqual({ start: 4, end: 4 });
     // Focused editor uses live DOM selection.
-    expect(resolveManualImageSelection(true, true, { start: 1, end: 3 }, false, { start: 4, end: 4 })).toEqual({
+    expect(resolveManualImageSelection(true, true, { start: 1, end: 3 }, false)).toEqual({
       start: 1,
       end: 3,
     });
-    // Async paste never uses saved selection when unfocused.
-    expect(resolveManualImageSelection(true, false, null, true, { start: 4, end: 8 })).toBeNull();
+    // Async paste never uses DOM selection when unfocused.
+    expect(resolveManualImageSelection(true, false, { start: 4, end: 8 }, true)).toBeNull();
 
     const previewInsert = insertNoteImageMarkdownBatch(
       'alpha beta',
       [{ markdown: '![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)' }],
-      resolveManualImageSelection(false, false, null, false, { start: 0, end: 5 }),
+      resolveManualImageSelection(false, false, null, false),
       500,
     );
     expect(previewInsert.value).toBe('alpha beta\n![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)');
@@ -470,6 +470,16 @@ describe('note Markdown (#1671)', () => {
       seq1.history,
     );
     expect(seqSame2.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma`);
+
+    // Paste 2 captured directly against seq1.value at the end must ignore stale priorHistory and insert at the end.
+    const seqFresh2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: seq1.value.length, end: seq1.value.length, sourceBody: seq1.value } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seqFresh2.value).toBe(`${seq1.value}\n${secondMd}`);
 
     // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
     const partial = insertNoteImageMarkdownBatch(

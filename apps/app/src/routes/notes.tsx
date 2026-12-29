@@ -830,17 +830,12 @@ function Editor({
     if (!editable || locked || items.length === 0) return;
     const body = latestBodyRef.current;
     const el = bodyRef.current;
-    const hasLiveDomSelection = el !== null && (typeof document === 'undefined' || document.activeElement === el);
-    const domSelection = hasLiveDomSelection
-      ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
-      : null;
-    const liveSelection = resolveManualImageSelection(
-      el !== null,
-      hasLiveDomSelection,
-      domSelection,
-      fromPaste,
-      selection,
-    );
+    const isFocused = el !== null && (typeof document === 'undefined' || document.activeElement === el);
+    const domSelection =
+      el !== null
+        ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
+        : null;
+    const liveSelection = resolveManualImageSelection(el !== null, isFocused, domSelection, fromPaste);
     const priorHistory =
       fromPaste && imageInsertHistoryRef.current?.resultBody === body ? imageInsertHistoryRef.current : null;
     const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX, priorHistory);

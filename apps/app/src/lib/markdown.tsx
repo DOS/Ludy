@@ -130,18 +130,18 @@ export function resolveNoteImageFocusAction(fromPaste: boolean, editorFocused: b
 
 /**
  * Chooses the live selection for image insertion.
- * In Preview mode (`hasEditorElement === false`), returns `null` so manual inserts append safely instead of
- * reusing a stale selection left over from Write mode.
+ * In Preview mode (`hasEditorElement === false`), returns `null` so manual inserts append safely.
+ * Manual inserts in Write mode read the textarea's DOM selection directly (never stale React state).
+ * Async pastes only use the DOM selection when the textarea is focused.
  */
 export function resolveManualImageSelection(
   hasEditorElement: boolean,
   hasLiveDomSelection: boolean,
   domSelection: { start: number; end: number } | null,
   fromPaste: boolean,
-  savedSelection: { start: number; end: number },
 ): { start: number; end: number } | null {
-  if (hasLiveDomSelection && domSelection) return domSelection;
-  if (!fromPaste && hasEditorElement) return savedSelection;
+  if (!hasEditorElement || !domSelection) return null;
+  if (!fromPaste || hasLiveDomSelection) return domSelection;
   return null;
 }
 
@@ -218,7 +218,10 @@ export function insertNoteImageMarkdownBatch(
       history: priorHistory ?? null,
     };
   }
-  const usePrior = priorHistory != null && priorHistory.resultBody === body;
+  const usePrior =
+    priorHistory != null &&
+    priorHistory.resultBody === body &&
+    items[0]?.range?.sourceBody !== body;
   const baseBody = usePrior ? priorHistory.baseBody : body;
   const applied: AppliedNoteImageEdit[] = usePrior ? priorHistory.applied.map((e) => ({ ...e })) : [];
   let lastAppliedIdx = usePrior ? priorHistory.lastAppliedIdx : -1;
