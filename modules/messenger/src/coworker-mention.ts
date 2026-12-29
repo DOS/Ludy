@@ -700,10 +700,16 @@ export function extractCoworkerSegmentInfo(
       lastAny = i;
     }
 
-    if (lastHard >= 0 && (tailIsSeparate || (runLeadingIsAction && !tailIsQualifier))) {
+    if (
+      lastHard >= 0 &&
+      ((tailIsSeparate && (runLeadingIsAction || runLeadingIsTask)) || (runLeadingIsAction && !tailIsQualifier))
+    ) {
       return lastHard;
     }
-    if (lastExplicit >= 0 && (tailHasRisk || (runLeadingIsAction && !tailIsQualifier))) {
+    if (
+      lastExplicit >= 0 &&
+      ((tailHasRisk && (runLeadingIsAction || runLeadingIsTask)) || (runLeadingIsAction && !tailIsQualifier))
+    ) {
       return lastExplicit;
     }
     if (lastAny >= 0 && tailIsSeparate && (runLeadingIsAction || (tailHasRisk && runLeadingIsTask))) {
@@ -877,7 +883,7 @@ export function extractCoworkerSegmentInfo(
           (!trailingHasRisk ||
             (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
         const isExplicitNounPhrase =
-          /^(?:cac|nhung|moi|tat ca|toan bo)\s+(?:giao dich|khoan|phieu|hoa don)\b/i.test(
+          /^(?:(?:cac|nhung|moi|tat ca|toan bo)\s+)?(?:giao dich|khoan|phieu|hoa don)\b/i.test(
             stripDiacritics(trailingText).trim(),
           );
         const chosen =

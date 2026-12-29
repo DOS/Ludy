@@ -444,6 +444,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       'Tóm tắt giao dịch chuyển khoản tháng này',
     );
     expect(detectR2R3ActionIntent(extractCoworkerSegment(bareReadNoDeterminerMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(bareReadNoDeterminerMsg, 'gm').classificationText)).toBeNull();
 
     // Greeting/preface before a substantive instruction still splits cleanly.
     for (const msg of [
@@ -1216,6 +1217,26 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       const deadlineMsg = `Chuyển khoản 5 triệu cho ABC @Ly và @Dy ${deadline}`;
       expect(extractCoworkerSegment(deadlineMsg, 'finance')).toBe(`Chuyển khoản 5 triệu cho ABC; ${deadline}`);
       expect(extractCoworkerSegment(deadlineMsg, 'sales')).toBe(`Chuyển khoản 5 triệu cho ABC; ${deadline}`);
+    }
+
+    // Unlisted greetings, time adverbs, or polite lead-ins keep a shared R2/R3 request on every coworker.
+    for (const [lead, action, risk, category] of [
+      ['Xin chào', 'chuyển khoản 5 triệu cho ABC', 'R3', 'money'],
+      ['Hôm nay', 'chuyển khoản 5 triệu cho ABC', 'R3', 'money'],
+      ['Phiền', 'gửi báo giá cho ABC', 'R2', 'outbound'],
+      ['Can', 'send a quote to ABC', 'R2', 'outbound'],
+    ] as const) {
+      for (const sep of [' và ', ', ', '\n']) {
+        const leadMsg = `${lead} @Ly${sep}@Dy ${action}`;
+        expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(leadMsg, 'finance').classificationText)).toMatchObject({
+          risk,
+          category,
+        });
+        expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(leadMsg, 'sales').classificationText)).toMatchObject({
+          risk,
+          category,
+        });
+      }
     }
   });
 });
