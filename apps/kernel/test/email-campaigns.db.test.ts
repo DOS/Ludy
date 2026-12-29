@@ -443,7 +443,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
 
     await api.execute(
       'kernel.mail.suppression.add',
-      { address: 'suppressed-ext@example.test', scope: 'marketing', reason: 'unsubscribed' },
+      { email: 'suppressed-ext@example.test', scope: 'marketing' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
 
@@ -461,14 +461,51 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     expect(extTestRes.mailedUserIds).toEqual([adminUser.userId]);
     expect(extTestRes.mailedEmails).toEqual(['qa-ext@example.test']);
 
-    const { rows: extMailRows } = await sql<{ to_address: string; subject: string }>`
-      SELECT to_address, subject
-        FROM ludy_kernel.mail_message
-       WHERE org_id = ${owner.orgId}::uuid
-         AND source = 'email.campaign_test'
-         AND to_address = 'qa-ext@example.test'`.execute(db);
+    const extMailRows = await admin<{ to_address: string; subject: string; stream: string; source: string; payload: string | Record<string, unknown> }>(
+      `SELECT to_address, subject, stream, source, payload
+         FROM ludy_kernel.mail_message
+        WHERE org_id = $1::uuid
+          AND source = 'email.campaign_test_external'
+          AND to_address = 'qa-ext@example.test'`,
+      [owner.orgId],
+    );
     expect(extMailRows).toHaveLength(1);
     expect(extMailRows[0]!.subject).toMatch(/^\[TEST\] /);
+    expect(extMailRows[0]!.stream).toBe('marketing');
+    const parsedPayload =
+      typeof extMailRows[0]!.payload === 'string'
+        ? (JSON.parse(extMailRows[0]!.payload) as Record<string, unknown>)
+        : extMailRows[0]!.payload;
+    expect(parsedPayload.campaignRevision).toBe(camp.revision);
+    expect(parsedPayload.contentHash).toBe(camp.contentHash);
+
+    // Pinned revision/contentHash refuses stale renders after draft edits.
+    const staleRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      {
+        campaignId: camp.id,
+        testRecipientEmail: 'qa-ext@example.test',
+        campaignRevision: camp.revision + 1,
+        expectedContentHash: '0'.repeat(64),
+      },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(staleRender.sendable).toBe(false);
+    expect(staleRender.skipReason).toBe('content_changed');
+
+    // Audit log hashes external addresses (never plain PII).
+    const auditRows = await admin<{ detail: Record<string, unknown> | string }>(
+      `SELECT detail
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1::uuid
+          AND command = 'email.campaign.test_send'
+        ORDER BY occurred_at DESC
+        LIMIT 1`,
+      [owner.orgId],
+    );
+    expect(auditRows).toHaveLength(1);
+    expect(JSON.stringify(auditRows[0]!.detail)).not.toContain('qa-ext@example.test');
+    expect(JSON.stringify(auditRows[0]!.detail)).toContain('externalEmailHashes');
 
     // A test mail loads a remote image for a person's own draft, and for a draft an AI app wrote shows each image as its description (#6481): no server outside learns when a member opens it.
     const imageBlocks = [

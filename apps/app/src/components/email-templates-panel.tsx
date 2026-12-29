@@ -116,6 +116,37 @@ export function EmailTemplatesPanel({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [seedingTemplateId, setSeedingTemplateId] = useState<string | null>(null);
+  const [seedError, setSeedError] = useState<string | null>(null);
+
+  const handleCreateCampaignFromTemplate = async (tpl: EmailTemplateSummary) => {
+    if (!onCreateCampaignFromTemplate || tpl.publishedVersion === null || seedingTemplateId !== null) return;
+    setSeedError(null);
+    setSeedingTemplateId(tpl.id);
+    try {
+      // Load the immutable published version rather than mutable draft fields from email.template.list.
+      const tplDetail = await queryClient.fetchQuery(
+        orpc.email.template.queryOptions({ input: { id: tpl.id } }),
+      );
+      const published = tplDetail.versions.find((v) => v.version === tpl.publishedVersion);
+      if (!published) {
+        setSeedError(t('pickerLoadError'));
+        return;
+      }
+      onCreateCampaignFromTemplate({
+        name: tpl.name,
+        locale: tpl.locale,
+        subject: published.subject,
+        preheader: published.preheader,
+        blocks: structuredClone(published.blocks),
+        aiDrafted: tpl.aiDrafted,
+      });
+    } catch {
+      setSeedError(t('pickerLoadError'));
+    } finally {
+      setSeedingTemplateId(null);
+    }
+  };
 
   // Split-pane composer sandboxed preview state (for saved templates inside the editor).
   const [composerPreviewUrl, setComposerPreviewUrl] = useState<string | null>(null);
@@ -529,6 +560,7 @@ export function EmailTemplatesPanel({
         <div className="space-y-6">
           <section className="space-y-3">
             <h3 className="text-base font-medium text-foreground">{t('orgTemplatesHeading')}</h3>
+            {seedError && <ErrorText>{seedError}</ErrorText>}
             {list.data.templates.length === 0 ? (
               <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
             ) : (
@@ -574,17 +606,9 @@ export function EmailTemplatesPanel({
                                 type="button"
                                 variant="secondary"
                                 className={TOUCH_BUTTON}
+                                disabled={seedingTemplateId === tpl.id}
                                 data-testid={`create-campaign-from-template-${tpl.id}`}
-                                onClick={() =>
-                                  onCreateCampaignFromTemplate({
-                                    name: tpl.name,
-                                    locale: tpl.locale,
-                                    subject: tpl.subject,
-                                    preheader: tpl.preheader,
-                                    blocks: structuredClone(tpl.blocks),
-                                    aiDrafted: tpl.aiDrafted,
-                                  })
-                                }
+                                onClick={() => void handleCreateCampaignFromTemplate(tpl)}
                               >
                                 {t('createCampaignFromTemplate')}
                               </Button>

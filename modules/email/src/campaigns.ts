@@ -13,6 +13,7 @@ import {
   mailAddressHashes,
   notifyMembers,
   outboundEmailQuotaExceededError,
+  suppressedEmailHashes,
   type SoftHardQuota,
 } from '@ludy/kernel';
 import {
@@ -670,7 +671,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
        AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
 
@@ -682,7 +683,7 @@ async function computeGuardMetrics(
       JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
      WHERE e.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
@@ -694,7 +695,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${todayStart}
        AND m.created_at < ${todayEnd}`.execute(ctx.trx);
@@ -706,7 +707,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${monthStart}
        AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
@@ -796,7 +797,7 @@ export async function progressWarmupIfDueInTx(
          AND e.kind IN ('complaint', 'bounce_hard')
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
          AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
          AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
          AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);
@@ -2630,6 +2631,10 @@ export const emailCampaignTestSend = defineCommand({
   sideEffect: 'external',
   access: MANAGERS,
   writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', [
+      'qc_label_enabled',
+      'updated_at',
+    ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
       'id',
@@ -2710,7 +2715,10 @@ export const emailCampaignTestSend = defineCommand({
       }
     }
 
-    // Serialize test-send rate-limit and quota checks per org.
+    // Serialize test-send rate-limit and quota checks with the shared marketing_setting row lock
+    // used by campaign, sequence, and journey dispatches so send order cannot bypass daily/monthly caps.
+    const lockedSettingRow = await ensureMarketingSettingForWrite(ctx);
+    const liveSetting = settingView(lockedSettingRow);
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`email.campaign.test_send:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
     );
@@ -2744,39 +2752,54 @@ export const emailCampaignTestSend = defineCommand({
     const externalCandidates = requestedEmails.filter((em) => !seenEmails.has(em));
     let skippedCount = 0;
     let externalSuppressedCount = 0;
+    let externalFreqCapSkippedCount = 0;
     const externalEmailHashes: string[] = [];
     if (externalCandidates.length > 0) {
-      if (setting.guardPausedAt) {
+      const evaluated = await computeGuardMetrics(ctx, liveSetting, ctx.now);
+      if (liveSetting.guardPausedAt || evaluated.breached) {
         throw new DomainError(
           'MARKETING_GUARD_PAUSED',
           422,
-          'Marketing sending is paused by the deliverability guard; resume the guard before sending external test emails',
+          'Marketing sending is paused by the deliverability guard; resolve bounce/complaint limits before sending external test emails',
         );
       }
-      // Explicitly check both 'all' and 'marketing' suppression scopes because test mails use transactional stream.
+      // Reuse suppressedEmailHashes('marketing') to enforce 'all', 'marketing', and soft-bounce pause at enqueue time.
       const hashByEmail = await mailAddressHashes(ctx, externalCandidates);
       const uniqueHashes = [...new Set(hashByEmail.values())];
-      const suppressedHashes = new Set<string>();
+      const suppressedHashes = await suppressedEmailHashes(ctx, uniqueHashes, ['marketing'], ctx.now);
+
+      // Enforce per-address 24h marketing frequency cap across campaigns, sequences, journeys, and external test sends.
+      const dayAgo = new Date(ctx.now.getTime() - 86_400_000);
+      const recent24hCounts = new Map<string, number>();
       if (uniqueHashes.length > 0) {
-        const supRows = await ctx.trx
-          .selectFrom('ludy_kernel.mail_suppression')
-          .select(['to_hash'])
-          .where('org_id', '=', ctx.orgId)
-          .where('to_hash', 'in', uniqueHashes)
-          .where('lifted_at', 'is', null)
-          .where('scope', 'in', ['all', 'marketing'])
-          .execute();
-        for (const r of supRows) suppressedHashes.add(r.to_hash);
+        const { rows: freqRows } = await sql<{ to_hash: string; cnt: string }>`
+          SELECT m.to_hash, pg_catalog.count(*)::text AS cnt
+            FROM ludy_kernel.mail_message m
+           WHERE m.org_id = ${ctx.orgId}::uuid
+             AND m.stream = 'marketing'
+             AND m.to_hash = ANY(${uniqueHashes}::text[])
+             AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+             AND m.created_at >= ${dayAgo}
+           GROUP BY m.to_hash`.execute(ctx.trx);
+        for (const r of freqRows) recent24hCounts.set(r.to_hash, Number(r.cnt));
       }
+
       for (const email of externalCandidates) {
         seenEmails.add(email);
         const hash = hashByEmail.get(email)!;
+        externalEmailHashes.push(hash);
         if (suppressedHashes.has(hash)) {
           skippedCount += 1;
           externalSuppressedCount += 1;
           continue;
         }
-        externalEmailHashes.push(hash);
+        const priorCount = recent24hCounts.get(hash) ?? 0;
+        if (priorCount >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
+          skippedCount += 1;
+          externalFreqCapSkippedCount += 1;
+          continue;
+        }
+        recent24hCounts.set(hash, priorCount + 1);
         validTargets.push({ kind: 'external', email, displayName: email, hash });
       }
     }
@@ -2792,6 +2815,8 @@ export const emailCampaignTestSend = defineCommand({
         memberCount: 0,
         externalCount: 0,
         externalSuppressedCount,
+        externalFreqCapSkippedCount,
+        ...(externalEmailHashes.length > 0 ? { externalEmailHashes } : {}),
       });
       return { queuedCount: 0, skippedCount, mailedUserIds: [], mailedEmails: [] };
     }
@@ -2801,7 +2826,7 @@ export const emailCampaignTestSend = defineCommand({
       SELECT pg_catalog.count(*)::integer AS n
         FROM ludy_kernel.mail_message m
        WHERE m.org_id = ${ctx.orgId}::uuid
-         AND m.source = 'email.campaign_test'
+         AND m.source IN ('email.campaign_test', 'email.campaign_test_external')
          AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
          AND m.created_at >= ${hourAgo}`.execute(ctx.trx);
     const sentInLastHour = Number(recentTestRows[0]?.n ?? 0);
@@ -2813,36 +2838,21 @@ export const emailCampaignTestSend = defineCommand({
       );
     }
 
-    if (externalEmailHashes.length > 0) {
-      const { metrics: capMetrics } = await computeGuardMetrics(ctx, setting, ctx.now);
-      const todayStr = vietnamToday(ctx.now);
-      const { start: todayStart, end: todayEnd } = vietnamDayBounds(todayStr);
-      const monthStart = vietnamDayBounds(`${vietnamMonth(ctx.now)}-01`).start;
-      const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
-      const { rows: testCapRows } = await sql<{ today_cnt: string; month_cnt: string }>`
-        SELECT
-          pg_catalog.count(*) FILTER (WHERE m.created_at >= ${todayStart} AND m.created_at < ${todayEnd})::text AS today_cnt,
-          pg_catalog.count(*) FILTER (WHERE m.created_at >= ${monthStart} AND m.created_at < ${nextMonthStart})::text AS month_cnt
-          FROM ludy_kernel.mail_message m
-         WHERE m.org_id = ${ctx.orgId}::uuid
-           AND m.source = 'email.campaign_test'
-           AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-           AND m.created_at >= ${monthStart}
-           AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
-      const testSentToday = Number(testCapRows[0]?.today_cnt ?? '0');
-      const testSentThisMonth = Number(testCapRows[0]?.month_cnt ?? '0');
-      if (capMetrics.sentToday + testSentToday + validTargets.length > capMetrics.effectiveDailyCap) {
+    const externalTargetCount = validTargets.filter((t) => t.kind === 'external').length;
+    if (externalTargetCount > 0) {
+      const { metrics: capMetrics } = await computeGuardMetrics(ctx, liveSetting, ctx.now);
+      if (capMetrics.sentToday + externalTargetCount > capMetrics.effectiveDailyCap) {
         throw new DomainError(
           'DAILY_CAP_EXCEEDED',
           429,
-          `Daily send cap exceeded (${capMetrics.sentToday + testSentToday}/${capMetrics.effectiveDailyCap})`,
+          `Daily send cap exceeded (${capMetrics.sentToday}/${capMetrics.effectiveDailyCap})`,
         );
       }
-      if (capMetrics.sentThisMonth + testSentThisMonth + validTargets.length > capMetrics.effectiveMonthlyCap) {
+      if (capMetrics.sentThisMonth + externalTargetCount > capMetrics.effectiveMonthlyCap) {
         throw new DomainError(
           'MONTHLY_CAP_EXCEEDED',
           429,
-          `Monthly send cap exceeded (${capMetrics.sentThisMonth + testSentThisMonth}/${capMetrics.effectiveMonthlyCap})`,
+          `Monthly send cap exceeded (${capMetrics.sentThisMonth}/${capMetrics.effectiveMonthlyCap})`,
         );
       }
     }
@@ -2850,8 +2860,10 @@ export const emailCampaignTestSend = defineCommand({
     const mailRecords = await batchCreateMailMessages(
       ctx,
       validTargets.map((t) => ({
-        stream: 'transactional',
-        source: 'email.campaign_test',
+        // External test sends use the marketing stream so queue-time begin checks, suppressions,
+        // soft-bounce pauses, and guard counters are enforced identically to real marketing mail.
+        stream: t.kind === 'external' ? 'marketing' : 'transactional',
+        source: t.kind === 'external' ? 'email.campaign_test_external' : 'email.campaign_test',
         sourceId: campaign.id,
         templateKey: 'email.campaign_test',
         to: t.email,
@@ -2860,6 +2872,8 @@ export const emailCampaignTestSend = defineCommand({
         messageIdDomain: from.domain,
         payload: {
           campaignId: campaign.id,
+          campaignRevision: campaign.revision,
+          contentHash: campaign.content_hash,
           recipientName: t.displayName,
           recipientEmail: t.email,
           ...(campaign.ab_enabled ? { abVariant: chosenVariant } : {}),
@@ -2892,6 +2906,7 @@ export const emailCampaignTestSend = defineCommand({
       memberCount: mailedUserIds.length,
       externalCount: mailedEmails.length,
       externalSuppressedCount,
+      externalFreqCapSkippedCount,
       ...(externalEmailHashes.length > 0 ? { externalEmailHashes } : {}),
     });
     return { queuedCount, skippedCount, mailedUserIds, mailedEmails };
@@ -4183,6 +4198,7 @@ export const emailCampaignRenderContext = defineQuery({
     contactPointId: zId.optional(),
     topicId: zId.optional(),
     campaignRevision: z.number().int().positive().optional(),
+    expectedContentHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     clickTrackingSnapshot: z.boolean().optional(),
     openTrackingSnapshot: z.boolean().optional(),
     abVariant: z.enum(EMAIL_AB_VARIANTS).optional(),
@@ -4249,6 +4265,24 @@ export const emailCampaignRenderContext = defineQuery({
     );
 
     if (input.testRecipientEmail) {
+      // Reject stale test renders when the draft was modified after queuing (pinned revision/contentHash).
+      if (
+        (input.campaignRevision !== undefined && campaign.revision !== input.campaignRevision) ||
+        (input.expectedContentHash !== undefined && campaign.content_hash !== input.expectedContentHash)
+      ) {
+        return {
+          sendable: false,
+          skipReason: 'content_changed',
+          subject: subjectTemplate,
+          html: '',
+          text: '',
+          fromName: from.name || input.brandName,
+          fromAddress: from.address,
+          replyTo: from.replyTo,
+          listId: `<${campaign.topic_id}.${from.domain}>`,
+          feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
+        };
+      }
       const rendered = renderEmailTemplate(
         {
           kind: 'campaign',

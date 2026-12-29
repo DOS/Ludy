@@ -132,13 +132,49 @@ const sampleCampaign: EmailCampaign = {
   utmCampaign: null,
   utmContent: null,
   scheduledAt: null,
+  startedAt: null,
   sentAt: null,
-  completedAt: null,
+  pausedAt: null,
+  cancelledAt: null,
   totalRecipients: 0,
   queuedCount: 0,
+  skippedCount: 0,
+  createdBy: '00000000-0000-7000-8000-000000000099',
   lintIssues: [],
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
+};
+
+const sampleMarketingStatus = {
+  setting: {
+    qcLabelEnabled: false,
+    fourEyesEnabled: false,
+    fourEyesAbove: 500,
+    clickTrackingEnabled: false,
+    openTrackingEnabled: false,
+    monthlySendCap: null,
+    apiDailySendCap: 1000,
+    warmupDailyCap: 50,
+    maxDailyCap: 500,
+    guardPausedAt: null,
+    guardPauseReason: null,
+    guardResumedAt: null,
+    guardResumeReason: null,
+  },
+  metrics: {
+    windowDays: 7,
+    sentCount: 0,
+    complaintCount: 0,
+    hardBounceCount: 0,
+    complaintRate: 0,
+    hardBounceRate: 0,
+    sentToday: 0,
+    effectiveDailyCap: 50,
+    sentThisMonth: 0,
+    effectiveMonthlyCap: 10000,
+    apiDailySentToday: 0,
+    complaintsSupported: false,
+  },
 };
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -219,39 +255,7 @@ describe('Email composer, template picker, preview toggle, and external test-sen
         if (path[1] === 'templates') return { templates: [], builtins: [] };
         if (path[1] === 'templateStarters') return { starters: [] };
         if (path[1] === 'domains') return { domains: [] };
-        if (path[1] === 'marketingStatus') {
-          return {
-            setting: {
-              qcLabelEnabled: false,
-              fourEyesEnabled: false,
-              fourEyesAbove: 500,
-              clickTrackingEnabled: false,
-              openTrackingEnabled: false,
-              monthlySendCap: null,
-              apiDailySendCap: 1000,
-              warmupDailyCap: 50,
-              maxDailyCap: 500,
-              guardPausedAt: null,
-              guardPauseReason: null,
-              guardResumedAt: null,
-              guardResumeReason: null,
-            },
-            metrics: {
-              windowDays: 7,
-              sentCount: 0,
-              complaintCount: 0,
-              hardBounceCount: 0,
-              complaintRate: 0,
-              hardBounceRate: 0,
-              sentToday: 0,
-              effectiveDailyCap: 50,
-              sentThisMonth: 0,
-              effectiveMonthlyCap: 10000,
-              apiDailySentToday: 0,
-              complaintsSupported: false,
-            },
-          };
-        }
+        if (path[1] === 'marketingStatus') return sampleMarketingStatus;
         return {};
       };
 
@@ -346,6 +350,7 @@ describe('Email composer, template picker, preview toggle, and external test-sen
         if (path[1] === 'audiences') return { audiences: [] };
         if (path[1] === 'org' || path[0] === 'org') return { role: 'owner', members: [] };
         if (path[1] === 'domains') return { domains: [] };
+        if (path[1] === 'marketingStatus') return sampleMarketingStatus;
         return {};
       };
 

@@ -104,11 +104,23 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
         : (input.sourceId ?? '');
     const testRecipientName = typeof input.payload.recipientName === 'string' ? input.payload.recipientName : undefined;
     const testRecipientEmail = typeof input.payload.recipientEmail === 'string' ? input.payload.recipientEmail : undefined;
+    const campaignRevision =
+      typeof input.payload.campaignRevision === 'number' &&
+      Number.isInteger(input.payload.campaignRevision) &&
+      input.payload.campaignRevision > 0
+        ? input.payload.campaignRevision
+        : undefined;
+    const expectedContentHash =
+      typeof input.payload.contentHash === 'string' && /^[0-9a-f]{64}$/.test(input.payload.contentHash)
+        ? input.payload.contentHash
+        : undefined;
     const abVariant = input.payload.abVariant === 'A' || input.payload.abVariant === 'B' ? input.payload.abVariant : undefined;
     if (!campaignId || !testRecipientEmail) return null;
 
     const rendered = await input.query<CampaignRenderContextResult>('email.campaign.render_context', {
       campaignId,
+      ...(campaignRevision !== undefined ? { campaignRevision } : {}),
+      ...(expectedContentHash !== undefined ? { expectedContentHash } : {}),
       ...(testRecipientName ? { testRecipientName } : {}),
       testRecipientEmail,
       ...(abVariant ? { abVariant } : {}),

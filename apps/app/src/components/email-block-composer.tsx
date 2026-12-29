@@ -441,6 +441,11 @@ export function EmailSafeBlockPreview({
   );
 }
 
+export type EmailHeaderMergeTracker = (
+  target: 'subject' | 'preheader',
+  el: HTMLInputElement | HTMLTextAreaElement,
+) => void;
+
 export interface EmailBlockComposerProps {
   kind: EmailTemplateKind;
   locale: EmailTemplateLocale;
@@ -452,6 +457,7 @@ export interface EmailBlockComposerProps {
   aiDrafted?: boolean | undefined;
   idPrefix?: string | undefined;
   hideHeaderFields?: boolean | undefined;
+  mergeTrackerRef?: { current: EmailHeaderMergeTracker | null } | undefined;
   onSubjectChange: (next: string) => void;
   onPreheaderChange: (next: string) => void;
   onBlocksChange: (next: EmailBlock[]) => void;
@@ -473,6 +479,7 @@ export function EmailBlockComposer({
   aiDrafted = false,
   idPrefix: composerIdPrefix = 'email-tpl',
   hideHeaderFields = false,
+  mergeTrackerRef,
   onSubjectChange,
   onPreheaderChange,
   onBlocksChange,
@@ -527,6 +534,12 @@ export function EmailBlockComposer({
     activeTargetRef.current = target;
     activeSelectionRef.current = { start: el.selectionStart, end: el.selectionEnd };
   };
+
+  if (mergeTrackerRef) {
+    mergeTrackerRef.current = (fieldKind, el) => {
+      trackFocus({ kind: fieldKind }, el);
+    };
+  }
 
   const handleInsertMergeField = (field: string) => {
     const target = activeTargetRef.current;

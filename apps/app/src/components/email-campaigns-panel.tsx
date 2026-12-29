@@ -43,7 +43,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
-import { EmailBlockComposer, type PreviewViewport } from './email-block-composer.tsx';
+import { EmailBlockComposer, type EmailHeaderMergeTracker, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { EmailTemplatePicker, type EmailTemplateSeed } from './email-template-picker.tsx';
 import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
@@ -260,6 +260,7 @@ export function EmailCampaignsPanel({
   const editingIdRef = useRef<string | null>(null);
   editingIdRef.current = editingId;
   const composerEpochRef = useRef(0);
+  const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
   const activeSessionRef = useRef({ slug: orgSlug, mounted: true });
   activeSessionRef.current.slug = orgSlug;
   const settingPendingRef = useRef(0);
@@ -319,6 +320,10 @@ export function EmailCampaignsPanel({
   const [abPickReason, setAbPickReason] = useState('');
   const [testMemberIds, setTestMemberIds] = useState<string[]>([]);
   const [testExternalEmailsInput, setTestExternalEmailsInput] = useState('');
+  useEffect(() => {
+    setTestMemberIds([]);
+    setTestExternalEmailsInput('');
+  }, [orgSlug]);
   const [testSendVariant, setTestSendVariant] = useState<EmailAbWinner>('A');
   const [guardResumeReason, setGuardResumeReason] = useState('');
   const [fourEyesThresholdInput, setFourEyesThresholdInput] = useState('500');
@@ -732,6 +737,11 @@ export function EmailCampaignsPanel({
     setFormError(null);
   };
 
+  const status = statusQuery.data;
+  const setting = status?.setting;
+  const metrics = status?.metrics;
+  const qcLabelEnabled = setting?.qcLabelEnabled ?? (effectivePack !== 'global');
+
   const consumedSeedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!active || !initialTemplateSeed) return;
@@ -787,10 +797,6 @@ export function EmailCampaignsPanel({
     setComposerOpen(true);
   };
 
-  const status = statusQuery.data;
-  const setting = status?.setting;
-  const metrics = status?.metrics;
-  const qcLabelEnabled = setting?.qcLabelEnabled ?? (effectivePack !== 'global');
   const activeTopics = topics.filter((tp) => !tp.archivedAt);
   const activeAudiences = audiencesQuery.data?.audiences.filter((au) => !au.archivedAt) ?? [];
   const campaigns = campaignsQuery.data?.campaigns ?? [];
@@ -1726,7 +1732,6 @@ export function EmailCampaignsPanel({
                 locale={locale}
                 canLoadOrgTemplates={canManage}
                 active={active && composerOpen}
-                localizationPack={effectivePack}
                 idPrefix="email-campaign-template-picker"
                 testIdPrefix="email-campaign-template-picker"
                 onApplyTemplate={(seed) => applyTemplateSeed(seed, { setNameIfEmpty: true })}
@@ -1749,8 +1754,11 @@ export function EmailCampaignsPanel({
                       className="min-h-11 flex-1"
                       value={subject}
                       placeholder={t('subjectPlaceholder')}
+                      onFocus={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
+                      onSelect={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
                       onChange={(e) => {
                         composerEpochRef.current += 1;
+                        mergeTrackerRef.current?.('subject', e.currentTarget);
                         setSubject(e.target.value);
                       }}
                     />
@@ -1765,8 +1773,11 @@ export function EmailCampaignsPanel({
                     className="min-h-11"
                     value={preheader}
                     placeholder={t('preheaderPlaceholder')}
+                    onFocus={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
+                    onSelect={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
                     onChange={(e) => {
                       composerEpochRef.current += 1;
+                      mergeTrackerRef.current?.('preheader', e.currentTarget);
                       setPreheader(e.target.value);
                     }}
                   />
@@ -2001,6 +2012,7 @@ export function EmailCampaignsPanel({
                 aiDrafted={aiDrafted}
                 idPrefix="email-campaign-block"
                 hideHeaderFields
+                mergeTrackerRef={mergeTrackerRef}
                 onSubjectChange={(next) => {
                   composerEpochRef.current += 1;
                   setSubject(qcLabelEnabled ? stripQcPrefixUi(next) : next);
@@ -2769,6 +2781,18 @@ export function EmailCampaignsPanel({
                         label={t('testSendExternalLabel')}
                         id="email-campaign-test-external-emails"
                         hint={t('testSendExternalHint')}
+                        error={
+                          [
+                            parsedExternal.invalid.length > 0
+                              ? t('testSendExternalInvalidError', { emails: parsedExternal.invalid.join(', ') })
+                              : null,
+                            parsedExternal.tooMany
+                              ? t('testSendExternalTooManyError', { max: String(EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL) })
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
+                        }
                       >
                         {(control) => (
                           <Textarea
@@ -2781,12 +2805,6 @@ export function EmailCampaignsPanel({
                           />
                         )}
                       </Field>
-                      {parsedExternal.invalid.length > 0 && (
-                        <ErrorText>{t('testSendExternalInvalidError', { emails: parsedExternal.invalid.join(', ') })}</ErrorText>
-                      )}
-                      {parsedExternal.tooMany && (
-                        <ErrorText>{t('testSendExternalTooManyError', { max: String(EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL) })}</ErrorText>
-                      )}
                       <Button
                         type="button"
                         variant="outline"

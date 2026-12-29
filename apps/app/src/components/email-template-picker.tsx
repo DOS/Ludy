@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Compact template picker shared by Campaign and Sequence composers (#13810):
-// loads published org campaign templates (managers only) and starter templates for the active locale.
+// loads immutable published org campaign template versions (managers only) and starter templates.
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { EmailBlock, EmailTemplateLocale, LocalizationPack } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Field } from './ui.tsx';
-import { orpc } from '../lib/api.ts';
-import { resolveEmailDefaultPack } from '../lib/email-defaults.ts';
+import { ErrorText, Field } from './ui.tsx';
+import { orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 export interface EmailTemplateSeed {
@@ -28,7 +27,6 @@ export function EmailTemplatePicker({
   onApplyTemplate,
   idPrefix = 'email-template-picker',
   testIdPrefix = 'email-template-picker',
-  localizationPack,
 }: {
   locale: EmailTemplateLocale;
   canLoadOrgTemplates: boolean;
@@ -36,12 +34,11 @@ export function EmailTemplatePicker({
   onApplyTemplate: (seed: EmailTemplateSeed) => void;
   idPrefix?: string;
   testIdPrefix?: string;
-  localizationPack?: LocalizationPack | undefined;
 }) {
   const t = useTranslations('email.templates');
   const [selectedKey, setSelectedKey] = useState('');
-  const effectivePack = resolveEmailDefaultPack(localizationPack);
-  const starterLocale: EmailTemplateLocale = effectivePack === 'global' && !locale ? 'en' : locale;
+  const [loadingVersion, setLoadingVersion] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const orgTemplatesQuery = useQuery({
     ...orpc.email.templates.queryOptions(),
@@ -49,7 +46,7 @@ export function EmailTemplatePicker({
   });
 
   const startersQuery = useQuery({
-    ...orpc.email.templateStarters.queryOptions({ input: { locale: starterLocale } }),
+    ...orpc.email.templateStarters.queryOptions({ input: { locale } }),
     enabled: active,
   });
 
@@ -58,21 +55,38 @@ export function EmailTemplatePicker({
   );
   const starters = startersQuery.data?.starters ?? [];
 
-  const handleApply = () => {
-    if (!selectedKey) return;
+  const handleApply = async () => {
+    if (!selectedKey || loadingVersion) return;
+    setLoadError(null);
     if (selectedKey.startsWith('org:')) {
       const id = selectedKey.slice(4);
       const tpl = publishedTemplates.find((item) => item.id === id);
-      if (!tpl) return;
-      onApplyTemplate({
-        name: tpl.name,
-        locale: tpl.locale,
-        subject: tpl.subject,
-        preheader: tpl.preheader,
-        blocks: structuredClone(tpl.blocks),
-        aiDrafted: tpl.aiDrafted,
-      });
-      setSelectedKey('');
+      if (!tpl || tpl.publishedVersion === null) return;
+      setLoadingVersion(true);
+      try {
+        // Fetch the immutable published version instead of reading mutable draft fields from template.list.
+        const detail = await queryClient.fetchQuery(
+          orpc.email.template.queryOptions({ input: { id: tpl.id } }),
+        );
+        const published = detail.versions.find((v) => v.version === tpl.publishedVersion);
+        if (!published) {
+          setLoadError(t('pickerLoadError'));
+          return;
+        }
+        onApplyTemplate({
+          name: tpl.name,
+          locale: tpl.locale,
+          subject: published.subject,
+          preheader: published.preheader,
+          blocks: structuredClone(published.blocks),
+          aiDrafted: tpl.aiDrafted,
+        });
+        setSelectedKey('');
+      } catch {
+        setLoadError(t('pickerLoadError'));
+      } finally {
+        setLoadingVersion(false);
+      }
       return;
     }
     if (selectedKey.startsWith('starter:')) {
@@ -93,48 +107,61 @@ export function EmailTemplatePicker({
 
   const hasOptions = publishedTemplates.length > 0 || starters.length > 0;
   const isLoading = (canLoadOrgTemplates && orgTemplatesQuery.isPending) || startersQuery.isPending;
+  const queryError =
+    (canLoadOrgTemplates && orgTemplatesQuery.isError) || startersQuery.isError ? t('loadError') : null;
 
   return (
-    <div
-      className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/20 p-3"
-      data-testid={testIdPrefix}
-    >
-      <Field label={t('pickerLabel')} id={idPrefix} className="min-w-56 flex-1">
-        {(control) => (
-          <NativeSelect
-            {...control}
-            className="min-h-11 w-full"
-            value={selectedKey}
-            disabled={!hasOptions && isLoading}
-            onChange={(e) => setSelectedKey(e.target.value)}
-            data-testid={`${testIdPrefix}-select`}
-          >
-            <NativeSelectOption value="">
-              {hasOptions || isLoading ? t('pickerPlaceholder') : t('pickerEmpty')}
-            </NativeSelectOption>
-            {publishedTemplates.map((tpl) => (
-              <NativeSelectOption key={`org:${tpl.id}`} value={`org:${tpl.id}`}>
-                {`${t('pickerGroupPublished')}: ${tpl.name} (v${tpl.publishedVersion}, ${tpl.locale.toUpperCase()})`}
+    <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3" data-testid={testIdPrefix}>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label={t('pickerLabel')} id={idPrefix} className="min-w-56 flex-1">
+          {(control) => (
+            <NativeSelect
+              {...control}
+              className="min-h-11 w-full"
+              value={selectedKey}
+              disabled={(!hasOptions && isLoading) || loadingVersion}
+              onChange={(e) => {
+                setLoadError(null);
+                setSelectedKey(e.target.value);
+              }}
+              data-testid={`${testIdPrefix}-select`}
+            >
+              <NativeSelectOption value="">
+                {hasOptions || isLoading ? t('pickerPlaceholder') : t('pickerEmpty')}
               </NativeSelectOption>
-            ))}
-            {starters.map((starter) => (
-              <NativeSelectOption key={`starter:${starter.id}`} value={`starter:${starter.id}`}>
-                {`${t('pickerGroupStarters')}: ${starter.name} (${starter.locale.toUpperCase()})`}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        )}
-      </Field>
-      <Button
-        type="button"
-        variant="outline"
-        className={TOUCH_BUTTON}
-        disabled={!selectedKey}
-        onClick={handleApply}
-        data-testid={`${testIdPrefix}-apply`}
-      >
-        {t('pickerApplyButton')}
-      </Button>
+              {publishedTemplates.length > 0 && (
+                <optgroup label={t('pickerGroupPublished')}>
+                  {publishedTemplates.map((tpl) => (
+                    <NativeSelectOption key={`org:${tpl.id}`} value={`org:${tpl.id}`}>
+                      {`${tpl.name} (v${tpl.publishedVersion}, ${tpl.locale.toUpperCase()})`}
+                    </NativeSelectOption>
+                  ))}
+                </optgroup>
+              )}
+              {starters.length > 0 && (
+                <optgroup label={t('pickerGroupStarters')}>
+                  {starters.map((starter) => (
+                    <NativeSelectOption key={`starter:${starter.id}`} value={`starter:${starter.id}`}>
+                      {`${starter.name} (${starter.locale.toUpperCase()})`}
+                    </NativeSelectOption>
+                  ))}
+                </optgroup>
+              )}
+            </NativeSelect>
+          )}
+        </Field>
+        <Button
+          type="button"
+          variant="outline"
+          className={TOUCH_BUTTON}
+          disabled={!selectedKey || loadingVersion}
+          onClick={() => void handleApply()}
+          data-testid={`${testIdPrefix}-apply`}
+        >
+          {t('pickerApplyButton')}
+        </Button>
+      </div>
+      {(loadError || queryError) && <ErrorText>{loadError ?? queryError}</ErrorText>}
     </div>
   );
 }

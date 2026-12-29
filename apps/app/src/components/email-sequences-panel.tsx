@@ -49,7 +49,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { AiActionButton } from './ai-action-button.tsx';
-import { EmailBlockComposer, type PreviewViewport } from './email-block-composer.tsx';
+import { EmailBlockComposer, type EmailHeaderMergeTracker, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { EmailSequenceFunnelPanel } from './email-sequence-funnel-panel.tsx';
 import { EmailTemplatePicker } from './email-template-picker.tsx';
@@ -229,6 +229,14 @@ function safePreviewHref(raw: string | null | undefined): string | null {
   }
 }
 
+function stripQcPrefix(raw: string): string {
+  let s = raw.trimStart();
+  while (s.slice(0, 4).toLowerCase() === '[qc]') {
+    s = s.slice(4).trimStart();
+  }
+  return s;
+}
+
 export function buildSandboxedStepPreviewHtml(
   step: Pick<StepDraft, 'subject' | 'preheader' | 'blocks' | 'locale'>,
   options?: { qcLabelEnabled?: boolean },
@@ -236,10 +244,12 @@ export function buildSandboxedStepPreviewHtml(
   const parts: string[] = [];
   for (const b of step.blocks) {
     if (b.type === 'heading') {
-      parts.push(`<h2 style="margin:0 0 12px;font-size:18px;line-height:1.35;">${escapeHtml(b.text)}</h2>`);
+      const size = b.level === 1 ? '20px' : b.level === 2 ? '18px' : '16px';
+      parts.push(`<h2 style="margin:0 0 12px;font-size:${size};line-height:1.35;">${escapeHtml(b.text)}</h2>`);
     } else if (b.type === 'text') {
+      const toneStyle = b.tone === 'muted' ? 'font-size:12px;opacity:0.75;' : 'font-size:14px;';
       parts.push(
-        `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;white-space:pre-wrap;">${escapeHtml(b.text)}</p>`,
+        `<p style="margin:0 0 12px;${toneStyle}line-height:1.6;white-space:pre-wrap;">${escapeHtml(b.text)}</p>`,
       );
     } else if (b.type === 'button') {
       const href = safePreviewHref(b.url);
@@ -248,12 +258,40 @@ export function buildSandboxedStepPreviewHtml(
           `<p style="margin:16px 0;"><a href="${escapeHtml(href)}" rel="noopener noreferrer" style="display:inline-block;padding:10px 16px;border-radius:6px;background:CanvasText;color:Canvas;text-decoration:none;font-size:14px;">${escapeHtml(b.label)}</a></p>`,
         );
       }
-    } else if (b.type === 'promo') {
+    } else if (b.type === 'image') {
+      // Never load remote images inside the sandboxed preview frame; render a safe alt placeholder.
+      const alt = b.alt.trim() || (step.locale === 'en' ? 'Image' : 'Hình ảnh');
       parts.push(
-        `<div style="margin:12px 0;padding:12px;border:1px solid currentColor;border-radius:6px;"><strong>${escapeHtml(b.title)}</strong><p style="margin:6px 0 0;font-size:14px;">${escapeHtml(b.body)}</p></div>`,
+        `<div style="margin:12px 0;padding:14px;border:1px dashed currentColor;border-radius:6px;text-align:center;font-size:12px;opacity:0.75;">[${escapeHtml(alt)}]</div>`,
+      );
+    } else if (b.type === 'columns') {
+      const cols = b.columns
+        .map(
+          (col) =>
+            `<div style="flex:1 1 160px;min-width:0;">${col.heading ? `<strong style="display:block;font-size:13px;margin-bottom:4px;">${escapeHtml(col.heading)}</strong>` : ''}<p style="margin:0;font-size:13px;line-height:1.5;white-space:pre-wrap;">${escapeHtml(col.text)}</p></div>`,
+        )
+        .join('');
+      parts.push(
+        `<div style="margin:12px 0;padding:10px;border:1px solid currentColor;border-radius:6px;display:flex;flex-wrap:wrap;gap:12px;">${cols}</div>`,
+      );
+    } else if (b.type === 'promo') {
+      const badgeHtml = b.badge
+        ? `<div style="font-size:11px;font-weight:600;margin-bottom:4px;opacity:0.8;">${escapeHtml(b.badge)}</div>`
+        : '';
+      const btnHref = safePreviewHref(b.buttonUrl);
+      const btnHtml =
+        b.buttonLabel && btnHref
+          ? `<p style="margin:10px 0 0;"><a href="${escapeHtml(btnHref)}" rel="noopener noreferrer" style="display:inline-block;padding:8px 14px;border-radius:6px;background:CanvasText;color:Canvas;text-decoration:none;font-size:13px;">${escapeHtml(b.buttonLabel)}</a></p>`
+          : '';
+      parts.push(
+        `<div style="margin:12px 0;padding:12px;border:1px solid currentColor;border-radius:6px;">${badgeHtml}<strong>${escapeHtml(b.title)}</strong><p style="margin:6px 0 0;font-size:14px;white-space:pre-wrap;">${escapeHtml(b.body)}</p>${btnHtml}</div>`,
       );
     } else if (b.type === 'divider') {
       parts.push('<hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:16px 0;" />');
+    } else if (b.type === 'footer') {
+      parts.push(
+        `<p style="margin:14px 0 0;padding-top:10px;border-top:1px solid currentColor;opacity:0.75;font-size:12px;line-height:1.5;white-space:pre-wrap;">${escapeHtml(b.text)}</p>`,
+      );
     }
   }
   const footerNote =
@@ -341,6 +379,8 @@ export function EmailSequencesPanel({
   const [steps, setSteps] = useState<StepDraft[]>(() => defaultSequenceSteps(effectivePack));
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [stepPreviewViewport, setStepPreviewViewport] = useState<PreviewViewport>('desktop');
+  const [templateLengthWarning, setTemplateLengthWarning] = useState(false);
+  const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
   const [aiGoal, setAiGoal] = useState('');
   const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
@@ -473,6 +513,7 @@ export function EmailSequencesPanel({
     setAiLang(effectivePack === 'global' ? 'en' : 'vi');
     setSteps(defaultSequenceSteps(effectivePack));
     setActiveStepIdx(0);
+    setTemplateLengthWarning(false);
     setSheetOpen(true);
   };
 
@@ -507,6 +548,7 @@ export function EmailSequencesPanel({
       })),
     );
     setActiveStepIdx(0);
+    setTemplateLengthWarning(false);
     setSheetOpen(true);
   };
 
@@ -1358,21 +1400,23 @@ export function EmailSequencesPanel({
                       locale={activeStep.locale}
                       canLoadOrgTemplates={canApprove}
                       active={active && sheetOpen}
-                      localizationPack={effectivePack}
                       idPrefix="email-sequence-template-picker"
                       testIdPrefix="email-sequence-template-picker"
                       onApplyTemplate={(seed) => {
+                        const cleanSubject = qcLabelEnabled ? stripQcPrefix(seed.subject) : seed.subject;
+                        setTemplateLengthWarning(cleanSubject.length > 200 || seed.preheader.length > 200);
                         updateActiveStep({
                           locale: seed.locale,
-                          subject: qcLabelEnabled ? seed.subject.replace(/^\[qc\]\s*/i, '') : seed.subject,
+                          subject: cleanSubject,
                           preheader: seed.preheader,
-                          blocks: seed.blocks.length > 0 ? structuredClone(seed.blocks) : [{ type: 'text', text: seed.subject }],
+                          blocks: seed.blocks.length > 0 ? structuredClone(seed.blocks) : [{ type: 'text', text: cleanSubject }],
                         });
                         if (seed.aiDrafted) {
                           setAiDrafted(true);
                         }
                       }}
                     />
+                    {templateLengthWarning && <ErrorText>{t('stepLengthWarning')}</ErrorText>}
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field label={t('stepSubjectLabel')}>
@@ -1383,7 +1427,15 @@ export function EmailSequencesPanel({
                             maxLength={200}
                             className="min-h-11"
                             value={activeStep.subject}
-                            onChange={(e) => updateActiveStep({ subject: e.target.value })}
+                            onFocus={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
+                            onSelect={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
+                            onChange={(e) => {
+                              mergeTrackerRef.current?.('subject', e.currentTarget);
+                              if (e.target.value.length <= 200 && activeStep.preheader.length <= 200) {
+                                setTemplateLengthWarning(false);
+                              }
+                              updateActiveStep({ subject: e.target.value });
+                            }}
                             data-testid="email-sequence-step-subject-input"
                           />
                         )}
@@ -1395,7 +1447,15 @@ export function EmailSequencesPanel({
                             maxLength={200}
                             className="min-h-11"
                             value={activeStep.preheader}
-                            onChange={(e) => updateActiveStep({ preheader: e.target.value })}
+                            onFocus={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
+                            onSelect={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
+                            onChange={(e) => {
+                              mergeTrackerRef.current?.('preheader', e.currentTarget);
+                              if (activeStep.subject.length <= 200 && e.target.value.length <= 200) {
+                                setTemplateLengthWarning(false);
+                              }
+                              updateActiveStep({ preheader: e.target.value });
+                            }}
                           />
                         )}
                       </Field>
@@ -1407,7 +1467,7 @@ export function EmailSequencesPanel({
                       localizationPack={effectivePack}
                       subject={
                         qcLabelEnabled && activeStep.subject.trim()
-                          ? `[QC] ${activeStep.subject.replace(/^\[qc\]\s*/i, '')}`
+                          ? `[QC] ${stripQcPrefix(activeStep.subject)}`
                           : activeStep.subject
                       }
                       preheader={activeStep.preheader}
@@ -1416,8 +1476,9 @@ export function EmailSequencesPanel({
                       aiDrafted={aiDrafted}
                       idPrefix="email-sequence-block"
                       hideHeaderFields
+                      mergeTrackerRef={mergeTrackerRef}
                       onSubjectChange={(next) =>
-                        updateActiveStep({ subject: qcLabelEnabled ? next.replace(/^\[qc\]\s*/i, '') : next })
+                        updateActiveStep({ subject: qcLabelEnabled ? stripQcPrefix(next) : next })
                       }
                       onPreheaderChange={(next) => updateActiveStep({ preheader: next })}
                       onBlocksChange={(next) => updateActiveStep({ blocks: next })}
