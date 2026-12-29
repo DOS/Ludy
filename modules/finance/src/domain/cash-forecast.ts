@@ -44,6 +44,7 @@ import {
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type ExpenseBudgetCategory,
+  type PitFilingPeriod,
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import { occurrencesOf } from './cash-forecast-items.ts';
@@ -724,6 +725,50 @@ export function citProvisionalDueDate(quarterKey: string): string | null {
   const p = vatPeriod(quarterKey);
   const dues = taxDues({ obligations: ['cit_provisional'], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth: 12 }, p.to, addDays(p.to, 60));
   return dues.find((d) => d.obligation === 'cit_provisional' && d.period === quarterKey)?.dueDate ?? null;
+}
+
+// The last ended calendar month or quarter strictly before `today` (YYYY-MM-DD), for PIT withholding (TK 3335) estimation (#13683).
+export function lastEndedPitPeriod(today: string, kind: PitFilingPeriod): string {
+  return lastEndedVatPeriod(today, kind);
+}
+
+// The statutory due date of a PIT withholding (05/KK-TNCN) period from the tax calendar (monthly 20th, quarterly last day of next month, shifted past weekends and holidays), or null if outside calendar bounds.
+export function pitWithholdingDueDate(periodKey: string, kind: PitFilingPeriod): string | null {
+  const year = Number(periodKey.slice(0, 4));
+  if (year < 2000 || year > 2100) return null;
+  const p = vatPeriod(periodKey);
+  const dues = taxDues({ obligations: ['pit_withholding'], vatFilingPeriod: null, pitFilingPeriod: kind, fiscalYearEndMonth: 12 }, p.to, addDays(p.to, 60));
+  return dues.find((d) => d.obligation === 'pit_withholding' && d.period === periodKey)?.dueDate ?? null;
+}
+
+export interface PitWithholdingEstimateInput {
+  today: string;
+  pitFilingPeriod: PitFilingPeriod | null;
+  // Open net TK 3335 balance (credit minus debit up to `today`), as a decimal string.
+  openBalance3335: string;
+  done: boolean;
+  hasReceipt: boolean;
+}
+
+// Builds the deterministic read-only PIT withholding (TK 3335) derived tax estimate row when the open payable balance is positive,
+// its statutory due date falls inside [today, today + CASH_FORECAST_DAYS], and the period is not marked done or backed by a 05/KK-TNCN receipt.
+export function derivePitWithholdingEstimate(input: PitWithholdingEstimateInput): CashForecastTaxEstimate | null {
+  if (input.pitFilingPeriod === null || input.done || input.hasReceipt) return null;
+  const payable = new Decimal(input.openBalance3335);
+  if (!payable.isFinite() || payable.lessThanOrEqualTo(0)) return null;
+  const periodKey = lastEndedPitPeriod(input.today, input.pitFilingPeriod);
+  const dueDate = pitWithholdingDueDate(periodKey, input.pitFilingPeriod);
+  if (dueDate === null) return null;
+  const at = indexOf(input.today, dueDate);
+  if (at < 0 || at > CASH_FORECAST_DAYS) return null;
+  return {
+    kind: 'pit_withholding',
+    obligation: 'pit_withholding',
+    period: periodKey,
+    dueDate,
+    amount: canonical(payable),
+    source: 'derived_tax',
+  };
 }
 
 export interface ProjectInflowsForecastInput {

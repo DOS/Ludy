@@ -30,6 +30,7 @@ import {
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type FinanceCashForecastInput,
+  type PitFilingPeriod,
   type ProjectBudgetCurrency,
   type ProjectCashForecastUpcomingInflowsResult,
 } from '@ludy/kernel-contract';
@@ -46,7 +47,9 @@ import {
   allocatePayable,
   buildCashForecast,
   citProvisionalDueDate,
+  derivePitWithholdingEstimate,
   horizonMonths,
+  lastEndedPitPeriod,
   lastEndedQuarter,
   lastEndedVatPeriod,
   vatDueDate,
@@ -78,7 +81,7 @@ import { loadCustomers } from './payment-reminders.ts';
 import { reversedSource } from './source-entry.ts';
 import { balances } from './statements.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
-import { deriveFctCashForecastEstimates } from './domain/tax-calendar-hub.ts';
+import { deriveFctCashForecastEstimates, receiptKey } from './domain/tax-calendar-hub.ts';
 import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
 import { loadVatReport } from './vat.ts';
 
@@ -692,7 +695,7 @@ async function taxMarkers(
   return [...statutory, ...fctMarkers];
 }
 
-async function obligationDone(ctx: QueryContext, entity: string, obligation: 'vat_return' | 'cit_provisional', period: string): Promise<boolean> {
+async function obligationDone(ctx: QueryContext, entity: string, obligation: 'vat_return' | 'cit_provisional' | 'pit_withholding', period: string): Promise<boolean> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.tax_obligation_done')
     .select('id')
@@ -705,10 +708,40 @@ async function obligationDone(ctx: QueryContext, entity: string, obligation: 'va
   return row !== undefined;
 }
 
-// Up to six derived read-only tax estimate rows from the books (#6773, #9886):
+// Open net TK 3335 (PIT withholding) payable balance (credit minus debit up to `today`), matching owner-tax-brief.ts.
+async function openPit3335Balance(ctx: QueryContext, entity: string, today: string): Promise<string> {
+  const p3335 = prefixConditionSql(sql.ref('l.account_code'), '3335');
+  const { rows } = await sql<{ net_3335: string }>`
+    SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS net_3335
+    FROM ludy_finance.journal_line l
+    INNER JOIN ludy_finance.journal_entry e
+      ON e.org_id = l.org_id AND e.id = l.entry_id AND e.legal_entity_id = l.legal_entity_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND e.entry_date <= ${today}::date
+      AND ${p3335}`.execute(ctx.trx);
+  return new Decimal(rows[0]?.net_3335 ?? '0').toFixed();
+}
+
+// Reads the org's configured PIT withholding filing cadence from tax_profile; falls back to vat_filing_period (Decree 126/2020 Art. 9 default alignment) when no explicit PIT cadence is configured.
+async function resolvePitFilingPeriod(ctx: QueryContext, vatKind: VatFilingPeriod | null): Promise<PitFilingPeriod | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tax_profile')
+    .select(['pit_filing_period'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('created_at')
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst();
+  const explicit = (row?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
+  return explicit ?? vatKind;
+}
+
+// Up to seven derived read-only tax estimate rows from the books (#6773, #9886, #13683):
 // 1. Net VAT payable (> 0) of the last ended VAT period on its statutory due date, when not marked filed/done.
 // 2. Provisional CIT estimate (> 0) of the last ended quarter on its statutory due date, for non-household calendar-year entities when not marked done.
-// 3. Unpaid/unfiled active FCT assessments (no fct_01_ntnn receipt, 10-day conservative due date within 90d).
+// 3. Open PIT withholding payable (TK 3335 > 0) of the last ended monthly/quarterly period on its statutory due date, for non-household entities when not marked done or backed by a 05/KK-TNCN receipt.
+// 4. Unpaid/unfiled active FCT assessments (no fct_01_ntnn receipt, 10-day conservative due date within 90d).
 async function derivedTaxEstimates(
   ctx: QueryContext,
   entity: string,
@@ -760,7 +793,14 @@ async function derivedTaxEstimates(
     .where('id', '=', entity)
     .executeTakeFirst();
   if (entityRow && entityRow.kind !== 'household') {
-    const fiscalEnd = await readFiscalYearEndMonth(ctx, entity);
+    const [fiscalEnd, pitKind, openPit3335, pitReceipts] = await Promise.all([
+      readFiscalYearEndMonth(ctx, entity),
+      resolvePitFilingPeriod(ctx, vatKind),
+      openPit3335Balance(ctx, entity, today),
+      loadLatestTaxReceipts(ctx, entity, 'pit_05_kk'),
+    ]);
+    if (pitReceipts.truncated) truncated = true;
+
     if (fiscalEnd === 12) {
       const quarterKey = lastEndedQuarter(today);
       const quarterYear = Number(quarterKey.slice(0, 4));
@@ -781,6 +821,19 @@ async function derivedTaxEstimates(
           }
         }
       }
+    }
+
+    if (pitKind !== null && new Decimal(openPit3335).greaterThan(0)) {
+      const pitPeriodKey = lastEndedPitPeriod(today, pitKind);
+      const done = await obligationDone(ctx, entity, 'pit_withholding', pitPeriodKey);
+      const pitEstimate = derivePitWithholdingEstimate({
+        today,
+        pitFilingPeriod: pitKind,
+        openBalance3335: openPit3335,
+        done,
+        hasReceipt: pitReceipts.byKey.has(receiptKey('pit_05_kk', pitPeriodKey)),
+      });
+      if (pitEstimate !== null) estimates.push(pitEstimate);
     }
   }
 

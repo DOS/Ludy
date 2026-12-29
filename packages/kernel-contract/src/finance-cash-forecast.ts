@@ -83,15 +83,15 @@ export type CashForecastCheckpoint = z.infer<typeof zCashForecastCheckpoint>;
 export const zCashForecastTaxMarker = z.object({ obligation: z.string().min(1).max(64), period: z.string().min(1).max(32), dueDate: zLocalDate });
 export type CashForecastTaxMarker = z.infer<typeof zCashForecastTaxMarker>;
 
-// Derived read-only tax estimate rows (#6773, #9886): net VAT payable of the last ended VAT period, provisional CIT of the last ended quarter, and unpaid/unfiled FCT assessments (10-day conservative due date), placed on their statutory due dates when not marked done/paid.
-export const CASH_FORECAST_TAX_ESTIMATE_KINDS = ['vat_payable', 'cit_provisional', 'fct_payable'] as const;
-export const CASH_FORECAST_TAX_ESTIMATES_MAX = 6;
+// Derived read-only tax estimate rows (#6773, #9886, #13683): net VAT payable of the last ended VAT period, provisional CIT of the last ended quarter, open PIT withholding (TK 3335) of the last ended period, and unpaid/unfiled FCT assessments (10-day conservative due date), placed on their statutory due dates when not marked done/paid.
+export const CASH_FORECAST_TAX_ESTIMATE_KINDS = ['vat_payable', 'cit_provisional', 'fct_payable', 'pit_withholding'] as const;
+export const CASH_FORECAST_TAX_ESTIMATES_MAX = 7;
 export const zCashForecastTaxEstimateKind = z.enum(CASH_FORECAST_TAX_ESTIMATE_KINDS);
 export type CashForecastTaxEstimateKind = z.infer<typeof zCashForecastTaxEstimateKind>;
 
 export const zCashForecastTaxEstimate = z.object({
   kind: zCashForecastTaxEstimateKind,
-  obligation: z.enum(['vat_return', 'cit_provisional', 'fct_withholding']),
+  obligation: z.enum(['vat_return', 'cit_provisional', 'fct_withholding', 'pit_withholding']),
   period: z.string().min(1).max(32),
   dueDate: zLocalDate,
   amount: zMoney,
@@ -430,3 +430,40 @@ export const zCashForecastItems = z.object({
   limit: z.literal(CASH_FORECAST_ITEMS_MAX),
 });
 export type CashForecastItems = z.infer<typeof zCashForecastItems>;
+
+// Preview-first CSV/XLSX manual cash-schedule import column-mapping suggestion (#13683).
+// Only column headers and masked sample shapes (digits as '9', letters as 'a', max 12 chars) leave the browser; raw rows and labels never reach the AI model.
+export const CASH_FORECAST_IMPORT_FIELDS = ['label', 'category', 'direction', 'amount', 'firstDate', 'recurrence', 'endDate'] as const;
+export const zCashForecastImportField = z.enum(CASH_FORECAST_IMPORT_FIELDS);
+export type CashForecastImportField = z.infer<typeof zCashForecastImportField>;
+
+export const CASH_FORECAST_IMPORT_COLUMNS_MAX = 32;
+export const CASH_FORECAST_IMPORT_HEADER_MAX = 80;
+export const CASH_FORECAST_IMPORT_SAMPLES_MAX = 3;
+export const CASH_FORECAST_IMPORT_SAMPLE_MAX = 16;
+
+export const zCashForecastImportColumn = z.object({
+  index: z.number().int().min(0).max(CASH_FORECAST_IMPORT_COLUMNS_MAX - 1),
+  header: z.string().max(CASH_FORECAST_IMPORT_HEADER_MAX),
+  samples: z.array(z.string().max(CASH_FORECAST_IMPORT_SAMPLE_MAX)).max(CASH_FORECAST_IMPORT_SAMPLES_MAX),
+});
+export type CashForecastImportColumn = z.infer<typeof zCashForecastImportColumn>;
+
+export const zCashForecastImportColumnsAsk = z.object({
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  columns: z.array(zCashForecastImportColumn).min(1).max(CASH_FORECAST_IMPORT_COLUMNS_MAX),
+});
+export type CashForecastImportColumnsAsk = z.infer<typeof zCashForecastImportColumnsAsk>;
+
+export const zCashForecastImportColumnAssignment = z.object({
+  index: z.number().int().min(0).max(CASH_FORECAST_IMPORT_COLUMNS_MAX - 1),
+  field: zCashForecastImportField,
+});
+export type CashForecastImportColumnAssignment = z.infer<typeof zCashForecastImportColumnAssignment>;
+
+export const zCashForecastImportColumnsProposal = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
+  assignments: z.array(zCashForecastImportColumnAssignment).max(CASH_FORECAST_IMPORT_FIELDS.length),
+});
+export type CashForecastImportColumnsProposal = z.infer<typeof zCashForecastImportColumnsProposal>;

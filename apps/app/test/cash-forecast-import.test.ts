@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for client-side CSV/TSV/XLSX cash-forecast schedule parsing, PII masking, heuristic column mapping,
+// decimal.js amount/date validation, malformed CSV handling, and DESIGN.md 1.1 no-Ly-chat checks (#13683).
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  applyAiColumnAssignments,
+  buildMaskedImportColumns,
+  guessCashForecastColumnMapping,
+  maskScheduleSample,
+  parseCashForecastImportRows,
+  parseImportAmount,
+  parseImportDate,
+  parseScheduleCsvText,
+} from '../src/lib/cash-forecast-import.ts';
+
+describe('parseScheduleCsvText (#13683)', () => {
+  it('parses UTF-8 BOM, semicolon/comma/tab delimiters, and quoted fields with escaped quotes', () => {
+    const csv = '\uFEFF"Nội dung";"Số tiền";"Ngày";"Chiều tiền"\n"Thuê văn phòng ""Q4""";"15.000.000";"20/10/2026";"Chi"\n"Thu khách A, đợt 1";"25.000.000";"25/10/2026";"Thu"';
+    const res = parseScheduleCsvText(csv);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.table.headers).toEqual(['Nội dung', 'Số tiền', 'Ngày', 'Chiều tiền']);
+    expect(res.table.rows).toHaveLength(2);
+    expect(res.table.rows[0]?.[0]).toBe('Thuê văn phòng "Q4"');
+    expect(res.table.rows[1]?.[0]).toBe('Thu khách A, đợt 1');
+    expect(res.table.truncated).toBe(false);
+  });
+
+  it('rejects empty files and malformed CSVs with unclosed quotes', () => {
+    expect(parseScheduleCsvText('   \n  ')).toEqual({ ok: false, error: 'empty' });
+    expect(parseScheduleCsvText('Name,Amount,Date\n')).toEqual({ ok: false, error: 'empty' });
+    expect(parseScheduleCsvText('Name,Amount,Date\n"Unclosed,1000,2026-10-20')).toEqual({
+      ok: false,
+      error: 'unterminated_quote',
+    });
+  });
+
+  it('caps parsed data rows at 1,000 and marks truncated=true', () => {
+    const lines = ['Name,Amount,Date', ...Array.from({ length: 1005 }, (_, i) => `Item ${i},1000,2026-10-20`)];
+    const res = parseScheduleCsvText(lines.join('\n'));
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.table.rows).toHaveLength(1000);
+    expect(res.table.truncated).toBe(true);
+  });
+});
+
+describe('heuristic column matching & PII masking (#13683)', () => {
+  it('guesses bilingual VI/EN headers deterministically with AI off without colliding End Date and Date', () => {
+    expect(guessCashForecastColumnMapping(['Nội dung', 'Số tiền', 'Ngày bắt đầu', 'Ngày kết thúc', 'Chiều tiền', 'Nhóm', 'Chu kỳ'])).toEqual({
+      label: 0,
+      amount: 1,
+      firstDate: 2,
+      endDate: 3,
+      direction: 4,
+      category: 5,
+      recurrence: 6,
+    });
+    expect(guessCashForecastColumnMapping(['End Date', 'Description', 'Amount', 'Due Date'])).toEqual({
+      label: 1,
+      amount: 2,
+      firstDate: 3,
+      endDate: 0,
+      direction: null,
+      category: null,
+      recurrence: null,
+    });
+  });
+
+  it('masks sample values so zero raw labels, names, or amounts leave the browser for AI suggestion', () => {
+    expect(maskScheduleSample('Nguyễn Văn A - 15.000.000')).toBe('aaaaaa aaa a - 9');
+    const parsed = parseScheduleCsvText('Tên,Tiền,Ngày\nCông ty ABC,25000000,2026-10-20\nTrả lương T10,12000000,2026-10-25');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const masked = buildMaskedImportColumns(parsed.table);
+    expect(masked[0]).toEqual({ index: 0, header: 'Tên', samples: ['aaaa aa aaa', 'aaa aaaaa a99'] });
+    expect(masked[1]).toEqual({ index: 1, header: 'Tiền', samples: ['99999999', '99999999'] });
+    expect(JSON.stringify(masked)).not.toContain('Công ty ABC');
+    expect(JSON.stringify(masked)).not.toContain('25000000');
+  });
+
+  it('applies valid AI assignments safely and clears conflicting previous pointers', () => {
+    const start = {
+      label: 0,
+      amount: 1,
+      firstDate: 2,
+      direction: null,
+      category: null,
+      recurrence: null,
+      endDate: null,
+    };
+    const next = applyAiColumnAssignments(
+      start,
+      [
+        { index: 1, field: 'direction' },
+        { index: 3, field: 'amount' },
+        { index: 99, field: 'category' },
+      ],
+      4,
+    );
+    expect(next.direction).toBe(1);
+    expect(next.amount).toBe(3);
+    expect(next.category).toBeNull();
+  });
+});
+
+describe('date, amount, and row validation (#13683)', () => {
+  it('parses ISO, DMY, and Excel serial dates while rejecting invalid calendar dates', () => {
+    expect(parseImportDate('2026-10-20')).toBe('2026-10-20');
+    expect(parseImportDate('20/10/2026')).toBe('2026-10-20');
+    expect(parseImportDate('05-11-2026')).toBe('2026-11-05');
+    // Excel serial 46315 = 2026-10-20
+    expect(parseImportDate('46315')).toBe('2026-10-20');
+    expect(parseImportDate('2026-02-30')).toBeNull();
+    expect(parseImportDate('32/01/2026')).toBeNull();
+  });
+
+  it('parses VND whole amounts and USD decimal amounts with decimal.js rules', () => {
+    expect(parseImportAmount('15.000.000 đ', 'VND')).toEqual({ amount: '15000000', negative: false });
+    expect(parseImportAmount('15,000,000', 'VND')).toEqual({ amount: '15000000', negative: false });
+    expect(parseImportAmount('-5.000.000', 'VND')).toEqual({ amount: '5000000', negative: true });
+    expect(parseImportAmount('1,250.50 USD', 'USD')).toEqual({ amount: '1250.5', negative: false });
+    expect(parseImportAmount('1.250,50', 'EUR')).toEqual({ amount: '1250.5', negative: false });
+    expect(parseImportAmount('0', 'VND')).toBeNull();
+    expect(parseImportAmount('100.5', 'VND')).toBeNull();
+    expect(parseImportAmount('abc', 'VND')).toBeNull();
+  });
+
+  it('validates mixed valid/malformed CSV rows cleanly for AI-off preview before saving', () => {
+    const csv = [
+      'Nội dung,Số tiền,Ngày,Chiều tiền,Nhóm,Chu kỳ,Ngày kết thúc',
+      'Thuê văn phòng,15.000.000,20/10/2026,Chi,Tiền thuê,Hàng tháng,31/12/2026',
+      'Thu khách hàng,-5000000,21/10/2026,Thu,Khác,Một lần,',
+      ',1000000,22/10/2026,Chi,Khác,Một lần,',
+      'Sai ngày,1000000,31/02/2026,Chi,Khác,Một lần,',
+      'Kết thúc sớm,1000000,25/10/2026,Chi,Khác,Hàng tháng,20/10/2026',
+      'Thu dịch vụ,20.000.000,28/10/2026,Thu,Khác,Một lần,',
+    ].join('\n');
+    const parsed = parseScheduleCsvText(csv);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const mapping = guessCashForecastColumnMapping(parsed.table.headers);
+    const preview = parseCashForecastImportRows(parsed.table, mapping, { direction: 'out', category: 'other', recurrence: 'once' }, 'VND');
+
+    expect(preview.validCount).toBe(2);
+    expect(preview.invalidCount).toBe(4);
+    expect(preview.outflowTotal).toBe('15000000');
+    expect(preview.inflowTotal).toBe('20000000');
+    expect(preview.rows[0]?.payload).toEqual({
+      label: 'Thuê văn phòng',
+      amount: '15000000',
+      firstDate: '2026-10-20',
+      direction: 'out',
+      category: 'rent',
+      recurrence: 'monthly',
+      endDate: '2026-12-31',
+    });
+    expect(preview.rows[1]?.errors).toContain('invalid_amount');
+    expect(preview.rows[2]?.errors).toContain('missing_label');
+    expect(preview.rows[3]?.errors).toContain('invalid_date');
+    expect(preview.rows[4]?.errors).toContain('end_before_first');
+  });
+
+  it('infers outflow from negative amount when direction column is unmapped', () => {
+    const parsed = parseScheduleCsvText('Name,Amount,Date\nLoan repayment,-3500000,2026-10-20');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const mapping = guessCashForecastColumnMapping(parsed.table.headers);
+    const preview = parseCashForecastImportRows(parsed.table, mapping, { direction: 'in', category: 'loan', recurrence: 'once' }, 'VND');
+    expect(preview.validCount).toBe(1);
+    expect(preview.rows[0]?.payload?.direction).toBe('out');
+    expect(preview.rows[0]?.payload?.amount).toBe('3500000');
+    expect(preview.outflowTotal).toBe('3500000');
+    expect(preview.inflowTotal).toBe('0');
+  });
+
+  it('contains zero coworker chat buttons or Ask Ly copy in the import dialog (DESIGN.md 1.1)', () => {
+    const dialogSrc = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/cash-forecast-import-dialog.tsx'),
+      'utf8',
+    );
+    expect(dialogSrc).not.toMatch(/Hỏi Ly|Ask Ly|Nhờ Ly/i);
+    expect(dialogSrc).toContain('orpc.financeCashForecast.setItem.call');
+    expect(dialogSrc).not.toContain('orpc.financeCashForecast.key()');
+  });
+});

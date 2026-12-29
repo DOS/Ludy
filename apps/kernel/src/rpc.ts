@@ -877,6 +877,7 @@ import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
+import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { explainRecurringSalesBrief, recurringSalesBriefAi } from './finance-recurring-sales-ai.ts';
 import { documentRequestAssistAi, explainDocumentRequestAssist } from './finance-document-request-ai.ts';
@@ -2060,6 +2061,7 @@ export function createRpcHandler(
   const financeHouseholdQttAi = householdQttAi(conversationReader?.householdQttNote ? { householdQttNote: conversationReader.householdQttNote.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): the same reader and model, a budget of its own; told the computed figures and dates only.
   const financeCashForecastAi = cashForecastAi(conversationReader?.cashForecastSentence ? { cashForecastSentence: conversationReader.cashForecastSentence.bind(conversationReader) } : null, suggestionBudget());
+  const financeCashForecastColumnsAi = cashForecastColumnsAi(conversationReader?.cashForecastColumns ? { cashForecastColumns: conversationReader.cashForecastColumns.bind(conversationReader) } : null, suggestionBudget());
   const financeBudgetAlertAi = budgetAlertAi(conversationReader?.budgetAlertSentence ? { budgetAlertSentence: conversationReader.budgetAlertSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker that reads a question about the books (#5181): the same reader and model, a budget of its own; told only the owner's question with its dates and numbers blanked out, and it chooses an entry of a closed catalogue.
   const financeAskBooksAi = askBooksAi(conversationReader?.askBooksPick ? { askBooksPick: conversationReader.askBooksPick.bind(conversationReader) } : null, suggestionBudget());
@@ -12531,6 +12533,27 @@ export function createRpcHandler(
       items: os.financeCashForecast.items.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.cash_forecast_items', input, { actor, orgId }))),
       setItem: os.financeCashForecast.setItem.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cash_forecast_item_set', input, { actor, orgId }))),
       removeItem: os.financeCashForecast.removeItem.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cash_forecast_item_remove', input, { actor, orgId }))),
+      suggestImportColumns: os.financeCashForecast.suggestImportColumns.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          if (actor.type !== 'user') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dùng gợi ý ghép cột nhập lịch dòng tiền');
+          }
+          const org = await runtime.query<{ role?: string }>('kernel.org.get', {}, { actor, orgId });
+          if (org.role !== 'owner' && org.role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ doanh nghiệp hoặc quản trị viên mới dùng gợi ý ghép cột nhập lịch dòng tiền');
+          }
+          const { columns, lang, legalEntityId } = input;
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeCashForecastColumnsAi.reader),
+            legalEntityId,
+            off: { ai: 'off' as const, assignments: [] },
+            read: async () => true,
+            explain: () => proposeCashForecastColumns(financeCashForecastColumnsAi, orgId, actor.userId, columns, lang ?? 'vi'),
+          });
+        }),
+      ),
     },
     // The three money tiles on Home (#4785): finance.home_money answers `available: false` for a member who may not see the org's money totals.
     financeHomeMoney: {

@@ -79,15 +79,17 @@ describe('CashForecastItems', () => {
     for (const role of ['owner', 'admin']) {
       const html = render([ITEM], role);
       expect(html).toContain('data-testid="cash-forecast-item-add"');
+      expect(html).toContain('data-testid="cash-forecast-item-import"');
       expect(html).toContain(`aria-label="Edit ${ITEM.label}"`);
       expect(html).toContain(`aria-label="Remove ${ITEM.label}"`);
       expect(html).not.toContain(en.financeCashForecast.items.readOnly);
       // 44 px targets on the phone.
-      expect(html.match(/min-h-11/g)?.length).toBeGreaterThanOrEqual(3);
+      expect(html.match(/min-h-11/g)?.length).toBeGreaterThanOrEqual(4);
     }
     for (const role of ['member', 'viewer']) {
       const html = render([ITEM], role);
       expect(html).not.toContain('cash-forecast-item-add');
+      expect(html).not.toContain('cash-forecast-item-import');
       expect(html).not.toContain('aria-label="Edit');
       expect(html).not.toContain('aria-label="Remove');
       expect(html).toContain(en.financeCashForecast.items.readOnly);

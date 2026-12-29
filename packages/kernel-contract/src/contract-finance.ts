@@ -498,6 +498,8 @@ import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts'
 import {
   zCashForecast,
   zCashForecastExplanation,
+  zCashForecastImportColumnsAsk,
+  zCashForecastImportColumnsProposal,
   zCashForecastItemRemove,
   zCashForecastItems,
   zCashForecastItemSaved,
@@ -1772,6 +1774,8 @@ export const financeContractParts = {
     items: oc.input(zFinanceCashForecastInput).output(zCashForecastItems),
     setItem: oc.input(zCashForecastItemSet).output(zCashForecastItemSaved),
     removeItem: oc.input(zCashForecastItemRemove).output(zCashForecastItemRemove),
+    // Metered zero-PII masked-shape column-mapping suggestion for preview-first CSV/XLSX import (#13683). Read only; zero DB writes.
+    suggestImportColumns: oc.input(zCashForecastImportColumnsAsk).output(zCashForecastImportColumnsProposal),
   },
   // "Ask the books in plain words" (#5181): a question typed in words, or a report picked on the card; the answer is a card with every figure from an existing read, run as the asking member.
   financeAskBooks: {

@@ -91,6 +91,7 @@ export * from './tax-calendar-brief.ts';
 export * from './year-end.ts';
 export * from './household-qtt.ts';
 export * from './cash-forecast.ts';
+export * from './cash-forecast-columns.ts';
 export * from './budget-alert.ts';
 export * from './recurring-sales-brief.ts';
 export * from './document-request-assist.ts';

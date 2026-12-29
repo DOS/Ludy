@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Client-side preview-first CSV/TSV/XLSX schedule parser, heuristic column matcher, PII-masked column shape builder,
+// and deterministic decimal.js row validator for manual cash-forecast items (#13683).
+// Runs entirely in the browser (reusing readFirstSheet from ./xlsx.ts for .xlsx with refuseMacros + refuseFormulas),
+// so apps/kernel never parses untrusted spreadsheets and EXTRACT_URL stays unset in pilot API containers.
+// Zero JS floating-point arithmetic for amounts: every amount, sign, rounding check, and preview total uses decimal.js.
+import {
+  CASH_FORECAST_IMPORT_COLUMNS_MAX,
+  CASH_FORECAST_IMPORT_FIELDS,
+  CASH_FORECAST_IMPORT_HEADER_MAX,
+  CASH_FORECAST_IMPORT_SAMPLE_MAX,
+  CASH_FORECAST_IMPORT_SAMPLES_MAX,
+  CASH_FORECAST_ITEM_FIRST_DAY,
+  CASH_FORECAST_ITEM_LABEL_MAX,
+  CASH_FORECAST_ITEM_LAST_DAY,
+  CURRENCY_MINOR_UNITS,
+  type CashForecastEnteredCategory,
+  type CashForecastEnteredDirection,
+  type CashForecastEnteredRecurrence,
+  type CashForecastImportColumn,
+  type CashForecastImportColumnAssignment,
+  type CashForecastImportField,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
+import { MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from './xlsx.ts';
+
+export const MAX_CASH_FORECAST_CSV_BYTES = 2 * 1024 * 1024;
+export const MAX_CASH_FORECAST_IMPORT_ROWS = 1_000;
+export const CASH_FORECAST_IMPORT_FILE_EXTENSIONS = ['.csv', '.tsv', '.txt', '.xlsx'] as const;
+
+export type CashForecastImportFileError =
+  | 'unsupported_type'
+  | 'too_large'
+  | 'empty'
+  | 'unterminated_quote'
+  | 'macro'
+  | 'formula'
+  | 'invalid_xlsx';
+
+export interface ParsedScheduleTable {
+  headers: string[];
+  rows: string[][];
+  truncated: boolean;
+}
+
+export type CashForecastColumnMapping = Record<CashForecastImportField, number | null>;
+
+export interface CashForecastImportDefaults {
+  direction: CashForecastEnteredDirection;
+  category: CashForecastEnteredCategory;
+  recurrence: CashForecastEnteredRecurrence;
+}
+
+export type CashForecastImportRowError =
+  | 'missing_label'
+  | 'label_too_long'
+  | 'invalid_amount'
+  | 'invalid_date'
+  | 'date_out_of_range'
+  | 'invalid_end_date'
+  | 'end_before_first'
+  | 'invalid_direction'
+  | 'invalid_category'
+  | 'invalid_recurrence';
+
+export interface ParsedImportRowPayload {
+  label: string;
+  category: CashForecastEnteredCategory;
+  direction: CashForecastEnteredDirection;
+  amount: string;
+  firstDate: string;
+  recurrence: CashForecastEnteredRecurrence;
+  endDate: string | null;
+}
+
+export interface ParsedImportRow {
+  rowNo: number;
+  rawLabel: string;
+  rawAmount: string;
+  rawFirstDate: string;
+  valid: boolean;
+  errors: CashForecastImportRowError[];
+  payload: ParsedImportRowPayload | null;
+}
+
+export interface ParsedImportPreview {
+  rows: ParsedImportRow[];
+  validCount: number;
+  invalidCount: number;
+  inflowTotal: string;
+  outflowTotal: string;
+}
+
+const ZERO = new Decimal(0);
+const CONTROL_CHARS_RE = /\p{Cc}/gu;
+const DAY_MS = 86_400_000;
+// Excel 1900 epoch (adjusting for the 1900 leap-year bug): 1899-12-30 UTC.
+const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
+const ISO_DATE_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/;
+const DMY_DATE_RE = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/;
+const EXCEL_SERIAL_RE = /^\d{5}(?:\.\d+)?$/;
+const CURRENCY_SUFFIX_RE = /\s*(?:₫|đ|vnd|usd|eur|gbp|sgd|jpy|krw|aud|cad|chf)\s*$/iu;
+
+export function emptyColumnMapping(): CashForecastColumnMapping {
+  return {
+    label: null,
+    category: null,
+    direction: null,
+    amount: null,
+    firstDate: null,
+    recurrence: null,
+    endDate: null,
+  };
+}
+
+function stripControls(text: string): string {
+  return text.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function foldHeader(text: string): string {
+  return stripControls(text)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function countOutsideQuotes(text: string, delimiter: string): number {
+  let count = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delimiter) count++;
+  }
+  return count;
+}
+
+export function parseScheduleCsvText(
+  rawText: string,
+): { ok: true; table: ParsedScheduleTable } | { ok: false; error: CashForecastImportFileError } {
+  const body = rawText.replace(/^\uFEFF/, '');
+  if (body.trim() === '') return { ok: false, error: 'empty' };
+
+  const sample = body.split(/\r?\n/).slice(0, 20).join('\n');
+  const delimiter = [',', ';', '\t']
+    .map((d) => ({ d, n: countOutsideQuotes(sample, d) }))
+    .sort((a, b) => b.n - a.n)[0]?.d ?? ',';
+
+  const parsedRows: string[][] = [];
+  let row: string[] = [];
+  let value = '';
+  let quoted = false;
+  let fieldStarted = false;
+  let truncated = false;
+
+  const pushCell = () => {
+    row.push(stripControls(value));
+    value = '';
+    fieldStarted = false;
+  };
+  const pushRow = () => {
+    pushCell();
+    if (row.some((cell) => cell !== '')) {
+      if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
+        parsedRows.push(row.slice(0, CASH_FORECAST_IMPORT_COLUMNS_MAX));
+      } else {
+        truncated = true;
+      }
+    }
+    row = [];
+  };
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quoted) {
+      if (ch === '"' && body[i + 1] === '"') {
+        value += '"';
+        i++;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        value += ch;
+      }
+    } else if (ch === '"' && !fieldStarted) {
+      quoted = true;
+      fieldStarted = true;
+    } else if (ch === delimiter) {
+      pushCell();
+    } else if (ch === '\n') {
+      pushRow();
+    } else if (ch !== '\r') {
+      value += ch;
+      if (ch !== ' ' && ch !== '\t') fieldStarted = true;
+    }
+  }
+  if (quoted) return { ok: false, error: 'unterminated_quote' };
+  if (fieldStarted || value !== '' || row.length > 0) pushRow();
+
+  if (parsedRows.length < 2) return { ok: false, error: 'empty' };
+  const headers = (parsedRows[0] ?? []).map((h, idx) => h.slice(0, CASH_FORECAST_IMPORT_HEADER_MAX) || `Column ${idx + 1}`);
+  const width = Math.min(Math.max(headers.length, ...parsedRows.slice(1).map((r) => r.length)), CASH_FORECAST_IMPORT_COLUMNS_MAX);
+  while (headers.length < width) headers.push(`Column ${headers.length + 1}`);
+  return {
+    ok: true,
+    table: {
+      headers,
+      rows: parsedRows.slice(1),
+      truncated,
+    },
+  };
+}
+
+export function sheetRowsToScheduleTable(
+  sheet: SheetRows,
+): { ok: true; table: ParsedScheduleTable } | { ok: false; error: CashForecastImportFileError } {
+  const rowNumbers = [...sheet.keys()].sort((a, b) => a - b);
+  const parsedRows: string[][] = [];
+  let maxCol = -1;
+  let truncated = false;
+
+  for (const rowNo of rowNumbers) {
+    const cells = sheet.get(rowNo);
+    if (!cells || cells.size === 0) continue;
+    const rowMax = Math.min(Math.max(...cells.keys()), CASH_FORECAST_IMPORT_COLUMNS_MAX - 1);
+    const values: string[] = [];
+    for (let c = 0; c <= rowMax; c++) {
+      const cell = cells.get(c);
+      if (!cell) {
+        values.push('');
+      } else {
+        const raw = cell.kind === 'number' && cell.pad !== undefined ? cell.value.padStart(cell.pad, '0') : cell.value;
+        values.push(stripControls(raw));
+      }
+    }
+    if (!values.some((v) => v !== '')) continue;
+    if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
+      parsedRows.push(values);
+      if (rowMax > maxCol) maxCol = rowMax;
+    } else {
+      truncated = true;
+    }
+  }
+
+  if (parsedRows.length < 2 || maxCol < 0) return { ok: false, error: 'empty' };
+  const width = Math.min(maxCol + 1, CASH_FORECAST_IMPORT_COLUMNS_MAX);
+  const headerRow = parsedRows[0] ?? [];
+  const headers: string[] = [];
+  for (let c = 0; c < width; c++) {
+    const h = (headerRow[c] ?? '').slice(0, CASH_FORECAST_IMPORT_HEADER_MAX);
+    headers.push(h || `Column ${c + 1}`);
+  }
+  return {
+    ok: true,
+    table: {
+      headers,
+      rows: parsedRows.slice(1),
+      truncated,
+    },
+  };
+}
+
+export async function parseScheduleFile(
+  file: Pick<File, 'name' | 'size' | 'arrayBuffer' | 'text'>,
+): Promise<{ ok: true; table: ParsedScheduleTable } | { ok: false; error: CashForecastImportFileError }> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.xlsx')) {
+    if (file.size > MAX_XLSX_BYTES) return { ok: false, error: 'too_large' };
+    try {
+      const sheet = await readFirstSheet(new Uint8Array(await file.arrayBuffer()), {
+        refuseMacros: true,
+        refuseFormulas: true,
+      });
+      return sheetRowsToScheduleTable(sheet);
+    } catch (err: unknown) {
+      if (err instanceof XlsxError) {
+        if (err.reason === 'too_large') return { ok: false, error: 'too_large' };
+        if (err.reason === 'macro') return { ok: false, error: 'macro' };
+        if (err.reason === 'formula') return { ok: false, error: 'formula' };
+      }
+      return { ok: false, error: 'invalid_xlsx' };
+    }
+  }
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+    if (file.size > MAX_CASH_FORECAST_CSV_BYTES) return { ok: false, error: 'too_large' };
+    return parseScheduleCsvText(await file.text());
+  }
+  return { ok: false, error: 'unsupported_type' };
+}
+
+/** Masks cell values into structural shapes only (digits -> '9', letters -> 'a', capped at 16 chars) so zero PII or amounts ever leave the browser for AI column suggestion. */
+export function maskScheduleSample(raw: string): string {
+  const cleaned = stripControls(raw);
+  if (cleaned === '') return '';
+  return Array.from(cleaned)
+    .slice(0, CASH_FORECAST_IMPORT_SAMPLE_MAX)
+    .map((ch) => {
+      if (/\p{Nd}/u.test(ch)) return '9';
+      if (/\p{L}/u.test(ch)) return 'a';
+      return ch;
+    })
+    .join('');
+}
+
+export function buildMaskedImportColumns(table: ParsedScheduleTable): CashForecastImportColumn[] {
+  const columns: CashForecastImportColumn[] = [];
+  for (let i = 0; i < Math.min(table.headers.length, CASH_FORECAST_IMPORT_COLUMNS_MAX); i++) {
+    const header = (table.headers[i] ?? '').slice(0, CASH_FORECAST_IMPORT_HEADER_MAX);
+    const samples: string[] = [];
+    for (const row of table.rows) {
+      const masked = maskScheduleSample(row[i] ?? '');
+      if (masked === '') continue;
+      samples.push(masked);
+      if (samples.length >= CASH_FORECAST_IMPORT_SAMPLES_MAX) break;
+    }
+    columns.push({ index: i, header, samples });
+  }
+  return columns;
+}
+
+const HEURISTIC_KEYWORDS: Readonly<Record<CashForecastImportField, readonly string[]>> = {
+  endDate: ['end date', 'ngay ket thuc', 'den ngay', 'until', 'ket thuc', 'stop date', 'expiry'],
+  firstDate: ['first date', 'start date', 'due date', 'ngay bat dau', 'ngay du kien', 'ngay den han', 'ngay chi', 'ngay thu', 'ngay', 'date', 'han', 'schedule date'],
+  amount: ['so tien', 'amount', 'gia tri', 'value', 'total', 'sotien', 'money', 'vnd', 'usd', 'tien'],
+  direction: ['thu chi', 'loai thu chi', 'chieu', 'direction', 'in out', 'flow', 'type', 'loai'],
+  category: ['danh muc', 'phan loai', 'nhom', 'category', 'group', 'khoan muc nhom'],
+  recurrence: ['chu ky', 'tan suat', 'lap lai', 'recurrence', 'frequency', 'repeat', 'cycle', 'lap'],
+  label: ['noi dung', 'dien giai', 'mo ta', 'ten khoan', 'khoan muc', 'description', 'label', 'name', 'item', 'memo', 'title', 'ten'],
+};
+
+// Priority order ensures specific headers ("end date", "first date") match before generic substrings ("date", "label").
+const HEURISTIC_ORDER: readonly CashForecastImportField[] = [
+  'endDate',
+  'firstDate',
+  'amount',
+  'direction',
+  'category',
+  'recurrence',
+  'label',
+];
+
+/** Deterministic bilingual VI/EN heuristic column matcher (used immediately on file load with AI off). */
+export function guessCashForecastColumnMapping(headers: readonly string[]): CashForecastColumnMapping {
+  const mapping = emptyColumnMapping();
+  const usedCols = new Set<number>();
+  const folded = headers.map((h) => foldHeader(h));
+
+  // Pass 1: exact match
+  for (const field of HEURISTIC_ORDER) {
+    for (let col = 0; col < folded.length; col++) {
+      if (usedCols.has(col)) continue;
+      const h = folded[col] ?? '';
+      if (h !== '' && HEURISTIC_KEYWORDS[field].includes(h)) {
+        mapping[field] = col;
+        usedCols.add(col);
+        break;
+      }
+    }
+  }
+  // Pass 2: phrase containment
+  for (const field of HEURISTIC_ORDER) {
+    if (mapping[field] !== null) continue;
+    for (let col = 0; col < folded.length; col++) {
+      if (usedCols.has(col)) continue;
+      const h = folded[col] ?? '';
+      if (h === '') continue;
+      if (HEURISTIC_KEYWORDS[field].some((kw) => h.includes(kw))) {
+        mapping[field] = col;
+        usedCols.add(col);
+        break;
+      }
+    }
+  }
+  return mapping;
+}
+
+export function applyAiColumnAssignments(
+  current: CashForecastColumnMapping,
+  assignments: readonly CashForecastImportColumnAssignment[],
+  columnCount: number,
+): CashForecastColumnMapping {
+  const next: CashForecastColumnMapping = { ...current };
+  const occupied = new Set<number>();
+  for (const item of assignments) {
+    if (!Number.isInteger(item.index) || item.index < 0 || item.index >= columnCount) continue;
+    if (!(CASH_FORECAST_IMPORT_FIELDS as readonly string[]).includes(item.field)) continue;
+    if (occupied.has(item.index)) continue;
+    // Clear any field that previously pointed at this column.
+    for (const f of CASH_FORECAST_IMPORT_FIELDS) {
+      if (next[f] === item.index) next[f] = null;
+    }
+    next[item.field] = item.index;
+    occupied.add(item.index);
+  }
+  return next;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function parseImportDate(raw: string): string | null {
+  const s = stripControls(raw);
+  if (s === '') return null;
+  const iso = ISO_DATE_RE.exec(s);
+  if (iso) return isValidCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const dmy = DMY_DATE_RE.exec(s);
+  if (dmy) return isValidCalendarDate(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
+  if (EXCEL_SERIAL_RE.test(s)) {
+    const days = Math.floor(Number(s));
+    if (days >= 36526 && days <= 73415) {
+      const d = new Date(EXCEL_EPOCH_UTC + days * DAY_MS);
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  return null;
+}
+
+export function parseImportAmount(
+  raw: string,
+  currency: string,
+): { amount: string; negative: boolean } | null {
+  const cleaned = stripControls(raw).replace(CURRENCY_SUFFIX_RE, '').replace(/\s+/g, '');
+  if (cleaned === '') return null;
+  let negative = false;
+  let body = cleaned;
+  if (body.startsWith('-')) {
+    negative = true;
+    body = body.slice(1);
+  } else if (body.startsWith('+')) {
+    body = body.slice(1);
+  }
+  if (body === '' || !/^[\d.,]+$/.test(body)) return null;
+
+  const code = currency.trim().toUpperCase();
+  const units = CURRENCY_MINOR_UNITS[code] ?? (code === '' ? 0 : 2);
+  const dots = (body.match(/\./g) ?? []).length;
+  const commas = (body.match(/,/g) ?? []).length;
+
+  let canonicalText = body;
+  if (dots > 0 && commas > 0) {
+    // Whichever separator appears last is the decimal mark; the other is thousands grouping.
+    const lastDot = body.lastIndexOf('.');
+    const lastComma = body.lastIndexOf(',');
+    if (lastComma > lastDot) {
+      canonicalText = body.replaceAll('.', '').replace(',', '.');
+    } else {
+      canonicalText = body.replaceAll(',', '');
+    }
+  } else if (dots > 1) {
+    if (!/^\d{1,3}(?:\.\d{3})+$/.test(body)) return null;
+    canonicalText = body.replaceAll('.', '');
+  } else if (commas > 1) {
+    if (!/^\d{1,3}(?:,\d{3})+$/.test(body)) return null;
+    canonicalText = body.replaceAll(',', '');
+  } else if (dots === 1) {
+    const [intPart = '', fracPart = ''] = body.split('.');
+    if (units === 0 && fracPart.length === 3 && intPart.length >= 1 && intPart.length <= 3) {
+      canonicalText = `${intPart}${fracPart}`;
+    } else {
+      canonicalText = body;
+    }
+  } else if (commas === 1) {
+    const [intPart = '', fracPart = ''] = body.split(',');
+    if (units === 0 && fracPart.length === 3 && intPart.length >= 1 && intPart.length <= 3) {
+      canonicalText = `${intPart}${fracPart}`;
+    } else {
+      canonicalText = `${intPart}.${fracPart}`;
+    }
+  }
+
+  if (!/^\d+(?:\.\d+)?$/.test(canonicalText)) return null;
+  const [intDigits = '', fracDigits = ''] = canonicalText.split('.');
+  const trimmedInt = intDigits.replace(/^0+/, '') || '0';
+  const trimmedFrac = fracDigits.replace(/0+$/, '');
+  if (trimmedInt.length > 15 || trimmedFrac.length > units) return null;
+
+  const normalized = trimmedFrac === '' ? trimmedInt : `${trimmedInt}.${trimmedFrac}`;
+  const value = new Decimal(normalized);
+  if (!value.isFinite() || value.lessThanOrEqualTo(0)) return null;
+  return { amount: value.toFixed(), negative };
+}
+
+function parseDirection(raw: string): CashForecastEnteredDirection | null {
+  const f = foldHeader(raw);
+  if (f === '') return null;
+  if (['in', 'inflow', 'receipt', 'thu', 'vao', 'dong tien vao', 'plus', 'income'].includes(f) || raw.trim() === '+') return 'in';
+  if (['out', 'outflow', 'payment', 'chi', 'ra', 'dong tien ra', 'minus', 'expense'].includes(f) || raw.trim() === '-') return 'out';
+  return null;
+}
+
+function parseCategory(raw: string): CashForecastEnteredCategory | null {
+  const f = foldHeader(raw);
+  if (f === '') return null;
+  if (['payroll', 'salary', 'luong', 'tien luong', 'nhan su'].includes(f)) return 'payroll';
+  if (['insurance', 'bhxh', 'bao hiem', 'bao hiem xa hoi'].includes(f)) return 'insurance';
+  if (['tax', 'thue', 'nop thue', 'tncn', 'gtgt', 'tndn'].includes(f)) return 'tax';
+  if (['rent', 'thue nha', 'mat bang', 'tien thue', 'office rent', 'van phong'].includes(f)) return 'rent';
+  if (['loan', 'vay', 'khoan vay', 'tra no vay', 'no vay'].includes(f)) return 'loan';
+  if (['other', 'khac', 'chi phi khac', 'thu khac'].includes(f)) return 'other';
+  return null;
+}
+
+function parseRecurrence(raw: string): CashForecastEnteredRecurrence | null {
+  const f = foldHeader(raw);
+  if (f === '') return null;
+  if (['once', 'one off', 'one time', 'mot lan', '1 lan', 'single'].includes(f)) return 'once';
+  if (['monthly', 'month', 'hang thang', 'thang', 'moi thang'].includes(f)) return 'monthly';
+  if (['quarterly', 'quarter', 'hang quy', 'quy', 'moi quy'].includes(f)) return 'quarterly';
+  return null;
+}
+
+function cellAt(row: readonly string[], col: number | null): string {
+  if (col === null || col < 0 || col >= row.length) return '';
+  return stripControls(row[col] ?? '');
+}
+
+export function hasRequiredImportMapping(mapping: CashForecastColumnMapping): boolean {
+  return mapping.label !== null && mapping.amount !== null && mapping.firstDate !== null;
+}
+
+export function parseCashForecastImportRows(
+  table: ParsedScheduleTable,
+  mapping: CashForecastColumnMapping,
+  defaults: CashForecastImportDefaults,
+  currency: string,
+): ParsedImportPreview {
+  const rows: ParsedImportRow[] = [];
+  let validCount = 0;
+  let invalidCount = 0;
+  let inflowTotal = ZERO;
+  let outflowTotal = ZERO;
+
+  for (let i = 0; i < table.rows.length; i++) {
+    const rawRow = table.rows[i] ?? [];
+    const rowNo = i + 2; // 1-based sheet row (row 1 is header).
+    const rawLabel = cellAt(rawRow, mapping.label);
+    const rawAmount = cellAt(rawRow, mapping.amount);
+    const rawFirstDate = cellAt(rawRow, mapping.firstDate);
+    const rawDirection = cellAt(rawRow, mapping.direction);
+    const rawCategory = cellAt(rawRow, mapping.category);
+    const rawRecurrence = cellAt(rawRow, mapping.recurrence);
+    const rawEndDate = cellAt(rawRow, mapping.endDate);
+
+    const errors: CashForecastImportRowError[] = [];
+
+    if (rawLabel === '') errors.push('missing_label');
+    else if (Array.from(rawLabel).length > CASH_FORECAST_ITEM_LABEL_MAX) errors.push('label_too_long');
+
+    const parsedAmount = parseImportAmount(rawAmount, currency);
+    if (!parsedAmount) errors.push('invalid_amount');
+
+    let direction: CashForecastEnteredDirection = defaults.direction;
+    if (mapping.direction !== null && rawDirection !== '') {
+      const parsedDir = parseDirection(rawDirection);
+      if (!parsedDir) errors.push('invalid_direction');
+      else direction = parsedDir;
+    } else if (parsedAmount?.negative && mapping.direction === null) {
+      direction = 'out';
+    }
+    if (parsedAmount?.negative && mapping.direction !== null && rawDirection !== '') {
+      errors.push('invalid_amount');
+    }
+
+    let category: CashForecastEnteredCategory = defaults.category;
+    if (mapping.category !== null && rawCategory !== '') {
+      const parsedCat = parseCategory(rawCategory);
+      if (!parsedCat) errors.push('invalid_category');
+      else category = parsedCat;
+    }
+
+    let recurrence: CashForecastEnteredRecurrence = defaults.recurrence;
+    if (mapping.recurrence !== null && rawRecurrence !== '') {
+      const parsedRec = parseRecurrence(rawRecurrence);
+      if (!parsedRec) errors.push('invalid_recurrence');
+      else recurrence = parsedRec;
+    }
+
+    const firstDate = parseImportDate(rawFirstDate);
+    if (!firstDate) errors.push('invalid_date');
+    else if (firstDate < CASH_FORECAST_ITEM_FIRST_DAY || firstDate > CASH_FORECAST_ITEM_LAST_DAY) {
+      errors.push('date_out_of_range');
+    }
+
+    let endDate: string | null = null;
+    if (recurrence !== 'once' && mapping.endDate !== null && rawEndDate !== '') {
+      const parsedEnd = parseImportDate(rawEndDate);
+      if (!parsedEnd) errors.push('invalid_end_date');
+      else if (parsedEnd < CASH_FORECAST_ITEM_FIRST_DAY || parsedEnd > CASH_FORECAST_ITEM_LAST_DAY) {
+        errors.push('date_out_of_range');
+      } else if (firstDate !== null && parsedEnd < firstDate) {
+        errors.push('end_before_first');
+      } else {
+        endDate = parsedEnd;
+      }
+    }
+
+    const valid = errors.length === 0 && parsedAmount !== null && firstDate !== null;
+    if (valid) {
+      validCount++;
+      const amtDec = new Decimal(parsedAmount.amount);
+      if (direction === 'in') inflowTotal = inflowTotal.plus(amtDec);
+      else outflowTotal = outflowTotal.plus(amtDec);
+      rows.push({
+        rowNo,
+        rawLabel,
+        rawAmount,
+        rawFirstDate,
+        valid: true,
+        errors: [],
+        payload: {
+          label: rawLabel,
+          category,
+          direction,
+          amount: parsedAmount.amount,
+          firstDate,
+          recurrence,
+          endDate,
+        },
+      });
+    } else {
+      invalidCount++;
+      rows.push({
+        rowNo,
+        rawLabel,
+        rawAmount,
+        rawFirstDate,
+        valid: false,
+        errors,
+        payload: null,
+      });
+    }
+  }
+
+  return {
+    rows,
+    validCount,
+    invalidCount,
+    inflowTotal: inflowTotal.toFixed(),
+    outflowTotal: outflowTotal.toFixed(),
+  };
+}
