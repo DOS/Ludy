@@ -495,7 +495,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'sign',
     batchEligible: false,
-    defaultConfig: { payload: { templateId: '', sourceEnvelopeId: '', dealId: '' } },
+    defaultConfig: { payload: {} },
   },
 
   // Metered zero-tool AI steps

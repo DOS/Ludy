@@ -1207,7 +1207,66 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (!ctx.command(SIGN_FLOW_PROPOSE_DRAFT_COMMAND)) {
       throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
     }
-    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    let resolvedEntityId = input.legalEntityId ?? null;
+    const rawQuoteId = parsed.data.quoteId ?? (parsed.data.sourceKind === 'crm_quote' ? parsed.data.sourceId : null);
+    const rawOrderId = parsed.data.salesOrderId ?? (parsed.data.sourceKind === 'crm_order' ? parsed.data.sourceId : null);
+    let sourceEnvKind: string | null = null;
+    let sourceEnvId: string | null = null;
+    if (parsed.data.sourceEnvelopeId) {
+      const envGuard = await ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['source_kind', 'source_id', 'retained_org_visible'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.data.sourceEnvelopeId)
+        .executeTakeFirst();
+      if (envGuard) {
+        if (
+          envGuard.source_kind === 'hr_contract' ||
+          envGuard.source_kind === 'meeting_minutes' ||
+          envGuard.retained_org_visible === false
+        ) {
+          throw new DomainError(
+            'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+            403,
+            'Confidential hr_contract, meeting_minutes, or private retained envelopes cannot be used in Ludy Flows draft proposals',
+          );
+        }
+        sourceEnvKind = envGuard.source_kind;
+        sourceEnvId = envGuard.source_id;
+      }
+    }
+    const crmEnabledRow = await sql<{ enabled: boolean }>`
+      SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'crm') AS enabled
+    `.execute(ctx.trx);
+    if (crmEnabledRow.rows[0]?.enabled) {
+      const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
+      if (effectiveQuoteId) {
+        const q = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select('issuer_entity_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', effectiveQuoteId)
+          .executeTakeFirst();
+        if (q) {
+          assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
+          if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
+        }
+      }
+      const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
+      if (effectiveOrderId) {
+        const so = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('issuer_entity_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', effectiveOrderId)
+          .executeTakeFirst();
+        if (so) {
+          assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
+          if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
+        }
+      }
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, resolvedEntityId, actorCtx);
     const prepared = await ctx.run<{
       kind: string;
       command: string;
@@ -4635,6 +4694,27 @@ export const flowDispatch = defineCommand({
         (runtimeCmdInfo !== null && (runtimeCmdInfo.risk === 'R2' || runtimeCmdInfo.risk === 'R3'));
 
       if (mustPropose) {
+        // Never allow confidential eSign/meeting triggers to propose drafts (even template-only steps
+        // that interpolate {{trigger.envelope.id}}).
+        if (step.actionType === SIGN_FLOW_DRAFT_COMMAND && hydrated.confidential) {
+          hasFailure = true;
+          lastErrorCode = 'SIGN_CONFIDENTIAL_FLOW_BLOCKED';
+          await insertStepRun({
+            stepIndex,
+            step,
+            stepIdempotencyKey,
+            riskTier: meta.risk,
+            executionMode: 'proposal_enqueued',
+            status: 'refused',
+            taintedOutput: true,
+            targetCommand: step.actionType,
+            proposalId: null,
+            inputSummary: { command: step.actionType },
+            outputSummary: {},
+            errorCode: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+          });
+          break;
+        }
         const rawProposalPayload = asRecord(step.config.payload ?? step.config);
         const resolved = resolveStepPayloadTemplates(rawProposalPayload, snapshot, taintedStepIds);
         const proposalPayload: Record<string, unknown> = { ...resolved.payload };

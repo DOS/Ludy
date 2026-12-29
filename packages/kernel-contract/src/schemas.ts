@@ -1317,6 +1317,11 @@ export const zEngageProposalAbout = z.object({
     'groupSession',
     'groupSessionStartsAt',
     'groupSessionCapacity',
+    'title',
+    'template',
+    'sourceEnvelope',
+    'amount',
+    'renewalBrief',
   ]),
   value: z.string(),
 });

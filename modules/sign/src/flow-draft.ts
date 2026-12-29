@@ -7,14 +7,18 @@
 //   Creates a DRAFT eSign envelope ONLY after single-card human approval.
 //   NEVER auto-sends, NEVER auto-signs, NEVER mints signing tokens, NEVER modifies sealed envelopes.
 // - CRITICAL CONFIDENTIALITY INVARIANT: NEVER reads, prefills, copies, or proposes drafts from
-//   hr_contract, meeting_minutes, or private retained (retained_org_visible = false) envelopes.
+//   hr_contract, meeting_minutes, or private retained (retained_org_visible = false) envelopes or their files
+//   (source, document, sealed, or certificate PDFs).
 import { sql } from 'kysely';
+import { assertAutomationActor } from '@ludy/kernel';
 import {
+  SIGN_DOCX_MAX_VAR_VALUE_CHARS,
   SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+  SIGN_MAX_LINK_HOURS,
   SIGN_MAX_SIGNERS,
   zApprovedCall,
   zSignEnvelopeDraftCreateApprovedPayload,
@@ -58,7 +62,6 @@ import {
   rethrowSignInvalidSigner,
   serializeFieldCondition,
   serializeFieldFormula,
-  serializeFieldOptionsForType,
   serializeFieldValidation,
   userIdOf,
   type SignCommandList,
@@ -74,7 +77,6 @@ const ALLOWED_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 const HTML_TAG_RE = /<\/?[a-z!][^>]*>/gi;
 const RENEWAL_BRIEF_MAX = 600;
-const MERGE_VALUE_MAX = 2000;
 
 function stripControlChars(raw: string): string {
   let out = '';
@@ -154,11 +156,15 @@ function assertNonConfidentialFlowEnvelopeRow(row: {
   }
 }
 
+// Rejects any file (source, document, sealed, or certificate PDF) that belongs to an
+// hr_contract, meeting_minutes, or private retained envelope in the org.
 async function assertNonConfidentialFlowFile(
   ctx: CommandContext,
-  fileId: string,
+  fileId: string | null,
   storageKey?: string | null,
 ): Promise<void> {
+  if (!fileId && !storageKey) return;
+  const fid = fileId ?? null;
   const key = storageKey ?? null;
   const { rows } = await sql<{ restricted: boolean }>`
     SELECT (
@@ -167,8 +173,16 @@ async function assertNonConfidentialFlowFile(
         WHERE e.org_id = ${ctx.orgId}::uuid
           AND (e.source_kind IN ('hr_contract', 'meeting_minutes') OR e.retained_org_visible = false)
           AND (
-            e.source_file_id = ${fileId}::uuid
-            OR (${key}::text IS NOT NULL AND e.source_storage_key = ${key}::text)
+            (${fid}::uuid IS NOT NULL AND (
+              e.source_file_id = ${fid}::uuid
+              OR e.sealed_file_id = ${fid}::uuid
+              OR e.certificate_file_id = ${fid}::uuid
+            ))
+            OR (${key}::text IS NOT NULL AND (
+              e.source_storage_key = ${key}::text
+              OR e.sealed_storage_key = ${key}::text
+              OR e.certificate_storage_key = ${key}::text
+            ))
           )
       )
       OR EXISTS (
@@ -179,7 +193,7 @@ async function assertNonConfidentialFlowFile(
          AND e.id = ed.envelope_id
         WHERE ed.org_id = ${ctx.orgId}::uuid
           AND (
-            ed.file_id = ${fileId}::uuid
+            (${fid}::uuid IS NOT NULL AND ed.file_id = ${fid}::uuid)
             OR (${key}::text IS NOT NULL AND ed.storage_key = ${key}::text)
           )
           AND (e.source_kind IN ('hr_contract', 'meeting_minutes') OR e.retained_org_visible = false)
@@ -213,20 +227,20 @@ function formatDecimalAmountSafe(rawAmount: string | null | undefined): string |
 
 export interface DeterministicSignFlowDraftFacts {
   readonly payload: SignFlowProposeDraftPayload;
-  readonly templateTitle?: string | null;
-  readonly templateRoutingMode?: 'sequential' | 'parallel';
-  readonly templateAllowDelegation?: boolean;
-  readonly templateSubject?: string | null;
-  readonly templateMessage?: string | null;
-  readonly templateMergeVariables?: readonly string[];
-  readonly sourceEnvelopeTitle?: string | null;
-  readonly sourceEnvelopeStatus?: string | null;
-  readonly sourceEnvelopeSourceKind?: string | null;
-  readonly sourceEnvelopeSourceId?: string | null;
-  readonly sourceEnvelopeFileId?: string | null;
-  readonly sourceEnvelopeRoutingMode?: 'sequential' | 'parallel';
-  readonly sourceEnvelopeAllowDelegation?: boolean;
-  readonly sourceEnvelopeRecipients?: readonly SignFlowDraftRecipient[];
+  readonly templateTitle?: string | null | undefined;
+  readonly templateRoutingMode?: 'sequential' | 'parallel' | undefined;
+  readonly templateAllowDelegation?: boolean | undefined;
+  readonly templateSubject?: string | null | undefined;
+  readonly templateMessage?: string | null | undefined;
+  readonly templateMergeVariables?: readonly string[] | undefined;
+  readonly sourceEnvelopeTitle?: string | null | undefined;
+  readonly sourceEnvelopeStatus?: string | null | undefined;
+  readonly sourceEnvelopeSourceKind?: string | null | undefined;
+  readonly sourceEnvelopeSourceId?: string | null | undefined;
+  readonly sourceEnvelopeFileId?: string | null | undefined;
+  readonly sourceEnvelopeRoutingMode?: 'sequential' | 'parallel' | undefined;
+  readonly sourceEnvelopeAllowDelegation?: boolean | undefined;
+  readonly sourceEnvelopeRecipients?: readonly SignFlowDraftRecipient[] | undefined;
   readonly party?: {
     readonly id: string;
     readonly name: string;
@@ -234,21 +248,22 @@ export interface DeterministicSignFlowDraftFacts {
     readonly address: string | null;
     readonly email: string | null;
     readonly phone: string | null;
-  } | null;
-  readonly dealAmount?: string | null;
-  readonly dealCurrency?: string | null;
-  readonly quoteTotal?: string | null;
-  readonly quoteCurrency?: string | null;
+  } | null | undefined;
+  readonly dealAmount?: string | null | undefined;
+  readonly dealCurrency?: string | null | undefined;
+  readonly quoteTotal?: string | null | undefined;
+  readonly quoteCurrency?: string | null | undefined;
 }
 
 // Pure deterministic draft prefill builder (100% functional with AI off).
 // Money values are strictly processed as decimal strings via decimal.js (money()).
+// Internal renewalBrief stays strictly on the proposal / Approval Inbox card and is NEVER
+// appended to envelope.message (which is sent externally to signers).
 export function buildDeterministicSignFlowDraftPayload(
   facts: DeterministicSignFlowDraftFacts,
 ): SignEnvelopeDraftCreateApprovedPayload {
   const { payload } = facts;
 
-  // Fail closed on any confidential sourceKind or sourceEnvelopeSourceKind.
   if (payload.sourceKind !== undefined) {
     assertAllowedFlowSourceKind(payload.sourceKind);
   }
@@ -261,9 +276,9 @@ export function buildDeterministicSignFlowDraftPayload(
       ? assertAllowedFlowSourceKind(payload.sourceKind)
       : facts.sourceEnvelopeSourceKind
         ? assertAllowedFlowSourceKind(facts.sourceEnvelopeSourceKind)
-        : facts.payload.quoteId
+        : payload.quoteId
           ? 'crm_quote'
-          : facts.payload.salesOrderId
+          : payload.salesOrderId
             ? 'crm_order'
             : 'standalone';
 
@@ -307,19 +322,15 @@ export function buildDeterministicSignFlowDraftPayload(
           ? cleanSingleLine(`Hợp đồng nháp - ${partyName}`, 300)
           : 'Hợp đồng nháp từ quy trình tự động';
 
+  // Keep envelope.message strictly external-safe (template or explicit message only; never internal renewalBrief).
   const baseMessage =
     payload.message !== undefined
       ? payload.message
       : facts.templateMessage ?? null;
-  const mergedMessage = renewalBrief
-    ? baseMessage
-      ? `${baseMessage}\n\nTóm tắt gia hạn: ${renewalBrief}`.slice(0, 5000)
-      : `Tóm tắt gia hạn: ${renewalBrief}`.slice(0, 5000)
-    : baseMessage
-      ? baseMessage.slice(0, 5000)
-      : null;
+  const cleanMessage = baseMessage ? baseMessage.slice(0, 5000) : null;
 
-  // Merge variables: explicit caller values win; deterministic defaults fill known template keys only.
+  // Merge variables: explicit caller values win; deterministic defaults fill known template keys only,
+  // strictly capped at SIGN_DOCX_MAX_VAR_VALUE_CHARS (500).
   const allowedMergeVars = new Set(facts.templateMergeVariables ?? []);
   const candidateDefaults: Record<string, string | null> = {
     party_name: partyName,
@@ -334,7 +345,7 @@ export function buildDeterministicSignFlowDraftPayload(
     contract_value: contractValue,
     amount: contractValue,
     currency,
-    renewal_brief: renewalBrief,
+    renewal_brief: renewalBrief ? renewalBrief.slice(0, SIGN_DOCX_MAX_VAR_VALUE_CHARS) : null,
   };
 
   let mergeValues: Record<string, string> | undefined;
@@ -342,12 +353,12 @@ export function buildDeterministicSignFlowDraftPayload(
     const merged: Record<string, string> = {};
     for (const [k, v] of Object.entries(candidateDefaults)) {
       if (v !== null && allowedMergeVars.has(k)) {
-        merged[k] = v.slice(0, MERGE_VALUE_MAX);
+        merged[k] = v.slice(0, SIGN_DOCX_MAX_VAR_VALUE_CHARS);
       }
     }
     if (payload.mergeValues) {
       for (const [k, v] of Object.entries(payload.mergeValues)) {
-        merged[k] = stripControlChars(v).slice(0, MERGE_VALUE_MAX);
+        merged[k] = stripControlChars(v).slice(0, SIGN_DOCX_MAX_VAR_VALUE_CHARS);
       }
     }
     if (Object.keys(merged).length > 0) {
@@ -393,15 +404,16 @@ export function buildDeterministicSignFlowDraftPayload(
     sourceId: effectiveSourceId,
     title: defaultTitle || 'Hợp đồng nháp từ quy trình tự động',
     subject: payload.subject === undefined ? (facts.templateSubject ?? null) : payload.subject,
-    message: mergedMessage,
+    message: cleanMessage,
     renewalBrief,
     relationshipKind: effectiveRelationship,
-    expiresAt: payload.expiresAt ?? null,
+    // Preserve undefined when omitted so template expires_in_hours / org default_expiry_days apply.
+    ...(payload.expiresAt !== undefined ? { expiresAt: payload.expiresAt } : {}),
     routingMode: facts.templateRoutingMode ?? facts.sourceEnvelopeRoutingMode ?? 'sequential',
     allowDelegation: facts.templateAllowDelegation ?? facts.sourceEnvelopeAllowDelegation ?? false,
     recipients,
     ...(mergeValues ? { mergeValues } : {}),
-    partyId: facts.party?.id ?? payload.partyId ?? null,
+    partyId: facts.party?.id ?? null,
     dealId: payload.dealId ?? null,
     contractValue,
     currency,
@@ -410,37 +422,186 @@ export function buildDeterministicSignFlowDraftPayload(
   return zSignEnvelopeDraftCreateApprovedPayload.parse(built);
 }
 
-async function assertActiveFlowActor(ctx: CommandContext, actingUserId: string): Promise<void> {
-  const member = await ctx.trx
-    .selectFrom('ludy_kernel.tenant_member as m')
-    .innerJoin('ludy_kernel.user_account as u', 'u.id', 'm.user_id')
-    .select(['m.role', 'u.disabled_at'])
-    .where('m.org_id', '=', ctx.orgId)
-    .where('m.user_id', '=', actingUserId)
-    .executeTakeFirst();
-  if (!member || member.disabled_at !== null || member.role === 'viewer') {
-    throw new DomainError(
-      'FORBIDDEN',
-      403,
-      'Acting user must be an active non-viewer organization member',
-    );
-  }
+async function assertAppEnabled(ctx: CommandContext, appKey: 'sign' | 'crm'): Promise<boolean> {
+  const { rows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, ${appKey}) AS enabled
+  `.execute(ctx.trx);
+  return Boolean(rows[0]?.enabled);
 }
 
 async function assertSignAppEnabled(ctx: CommandContext): Promise<void> {
-  const { rows } = await sql<{ enabled: boolean }>`
-    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled
-  `.execute(ctx.trx);
-  if (!rows[0]?.enabled) {
+  if (!(await assertAppEnabled(ctx, 'sign'))) {
     throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Ký kết (eSign) chưa được bật cho công ty này', {
       module: 'sign',
     });
   }
 }
 
+interface TemplateRoleRow {
+  readonly id: string;
+  readonly role_key: string;
+  readonly signer_role: 'signer' | 'approver' | 'cc';
+  readonly role_label: string;
+  readonly routing_order: number;
+  readonly delivery_mode: 'email' | 'link';
+  readonly require_email_otp: boolean;
+  readonly fixed_user_id: string | null;
+}
+
+interface ResolvedTemplateRole {
+  readonly templateRoleId: string;
+  readonly roleKey: string;
+  readonly routingOrder: number;
+  readonly signerRole: 'signer' | 'approver' | 'cc';
+  readonly roleLabel: string;
+  readonly name: string;
+  readonly email: string | null;
+  readonly phone: string | null;
+  readonly deliveryMode: 'email' | 'link';
+  readonly requireEmailOtp: boolean;
+  readonly userId: string | null;
+}
+
+// Mirrors sign.template.instantiate role resolution: keeps fixed_user_id member bindings,
+// template delivery_mode, require_email_otp, and refuses missing non-CC roles.
+async function resolveTemplateRolesStrict(
+  ctx: CommandContext,
+  roles: readonly TemplateRoleRow[],
+  recipients: readonly SignFlowDraftRecipient[],
+): Promise<ResolvedTemplateRole[]> {
+  const roleByKey = new Map(roles.map((r) => [r.role_key, r]));
+  const recipientByKey = new Map<string, SignFlowDraftRecipient>();
+  for (const rec of recipients) {
+    if (!roleByKey.has(rec.roleKey)) {
+      throw new DomainError('SIGN_UNKNOWN_ROLE_KEY', 422, `Unknown template roleKey ${rec.roleKey}`);
+    }
+    if (recipientByKey.has(rec.roleKey)) {
+      throw new DomainError('SIGN_DUPLICATE_ROLE_KEY', 422, `Duplicate recipient for roleKey ${rec.roleKey}`);
+    }
+    recipientByKey.set(rec.roleKey, rec);
+  }
+
+  const fixedUserIds = Array.from(
+    new Set(roles.filter((r) => r.signer_role !== 'cc' && r.fixed_user_id).map((r) => r.fixed_user_id!)),
+  );
+  const fixedProfiles = new Map<string, { displayName: string | null; email: string | null }>();
+  if (fixedUserIds.length > 0) {
+    const activeWriters = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select(['user_id', 'role'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', 'in', fixedUserIds)
+      .where('role', 'in', ['owner', 'admin', 'member'])
+      .execute();
+    const activeSet = new Set(activeWriters.map((m) => m.user_id));
+    const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
+      SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
+    `.execute(ctx.trx);
+    for (const p of profileRows) {
+      if (activeSet.has(p.user_id)) {
+        fixedProfiles.set(p.user_id, {
+          displayName: p.display_name ? p.display_name.trim() : null,
+          email: p.email ? p.email.trim().toLowerCase() : null,
+        });
+      }
+    }
+    for (const uid of fixedUserIds) {
+      if (!fixedProfiles.has(uid)) {
+        throw new DomainError(
+          'SIGN_INVALID_SIGNER',
+          422,
+          `Assigned member ${uid} is no longer an active writer in this organization`,
+        );
+      }
+    }
+  }
+
+  return roles.flatMap((role): ResolvedTemplateRole[] => {
+    const fixedProfile =
+      role.signer_role !== 'cc' && role.fixed_user_id
+        ? fixedProfiles.get(role.fixed_user_id)
+        : undefined;
+    const rec = recipientByKey.get(role.role_key);
+    if (!rec && !fixedProfile) {
+      if (role.signer_role !== 'cc') {
+        throw new DomainError(
+          'SIGN_RECIPIENT_REQUIRED',
+          422,
+          `Recipient is required for role ${role.role_label} (${role.role_key})`,
+        );
+      }
+      return [];
+    }
+    const deliveryMode = rec?.deliveryMode ?? role.delivery_mode;
+    const requireEmailOtp =
+      role.signer_role === 'cc' ? false : Boolean(role.require_email_otp || rec?.requireEmailOtp);
+    if (fixedProfile) {
+      const suppliedEmail = rec?.email ? rec.email.trim().toLowerCase() : null;
+      if (suppliedEmail && fixedProfile.email && suppliedEmail !== fixedProfile.email) {
+        throw new DomainError(
+          'SIGN_INVALID_SIGNER',
+          422,
+          `Recipient email does not match assigned member for role ${role.role_label}`,
+        );
+      }
+      const boundEmail = fixedProfile.email ?? null;
+      if ((deliveryMode === 'email' || requireEmailOtp) && !boundEmail) {
+        throw new DomainError(
+          'SIGN_EMAIL_REQUIRED',
+          422,
+          `Email address is required for role ${role.role_label}`,
+        );
+      }
+      const boundName =
+        fixedProfile.displayName ||
+        role.role_label.trim() ||
+        (boundEmail ? boundEmail.split('@')[0] : null) ||
+        'Signer';
+      return [
+        {
+          templateRoleId: role.id,
+          roleKey: role.role_key,
+          routingOrder: role.routing_order,
+          signerRole: role.signer_role,
+          roleLabel: role.role_label,
+          name: boundName.slice(0, 200),
+          email: boundEmail,
+          phone: null,
+          deliveryMode,
+          requireEmailOtp,
+          userId: role.fixed_user_id!,
+        },
+      ];
+    }
+    const email = rec!.email ? rec!.email.trim().toLowerCase() : null;
+    if ((deliveryMode === 'email' || requireEmailOtp) && !email) {
+      throw new DomainError(
+        'SIGN_EMAIL_REQUIRED',
+        422,
+        `Email address is required for role ${role.role_label}`,
+      );
+    }
+    return [
+      {
+        templateRoleId: role.id,
+        roleKey: role.role_key,
+        routingOrder: role.routing_order,
+        signerRole: role.signer_role,
+        roleLabel: role.role_label,
+        name: rec!.name,
+        email,
+        phone: rec!.phone ?? null,
+        deliveryMode,
+        requireEmailOtp,
+        userId: null,
+      },
+    ];
+  });
+}
+
 // System-actor preparer command: exact twin of finance.flow.prepare_voucher.
-// Validates confidentiality invariants, resolves deterministic template merge prefills, and returns
-// a strict proposal payload for sign.envelope_draft.create_approved.
+// Validates confidentiality invariants, checks required template roles & DOCX provenance,
+// resolves deterministic template merge prefills, and returns a strict proposal payload.
 export const signFlowProposeDraft = defineCommand({
   name: SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
   input: zSignFlowProposeDraftInput,
@@ -452,7 +613,8 @@ export const signFlowProposeDraft = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Only the system actor may prepare eSign flow draft proposals');
     }
     await assertSignAppEnabled(ctx);
-    await assertActiveFlowActor(ctx, input.actingUserId);
+    // Uses kernel's worker/system-safe actor check (never reads user_account directly from tenant role).
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
 
     const p = input.payload;
     if (p.sourceKind !== undefined) {
@@ -473,8 +635,8 @@ export const signFlowProposeDraft = defineCommand({
       status: string;
       source_kind: string;
       source_id: string | null;
-      source_file_id: string;
-      source_storage_key: string;
+      source_file_id: string | null;
+      source_storage_key: string | null;
       routing_mode: 'sequential' | 'parallel';
       allow_delegation: boolean;
       title: string;
@@ -511,7 +673,9 @@ export const signFlowProposeDraft = defineCommand({
         .executeTakeFirstOrThrow();
 
       assertAllowedFlowSourceKind(envRow.source_kind);
-      await assertNonConfidentialFlowFile(ctx, envRow.source_file_id, envRow.source_storage_key);
+      if (envRow.source_file_id || envRow.source_storage_key) {
+        await assertNonConfidentialFlowFile(ctx, envRow.source_file_id, envRow.source_storage_key);
+      }
       sourceEnvMeta = envRow;
 
       if (!p.recipients || p.recipients.length === 0) {
@@ -557,6 +721,8 @@ export const signFlowProposeDraft = defineCommand({
       subject: string | null;
       message: string | null;
       mergeVariables: string[];
+      hasSourceDocx: boolean;
+      roles: TemplateRoleRow[];
     } | null = null;
 
     if (p.templateId) {
@@ -573,6 +739,7 @@ export const signFlowProposeDraft = defineCommand({
           'message',
           'source_file_id',
           'source_storage_key',
+          'source_docx_file_id',
           'merge_variables_json',
         ])
         .where('org_id', '=', ctx.orgId)
@@ -591,18 +758,46 @@ export const signFlowProposeDraft = defineCommand({
 
       const tdDocs = await ctx.trx
         .selectFrom('ludy_sign.template_document')
-        .select(['file_id', 'storage_key', 'merge_variables_json', 'inspect_status'])
+        .select(['file_id', 'storage_key', 'source_docx_file_id', 'merge_variables_json', 'inspect_status'])
         .where('org_id', '=', ctx.orgId)
         .where('template_id', '=', tpl.id)
         .execute();
       const mergeSet = new Set(parseMergeVars(tpl.merge_variables_json));
+      let hasSourceDocx = tpl.source_docx_file_id !== null;
       for (const td of tdDocs) {
         if (td.inspect_status === 'failed') {
           throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template document PDF failed inspection');
         }
         await assertNonConfidentialFlowFile(ctx, td.file_id, td.storage_key);
+        if (td.source_docx_file_id !== null) hasSourceDocx = true;
         for (const v of parseMergeVars(td.merge_variables_json)) mergeSet.add(v);
       }
+
+      if (p.mergeValues && Object.keys(p.mergeValues).length > 0 && !hasSourceDocx) {
+        throw new DomainError(
+          'SIGN_MERGE_NO_SOURCE_DOCX',
+          422,
+          'Template does not retain a source Word (.docx) document for merge rendering',
+        );
+      }
+
+      const tplRoles = await ctx.trx
+        .selectFrom('ludy_sign.template_role')
+        .select([
+          'id',
+          'role_key',
+          'signer_role',
+          'role_label',
+          'routing_order',
+          'delivery_mode',
+          'require_email_otp',
+          'fixed_user_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', tpl.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
 
       tplMeta = {
         id: tpl.id,
@@ -612,6 +807,8 @@ export const signFlowProposeDraft = defineCommand({
         subject: tpl.subject,
         message: tpl.message,
         mergeVariables: [...mergeSet],
+        hasSourceDocx,
+        roles: tplRoles,
       };
     }
 
@@ -621,53 +818,56 @@ export const signFlowProposeDraft = defineCommand({
       await assertNonConfidentialFlowFile(ctx, file.id, file.storage_key);
     }
 
-    // 4. Deterministic CRM context prefill (strictly org-scoped, works 100% with AI off).
+    // 4. Deterministic CRM context prefill ONLY when CRM app is enabled (strictly org-scoped, AI-off safe).
+    const crmEnabled = await assertAppEnabled(ctx, 'crm');
     let partyId: string | null = p.partyId ?? null;
     let dealAmount: string | null = null;
     let dealCurrency: string | null = null;
     let quoteTotal: string | null = null;
     let quoteCurrency: string | null = null;
 
-    if (p.dealId) {
-      const deal = await ctx.trx
-        .selectFrom('ludy_crm.deal')
-        .select(['party_id', 'amount', 'currency'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', p.dealId)
-        .executeTakeFirst();
-      if (deal) {
-        if (!partyId) partyId = deal.party_id;
-        dealAmount = deal.amount;
-        dealCurrency = deal.currency;
+    if (crmEnabled) {
+      if (p.dealId) {
+        const deal = await ctx.trx
+          .selectFrom('ludy_crm.deal')
+          .select(['party_id', 'amount', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', p.dealId)
+          .executeTakeFirst();
+        if (deal) {
+          if (!partyId) partyId = deal.party_id;
+          dealAmount = deal.amount;
+          dealCurrency = deal.currency;
+        }
       }
-    }
 
-    const effectiveQuoteId =
-      p.quoteId ?? (sourceEnvMeta?.source_kind === 'crm_quote' ? sourceEnvMeta.source_id : null);
-    if (effectiveQuoteId) {
-      const quote = await ctx.trx
-        .selectFrom('ludy_crm.quote')
-        .select(['party_id', 'total', 'currency'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', effectiveQuoteId)
-        .executeTakeFirst();
-      if (quote) {
-        if (!partyId) partyId = quote.party_id;
-        quoteTotal = quote.total;
-        quoteCurrency = quote.currency;
+      const effectiveQuoteId =
+        p.quoteId ?? (sourceEnvMeta?.source_kind === 'crm_quote' ? sourceEnvMeta.source_id : null);
+      if (effectiveQuoteId) {
+        const quote = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select(['party_id', 'total', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', effectiveQuoteId)
+          .executeTakeFirst();
+        if (quote) {
+          if (!partyId) partyId = quote.party_id;
+          quoteTotal = quote.total;
+          quoteCurrency = quote.currency;
+        }
       }
-    }
 
-    const effectiveOrderId =
-      p.salesOrderId ?? (sourceEnvMeta?.source_kind === 'crm_order' ? sourceEnvMeta.source_id : null);
-    if (!partyId && effectiveOrderId) {
-      const order = await ctx.trx
-        .selectFrom('ludy_crm.sales_order')
-        .select(['party_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', effectiveOrderId)
-        .executeTakeFirst();
-      if (order) partyId = order.party_id;
+      const effectiveOrderId =
+        p.salesOrderId ?? (sourceEnvMeta?.source_kind === 'crm_order' ? sourceEnvMeta.source_id : null);
+      if (!partyId && effectiveOrderId) {
+        const order = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select(['party_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', effectiveOrderId)
+          .executeTakeFirst();
+        if (order) partyId = order.party_id;
+      }
     }
 
     const partyRow = partyId
@@ -716,6 +916,36 @@ export const signFlowProposeDraft = defineCommand({
         'SIGN_INVALID_SOURCE',
         422,
         'Linked draft envelopes require sourceId',
+      );
+    }
+
+    // Validate linked CRM source exists in this org when CRM is enabled.
+    if (crmEnabled && preparedPayload.sourceKind === 'crm_quote' && preparedPayload.sourceId) {
+      const qExists = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', preparedPayload.sourceId)
+        .executeTakeFirst();
+      if (!qExists) throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
+    } else if (crmEnabled && preparedPayload.sourceKind === 'crm_order' && preparedPayload.sourceId) {
+      const oExists = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', preparedPayload.sourceId)
+        .executeTakeFirst();
+      if (!oExists) throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
+    }
+
+    // Validate template role bindings strictly at proposal time so broken proposals are never queued.
+    if (tplMeta && tplMeta.roles.length > 0) {
+      await resolveTemplateRolesStrict(ctx, tplMeta.roles, preparedPayload.recipients);
+    } else if (!preparedPayload.sourceFileId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Non-template draft requires a source file',
       );
     }
 
@@ -825,6 +1055,16 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_approval_step', [
+      'org_id',
+      'envelope_id',
+      'round',
+      'step_order',
+      'approver_user_id',
+      'status',
+      'created_at',
+      'updated_at',
+    ]),
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input): Promise<{ envelopeId: string; status: 'draft'; version: number }> => {
@@ -867,7 +1107,9 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
       }
       assertNonConfidentialFlowEnvelopeRow(guardRow);
       assertAllowedFlowSourceKind(guardRow.source_kind);
-      await assertNonConfidentialFlowFile(ctx, guardRow.source_file_id, guardRow.source_storage_key);
+      if (guardRow.source_file_id || guardRow.source_storage_key) {
+        await assertNonConfidentialFlowFile(ctx, guardRow.source_file_id, guardRow.source_storage_key);
+      }
       if (guardRow.status === 'completed') {
         parentEnvelopeId = guardRow.id;
         relationshipKind = relationshipKind ?? 'renewal';
@@ -882,12 +1124,6 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
     }
 
     const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
-    const expiresAt = resolveDefaultEnvelopeExpiry(
-      p.expiresAt,
-      reminderDefaults.default_expiry_days,
-      ctx.now,
-    );
-    assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
     if (p.templateId) {
       const tpl = await ctx.trx
@@ -908,6 +1144,18 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
       }
       await assertNonConfidentialFlowFile(ctx, tpl.source_file_id, tpl.source_storage_key);
 
+      const expiresAt =
+        p.expiresAt !== undefined
+          ? p.expiresAt
+            ? new Date(p.expiresAt)
+            : null
+          : tpl.expires_in_hours
+            ? new Date(ctx.now.getTime() + Math.min(tpl.expires_in_hours, SIGN_MAX_LINK_HOURS) * 3_600_000)
+            : resolveDefaultEnvelopeExpiry(undefined, reminderDefaults.default_expiry_days, ctx.now);
+      if (p.expiresAt !== undefined) {
+        assertValidEnvelopeExpiry(expiresAt, ctx.now);
+      }
+
       const tdRows = await ctx.trx
         .selectFrom('ludy_sign.template_document')
         .select([
@@ -918,6 +1166,9 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           'generation',
           'source_sha256',
           'source_docx_file_id',
+          'source_docx_storage_key',
+          'source_docx_generation',
+          'source_docx_sha256',
           'merge_variables_json',
           'inspect_status',
         ])
@@ -939,6 +1190,9 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
                 generation: tpl.source_generation,
                 source_sha256: tpl.source_sha256,
                 source_docx_file_id: tpl.source_docx_file_id,
+                source_docx_storage_key: tpl.source_docx_storage_key,
+                source_docx_generation: tpl.source_docx_generation,
+                source_docx_sha256: tpl.source_docx_sha256,
                 merge_variables_json: tpl.merge_variables_json,
                 inspect_status: tpl.inspect_status,
               },
@@ -951,14 +1205,61 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
         await assertNonConfidentialFlowFile(ctx, d.file_id, d.storage_key);
       }
 
-      const firstDoc = docs[0]!;
+      const mergeEntries = p.mergeValues ? Object.entries(p.mergeValues) : [];
+      const anySourceDocx = docs.some((d) => d.source_docx_file_id !== null);
+      if (mergeEntries.length > 0 && !anySourceDocx) {
+        throw new DomainError(
+          'SIGN_MERGE_NO_SOURCE_DOCX',
+          422,
+          'Template does not retain a source Word (.docx) document for merge rendering',
+        );
+      }
+
+      const docSpecs = docs.map((d) => {
+        const docVars = parseMergeVars(d.merge_variables_json);
+        const needsDocxMerge = Boolean(
+          d.source_docx_file_id &&
+            d.source_docx_storage_key &&
+            d.source_docx_generation &&
+            d.source_docx_sha256 &&
+            (docVars.length > 0 || (docs.length === 1 && mergeEntries.length > 0)),
+        );
+        return { ...d, needsDocxMerge };
+      });
+      const anyNeedsDocxMerge = docSpecs.some((d) => d.needsDocxMerge);
+
+      const tplRoles = await ctx.trx
+        .selectFrom('ludy_sign.template_role')
+        .select([
+          'id',
+          'role_key',
+          'signer_role',
+          'role_label',
+          'routing_order',
+          'delivery_mode',
+          'require_email_otp',
+          'fixed_user_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', tpl.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
+
+      const resolvedRoles = await resolveTemplateRolesStrict(ctx, tplRoles, p.recipients);
+
+      const defaultApprovers = await ctx.trx
+        .selectFrom('ludy_sign.template_approver')
+        .select(['step_order', 'approver_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', tpl.id)
+        .orderBy('step_order', 'asc')
+        .execute();
+
+      const firstDoc = docSpecs[0]!;
       const inheritedSummary = parseSharedSummary(tpl.shared_summary_json, tpl.page_count);
       const inheritedShareFlag = Boolean(tpl.share_summary_with_signers && inheritedSummary !== null);
-      const hasDocxSource = docs.some((d) => d.source_docx_file_id !== null);
-      const pendingMerge =
-        hasDocxSource && p.mergeValues && Object.keys(p.mergeValues).length > 0
-          ? JSON.stringify(p.mergeValues)
-          : null;
+      const pendingMerge = anyNeedsDocxMerge ? JSON.stringify(p.mergeValues ?? {}) : null;
 
       // Always creates status = 'draft' only. Never sets sent_at, never mints signing tokens.
       const env = await insertEnvelopeGuardingProjectAcceptance(sourceKind, () =>
@@ -999,11 +1300,11 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
       const insertedDocs = await ctx.trx
         .insertInto('ludy_sign.envelope_document')
         .values(
-          docs.map((d) => ({
+          docSpecs.map((d) => ({
             org_id: ctx.orgId,
             envelope_id: env.id,
             doc_index: d.doc_index,
-            title: docs.length === 1 ? p.title : d.title,
+            title: docSpecs.length === 1 ? p.title : d.title,
             file_id: d.file_id,
             storage_key: d.storage_key,
             generation: d.generation,
@@ -1017,67 +1318,90 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
         .execute();
       const docIdByIndex = new Map(insertedDocs.map((d) => [d.doc_index, d.id]));
 
-      const tplRoles = await ctx.trx
-        .selectFrom('ludy_sign.template_role')
-        .select([
-          'id',
-          'role_key',
-          'signer_role',
-          'role_label',
-          'routing_order',
-          'delivery_mode',
-          'require_email_otp',
-          'fixed_user_id',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('template_id', '=', tpl.id)
-        .orderBy('routing_order', 'asc')
-        .orderBy('id', 'asc')
-        .execute();
-
-      const recByKey = new Map(p.recipients.map((r) => [r.roleKey, r]));
-      const signerIdByTplRoleId = new Map<string, string>();
-      const signerRowsToInsert = tplRoles.flatMap((role) => {
-        const matched = recByKey.get(role.role_key);
-        if (!matched) return [];
-        const email = matched.email ? matched.email.trim().toLowerCase() : null;
-        return [
-          {
-            tplRoleId: role.id,
-            row: {
-              org_id: ctx.orgId,
-              envelope_id: env.id,
-              role_key: role.role_key,
-              routing_order: role.routing_order,
-              signer_role: role.signer_role,
-              role_label: role.role_label,
-              name: matched.name,
-              email,
-              phone: matched.phone ?? null,
-              delivery_mode: email ? matched.deliveryMode : 'link',
-              require_email_otp: role.signer_role === 'cc' ? false : matched.requireEmailOtp,
-              user_id: null,
-              status: 'waiting' as const,
-              created_at: ctx.now,
-              updated_at: ctx.now,
+      const pendingDocxMergeDocs = docSpecs
+        .filter((d) => d.needsDocxMerge)
+        .flatMap((d) => {
+          const documentId = docIdByIndex.get(d.doc_index);
+          if (!documentId) return [];
+          return [
+            {
+              documentId,
+              docIndex: d.doc_index,
+              sourceDocxFileId: d.source_docx_file_id!,
+              sourceDocxStorageKey: d.source_docx_storage_key!,
+              sourceDocxGeneration: d.source_docx_generation!,
+              sourceDocxSha256: d.source_docx_sha256!,
             },
-          },
-        ];
-      });
+          ];
+        });
+      const pendingDocxMergeDocIds = pendingDocxMergeDocs.map((d) => d.documentId);
 
-      if (signerRowsToInsert.length > 0) {
+      const signerIdByTplRoleId = new Map<string, string>();
+      if (resolvedRoles.length > 0) {
         try {
           const inserted = await ctx.trx
             .insertInto('ludy_sign.signer')
-            .values(signerRowsToInsert.map((s) => s.row))
+            .values(
+              resolvedRoles.map((r) => ({
+                org_id: ctx.orgId,
+                envelope_id: env.id,
+                role_key: r.roleKey,
+                routing_order: r.routingOrder,
+                signer_role: r.signerRole,
+                role_label: r.roleLabel,
+                name: r.name,
+                email: r.email,
+                phone: r.phone,
+                delivery_mode: r.deliveryMode,
+                require_email_otp: r.requireEmailOtp,
+                user_id: r.userId,
+                status: 'waiting' as const,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })),
+            )
             .returning(['id'])
             .execute();
-          signerRowsToInsert.forEach((s, idx) => {
-            if (inserted[idx]) signerIdByTplRoleId.set(s.tplRoleId, inserted[idx]!.id);
+          resolvedRoles.forEach((r, idx) => {
+            if (inserted[idx]) signerIdByTplRoleId.set(r.templateRoleId, inserted[idx]!.id);
           });
         } catch (err) {
           rethrowSignInvalidSigner(err);
         }
+      }
+
+      // Preserve mandatory round-0 internal pre-send approvers configured on the template.
+      if (defaultApprovers.length > 0) {
+        const approverIds = defaultApprovers.map((a) => a.approver_user_id);
+        const { rows: activeMembers } = await sql<{ user_id: string; role: string }>`
+          SELECT user_id, role
+          FROM ludy_sign.active_member_roles_for_users(${ctx.orgId}::uuid, ${approverIds}::uuid[])
+        `.execute(ctx.trx);
+        const memberRoleMap = new Map(activeMembers.map((m) => [m.user_id, m.role]));
+        for (const a of defaultApprovers) {
+          if (!memberRoleMap.has(a.approver_user_id)) {
+            throw new DomainError(
+              'SIGN_APPROVAL_INVALID_APPROVER',
+              422,
+              'Default template approver is no longer an active non-viewer organization member',
+            );
+          }
+        }
+        await ctx.trx
+          .insertInto('ludy_sign.envelope_approval_step')
+          .values(
+            defaultApprovers.map((a) => ({
+              org_id: ctx.orgId,
+              envelope_id: env.id,
+              round: 0,
+              step_order: a.step_order,
+              approver_user_id: a.approver_user_id,
+              status: 'configured' as const,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
       }
 
       const tplFields = await ctx.trx
@@ -1127,11 +1451,13 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
             required: f.required,
             proposed_by_ai: false,
             font_size_pt: f.font_size_pt,
-            options_json: serializeFieldOptionsForType(f.field_type, parseFieldOptions(f.options_json)),
+            options_json: parseFieldOptions(f.options_json)
+              ? JSON.stringify(parseFieldOptions(f.options_json))
+              : null,
             field_key: f.field_key,
-            condition_json: serializeFieldCondition(parseFieldCondition(f.condition_json)),
-            formula_json: serializeFieldFormula(parseFieldFormula(f.formula_json)),
-            validation_json: serializeFieldValidation(parseFieldValidation(f.validation_json)),
+            condition_json: serializeFieldCondition(f.field_type, parseFieldCondition(f.condition_json)),
+            formula_json: serializeFieldFormula(f.field_type, parseFieldFormula(f.formula_json)),
+            validation_json: serializeFieldValidation(f.field_type, parseFieldValidation(f.validation_json)),
             created_at: ctx.now,
             updated_at: ctx.now,
           },
@@ -1154,14 +1480,40 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           sourceKind,
           ...(sourceId ? { sourceId } : {}),
           templateId: tpl.id,
+          documentCount: docSpecs.length,
           ...(parentEnvelopeId ? { parentEnvelopeId, relationshipKind } : {}),
+          ...(anyNeedsDocxMerge
+            ? { pendingDocxMerge: true, pendingDocxMergeDocIds, pendingDocxMergeDocs }
+            : {}),
           proposalId: ctx.proposalId,
           flowDraftOnly: true,
         },
         occurredAt: ctx.now,
       });
 
-      await ctx.emit('sign.envelope.inspect_queued', { envelopeId: env.id });
+      for (const d of docSpecs) {
+        const envDocId = docIdByIndex.get(d.doc_index);
+        if (d.needsDocxMerge) {
+          await ctx.emit('sign.docx_merge.queued', {
+            envelopeId: env.id,
+            templateId: tpl.id,
+            ...(envDocId ? { documentId: envDocId, docIndex: d.doc_index } : {}),
+            sourceDocxFileId: d.source_docx_file_id!,
+            sourceDocxStorageKey: d.source_docx_storage_key!,
+            sourceDocxGeneration: d.source_docx_generation!,
+            sourceDocxSha256: d.source_docx_sha256!,
+            createdBy: userId,
+          });
+        } else if (docSpecs.length === 1) {
+          await ctx.emit('sign.envelope.inspect_queued', { envelopeId: env.id });
+        } else if (envDocId) {
+          await ctx.emit('sign.envelope.document_inspect_queued', {
+            envelopeId: env.id,
+            documentId: envDocId,
+          });
+        }
+      }
+
       ctx.audit({
         envelopeId: env.id,
         templateId: tpl.id,
@@ -1177,11 +1529,20 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
     // Non-template draft creation (from non-confidential sourceFileId or sourceEnvelopeId).
     if (!fallbackSourceFileId) {
       throw new DomainError(
-        'VALIDATION',
+        'SIGN_INVALID_SOURCE',
         422,
-        'Draft creation requires either templateId, sourceFileId, or a non-confidential sourceEnvelopeId',
+        'Draft creation requires either templateId, sourceFileId, or a non-confidential sourceEnvelopeId with a source file',
       );
     }
+    const expiresAt = resolveDefaultEnvelopeExpiry(
+      p.expiresAt,
+      reminderDefaults.default_expiry_days,
+      ctx.now,
+    );
+    if (p.expiresAt !== undefined) {
+      assertValidEnvelopeExpiry(expiresAt, ctx.now);
+    }
+
     const file = await requireSignSourceFile(ctx, fallbackSourceFileId);
     await assertNonConfidentialFlowFile(ctx, file.id, file.storage_key);
     await assertSignSourceFileConfidentiality(ctx, {

@@ -444,7 +444,12 @@ export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] 
         const nextPayload: Record<string, unknown> = { ...(cfg.payload as Record<string, unknown>) };
         for (const key of PAYLOAD_ID_KEYS) {
           if (typeof nextPayload[key] === 'string') {
-            nextPayload[key] = (nextPayload[key] as string).trim();
+            const trimmed = (nextPayload[key] as string).trim();
+            if (step.actionType === 'sign.envelope_draft.create_approved' && trimmed.length === 0) {
+              delete nextPayload[key];
+            } else {
+              nextPayload[key] = trimmed;
+            }
           }
         }
         cfg.payload = nextPayload;

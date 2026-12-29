@@ -10480,7 +10480,7 @@ export const zSignFlowDraftRecipient = z.strictObject({
   roleKey: zSignTemplateRoleKey,
   signerRole: zSignSignerRole.default('signer'),
   roleLabel: z.string().trim().min(1).max(120).optional(),
-  routingOrder: z.number().int().min(1).max(SIGN_MAX_SIGNERS).optional(),
+  routingOrder: z.number().int().min(1).max(100).optional(),
   name: z.string().trim().min(1).max(200),
   email: z.email().max(254).nullable().optional(),
   phone: z.string().trim().min(6).max(32).nullable().optional(),

@@ -159,6 +159,19 @@ const FIELD_KEYS = [
   "shipmentId",
   "noticeType",
   "idempotencyKey",
+  "templateId",
+  "sourceEnvelopeId",
+  "sourceFileId",
+  "sourceKind",
+  "sourceId",
+  "renewalBrief",
+  "relationshipKind",
+  "expiresAt",
+  "routingMode",
+  "allowDelegation",
+  "recipients",
+  "mergeValues",
+  "contractValue",
   "quotedFeeVnd",
   "codAmountVnd",
   "weightGrams",
@@ -374,6 +387,11 @@ const ABOUT_KEYS = [
   "conversionPlatform",
   "conversionStatus",
   "conversionFailures",
+  "title",
+  "template",
+  "sourceEnvelope",
+  "amount",
+  "renewalBrief",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -522,6 +540,7 @@ const ABOUT_MONEY_LABELS = [
   "zaloBroadcastCap",
   "whatsappCost",
   "giftCardBalance",
+  "amount",
 ] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd", "expectedNetPayableVnd"] as const;

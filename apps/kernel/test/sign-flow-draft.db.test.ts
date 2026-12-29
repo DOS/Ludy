@@ -2,9 +2,11 @@
 // Product-flow DB tests for Ludy Flows x eSign proposal-only draft contract action (#13686):
 //   - sign.flow.propose_draft creates a single-approval proposal (never bulk-approved)
 //   - Human approval via kernel.proposal.approve creates a DRAFT envelope ONLY (never auto-sends,
-//     never auto-signs, zero signing tokens, sealed source envelope stays untouched)
+//     never auto-signs, zero signing tokens, sealed source envelope stays untouched, and mandatory
+//     round-0 template approvers are preserved)
 //   - Confidentiality invariant: hr_contract, meeting_minutes, private retained envelopes, and
-//     files belonging to them fail closed with SIGN_CONFIDENTIAL_FLOW_BLOCKED (403)
+//     their source/sealed/certificate files fail closed with SIGN_CONFIDENTIAL_FLOW_BLOCKED (403),
+//     including flow dispatch when a template-only step interpolates a confidential trigger
 //   - Cross-org isolation: Org B cannot propose/create drafts using Org A's template, envelope, or file
 //   - AI-off fallback: flow with Vy ai.summarize step + sign.envelope_draft.create_approved degrades
 //     cleanly with flowAiRunner = null and still produces the deterministic draft proposal
@@ -60,9 +62,9 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
   let completedEnvA = '';
   let hrEnvA = '';
   let hrFileA = '';
+  let hrSealedFileA = '';
   let meetingEnvA = '';
   let meetingFileA = '';
-  let privateRetainedEnvA = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -94,8 +96,8 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     const row = await admin(async (c) => {
       const res = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.file (
-           org_id, filename, mime_type, size_bytes, storage_key, generation, sha256, uploaded_by
-         ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, $6)
+           org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+         ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
          RETURNING id`,
         [targetOrgId, `${tag}.pdf`, storageKey, generation, sha256, userId],
       );
@@ -177,10 +179,13 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         )
       ).rows[0]!.id;
 
-      // Enable sign + crm on Org A and sign on Org B.
-      await c.query(`DELETE FROM ludy_kernel.tenant_app_off WHERE org_id = ANY($1::uuid[]) AND app_key IN ('sign', 'crm')`, [
-        [orgA, orgB],
-      ]);
+      // Enable sign + crm via tenant.apps_off (not tenant_app_off).
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+         SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['sign', 'crm']::text[]))
+         WHERE org_id = ANY($1::uuid[])`,
+        [[orgA, orgB]],
+      );
 
       partyA = (
         await c.query<{ id: string }>(
@@ -192,7 +197,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       ).rows[0]!.id;
 
       const stage = await c.query<{ id: string }>(
-        `SELECT s.id FROM ludy_crm.stage s
+        `SELECT s.id FROM ludy_crm.pipeline_stage s
          WHERE s.org_id = $1 ORDER BY s.position ASC LIMIT 1`,
         [orgA],
       );
@@ -210,10 +215,11 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
 
     const fSafe = await seedPdfFile(orgA, ownerA, 'service-contract');
     const fHr = await seedPdfFile(orgA, ownerA, 'hr-contract');
+    const fHrSealed = await seedPdfFile(orgA, ownerA, 'hr-contract-sealed');
     const fMeeting = await seedPdfFile(orgA, ownerA, 'meeting-minutes');
-    const fPrivate = await seedPdfFile(orgA, ownerA, 'private-retained');
     safeFileA = fSafe.id;
     hrFileA = fHr.id;
+    hrSealedFileA = fHrSealed.id;
     meetingFileA = fMeeting.id;
 
     await admin(async (c) => {
@@ -235,13 +241,22 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         [orgA, safeTemplateA],
       );
 
+      // Mandatory internal pre-send approver must be preserved on flow-created drafts.
+      await c.query(
+        `INSERT INTO ludy_sign.template_approver (
+           org_id, template_id, step_order, approver_user_id
+         ) VALUES ($1, $2, 1, $3)`,
+        [orgA, safeTemplateA, ownerA],
+      );
+
+      // Respect envelope_retained_scope_check: retained_org_visible only on meeting_minutes.
       completedEnvA = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
              source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
-             completed_at, retained_org_visible, created_by
-           ) VALUES ($1, 'Hợp đồng năm 2026', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', 'sealed', $6, now(), true, $7)
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng năm 2026', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', 'sealed', $6, now(), $7)
            RETURNING id`,
           [orgA, fSafe.id, fSafe.storageKey, fSafe.generation, fSafe.sha256, 'b'.repeat(64), ownerA],
         )
@@ -258,10 +273,22 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         await c.query<{ id: string }>(
           `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, retained_org_visible, created_by
-           ) VALUES ($1, 'Hợp đồng lao động mật', 'completed', 'sequential', 'hr_contract', $2, $3, $4, $5, 'passed', true, $6)
+             source_generation, source_sha256, sealed_file_id, sealed_storage_key, sealed_generation,
+             sealed_sha256, inspect_status, seal_status, completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng lao động mật', 'completed', 'sequential', 'hr_contract', $2, $3, $4, $5, $6, $7, $8, $9, 'passed', 'sealed', now(), $10)
            RETURNING id`,
-          [orgA, fHr.id, fHr.storageKey, fHr.generation, fHr.sha256, ownerA],
+          [
+            orgA,
+            fHr.id,
+            fHr.storageKey,
+            fHr.generation,
+            fHr.sha256,
+            fHrSealed.id,
+            fHrSealed.storageKey,
+            fHrSealed.generation,
+            fHrSealed.sha256,
+            ownerA,
+          ],
         )
       ).rows[0]!.id;
 
@@ -269,21 +296,10 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         await c.query<{ id: string }>(
           `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, retained_org_visible, created_by
-           ) VALUES ($1, 'Biên bản họp kín', 'completed', 'sequential', 'meeting_minutes', $2, $3, $4, $5, 'passed', false, $6)
+             source_generation, source_sha256, inspect_status, retained_org_visible, retained_reader_ids, created_by
+           ) VALUES ($1, 'Biên bản họp kín', 'completed', 'sequential', 'meeting_minutes', $2, $3, $4, $5, 'passed', false, ARRAY[$6]::uuid[], $6)
            RETURNING id`,
           [orgA, fMeeting.id, fMeeting.storageKey, fMeeting.generation, fMeeting.sha256, ownerA],
-        )
-      ).rows[0]!.id;
-
-      privateRetainedEnvA = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.envelope (
-             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, retained_org_visible, created_by
-           ) VALUES ($1, 'Hồ sơ riêng tư', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', false, $6)
-           RETURNING id`,
-          [orgA, fPrivate.id, fPrivate.storageKey, fPrivate.generation, fPrivate.sha256, ownerA],
         )
       ).rows[0]!.id;
     });
@@ -303,12 +319,12 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     }
   });
 
-  it('refuses hr_contract, meeting_minutes, private retained envelopes, and their files', async () => {
+  it('refuses hr_contract, meeting_minutes envelopes, and their source/sealed files', async () => {
     for (const [label, payload] of [
       ['hr_contract envelope', { sourceEnvelopeId: hrEnvA }],
       ['meeting_minutes envelope', { sourceEnvelopeId: meetingEnvA }],
-      ['private retained envelope', { sourceEnvelopeId: privateRetainedEnvA }],
-      ['hr_contract file', { sourceFileId: hrFileA }],
+      ['hr_contract source file', { sourceFileId: hrFileA }],
+      ['hr_contract sealed file', { sourceFileId: hrSealedFileA }],
       ['meeting_minutes file', { sourceFileId: meetingFileA }],
       ['explicit hr_contract sourceKind', { templateId: safeTemplateA, sourceKind: 'hr_contract' }],
       ['explicit meeting_minutes sourceKind', { templateId: safeTemplateA, sourceKind: 'meeting_minutes' }],
@@ -322,6 +338,57 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         label,
       ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
     }
+  });
+
+  it('blocks template-only draft proposal steps triggered by confidential hr_contract events', async () => {
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Chặn đề xuất từ HĐLĐ',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose_from_tpl_only',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                templateId: safeTemplateA,
+                title: 'Draft {{trigger.envelope.id}}',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: flow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    const res = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: hrEnvA, sourceKind: 'hr_contract' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(res.proposalsEnqueued).toHaveLength(0);
+    expect(res.reasonCode).toBe('SIGN_CONFIDENTIAL_FLOW_BLOCKED');
+
+    await app.execute(
+      'kernel.flow.archive',
+      { flowId: flow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
   });
 
   it('enforces cross-org isolation on template, envelope, and file references', async () => {
@@ -392,7 +459,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
 
     const triggerEventId = randomUUID();
     const rawPayload = { envelopeId: completedEnvA, sourceKind: 'standalone' };
-    const dispatch1 = await runAutomationFlowJob(
+    const parked = await runAutomationFlowJob(
       { runtime: worker },
       {
         orgId: orgA,
@@ -403,12 +470,27 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         triggerActorUserId: ownerA,
       },
     );
-    expect(dispatch1.aiJob).toBeDefined();
+    expect(parked.status).toBe('waiting_ai');
+    expect(parked.pendingAiStep).toBeDefined();
 
     // Run AI step with flowAiRunner = null (AI off) -> deterministic fallback runs cleanly.
     const aiRes = await runAutomationFlowAiJob(
-      { runtime: worker, flowAiRunner: null, aiMeter: systemMeter(worker) },
-      dispatch1.aiJob!,
+      {
+        runtime: worker,
+        flowAiRunner: null,
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId: orgA,
+        flowId: flow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId,
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload,
+        triggerActorUserId: ownerA,
+      },
     );
     expect(aiRes.resume).toBe(true);
     expect(aiRes.executionMode).toBe('ai_fallback');
@@ -431,8 +513,14 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     const proposalId = dispatch2.proposalsEnqueued[0]!;
 
     const propRow = await admin(async (c) => {
-      const r = await c.query<{ command: string; kind: string; status: string; tainted: boolean }>(
-        'SELECT command, kind, status, tainted FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+      const r = await c.query<{
+        command: string;
+        kind: string;
+        status: string;
+        tainted: boolean;
+        revision: number;
+      }>(
+        'SELECT command, kind, status, tainted, revision FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
         [orgA, proposalId],
       );
       return r.rows[0]!;
@@ -443,18 +531,21 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     expect(propRow.tainted).toBe(true);
 
     // Must be single-approval only (bulk approve refuses).
-    const bulkRes = await app.execute<{ approved: string[]; refused: Array<{ id: string; code: string }> }>(
+    const bulkRes = await app.execute<{
+      results: Array<{ id: string; outcome: string; code?: string }>;
+    }>(
       'kernel.proposal.approve_many',
-      { ids: [proposalId] },
+      { items: [{ id: proposalId, revision: propRow.revision }] },
       { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
     );
-    expect(bulkRes.approved).toHaveLength(0);
-    expect(bulkRes.refused[0]?.code).toBe('BULK_NOT_ALLOWED');
+    expect(bulkRes.results).toHaveLength(1);
+    expect(bulkRes.results[0]?.outcome).toBe('refused');
+    expect(bulkRes.results[0]?.code).toBe('BULK_NOT_ALLOWED');
 
     // Individual human approval by second admin creates a DRAFT envelope ONLY.
     const approved = await app.execute<{ envelopeId: string; status: 'draft' }>(
       'kernel.proposal.approve',
-      { proposalId },
+      { id: proposalId, revision: propRow.revision },
       { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(approved.status).toBe('draft');
@@ -466,8 +557,9 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
           sent_at: Date | null;
           parent_envelope_id: string | null;
           relationship_kind: string | null;
+          message: string | null;
         }>(
-          'SELECT status, sent_at, parent_envelope_id, relationship_kind FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+          'SELECT status, sent_at, parent_envelope_id, relationship_kind, message FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
           [orgA, approved.envelopeId],
         )
       ).rows[0]!;
@@ -475,6 +567,16 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       expect(env.sent_at).toBeNull();
       expect(env.parent_envelope_id).toBe(completedEnvA);
       expect(env.relationship_kind).toBe('renewal');
+      // Internal renewalBrief must never leak into external envelope.message.
+      expect(env.message ?? '').not.toContain('Tóm tắt gia hạn:');
+
+      // Round-0 mandatory template approver must be preserved.
+      const approverSteps = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_approval_step
+         WHERE org_id = $1 AND envelope_id = $2 AND round = 0 AND status = 'configured'`,
+        [orgA, approved.envelopeId],
+      );
+      expect(approverSteps.rows[0]!.cnt).toBe('1');
 
       const tokens = await c.query<{ cnt: string }>(
         'SELECT count(*)::text AS cnt FROM ludy_sign.signing_token WHERE org_id = $1 AND envelope_id = $2',
