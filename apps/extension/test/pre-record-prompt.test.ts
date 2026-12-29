@@ -446,7 +446,11 @@ describe('pre-record-prompt Closed Shadow DOM, idempotency, and permission gatin
       detected: { platform: 'google_meet', roomCode: 'abc-defg-hij', url: 'https://meet.google.com/abc-defg-hij' },
       strings: VIETNAMESE,
     });
-    const executeScript = vi.fn(async () => [{ result: true }]);
+    const executeScriptCalls: unknown[] = [];
+    const executeScript: NonNullable<PreRecordPromptHostApis['scripting']>['executeScript'] = async (injection) => {
+      executeScriptCalls.push(injection);
+      return [{ result: true as never }];
+    };
     const apisNoOrigin: PreRecordPromptHostApis = {
       permissions: {
         contains: async (req) => Boolean(req.permissions?.includes('scripting')),
@@ -454,14 +458,14 @@ describe('pre-record-prompt Closed Shadow DOM, idempotency, and permission gatin
       scripting: { executeScript },
     };
     expect(await mountPreRecordPromptIfPermitted(11, 'https://meet.google.com/abc-defg-hij', config, apisNoOrigin)).toBe(false);
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScriptCalls).toHaveLength(0);
 
     const apisNonMeeting: PreRecordPromptHostApis = {
       permissions: { contains: async () => true },
       scripting: { executeScript },
     };
     expect(await mountPreRecordPromptIfPermitted(11, 'https://example.com/call', config, apisNonMeeting)).toBe(false);
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScriptCalls).toHaveLength(0);
 
     const sendMessage = vi.fn(async () => {
       throw new Error('no receiver');
@@ -471,8 +475,8 @@ describe('pre-record-prompt Closed Shadow DOM, idempotency, and permission gatin
       scripting: { executeScript },
       tabs: { sendMessage },
     }, config.callKey);
-    expect(executeScript).toHaveBeenCalledTimes(1);
-    expect(executeScript).toHaveBeenCalledWith({
+    expect(executeScriptCalls).toHaveLength(1);
+    expect(executeScriptCalls[0]).toEqual({
       target: { tabId: 11 },
       func: unmountPreRecordPromptInTab,
       args: [config.callKey],
@@ -512,7 +516,9 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
     const storageListeners: Array<(changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void> = [];
     const tabUpdatedListeners: Array<(tabId: number, changeInfo: { url?: string; title?: string; status?: string }, tab: { id?: number; url?: string; active?: boolean }) => void> = [];
     const tabRemovedListeners: Array<(tabId: number) => void> = [];
-    const executeScript = vi.fn(async () => [{ result: true }]);
+    const executeScript = vi.fn<(injection: { target: { tabId: number }; func: unknown; args?: unknown[] }) => Promise<Array<{ result: boolean }>>>(
+      async () => [{ result: true }],
+    );
     const openPopup = vi.fn(async () => undefined);
     const sendTabMessage = vi.fn(async () => undefined);
     let currentTabUrl = MEET_URL;

@@ -808,7 +808,7 @@ export async function unmountPreRecordPromptFromTab(
   }
   const hasScripting = await Promise.resolve(permissionsApi.contains({ permissions: ['scripting'] })).catch(() => false);
   if (hasScripting !== true) return;
-  const args =
+  const args: [expectedCallKey?: string, expectedMountId?: string] =
     typeof expectedMountId === 'string'
       ? [expectedCallKey, expectedMountId]
       : typeof expectedCallKey === 'string'
