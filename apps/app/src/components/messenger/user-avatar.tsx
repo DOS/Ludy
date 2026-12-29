@@ -47,8 +47,8 @@ export type UserAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 export type UserAvatarRounded = 'md' | 'lg' | 'xl' | '2xl' | 'full';
 
 const SIZE_CLASSES: Record<UserAvatarSize, string> = {
-  xs: 'size-[22px] text-[10px]',
-  sm: 'size-7 text-[11px]',
+  xs: 'size-[22px] text-xs',
+  sm: 'size-7 text-xs',
   md: 'size-9 text-xs',
   lg: 'size-[52px] text-base',
   xl: 'size-24 text-2xl',

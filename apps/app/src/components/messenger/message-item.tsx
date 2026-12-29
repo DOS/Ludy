@@ -497,7 +497,7 @@ export function MessengerMessageItem({
           {compact ? (
             <time
               dateTime={message.createdAt}
-              className="pt-0.5 text-[11px] tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+              className="pt-0.5 text-xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
             >
               {timeText}
             </time>
@@ -667,7 +667,7 @@ export function MessengerMessageItem({
           )}
 
           {compact && !isDeleted && !editing && (message.editedAt || optimistic) ? (
-            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               {message.editedAt ? <span>({t('edited')})</span> : null}
               {optimistic ? <span>{t('sending')}</span> : null}
             </div>
@@ -852,7 +852,7 @@ export function MessengerMessageItem({
               aria-label={t('moreActions')}
               data-testid={`messenger-hover-toolbar-${message.id}`}
               className={cn(
-                'flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border/80 bg-popover p-0.5 shadow-md transition-opacity duration-100 motion-reduce:transition-none',
+                'flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border/80 bg-popover p-0.5 shadow-sm transition-opacity duration-100 motion-reduce:transition-none',
                 'md:flex-nowrap md:absolute md:top-[-14px] md:right-3 md:z-10',
                 '[@media(hover:none)]:static [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:mt-1.5 [@media(hover:none)]:w-fit [@media(hover:none)]:max-w-full [@media(hover:none)]:flex-wrap [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none',
                 toolbarPinned

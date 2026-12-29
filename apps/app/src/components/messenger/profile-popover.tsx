@@ -82,7 +82,7 @@ export function MessengerProfilePopover({
         side={side}
         align={align}
         sideOffset={8}
-        className="w-[292px] overflow-hidden rounded-xl border-border/80 p-0 shadow-lg"
+        className="w-[292px] overflow-hidden rounded-xl border-border/80 p-0 shadow-sm"
         data-testid={`messenger-profile-popover-${subject.id}`}
       >
         <div className="space-y-3 p-4">
@@ -106,7 +106,7 @@ export function MessengerProfilePopover({
                   {subject.displayName}
                 </p>
                 {subject.isAi ? (
-                  <Badge variant="proposal" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  <Badge variant="proposal" className="shrink-0 px-1.5 py-0 text-xs">
                     {t('aiBadge')}
                   </Badge>
                 ) : null}

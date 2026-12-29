@@ -162,7 +162,7 @@ function ProfilePanelBody({
               {subject.displayName}
             </h3>
             {subject.isAi ? (
-              <Badge variant="proposal" className="shrink-0 px-1.5 py-0 text-[10px]">
+              <Badge variant="proposal" className="shrink-0 px-1.5 py-0 text-xs">
                 {t('aiBadge')}
               </Badge>
             ) : null}
@@ -545,7 +545,7 @@ function ChannelSettingsPanelBody({
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium text-foreground">{label}</span>
                         {subject.email ? (
-                          <span className="block truncate text-[11px] text-muted-foreground">
+                          <span className="block truncate text-xs text-muted-foreground">
                             {subject.email}
                           </span>
                         ) : null}
@@ -553,7 +553,7 @@ function ChannelSettingsPanelBody({
                     </button>
                     <div className="flex shrink-0 items-center gap-1">
                       {member.role === 'owner' ? (
-                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                        <Badge variant="outline" className="px-1.5 py-0 text-xs">
                           {t('channelOwner')}
                         </Badge>
                       ) : null}
@@ -741,7 +741,7 @@ function FilesLinksPanelBody({
                     className="block rounded-lg border border-border/70 bg-background/70 p-2.5 transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                   >
                     <p className="truncate text-xs font-medium text-primary">{item.label}</p>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {item.hostname} · {authorLabel} · {f.time(item.createdAt)}
                     </p>
                   </a>
@@ -1000,7 +1000,7 @@ export function MessengerChatRightPanel({
         className={cn(
           'flex min-h-0 flex-col border-l border-border/70 bg-background outline-none',
           isOverlay
-            ? 'absolute top-0 right-0 bottom-0 z-30 w-[340px] max-w-[92vw] shadow-xl'
+            ? 'absolute top-0 right-0 bottom-0 z-30 w-[340px] max-w-[92vw] shadow-sm'
             : 'relative w-[340px] shrink-0 xl:w-[360px]',
         )}
       >
