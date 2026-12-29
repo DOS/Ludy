@@ -147,6 +147,39 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'voucher.legalEntityId': { kind: 'string' },
     },
   },
+  'finance.bank.imported': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankImport.importId': { kind: 'string' },
+      'bankImport.legalEntityId': { kind: 'string' },
+      'bankImport.totalLines': { kind: 'number' },
+      'bankImport.ambiguousCount': { kind: 'number' },
+      'bankImport.conflictCount': { kind: 'number' },
+      'bankImport.hasConflicts': { kind: 'boolean' },
+      'bankImport.needsReview': { kind: 'boolean' },
+    },
+  },
+  'finance.portal_list.recorded': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'portalList.listId': { kind: 'string' },
+      'portalList.legalEntityId': { kind: 'string' },
+      'portalList.period': { kind: 'string' },
+      'portalList.direction': { kind: 'string' },
+      'portalList.status': { kind: 'string' },
+      'portalList.rowCount': { kind: 'number' },
+      'portalList.skippedCount': { kind: 'number' },
+      'portalList.ownSalesCount': { kind: 'number' },
+      'portalList.otherBuyerCount': { kind: 'number' },
+      'portalList.hasFailed': { kind: 'boolean' },
+      'portalList.hasSkipped': { kind: 'boolean' },
+      'portalList.hasOwnSales': { kind: 'boolean' },
+      'portalList.hasOtherBuyer': { kind: 'boolean' },
+      'portalList.needsReview': { kind: 'boolean' },
+    },
+  },
   'finance.invoice.overdue': {
     module: 'finance',
     confidential: false,
@@ -468,6 +501,28 @@ export function normalizeTriggerEvent(
       const journalEntryId = readUuid(rawPayload, 'journalEntryId', 'journal_entry_id');
       const type = readStr(rawPayload, 'type');
       return { eventType, recordId: voucherId, ids: { voucherId, journalEntryId }, scalars: { type } };
+    }
+    case 'finance.bank.imported': {
+      // Strictly exclude bankAccount and any raw account identifiers from trigger refs.
+      const importId = readUuid(rawPayload, 'importId', 'import_id');
+      const ambiguous = readNum(rawPayload, 'ambiguous');
+      const conflicts = readNum(rawPayload, 'conflicts');
+      return {
+        eventType,
+        recordId: importId,
+        ids: { importId },
+        scalars: { ambiguous, conflicts },
+      };
+    }
+    case 'finance.portal_list.recorded': {
+      // Strictly exclude tax codes, filenames, credentials, and raw error text.
+      const listId = readUuid(rawPayload, 'listId', 'list_id');
+      return {
+        eventType,
+        recordId: listId,
+        ids: { listId },
+        scalars: {},
+      };
     }
     case 'finance.invoice.overdue': {
       const invoiceId = readUuid(rawPayload, 'invoiceId', 'invoice_id');

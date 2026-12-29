@@ -1290,6 +1290,8 @@ export const vi = {
       sign_obligation_renewal_due: 'Hợp đồng đến hạn gia hạn (30/14/7 ngày)',
       finance_payment_collection_received: 'Nhận tiền về tài khoản',
       finance_voucher_recorded: 'Ghi nhận phiếu thu chi',
+      finance_bank_imported: 'Nhập sao kê ngân hàng cần rà soát',
+      finance_portal_list_recorded: 'Ghi nhận bảng kê hóa đơn cổng thuế',
       finance_invoice_overdue: 'Hóa đơn bán hàng quá hạn (định kỳ)',
       finance_expense_budget_threshold_crossed: 'Ngân sách chi phí chạm ngưỡng 80%/100% (định kỳ)',
       finance_recurring_expense_due: 'Chi phí định kỳ đến hạn lập chứng từ (định kỳ)',
