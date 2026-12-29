@@ -1066,3 +1066,41 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION ludy_kernel.org_active_storage_bytes() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;
+
+-- ============================================================================
+-- 8. Worker-only sweep for abandoned draft attachments (message_id IS NULL)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION ludy_messenger.message_attachment_sweep_drafts(
+  p_ttl_hours integer DEFAULT 24,
+  p_limit integer DEFAULT 100
+) RETURNS TABLE (storage_key text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_hours integer := LEAST(GREATEST(COALESCE(p_ttl_hours, 24), 1), 720);
+  v_cap integer := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'MESSENGER_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  WITH due AS (
+    SELECT a.org_id, a.id
+      FROM ludy_messenger.message_attachment a
+     WHERE a.message_id IS NULL
+       AND a.created_at < pg_catalog.now() - pg_catalog.make_interval(hours => v_hours)
+     ORDER BY a.created_at ASC, a.id ASC
+     LIMIT v_cap
+     FOR UPDATE SKIP LOCKED
+  )
+  DELETE FROM ludy_messenger.message_attachment a
+   USING due
+   WHERE a.org_id = due.org_id AND a.id = due.id
+   RETURNING a.storage_key;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_sweep_drafts(integer, integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_sweep_drafts(integer, integer) TO ludy_worker;

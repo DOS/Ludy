@@ -506,13 +506,86 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
     expect((listPub.body?.items as Array<any>).some((item) => item.fileId === pdfOwnerId)).toBe(true);
     expect((await rpc('messenger/attachmentList', memberTok, { channelId: privateChannelId, limit: 20 }, orgA.slug)).status).toBe(404);
 
-    // 6. Deleting an unattached draft removes both DB row and blob.
+    // 6. Cross-user unbound draft theft in the same public channel is blocked (422 under RLS).
+    const stealDraft = await rpc(
+      'messenger/messageSend',
+      ownerTok,
+      { channelId: publicChannelId, body: 'steal draft', attachmentFileIds: [pdfMemberId] },
+      orgA.slug,
+    );
+    expect(stealDraft.status).toBe(422);
+
+    // Direct SQL trigger test: mutating storage_key or message_id on a bound row is blocked.
+    await expect(
+      admin(async (client) => {
+        await client.query(
+          `UPDATE ludy_messenger.message_attachment
+              SET storage_key = $1
+            WHERE org_id = $2::uuid AND id = $3::uuid`,
+          [`messenger/${orgA.orgId}/${randomUUID()}`, orgA.orgId, pdfOwnerId],
+        );
+      }),
+    ).rejects.toThrow(/MESSENGER_ATTACHMENT_IMMUTABLE/);
+
+    // Direct SQL trigger test: binding member's draft to owner's message is blocked.
+    const ownerPubMsgId = String(sendPub.body?.message?.id);
+    await expect(
+      admin(async (client) => {
+        await client.query(
+          `UPDATE ludy_messenger.message_attachment
+              SET message_id = $1::uuid
+            WHERE org_id = $2::uuid AND id = $3::uuid`,
+          [ownerPubMsgId, orgA.orgId, pdfMemberId],
+        );
+      }),
+    ).rejects.toThrow(/MESSENGER_ATTACHMENT_FORBIDDEN|MESSENGER_ATTACHMENT_MESSAGE_MISMATCH/);
+
+    // Worker sweep deletes expired unattached drafts and preserves fresh drafts & bound rows.
+    const expiredDraftId = randomUUID();
+    const expiredDraftKey = `messenger/${orgA.orgId}/${expiredDraftId}`;
+    blobs.set(expiredDraftKey, PDF_BYTES);
+    await admin(async (client) => {
+      await client.query(
+        `INSERT INTO ludy_messenger.message_attachment
+           (org_id, id, channel_id, message_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, created_at)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, NULL, $4::uuid, 'old.pdf', 'application/pdf', $5, $6, $7, pg_catalog.now() - interval '25 hours')`,
+        [
+          orgA.orgId,
+          expiredDraftId,
+          publicChannelId,
+          member.userId,
+          PDF_BYTES.byteLength,
+          createHash('sha256').update(PDF_BYTES).digest('hex'),
+          expiredDraftKey,
+        ],
+      );
+    });
+    const sweptKeys = await admin(async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker'}`);
+        const { rows } = await client.query<{ storage_key: string }>(
+          'SELECT storage_key FROM ludy_messenger.message_attachment_sweep_drafts(24, 100)',
+        );
+        await client.query('COMMIT');
+        return rows.map((r) => r.storage_key);
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    });
+    expect(sweptKeys).toContain(expiredDraftKey);
+    expect(sweptKeys).not.toContain(`messenger/${orgA.orgId}/${pdfMemberId}`);
+    expect(sweptKeys).not.toContain(`messenger/${orgA.orgId}/${pdfOwnerId}`);
+
+    // 7. Deleting an unattached draft removes both DB row and blob.
     const memberDraftKey = `messenger/${orgA.orgId}/${pdfMemberId}`;
     expect(blobs.has(memberDraftKey)).toBe(true);
     expect((await deleteDraftFromChannel(member, orgA.slug, publicChannelId, pdfMemberId)).status).toBe(200);
     expect(blobs.has(memberDraftKey)).toBe(false);
 
-    // 7. Deleting the private message removes attachment row, blob, download access, and Files tab entry.
+    // 8. Deleting the private message removes attachment row, blob, download access, and Files tab entry.
     expect((await rpc('messenger/messageDelete', ownerTok, { messageId: privateMessageId }, orgA.slug)).status).toBe(200);
     expect(blobs.has(jpegKey)).toBe(false);
     expect((await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);

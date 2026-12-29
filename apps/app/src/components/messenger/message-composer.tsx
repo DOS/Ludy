@@ -256,6 +256,8 @@ export function MessengerComposer({
   const mountedRef = useRef(true);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const reservedCountRef = useRef(0);
+  const removedDraftIdsRef = useRef<Set<string>>(new Set());
+  const sentFileIdsRef = useRef<Set<string>>(new Set());
   const draftAttachmentsRef = useRef<MessengerDraftAttachment[]>([]);
   draftAttachmentsRef.current = draftAttachments;
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -276,8 +278,15 @@ export function MessengerComposer({
         URL.revokeObjectURL(url);
       }
       previewUrlsRef.current.clear();
+      if (channelId) {
+        for (const entry of draftAttachmentsRef.current) {
+          if (entry.status === 'ready' && entry.uploaded && !sentFileIdsRef.current.has(entry.uploaded.fileId)) {
+            void deleteMessengerDraftAttachment(channelId, entry.uploaded.fileId, orgSlug).catch(() => {});
+          }
+        }
+      }
     };
-  }, []);
+  }, [channelId, orgSlug]);
 
   const revokePreviewUrl = useCallback((url: string | null) => {
     if (!url) return;
@@ -356,7 +365,11 @@ export function MessengerComposer({
 
         void uploadMessengerAttachment(channelId, file, orgSlug)
           .then((uploaded) => {
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || removedDraftIdsRef.current.has(itemId)) {
+              removedDraftIdsRef.current.delete(itemId);
+              void deleteMessengerDraftAttachment(channelId, uploaded.fileId, orgSlug).catch(() => {});
+              return;
+            }
             setDraftAttachments((prev) =>
               prev.map((entry) =>
                 entry.id === itemId
@@ -390,6 +403,9 @@ export function MessengerComposer({
   const handleRemoveDraftAttachment = useCallback(
     (id: string) => {
       const target = draftAttachmentsRef.current.find((entry) => entry.id === id);
+      if (target?.status === 'uploading') {
+        removedDraftIdsRef.current.add(id);
+      }
       const draftToDelete = target?.status === 'ready' && target.uploaded ? target.uploaded.fileId : null;
       if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
       setDraftAttachments((prev) => {
@@ -624,6 +640,7 @@ export function MessengerComposer({
     const savedCoworkerAliases = pickedCoworkerAliases;
     const savedAttachments = draftAttachments;
     const attachmentFileIds = readyAttachments.map((item) => item.uploaded.fileId);
+    for (const id of attachmentFileIds) sentFileIdsRef.current.add(id);
     const resolvedMentions = resolveSubmissionMentions(
       trimmed,
       savedHumans,
@@ -653,6 +670,7 @@ export function MessengerComposer({
         }
       })
       .catch(() => {
+        for (const id of attachmentFileIds) sentFileIdsRef.current.delete(id);
         // Restore draft, tracked mentions, and attachments when send fails.
         setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
         setDraftAttachments((prev) => {
@@ -662,6 +680,9 @@ export function MessengerComposer({
           }
           for (const item of savedAttachments) {
             if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+            if (item.status === 'ready' && item.uploaded && channelId) {
+              void deleteMessengerDraftAttachment(channelId, item.uploaded.fileId, orgSlug).catch(() => {});
+            }
           }
           return prev;
         });

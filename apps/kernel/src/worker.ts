@@ -4191,6 +4191,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           boss.send(QUEUES.messengerHookDeliver, job, { singletonKey: jobKey(job.orgId, QUEUES.messengerHookDeliver, job.id), retryLimit: WAKE_RETRY_LIMIT, retryDelay: WAKE_RETRY_DELAY_SECONDS, retryBackoff: true, expireInSeconds: WAKE_JOB_EXPIRE_SECONDS }),
       });
       if (done.handedOver + done.expired + done.failures > 0) console.log(`[messenger-hook-sweep] handed over ${done.handedOver}, expired ${done.expired}, failures ${done.failures}`);
+      const expiredDrafts = await sql<{ storage_key: string }>`
+        SELECT storage_key FROM ludy_messenger.message_attachment_sweep_drafts(24, 100)
+      `.execute(deps.workerDb);
+      for (const row of expiredDrafts.rows) {
+        await deps.store.delete(row.storage_key).catch((err: unknown) => {
+          console.error('[messenger-attachment-sweep] failed to delete expired draft blob', err instanceof Error ? err.name : 'error');
+        });
+      }
+      if (expiredDrafts.rows.length > 0) {
+        console.log(`[messenger-attachment-sweep] removed ${expiredDrafts.rows.length} expired draft attachment(s)`);
+      }
     });
     await boss.schedule(QUEUES.messengerHookSweep, MESSENGER_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {

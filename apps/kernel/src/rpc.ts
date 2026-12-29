@@ -24481,7 +24481,10 @@ export function createRpcHandler(
           const { idempotencyKey, ...rest } = input;
           const keysToDelete = await runtime
             .query<string[]>('messenger.attachment.message_keys', { messageId: rest.messageId }, { actor, orgId })
-            .catch(() => [] as string[]);
+            .catch((err: unknown) => {
+              console.error('[messenger-attachments] failed to fetch attachment keys before delete', err instanceof Error ? err.name : 'error');
+              return [] as string[];
+            });
           const deleted = await runtime.execute<MessengerMessageView>('messenger.message.delete', rest, {
             actor,
             orgId,
@@ -24489,7 +24492,9 @@ export function createRpcHandler(
           });
           if (deleted.deletedAt !== null && keysToDelete.length > 0 && store) {
             for (const key of keysToDelete) {
-              await store.delete(key).catch(() => {});
+              await store.delete(key).catch((err: unknown) => {
+                console.error('[messenger-attachments] failed to delete message attachment blob', err instanceof Error ? err.name : 'error');
+              });
             }
           }
           return deleted;
