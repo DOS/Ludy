@@ -214,7 +214,7 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     });
     expect(ledgerCount).toBe(0);
 
-    // Duplicate staging request is rejected with 409 DUPLICATE_CUSTOMS_PROPOSAL
+    // Duplicate staging request is rejected with 409 DUPLICATE_CUSTOMS_PROPOSAL (including overlapping quarter 2026-Q3)
     const dupStageRes = await rpc('financeCustoms/stageProposal', token, {
       period: '2026-09',
       draftKind: 'import_vat_accrual',
@@ -222,6 +222,14 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
       declarations: parsed.declarations,
     });
     expect(dupStageRes.status).toBe(409);
+
+    const overlapQuarterRes = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-Q3',
+      draftKind: 'import_vat_accrual',
+      entryDate: '2026-09-30',
+      declarations: parsed.declarations.map((d) => ({ ...d, period: '2026-Q3' })),
+    });
+    expect(overlapQuarterRes.status).toBe(409);
 
     // Reconcile reports missing GNT 1702 & missing ledger activity, and excludes domestic GNT 1701
     const recRes = await rpc('financeCustoms/reconcile', token, {

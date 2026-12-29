@@ -209,8 +209,19 @@ function normalizeTaxCode(raw: string | undefined): string | undefined {
   return cleaned;
 }
 
+const NUMERIC_TAG = '\u0001num:';
+
+function unwrapNumericHint(raw: string, locale: CustomsNumberLocale): { text: string; locale: CustomsNumberLocale } {
+  if (raw.startsWith(NUMERIC_TAG)) {
+    return { text: raw.slice(NUMERIC_TAG.length), locale: 'en' };
+  }
+  return { text: raw, locale };
+}
+
 function parseLocaleDecimal(raw: string, locale: CustomsNumberLocale, currencyCode: string, fieldName: string): DecimalValue {
-  const compact = raw
+  const unwrapped = unwrapNumericHint(raw, locale);
+  locale = unwrapped.locale;
+  const compact = unwrapped.text
     .trim()
     .replace(/[\s\u00a0\u202f]+/g, '')
     .replace(/(?:VND|USD|EUR|JPY|CNY|KRW|GBP|SGD|AUD|THB|VNĐ|đ|₫)$/i, '');
@@ -310,11 +321,12 @@ function parsePositiveRate(raw: string | undefined, currencyCode: string, locale
   if (!raw || raw.trim() === '') {
     throw new CustomsParseError('INVALID_EXCHANGE_RATE', `Non-VND declaration (${currencyCode}) requires a positive customsExchangeRate`);
   }
-  const trimmed = raw.trim();
+  const unwrapped = unwrapNumericHint(raw.trim(), locale);
+  const trimmed = unwrapped.text;
   const effectiveLocale: CustomsNumberLocale =
-    locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && !LOW_UNIT_CURRENCIES.has(currencyCode)
+    unwrapped.locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && !LOW_UNIT_CURRENCIES.has(currencyCode)
       ? 'vi'
-      : locale;
+      : unwrapped.locale;
   const parsed = parseLocaleDecimal(trimmed, effectiveLocale, effectiveLocale === 'vi' ? 'VND' : 'USD', 'customsExchangeRate');
   if (!parsed.isPositive() || parsed.isZero()) {
     throw new CustomsParseError('INVALID_EXCHANGE_RATE', 'Customs exchange rate must be greater than zero');
@@ -810,6 +822,7 @@ function readZipEntryBytes(archive: Uint8Array, entry: ZipEntry): Uint8Array {
 interface TabularCell {
   readonly text: string;
   readonly isPercent?: boolean;
+  readonly isNumeric?: boolean;
 }
 
 function colRefToIndex(ref: string): number {
@@ -965,6 +978,7 @@ function readXlsxRows(
       const styleKind = styleIdx >= 0 ? styleKinds[styleIdx] : undefined;
       let text = '';
       let isPercent = false;
+      let isNumeric = false;
 
       if (cellType === 'inlineStr') {
         const walk = (n: XmlNode) => {
@@ -989,15 +1003,21 @@ function readXlsxRows(
             text = excelSerialToIso(rawV, date1904) ?? rawV;
           } else if (styleKind === 'percent') {
             isPercent = true;
+            isNumeric = true;
             text = normalizeRawExcelNumber(rawV);
           } else {
+            isNumeric = true;
             text = normalizeRawExcelNumber(rawV);
           }
         }
       }
 
       while (row.length < colIdx) row.push({ text: '' });
-      row[colIdx] = { text: text.trim(), ...(isPercent ? { isPercent: true } : {}) };
+      row[colIdx] = {
+        text: text.trim(),
+        ...(isPercent ? { isPercent: true } : {}),
+        ...(isNumeric ? { isNumeric: true } : {}),
+      };
     }
     if (row.some((c) => c.text !== '')) rows.push(row);
   }
@@ -1211,47 +1231,70 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
 
   const grouped = new Map<string, { header: StructuredCustomsDeclarationInput; lines: StructuredCustomsHsLineInput[] }>();
   const order: string[] = [];
+  let lastDeclNo: string | null = null;
 
   for (let r = headerIndex + 1; r < rows.length; r += 1) {
     const row = rows[r] ?? [];
-    const declNo = val(row, 'declarationNo');
-    if (!declNo) continue;
     const hsCode = val(row, 'hsCode');
+    const explicitDeclNo = val(row, 'declarationNo');
+    let declNo = explicitDeclNo;
+    if (!declNo) {
+      if (hsCode) {
+        if (!lastDeclNo) {
+          throw new CustomsParseError(
+            'MISSING_REQUIRED_FIELD',
+            `HS line "${hsCode}" at row ${r + 1} has no declarationNo and no preceding declaration`,
+          );
+        }
+        declNo = lastDeclNo;
+      } else {
+        continue;
+      }
+    }
+    lastDeclNo = declNo;
     const existing = grouped.get(declNo);
+    const numStr = (col: CustomsTableCol): string | undefined => {
+      const cell = cellOf(row, col);
+      const t = cell?.text.trim();
+      if (!t) return undefined;
+      return cell?.isNumeric ? `${NUMERIC_TAG}${t}` : t;
+    };
     const line: StructuredCustomsHsLineInput | null = hsCode
       ? {
           hsCode,
           description: val(row, 'description'),
-          quantity: val(row, 'quantity'),
+          quantity: numStr('quantity'),
           unit: val(row, 'unit'),
           originCountry: val(row, 'originCountry'),
-          cifForeign: val(row, 'cifForeign'),
-          cifVnd: val(row, 'cifVnd'),
+          cifForeign: numStr('cifForeign'),
+          cifVnd: numStr('cifVnd'),
           importDutyRatePct: normalizePercentCell(cellOf(row, 'importDutyRatePct')),
-          importDutyVnd: val(row, 'importDutyVnd'),
+          importDutyVnd: numStr('importDutyVnd'),
           sctRatePct: normalizePercentCell(cellOf(row, 'sctRatePct')),
-          sctVnd: val(row, 'sctVnd'),
-          envTaxVnd: val(row, 'envTaxVnd'),
+          sctVnd: numStr('sctVnd'),
+          envTaxVnd: numStr('envTaxVnd'),
           vatRatePct: normalizePercentCell(cellOf(row, 'vatRatePct')),
-          importVatVnd: val(row, 'importVatVnd'),
+          importVatVnd: numStr('importVatVnd'),
         }
       : null;
 
     if (existing) {
-      const checkSame = (field: keyof StructuredCustomsDeclarationInput, nextVal: string | undefined) => {
-        const prevVal = existing.header[field];
-        if (typeof prevVal === 'string' && nextVal !== undefined && prevVal !== nextVal) {
-          throw new CustomsParseError(
-            'DUPLICATE_DECLARATION',
-            `Duplicate declarationNo "${declNo}" has conflicting ${String(field)} values ("${prevVal}" vs "${nextVal}")`,
-          );
-        }
-      };
-      checkSame('clearanceDate', val(row, 'clearanceDate'));
-      checkSame('direction', val(row, 'direction'));
-      checkSame('importerTaxCode', val(row, 'importerTaxCode'));
-      checkSame('currencyCode', val(row, 'currencyCode'));
-      checkSame('customsExchangeRate', val(row, 'customsExchangeRate'));
+      if (explicitDeclNo) {
+        const checkSame = (field: keyof StructuredCustomsDeclarationInput, nextVal: string | undefined) => {
+          const prevVal = existing.header[field];
+          if (typeof prevVal === 'string' && nextVal !== undefined && prevVal !== nextVal) {
+            throw new CustomsParseError(
+              'DUPLICATE_DECLARATION',
+              `Duplicate declarationNo "${declNo}" has conflicting ${String(field)} values ("${prevVal}" vs "${nextVal}")`,
+            );
+          }
+        };
+        checkSame('clearanceDate', val(row, 'clearanceDate'));
+        checkSame('direction', val(row, 'direction'));
+        checkSame('importerTaxCode', val(row, 'importerTaxCode'));
+        checkSame('currencyCode', val(row, 'currencyCode'));
+        checkSame('customsExchangeRate', numStr('customsExchangeRate'));
+      }
       if (!line) {
         throw new CustomsParseError(
           'DUPLICATE_DECLARATION',
@@ -1279,13 +1322,13 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
         supplierName: val(row, 'supplierName'),
         customsOfficeCode: val(row, 'customsOfficeCode'),
         currencyCode: val(row, 'currencyCode'),
-        customsExchangeRate: val(row, 'customsExchangeRate'),
-        cifForeign: hsCode ? undefined : val(row, 'cifForeign'),
-        cifVnd: hsCode ? undefined : val(row, 'cifVnd'),
-        importDutyVnd: hsCode ? undefined : val(row, 'importDutyVnd'),
-        sctVnd: hsCode ? undefined : val(row, 'sctVnd'),
-        envTaxVnd: hsCode ? undefined : val(row, 'envTaxVnd'),
-        importVatVnd: hsCode ? undefined : val(row, 'importVatVnd'),
+        customsExchangeRate: numStr('customsExchangeRate'),
+        cifForeign: hsCode ? undefined : numStr('cifForeign'),
+        cifVnd: hsCode ? undefined : numStr('cifVnd'),
+        importDutyVnd: hsCode ? undefined : numStr('importDutyVnd'),
+        sctVnd: hsCode ? undefined : numStr('sctVnd'),
+        envTaxVnd: hsCode ? undefined : numStr('envTaxVnd'),
+        importVatVnd: hsCode ? undefined : numStr('importVatVnd'),
       },
       lines: line ? [line] : [],
     });
@@ -1710,13 +1753,8 @@ export function parseVnaccsCustomsDeclarations(
 
   const declarations: VnaccsDeclaration[] = [];
   const warnings: string[] = [];
-  if (directionMissing) {
-    warnings.push(`Declaration ${declarationNo} omitted declaration direction/type code; assumed import. Verify before filing.`);
-  }
   let skippedOutOfPeriodCount = 0;
 
-  const effectiveLocale: CustomsNumberLocale =
-    sourceFormat === 'xlsx' ? 'en' : numberLocale;
   for (const raw of rawDeclarations) {
     const res = normalizeDeclaration(raw, {
       orgId: options.orgId,
@@ -1725,7 +1763,7 @@ export function parseVnaccsCustomsDeclarations(
       periodFrom: periodInfo.from,
       periodTo: periodInfo.to,
       clientTaxCode: options.clientTaxCode,
-      numberLocale: effectiveLocale,
+      numberLocale,
       outOfPeriodPolicy,
       sourceFormat,
       filename,

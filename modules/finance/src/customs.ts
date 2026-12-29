@@ -40,6 +40,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
+import { vatReportDocumentCount } from './vat-export.ts';
 import { buildVat01Xml, resolveXmlCustomsIndicators, xmlCarryForward } from './vat-xml.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -208,9 +209,44 @@ function draftTag(kind: CustomsDraftKind, period: string): string {
 
 const CUSTOMS_TAG_RE = /\[CUSTOMS:(33312|GNT1702|3333):((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]))\]/;
 
+function overlappingCustomsPeriods(periodText: string): string[] {
+  const p = vatPeriod(periodText);
+  if (p.kind === 'month') {
+    const [year, month] = p.period.split('-').map(Number) as [number, number];
+    const q = Math.ceil(month / 3);
+    return [p.period, `${year}-Q${q}`];
+  }
+  const [year, qPart] = p.period.split('-Q') as [string, string];
+  const firstMonth = (Number(qPart) - 1) * 3 + 1;
+  return [
+    p.period,
+    `${year}-${String(firstMonth).padStart(2, '0')}`,
+    `${year}-${String(firstMonth + 1).padStart(2, '0')}`,
+    `${year}-${String(firstMonth + 2).padStart(2, '0')}`,
+  ];
+}
+
+async function assertVatFilingPeriodMatch(ctx: QueryContext, period: ReturnType<typeof vatPeriod>): Promise<void> {
+  const org = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['vat_filing_period'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (org?.vat_filing_period && org.vat_filing_period !== period.kind) {
+    throw new DomainError(
+      'PERIOD_KIND_MISMATCH',
+      422,
+      org.vat_filing_period === 'month'
+        ? 'Organization files VAT monthly; select a month period.'
+        : 'Organization files VAT quarterly; select a quarter period.',
+    );
+  }
+}
+
 /**
  * Serializes and guards `[CUSTOMS:<kind>:<period>]` journal vouchers at prepare, stage, and record time.
- * Blocks duplicate posted entries or concurrent pending/approved proposals for the same entity, kind, and period.
+ * Locks per (org, entity, kind) and blocks overlapping month/quarter entries or pending proposals, plus
+ * rejects approval if an untagged manual entry touched the target tax account after proposal creation.
  */
 export async function refuseSecondCustomsEntry(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -220,50 +256,90 @@ export async function refuseSecondCustomsEntry(
 ): Promise<void> {
   const match = CUSTOMS_TAG_RE.exec(description);
   if (!match?.[1] || !match[2]) return;
-  const tag = `[CUSTOMS:${match[1]}:${match[2]}]`;
+  const tagPrefix = match[1];
+  const periodText = match[2];
+  const overlaps = overlappingCustomsPeriods(periodText);
+  const overlapTags = overlaps.map((p) => `[CUSTOMS:${tagPrefix}:${p}]`);
   const kind: CustomsDraftKind =
-    match[1] === '33312'
+    tagPrefix === '33312'
       ? 'import_vat_accrual'
-      : match[1] === 'GNT1702'
+      : tagPrefix === 'GNT1702'
         ? 'import_vat_payment'
         : 'import_duty_accrual';
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_customs:${ctx.orgId}:${legalEntityId}:${match[2]}:${kind}`}, 0))`.execute(
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_customs:${ctx.orgId}:${legalEntityId}:${kind}`}, 0))`.execute(
     ctx.trx,
   );
 
-  const existingEntry = await ctx.trx
-    .selectFrom('ludy_finance.journal_entry as e')
-    .select(['e.id'])
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.legal_entity_id', '=', legalEntityId)
-    .where('e.reverses_entry_id', 'is', null)
-    .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
-    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
-    .executeTakeFirst();
-  if (existingEntry) {
-    throw new DomainError(
-      'DUPLICATE_CUSTOMS_PROPOSAL',
-      409,
-      `A posted customs entry for ${tag} already exists; reverse it before staging or posting a replacement.`,
-    );
+  for (const tag of overlapTags) {
+    const existingEntry = await ctx.trx
+      .selectFrom('ludy_finance.journal_entry as e')
+      .select(['e.id'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.legal_entity_id', '=', legalEntityId)
+      .where('e.reverses_entry_id', 'is', null)
+      .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
+      .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+      .executeTakeFirst();
+    if (existingEntry) {
+      throw new DomainError(
+        'DUPLICATE_CUSTOMS_PROPOSAL',
+        409,
+        `A posted customs entry for ${tag} already exists (overlapping ${periodText}); reverse it before staging or posting.`,
+      );
+    }
+
+    let pendingQuery = ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('command', '=', JOURNAL_VOUCHER_COMMAND)
+      .where('status', 'in', ['pending', 'approved'])
+      .where(sql<boolean>`pg_catalog.strpos(COALESCE(payload ->> 'description', ''), ${tag}) > 0`);
+    if (ownProposalId) pendingQuery = pendingQuery.where('id', '<>', ownProposalId);
+    const pendingProposal = await pendingQuery.executeTakeFirst();
+    if (pendingProposal) {
+      throw new DomainError(
+        'DUPLICATE_CUSTOMS_PROPOSAL',
+        409,
+        `A pending customs journal proposal for ${tag} already awaits approval (overlapping ${periodText}).`,
+      );
+    }
   }
 
-  let pendingQuery = ctx.trx
-    .selectFrom('ludy_kernel.proposal')
-    .select(['id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', legalEntityId)
-    .where('command', '=', JOURNAL_VOUCHER_COMMAND)
-    .where('status', 'in', ['pending', 'approved'])
-    .where(sql<boolean>`pg_catalog.strpos(COALESCE(payload ->> 'description', ''), ${tag}) > 0`);
-  if (ownProposalId) pendingQuery = pendingQuery.where('id', '<>', ownProposalId);
-  const pendingProposal = await pendingQuery.executeTakeFirst();
-  if (pendingProposal) {
-    throw new DomainError(
-      'DUPLICATE_CUSTOMS_PROPOSAL',
-      409,
-      `A pending customs journal proposal for ${tag} already awaits approval.`,
-    );
+  // At approval time, reject if an untagged manual posting touched the target tax account after proposal creation.
+  if (ownProposalId) {
+    const own = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', ownProposalId)
+      .executeTakeFirst();
+    if (own?.created_at) {
+      const p = vatPeriod(periodText);
+      const acctPrefix = tagPrefix === '3333' ? '3333' : '33312';
+      const { rows } = await sql<{ cnt: string }>`
+        SELECT pg_catalog.count(*)::text AS cnt
+        FROM ludy_finance.journal_line l
+        JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.legal_entity_id = ${legalEntityId}::uuid
+          AND e.entry_date >= ${p.from}::date
+          AND e.entry_date <= ${p.to}::date
+          AND e.created_at > ${own.created_at}
+          AND e.reverses_entry_id IS NULL
+          AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(
+        ctx.trx,
+      );
+      if (Number(rows[0]?.cnt ?? '0') > 0) {
+        throw new DomainError(
+          'STALE_CUSTOMS_PROPOSAL',
+          409,
+          `Ledger account ${acctPrefix} changed in ${periodText} after this proposal was staged; restage from reconciled figures.`,
+        );
+      }
+    }
   }
 }
 
@@ -471,6 +547,8 @@ export const customsXmlPreviewQuery = defineQuery({
       ct23aSource: resolved.ct23aSource,
       ct24aSource: resolved.ct24aSource,
       ct24aBasis: computed?.basis ?? 'none',
+      carryForwardSource: carried.source,
+      documentCount: vatReportDocumentCount(report) + input.declarations.length,
     };
   },
 });
@@ -501,6 +579,7 @@ export const customsStageProposalCommand = defineCommand({
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await assertVatFilingPeriodMatch(ctx, period);
     const { regime } = await assertVndCustomsSupport(ctx, legalEntityId, input.entryDate);
     const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
     assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);

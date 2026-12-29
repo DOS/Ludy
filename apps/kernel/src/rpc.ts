@@ -14013,11 +14013,11 @@ export function createRpcHandler(
             {
               period: out.period,
               legalEntityId: out.legalEntityId,
-              documents: input.declarations.length,
+              documents: out.documentCount,
               format: 'htkk_01gtgt_xml',
               ...(input.deductInput ? { deductInput: true } : {}),
               ...(input.deductSuggested ? { deductSuggested: true } : {}),
-              carryForward: input.carriedForward !== undefined ? 'edited' : 'none',
+              carryForward: out.carryForwardSource,
             },
             { actor, orgId },
           );

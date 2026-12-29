@@ -372,5 +372,7 @@ export const zCustomsXmlPreviewOut = z.object({
   ct23aSource: z.enum(['customs', 'edited', 'none']),
   ct24aSource: z.enum(['customs', 'edited', 'none']),
   ct24aBasis: zCustomsCt24aBasis,
+  carryForwardSource: z.enum(['previous', 'edited', 'none']),
+  documentCount: z.number().int().nonnegative(),
 });
 export type CustomsXmlPreviewOut = z.infer<typeof zCustomsXmlPreviewOut>;

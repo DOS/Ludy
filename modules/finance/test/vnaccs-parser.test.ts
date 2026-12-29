@@ -292,6 +292,73 @@ describe('vnaccs-parser', () => {
     ).toThrow(expect.objectContaining({ code: 'DUPLICATE_DECLARATION' }));
   });
 
+  it('attaches merged blank-declarationNo HS lines to preceding declaration and preserves VN text cells in XLSX', () => {
+    const mergedCsv = [
+      'declarationNo,direction,clearanceDate,hsCode,cifVnd,importVatVnd',
+      '105010,A11,2026-09-12,84713020,10000000,1000000',
+      ',,,85176299,5000000,500000',
+    ].join('\n');
+    const merged = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'merged.csv', content: mergedCsv },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(merged.declarations).toHaveLength(1);
+    expect(merged.declarations[0]?.hsLines).toHaveLength(2);
+    expect(merged.declarations[0]?.cifVnd).toBe('15000000');
+    expect(merged.declarations[0]?.importVatVnd).toBe('1500000');
+
+    const wb = `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="VN" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`;
+    const rels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+      </Relationships>`;
+    const sst = `<?xml version="1.0" encoding="UTF-8"?>
+      <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <si><t>declarationNo</t></si>
+        <si><t>direction</t></si>
+        <si><t>clearanceDate</t></si>
+        <si><t>currencyCode</t></si>
+        <si><t>customsExchangeRate</t></si>
+        <si><t>cifForeign</t></si>
+        <si><t>importVatVnd</t></si>
+        <si><t>105011</t></si>
+        <si><t>A11</t></si>
+        <si><t>2026-09-12</t></si>
+        <si><t>USD</t></si>
+        <si><t>25.450</t></si>
+        <si><t>100</t></si>
+        <si><t>500.000</t></si>
+      </sst>`;
+    const sheet = `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c>
+            <c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c><c r="F1" t="s"><v>5</v></c><c r="G1" t="s"><v>6</v></c>
+          </row>
+          <row r="2">
+            <c r="A2" t="s"><v>7</v></c><c r="B2" t="s"><v>8</v></c><c r="C2" t="s"><v>9</v></c>
+            <c r="D2" t="s"><v>10</v></c><c r="E2" t="s"><v>11</v></c><c r="F2" t="s"><v>12</v></c><c r="G2" t="s"><v>13</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`;
+    const vnXlsx = buildTestZip([
+      { name: 'xl/workbook.xml', content: wb },
+      { name: 'xl/_rels/workbook.xml.rels', content: rels },
+      { name: 'xl/sharedStrings.xml', content: sst },
+      { name: 'xl/worksheets/sheet1.xml', content: sheet },
+    ]);
+    const parsedVn = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'vn-text.xlsx', content: vnXlsx },
+      { orgId: 'org-1', period: '2026-09', numberLocale: 'auto' },
+    );
+    expect(parsedVn.declarations[0]?.customsExchangeRate).toBe('25450');
+    expect(parsedVn.declarations[0]?.importVatVnd).toBe('500000');
+  });
+
   it('rejects ReDoS-like XML attribute bombs quickly, accepts Tien thue GTGT, preserves KRW rate, and warns on omitted direction/VAT', () => {
     const bomb = `<VNACCS ${'a'.repeat(50_000)}></VNACCS>`;
     const started = Date.now();

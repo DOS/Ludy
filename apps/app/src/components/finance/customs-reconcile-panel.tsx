@@ -124,6 +124,7 @@ export function CustomsReconcilePanel({
 
   const scopeKey = `${slug}:${orgId}:${legalEntityId ?? 'default'}:${period}`;
   const scopeSeqRef = useRef(0);
+  const parseSeqRef = useRef(0);
   const activeScopeKeyRef = useRef(scopeKey);
   activeScopeKeyRef.current = scopeKey;
 
@@ -149,9 +150,14 @@ export function CustomsReconcilePanel({
     setXmlStatus(null);
   };
 
-  // Clear all staged state and bump request sequence on org/entity/period change so stale responses never leak.
+  // Strip heavy hsLines & warnings when sending declarations back under /api/rpc/* 1 MiB body limit.
+  const compactDecls = (items: readonly VnaccsDeclaration[]): VnaccsDeclaration[] =>
+    items.map((d) => ({ ...d, hsLines: [], warnings: [] }));
+
+  // Clear all staged state and bump request sequences on org/entity/period change so stale responses never leak.
   useEffect(() => {
     scopeSeqRef.current += 1;
+    parseSeqRef.current += 1;
     setDeclarations([]);
     setParseWarnings([]);
     setParseSkipped(0);
@@ -178,7 +184,7 @@ export function CustomsReconcilePanel({
       }
       const pinnedClient = clientForOrg(vars.orgSlug);
       const contentBase64 = await fileToBase64(vars.file);
-      if (scopeSeqRef.current !== vars.seq || activeScopeKeyRef.current !== vars.capturedScopeKey) {
+      if (parseSeqRef.current !== vars.seq || activeScopeKeyRef.current !== vars.capturedScopeKey) {
         throw new Error('SCOPE_CHANGED');
       }
       const res = await pinnedClient.financeCustoms.parse({
@@ -194,7 +200,7 @@ export function CustomsReconcilePanel({
       return { res, capturedScopeKey: vars.capturedScopeKey, seq: vars.seq };
     },
     onSuccess: ({ res, capturedScopeKey, seq }) => {
-      if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
+      if (parseSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
       setUploadError(null);
       setDeclarations(res.declarations);
       setParseWarnings(res.warnings);
@@ -221,7 +227,7 @@ export function CustomsReconcilePanel({
     mutationFn: async () => {
       const capturedScopeKey = scopeKey;
       const seq = scopeSeqRef.current;
-      const snapDecls = [...declarations];
+      const snapDecls = compactDecls(declarations);
       const snapGnts = [...gntReceipts];
       const res = await clientForOrg(slug).financeCustoms.reconcile({
         period,
@@ -251,7 +257,7 @@ export function CustomsReconcilePanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         draftKind,
         entryDate: periodTo,
-        declarations: [...reconciledSnapshot.declarations],
+        declarations: compactDecls(reconciledSnapshot.declarations),
         ...(reconciledSnapshot.gntReceipts.length > 0 ? { gntReceipts: [...reconciledSnapshot.gntReceipts] } : {}),
       });
       return { capturedScopeKey, seq, res };
@@ -269,7 +275,7 @@ export function CustomsReconcilePanel({
       const res = await clientForOrg(slug).financeCustoms.xmlPreview({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
-        declarations: [...declarations],
+        declarations: compactDecls(declarations),
         ...(gntReceipts.length > 0 ? { gntReceipts: [...gntReceipts] } : {}),
         ...(effectiveCt23aOverride !== undefined ? { importedGoodsValue: effectiveCt23aOverride } : {}),
         ...(effectiveCt24aOverride !== undefined ? { importedGoodsVat: effectiveCt24aOverride } : {}),
@@ -287,7 +293,8 @@ export function CustomsReconcilePanel({
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file || !slug) return;
-    parseMutation.mutate({ file, capturedScopeKey: scopeKey, seq: scopeSeqRef.current, orgSlug: slug });
+    parseSeqRef.current += 1;
+    parseMutation.mutate({ file, capturedScopeKey: scopeKey, seq: parseSeqRef.current, orgSlug: slug });
   };
 
   const handleAddGnt = (event: React.FormEvent) => {
