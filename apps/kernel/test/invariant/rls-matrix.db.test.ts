@@ -8605,24 +8605,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #10094 (Stage 38B, Step 0): salted-scrypt employee kiosk PIN credentials (16-byte pin_salt, scrypt hex64 pin_hash, lockout counters). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). Lands in PENDING_TABLES before its migration.
-  'ludy_hr.employee_kiosk_pin': {
-    make: (o) => {
-      const employee = randomUUID();
-      return {
-        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
-        row: {
-          org_id: o.id,
-          id: randomUUID(),
-          employee_id: employee,
-          kiosk_code: hrKioskCode(),
-          pin_salt: `\\x${randomBytes(16).toString('hex')}`,
-          pin_hash: hex64(),
-        },
-      };
-    },
-  },
-  // #13685 (Wave 36-3, Step 0): Visual Onboarding Day 1-90 & Exit checklist journey items (owner/admin manage; linked employee reads own non-sensitive items only; agent, system, MCP, and member_vy contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #13685 (Wave 36-3, Step 0): Visual Onboarding Day 1-90 & Exit checklist journey items (owner/admin manage; linked employee reads own non-sensitive items only; agent, system, MCP, and member_vy contexts read and write none). Omits created_by so DEFAULT ludy_kernel.ctx_user_id() runs for admin and cross-org probes. Lands in PENDING_TABLES before its migration.
   'ludy_hr.employee_journey_item': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -8645,7 +8628,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           owner_role: 'hr',
           status: 'pending',
           is_sensitive: false,
-          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #10094 (Stage 38B, Step 0): salted-scrypt employee kiosk PIN credentials (16-byte pin_salt, scrypt hex64 pin_hash, lockout counters). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_kiosk_pin': {
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          kiosk_code: hrKioskCode(),
+          pin_salt: `\\x${randomBytes(16).toString('hex')}`,
+          pin_hash: hex64(),
         },
       };
     },
