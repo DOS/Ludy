@@ -18,6 +18,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -3122,25 +3123,65 @@ function ResolveButton({
     },
   });
   const resolved = conversation.status === 'resolved';
+  const label = resolved ? t('reopen') : t('resolve');
   const pending = resolve.isPending || reopen.isPending;
   const failure = resolved ? reopen.error : resolve.error;
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        className={cn('h-7 shrink-0 rounded-md px-2.5 text-xs', TOUCH_BUTTON)}
-        variant={resolved ? 'outline' : 'default'}
-        loading={pending}
-        data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
-        onClick={() => {
-          if (pending) return;
-          if (resolved) reopen.mutate();
-          else resolve.mutate();
-        }}
-      >
-        {resolved ? t('reopen') : t('resolve')}
-      </Button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="sm"
+              aria-label={label}
+              className={cn(
+                'ludy-thread-resolve h-7 shrink-0 rounded-md px-2.5 text-xs pointer-coarse:min-w-11',
+                TOUCH_BUTTON,
+              )}
+              variant={resolved ? 'outline' : 'default'}
+              loading={pending}
+              data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
+              onClick={() => {
+                if (pending) return;
+                if (resolved) reopen.mutate();
+                else resolve.mutate();
+              }}
+            />
+          }
+        >
+          {resolved ? (
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="ludy-thread-resolve-icon size-3.5 shrink-0"
+            >
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          ) : (
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="ludy-thread-resolve-icon size-3.5 shrink-0"
+            >
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          )}
+          <span className="ludy-thread-resolve-label">{label}</span>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
       {!onErrorChange && failure && <ErrorText>{errorMessage(failure)}</ErrorText>}
     </>
   );
