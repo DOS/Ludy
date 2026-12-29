@@ -1704,8 +1704,34 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
         suspendMailboxIds: [],
       },
     );
-    expect(midFlightJob1).toMatchObject({ rotatedCount: 1, suspendedCount: 0 });
-    expect(localProv.getMailbox(midFlightBox.emailAddress)?.status).toBe('active');
+    // Because member_offboard re-reads status immediately before suspending, it catches the mid-flight
+    // last-member departure right after rotatePassword and suspends Stalwart immediately.
+    expect(midFlightJob1).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
+    expect(localProv.getMailbox(midFlightBox.emailAddress)?.status).toBe('suspended');
+
+    // Also verify ack_revoke's suspensionSatisfied guard directly: an ack without upstreamSuspendedMailboxIds
+    // or suspendMailboxIds MUST refuse to clear hosted_revoke_requested_at on a suspended mailbox.
+    await worker.execute(
+      'mail.mailbox.revoke_for_member',
+      { userId: member4 },
+      { actor: { type: 'system', component: 'mail.revoke' }, orgId },
+    );
+    await adminQuery(
+      `UPDATE ludy_mail.mailbox_account
+       SET hosted_revoke_requested_at = now()
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, midFlightBox.id],
+    );
+    const blockedAck = await worker.execute<{ acknowledgedCount: number; notifiedCount: number }>(
+      'mail.hosted_mailbox.ack_revoke',
+      {
+        mailboxIds: [midFlightBox.id],
+        rotatedAt: new Date(Date.now() + 60_000).toISOString(),
+        notifyManagers: false,
+      },
+      { actor: { type: 'system', component: 'mail.hosted_revoke' }, orgId },
+    );
+    expect(blockedAck.acknowledgedCount).toBe(0);
     const midFlightStillMarked = await adminQuery<{ status: string; hosted_revoke_requested_at: Date | null }>(
       'SELECT status, hosted_revoke_requested_at FROM ludy_mail.mailbox_account WHERE id = $1',
       [midFlightBox.id],
@@ -1713,7 +1739,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(midFlightStillMarked[0]?.status).toBe('suspended');
     expect(midFlightStillMarked[0]?.hosted_revoke_requested_at).not.toBeNull();
 
-    // Job 2 runs next, suspends upstream, and clears hosted_revoke_requested_at.
+    // Job 2 runs next, suspends upstream, passes upstreamSuspendedMailboxIds, and clears hosted_revoke_requested_at.
     const midFlightJob2 = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
       {
