@@ -4,12 +4,14 @@
 // Works on data the member already reads; no model call, no write.
 import {
   DEFAULT_TIME_ZONE,
+  captureCallOf,
   joinServiceFromUrl,
   safeCalendarJoinUrl,
   safeJoinUrl,
   zonedInstant,
   type CalendarGridItem,
   type CalendarLayerId,
+  type CaptureCall,
   type MeetingPlatform,
 } from '@ludy/kernel-contract';
 import { getAgendaTimeStatus, vietnamDayForMs, type AgendaTimeStatus } from './meeting-prep-copy.ts';
@@ -64,6 +66,11 @@ function safeJoinForItem(item: CalendarGridItem): string | null {
   return item.source === 'calendar_event' ? safeCalendarJoinUrl(item.joinUrl) : safeJoinUrl(item.joinUrl);
 }
 
+function sameJoinTarget(aUrl: string, aCall: CaptureCall | null, bUrl: string, bCall: CaptureCall | null): boolean {
+  if (aUrl === bUrl) return true;
+  return aCall !== null && bCall !== null && aCall.platform === bCall.platform && aCall.id === bCall.id;
+}
+
 /** Meetings running now or still to come, soonest first, at most `max` of them. */
 export function buildHubTodayMeetings(
   items: readonly CalendarGridItem[] | null | undefined,
@@ -72,29 +79,41 @@ export function buildHubTodayMeetings(
 ): HubTodayList {
   if (!Array.isArray(items)) return { meetings: [], more: 0 };
   const candidates = (items as readonly CalendarGridItem[])
-    .map((item) => ({
-      item,
-      startMs: Date.parse(item.startsAt),
-      endMs: Date.parse(item.endsAt),
-      joinUrl: safeJoinForItem(item),
-    }))
+    .map((item) => {
+      const joinUrl = safeJoinForItem(item);
+      return {
+        item,
+        startMs: Date.parse(item.startsAt),
+        endMs: Date.parse(item.endsAt),
+        joinUrl,
+        call: joinUrl !== null ? captureCallOf(joinUrl) : null,
+      };
+    })
     .filter(
       (entry) =>
         isMeetingToAttend(entry.item) &&
         Number.isFinite(entry.startMs) &&
         Number.isFinite(entry.endMs) &&
-        entry.endMs > entry.startMs &&
-        entry.endMs > nowMs,
+        entry.endMs > entry.startMs,
     );
 
-  // Joining an outside Google/Outlook event via "Join by link" creates a manual calendar_event with the same link;
-  // collapse that duplicate when the time ranges overlap while keeping non-overlapping recurring room meetings.
-  const externalWithLinks = candidates.filter((entry) => entry.item.source === 'external_agenda' && entry.joinUrl !== null);
+  // Joining an outside Google/Outlook event via "Join by link" creates a 1-hour manual calendar_event with the same
+  // call target; dedupe against all valid outside events before dropping ended ones so a finished outside meeting's
+  // longer manual duplicate never reappears later, while keeping non-overlapping meetings that reuse a room link.
+  const externalWithLinks = candidates.filter(
+    (entry): entry is (typeof candidates)[number] & { joinUrl: string } =>
+      entry.item.source === 'external_agenda' && entry.joinUrl !== null,
+  );
   const left = candidates
     .filter((entry) => {
+      if (entry.endMs <= nowMs) return false;
       if (entry.item.source !== 'calendar_event' || entry.joinUrl === null) return true;
+      const entryUrl = entry.joinUrl;
       return !externalWithLinks.some(
-        (ext) => ext.joinUrl === entry.joinUrl && entry.startMs < ext.endMs && ext.startMs < entry.endMs,
+        (ext) =>
+          sameJoinTarget(entryUrl, entry.call, ext.joinUrl, ext.call) &&
+          entry.startMs < ext.endMs &&
+          ext.startMs < entry.endMs,
       );
     })
     .sort((a, b) => a.startMs - b.startMs || a.item.id.localeCompare(b.item.id));

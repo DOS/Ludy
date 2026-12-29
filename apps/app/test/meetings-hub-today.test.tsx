@@ -133,7 +133,7 @@ describe('Meetings home Today helpers', () => {
     expect(buildHubTodayMeetings(undefined, NOW)).toEqual({ meetings: [], more: 0 });
   });
 
-  it('collapses an overlapping calendar_event duplicate of an external_agenda link while keeping non-overlapping meetings on the same room', () => {
+  it('collapses overlapping calendar_event duplicates of external_agenda calls (including query-string variants and after the outside event ends) while keeping non-overlapping meetings on the same room', () => {
     const shared = 'https://meet.google.com/abc-defg-hij';
     const result = buildHubTodayMeetings(
       [
@@ -142,15 +142,15 @@ describe('Meetings home Today helpers', () => {
           source: 'external_agenda',
           layer: 'meetings',
           startsAt: '2026-12-29T03:00:00.000Z',
-          endsAt: '2026-12-29T04:00:00.000Z',
+          endsAt: '2026-12-29T03:30:00.000Z',
           joinUrl: shared,
         }),
         item({
           id: 'ev:dup',
           source: 'calendar_event',
-          startsAt: '2026-12-29T03:15:00.000Z',
-          endsAt: '2026-12-29T04:15:00.000Z',
-          joinUrl: shared,
+          startsAt: '2026-12-29T03:00:00.000Z',
+          endsAt: '2026-12-29T04:00:00.000Z',
+          joinUrl: `${shared}?authuser=0`,
         }),
         item({
           id: 'ev:later-same-room',
@@ -164,6 +164,30 @@ describe('Meetings home Today helpers', () => {
     );
     expect(result.meetings.map((m) => m.id)).toEqual(['ext:1', 'ev:later-same-room']);
     expect(result.more).toBe(0);
+
+    // After the 30-minute external event ends (03:35Z), the 1-hour join-by-link duplicate (until 04:00Z) must stay hidden.
+    const afterExternalEnded = buildHubTodayMeetings(
+      [
+        item({
+          id: 'ext:1',
+          source: 'external_agenda',
+          layer: 'meetings',
+          startsAt: '2026-12-29T03:00:00.000Z',
+          endsAt: '2026-12-29T03:30:00.000Z',
+          joinUrl: shared,
+        }),
+        item({
+          id: 'ev:dup',
+          source: 'calendar_event',
+          startsAt: '2026-12-29T03:00:00.000Z',
+          endsAt: '2026-12-29T04:00:00.000Z',
+          joinUrl: `${shared}?authuser=0`,
+        }),
+      ],
+      Date.parse('2026-12-29T03:35:00.000Z'),
+    );
+    expect(afterExternalEnded.meetings).toEqual([]);
+    expect(afterExternalEnded.more).toBe(0);
   });
 });
 
