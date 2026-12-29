@@ -33,12 +33,13 @@ import {
   CalendarEventPopover,
   type CalendarRsvpChoice,
 } from '../components/calendar/calendar-event-popover.tsx';
-import { CalendarGrid, type CalendarCreateRangeSelection } from '../components/calendar/calendar-grid.tsx';
+import { CalendarGrid, type CalendarCreateRangeSelection, type CalendarEventTimeChange } from '../components/calendar/calendar-grid.tsx';
 import {
   addDaysYmd,
   areSameTimeZone,
   hasOverlappingTimedItems,
   indexItemsByDay,
+  isCalendarItemEditableForDrag,
   isValidIanaTimeZone,
   listAvailableTimeZones,
   localMidnightUtcMs,
@@ -66,7 +67,9 @@ import { ScreenTitle } from '../components/ui.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { keepOf } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
@@ -156,6 +159,22 @@ export function CalendarPage() {
   const [selectedItem, setSelectedItem] = useState<CalendarGridItem | null>(null);
   const [eventModalDraft, setEventModalDraft] = useState<CalendarEventModalDraft | null>(null);
   const [miniSyncToken, setMiniSyncToken] = useState(0);
+  const [pendingTimeOverrides, setPendingTimeOverrides] = useState<
+    Record<string, { readonly requestId: number; readonly startsAt: string; readonly endsAt: string }>
+  >({});
+  const dragRequestSeqRef = useRef(0);
+  const latestRequestByEventRef = useRef<Record<string, number>>({});
+  const inFlightByEventRef = useRef<Record<string, boolean>>({});
+  type DragMutationVars = {
+    readonly requestId: number;
+    readonly eventId: string;
+    readonly startsAt: string;
+    readonly endsAt: string;
+    readonly originOrg: string | null;
+    readonly originEpoch: number;
+    readonly kind: 'move' | 'resize';
+  };
+  const queuedByEventRef = useRef<Record<string, DragMutationVars>>({});
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const entity = useChosenEntity();
@@ -171,9 +190,13 @@ export function CalendarPage() {
   const canConnectCalendar = role !== 'viewer';
   const canEditCalendar = role !== 'viewer';
 
-  // Reset selected teammates when switching organizations so stale cross-org user IDs are never queried.
+  // Reset selected teammates and optimistic drag overrides when switching organizations.
   useEffect(() => {
     setSelectedTeammateIds([]);
+    setPendingTimeOverrides({});
+    latestRequestByEventRef.current = {};
+    inFlightByEventRef.current = {};
+    queuedByEventRef.current = {};
   }, [orgId]);
 
   const orgQuery = useQuery({
@@ -370,6 +393,122 @@ export function CalendarPage() {
       toast(errorMessage(err), 'error');
     },
   });
+
+  const rescheduleEventMutation = useMutation({
+    mutationFn: (vars: DragMutationVars) =>
+      // Send only startsAt/endsAt so title, timeZone, allDay, joinUrl, syncExternal, and attendees stay untouched.
+      client.calendar.updateEvent({
+        eventId: vars.eventId,
+        startsAt: vars.startsAt,
+        endsAt: vars.endsAt,
+      }),
+    onSuccess: (updated, vars) => {
+      if (captureCurrentOrg() !== vars.originOrg || getCacheEpoch(queryClient) !== vars.originEpoch) {
+        return;
+      }
+      // Always persist confirmed server state into the cache so a subsequent failed queued update rolls back to it.
+      const queries =
+        queryClient.getQueryCache?.().findAll?.({
+          predicate: (query) => {
+            const first = query.queryKey[0];
+            const key = Array.isArray(first) ? first : query.queryKey;
+            return key[0] === 'calendar' && key[1] === 'unifiedRange';
+          },
+        }) ?? [];
+      for (const q of queries) {
+        queryClient.setQueryData(q.queryKey, (old: unknown) => {
+          if (!old || typeof old !== 'object') return old;
+          const data = old as { items?: CalendarGridItem[] };
+          if (!Array.isArray(data.items)) return old;
+          return {
+            ...data,
+            items: data.items.map((it) =>
+              it.id === `ev:${updated.id}`
+                ? { ...it, startsAt: updated.startsAt, endsAt: updated.endsAt }
+                : it,
+            ),
+          };
+        });
+      }
+      const queued = queuedByEventRef.current[vars.eventId];
+      if (queued && queued.originOrg === vars.originOrg && queued.originEpoch === vars.originEpoch) {
+        delete queuedByEventRef.current[vars.eventId];
+        rescheduleEventMutation.mutate(queued);
+        return;
+      }
+      delete inFlightByEventRef.current[vars.eventId];
+      if (latestRequestByEventRef.current[vars.eventId] !== vars.requestId) {
+        return;
+      }
+      setPendingTimeOverrides((prev) => {
+        const current = prev[vars.eventId];
+        if (!current || current.requestId !== vars.requestId) return prev;
+        const next = { ...prev };
+        delete next[vars.eventId];
+        return next;
+      });
+      toast(vars.kind === 'resize' ? t('drag.resizedToast') : t('drag.movedToast'));
+      invalidateCalendarQueries();
+    },
+    onError: (err, vars) => {
+      if (captureCurrentOrg() !== vars.originOrg || getCacheEpoch(queryClient) !== vars.originEpoch) {
+        return;
+      }
+      const queued = queuedByEventRef.current[vars.eventId];
+      if (queued && queued.originOrg === vars.originOrg && queued.originEpoch === vars.originEpoch) {
+        delete queuedByEventRef.current[vars.eventId];
+        rescheduleEventMutation.mutate(queued);
+        return;
+      }
+      delete inFlightByEventRef.current[vars.eventId];
+      if (latestRequestByEventRef.current[vars.eventId] !== vars.requestId) {
+        return;
+      }
+      setPendingTimeOverrides((prev) => {
+        const current = prev[vars.eventId];
+        if (!current || current.requestId !== vars.requestId) return prev;
+        const next = { ...prev };
+        delete next[vars.eventId];
+        return next;
+      });
+      toast(errorMessage(err) || t('drag.updateFailedToast'), 'error');
+      invalidateCalendarQueries();
+    },
+  });
+
+  const handleDragTimeChange = (
+    kind: 'move' | 'resize',
+    item: CalendarGridItem,
+    next: CalendarEventTimeChange,
+  ) => {
+    if (!isCalendarItemEditableForDrag(item, canEditCalendar)) return;
+    const eventId = item.id.slice(3);
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
+    const requestId = dragRequestSeqRef.current + 1;
+    dragRequestSeqRef.current = requestId;
+    latestRequestByEventRef.current[eventId] = requestId;
+    const vars: DragMutationVars = {
+      requestId,
+      eventId,
+      startsAt: next.startsAt,
+      endsAt: next.endsAt,
+      originOrg,
+      originEpoch,
+      kind,
+    };
+    setPendingTimeOverrides((prev) => ({
+      ...prev,
+      [eventId]: { requestId, startsAt: next.startsAt, endsAt: next.endsAt },
+    }));
+    // Serialize per event so older requests can never arrive after and overwrite newer ones.
+    if (inFlightByEventRef.current[eventId]) {
+      queuedByEventRef.current[eventId] = vars;
+      return;
+    }
+    inFlightByEventRef.current[eventId] = true;
+    rescheduleEventMutation.mutate(vars);
+  };
 
   const cancelEventMutation = useMutation({
     mutationFn: (eventId: string) => client.calendar.cancelEvent({ eventId }),
@@ -590,7 +729,16 @@ export function CalendarPage() {
     toast(willPin ? t('pinnedToast') : t('unpinnedToast'));
   };
 
-  const items = rawItems;
+  const items = useMemo(() => {
+    const ids = Object.keys(pendingTimeOverrides);
+    if (ids.length === 0) return rawItems;
+    return rawItems.map((item) => {
+      if (!item.id.startsWith('ev:')) return item;
+      const override = pendingTimeOverrides[item.id.slice(3)];
+      if (!override) return item;
+      return { ...item, startsAt: override.startsAt, endsAt: override.endsAt };
+    });
+  }, [rawItems, pendingTimeOverrides]);
   const holidays = unifiedQuery.data?.holidays ?? [];
   const layerMeta = unifiedQuery.data?.layerMeta ?? {};
   const workingHours = unifiedQuery.data?.workingHours ?? DEFAULT_WORKING_HOURS;
@@ -939,7 +1087,10 @@ export function CalendarPage() {
               items={items}
               teammates={teammateOverlays}
               canCreateEvent={canEditCalendar}
+              canEditEvent={canEditCalendar}
               onCreateRange={(selection) => openCreateEventModal(selection)}
+              onMoveItem={(item, next) => handleDragTimeChange('move', item, next)}
+              onResizeItem={(item, next) => handleDragTimeChange('resize', item, next)}
               onSelectItem={setSelectedItem}
               onSelectDay={(ymd) => {
                 setRouteSearch({
