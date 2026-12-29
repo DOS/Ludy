@@ -153,7 +153,7 @@ describe('GlobalShortcutsLegend', () => {
 
     const viHtml = renderShortcuts({ isMac: false, notesEnabled: true, hasSecondary: true, vyEnabled: true, gmName: 'Vy' }, 'vi');
     expect(viHtml).toContain('Ctrl');
-    expect(viHtml).toContain(viMessages.nav.shortcutsDialog.groupNavigation);
+    expect(viHtml).toContain(viMessages.nav.shortcutsDialog.groupNavigation.replaceAll('&', '&amp;'));
     expect(viHtml).toContain(viMessages.nav.shortcutsDialog.groupActions);
   });
 
