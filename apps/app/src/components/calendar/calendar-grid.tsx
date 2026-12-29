@@ -142,6 +142,15 @@ export function CalendarGrid({
   const eventDragRef = useRef<ActiveEventDrag | null>(null);
   const suppressClickForIdRef = useRef<string | null>(null);
   const suppressClickTimerRef = useRef<number | null>(null);
+  const kbResizeDraftRef = useRef<{
+    readonly item: CalendarGridItem;
+    readonly dayYmd: string;
+    readonly deltaMinutes: number;
+  } | null>(null);
+  const [kbResizePreview, setKbResizePreview] = useState<{
+    readonly item: CalendarGridItem;
+    readonly preview: EventDragTimeResult;
+  } | null>(null);
 
   const scheduleClearSuppressClick = () => {
     if (suppressClickTimerRef.current !== null) {
@@ -204,10 +213,22 @@ export function CalendarGrid({
   });
 
   useEffect(() => {
-    if (!canEditEvent) {
+    cancelActiveEventDragRef.current(false);
+    kbResizeDraftRef.current = null;
+    setKbResizePreview(null);
+  }, [canEditEvent, days, view]);
+
+  useEffect(() => {
+    const active = eventDragRef.current;
+    if (active && !items.some((it) => it.id === active.item.id)) {
       cancelActiveEventDragRef.current(false);
     }
-  }, [canEditEvent, days]);
+    const kbDraft = kbResizeDraftRef.current;
+    if (kbDraft && !items.some((it) => it.id === kbDraft.item.id)) {
+      kbResizeDraftRef.current = null;
+      setKbResizePreview(null);
+    }
+  }, [items]);
 
   useEffect(() => {
     if (!eventDragState) return;
@@ -226,12 +247,14 @@ export function CalendarGrid({
     item: CalendarGridItem,
     originYmd: string,
     event: ReactPointerEvent<HTMLElement>,
+    allowTouch = false,
   ) => {
     const allowed = mode === 'move' ? Boolean(onMoveItem) : Boolean(onResizeItem);
     if (!allowed || !isCalendarItemEditableForDrag(item, canEditEvent)) return;
+    if (mode === 'move' && !allowTouch && event.pointerType === 'touch') return;
     if (typeof event.button === 'number' && event.button !== 0) return;
     event.stopPropagation();
-    if (mode === 'resize') event.preventDefault();
+    if (mode === 'resize' || allowTouch) event.preventDefault();
 
     const startClientX = Number.isFinite(event.clientX) ? event.clientX : 0;
     const startClientY = Number.isFinite(event.clientY) ? event.clientY : 0;
@@ -377,25 +400,78 @@ export function CalendarGrid({
     cancelActiveEventDrag(false);
   };
 
+  const flushKbResizeDraft = (itemId?: string) => {
+    const draft = kbResizeDraftRef.current;
+    if (!draft) return;
+    if (itemId && draft.item.id !== itemId) return;
+    kbResizeDraftRef.current = null;
+    setKbResizePreview(null);
+    if (!onResizeItem || !isCalendarItemEditableForDrag(draft.item, canEditEvent)) return;
+    const next = resolveEventResizeRange({
+      item: draft.item,
+      dayYmd: draft.dayYmd,
+      timeZone,
+      deltaMinutes: draft.deltaMinutes,
+    });
+    if (Date.parse(next.endsAt) !== Date.parse(draft.item.endsAt)) {
+      onResizeItem(draft.item, { startsAt: next.startsAt, endsAt: next.endsAt });
+    }
+  };
+
   const handleResizeHandleKeyDown = (
     item: CalendarGridItem,
     dayYmd: string,
     event: ReactKeyboardEvent<HTMLDivElement>,
   ) => {
     if (!onResizeItem || !isCalendarItemEditableForDrag(item, canEditEvent)) return;
-    let deltaMinutes = 0;
+    if (event.key === 'Escape' && kbResizeDraftRef.current?.item.id === item.id) {
+      event.preventDefault();
+      event.stopPropagation();
+      kbResizeDraftRef.current = null;
+      setKbResizePreview(null);
+      return;
+    }
+    let stepMinutes = 0;
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      deltaMinutes = EVENT_SNAP_MINUTES;
+      stepMinutes = EVENT_SNAP_MINUTES;
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      deltaMinutes = -EVENT_SNAP_MINUTES;
+      stepMinutes = -EVENT_SNAP_MINUTES;
     } else {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    const next = resolveEventResizeRange({ item, dayYmd, timeZone, deltaMinutes });
-    if (Date.parse(next.endsAt) !== Date.parse(item.endsAt)) {
-      onResizeItem(item, { startsAt: next.startsAt, endsAt: next.endsAt });
+    const prev = kbResizeDraftRef.current;
+    const baseItem = prev && prev.item.id === item.id ? prev.item : item;
+    const nextDeltaMinutes = (prev && prev.item.id === item.id ? prev.deltaMinutes : 0) + stepMinutes;
+    const preview = resolveEventResizeRange({
+      item: baseItem,
+      dayYmd,
+      timeZone,
+      deltaMinutes: nextDeltaMinutes,
+    });
+    const clampedDeltaMinutes = Math.round(
+      (Date.parse(preview.endsAt) - Date.parse(baseItem.endsAt)) / 60_000,
+    );
+    kbResizeDraftRef.current = {
+      item: baseItem,
+      dayYmd,
+      deltaMinutes: clampedDeltaMinutes,
+    };
+    setKbResizePreview({ item: baseItem, preview });
+  };
+
+  const handleResizeHandleKeyUp = (
+    itemId: string,
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) => {
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowLeft'
+    ) {
+      flushKbResizeDraft(itemId);
     }
   };
 
@@ -1207,8 +1283,10 @@ export function CalendarGrid({
                     : null;
                 const activeEventPreview =
                   eventDragState && eventDragState.moved && eventDragState.preview.targetYmd === ymd
-                    ? eventDragState
-                    : null;
+                    ? { mode: eventDragState.mode, item: eventDragState.item, preview: eventDragState.preview }
+                    : kbResizePreview && kbResizePreview.preview.targetYmd === ymd
+                      ? { mode: 'resize' as const, item: kbResizePreview.item, preview: kbResizePreview.preview }
+                      : null;
 
                 return (
                   <div
@@ -1368,13 +1446,17 @@ export function CalendarGrid({
                       const canResizeThisEdge =
                         editableItem && Boolean(onResizeItem) && itemEndMs <= dayBounds.endMs;
                       const isActiveDragSource =
-                        eventDragState !== null &&
-                        eventDragState.moved &&
-                        eventDragState.item.id === item.id;
-                      const currentDurationMin = Math.max(
-                        EVENT_MIN_DURATION_MINUTES,
-                        Math.round((itemEndMs - itemStartMs) / 60_000),
-                      );
+                        (eventDragState !== null &&
+                          eventDragState.moved &&
+                          eventDragState.item.id === item.id) ||
+                        (kbResizePreview !== null && kbResizePreview.item.id === item.id);
+                      const currentDurationMin =
+                        kbResizePreview && kbResizePreview.item.id === item.id
+                          ? kbResizePreview.preview.durationMinutes
+                          : Math.max(
+                              EVENT_MIN_DURATION_MINUTES,
+                              Math.round((itemEndMs - itemStartMs) / 60_000),
+                            );
                       const maxDurationMin = Math.max(
                         EVENT_MIN_DURATION_MINUTES,
                         Math.floor((dayBounds.endMs - itemStartMs) / 60_000),
@@ -1450,6 +1532,28 @@ export function CalendarGrid({
                             )}
                           </button>
 
+                          {canMoveThisCard && (
+                            <div
+                              aria-hidden="true"
+                              data-testid={`calendar-event-move-handle-${item.id}`}
+                              onPointerDown={(e) => handleEventPointerDown('move', item, ymd, e, true)}
+                              onPointerMove={handleEventPointerMove}
+                              onPointerUp={handleEventPointerUp}
+                              onPointerCancel={handleEventPointerCancel}
+                              onLostPointerCapture={handleEventPointerCancel}
+                              className="absolute inset-y-0 right-0 z-20 hidden w-7 cursor-grab touch-none items-center justify-center rounded-r-md text-muted-foreground active:cursor-grabbing [@media(pointer:coarse)]:flex"
+                            >
+                              <span aria-hidden="true" className="grid grid-cols-2 gap-0.5">
+                                <span className="size-1 rounded-full bg-current" />
+                                <span className="size-1 rounded-full bg-current" />
+                                <span className="size-1 rounded-full bg-current" />
+                                <span className="size-1 rounded-full bg-current" />
+                                <span className="size-1 rounded-full bg-current" />
+                                <span className="size-1 rounded-full bg-current" />
+                              </span>
+                            </div>
+                          )}
+
                           {canResizeThisEdge && (
                             <div
                               role="slider"
@@ -1461,12 +1565,14 @@ export function CalendarGrid({
                               aria-valuenow={clampedDurationMin}
                               aria-valuetext={t('drag.durationMinutes', { minutes: String(clampedDurationMin) })}
                               data-testid={`calendar-event-resize-handle-${item.id}`}
-                              onPointerDown={(e) => handleEventPointerDown('resize', item, ymd, e)}
+                              onPointerDown={(e) => handleEventPointerDown('resize', item, ymd, e, true)}
                               onPointerMove={handleEventPointerMove}
                               onPointerUp={handleEventPointerUp}
                               onPointerCancel={handleEventPointerCancel}
                               onLostPointerCapture={handleEventPointerCancel}
                               onKeyDown={(e) => handleResizeHandleKeyDown(item, ymd, e)}
+                              onKeyUp={(e) => handleResizeHandleKeyUp(item.id, e)}
+                              onBlur={() => flushKbResizeDraft(item.id)}
                               className="absolute inset-x-1 bottom-0 z-20 flex h-2.5 cursor-ns-resize touch-none items-end justify-center pb-0.5 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:h-4"
                             >
                               <span

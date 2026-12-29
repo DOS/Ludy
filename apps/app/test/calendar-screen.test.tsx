@@ -660,6 +660,22 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(movedDown.endsAt).toBe('2026-06-10T03:15:00.000Z');
     expect(movedDown.durationMinutes).toBe(60);
 
+    // 1b. Purely horizontal drag (deltaY=0) preserves non-quarter-hour start minute (09:10 stays 09:10)
+    const offGridEvent = makeItem({
+      ...editableEvent,
+      startsAt: '2026-06-10T02:10:00.000Z', // 09:10 VN
+      endsAt: '2026-06-10T03:10:00.000Z', // 10:10 VN
+    });
+    const horizontalCrossDay = resolveEventMoveRange({
+      item: offGridEvent,
+      targetYmd: '2026-06-11',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(horizontalCrossDay.startsAt).toBe('2026-06-11T02:10:00.000Z');
+    expect(horizontalCrossDay.endsAt).toBe('2026-06-11T03:10:00.000Z');
+
     // 2. Cross-day move across DST spring-forward in America/New_York (2027-03-12 EST -> 2027-03-14 EDT)
     // 09:00 EST (14:00Z) dragged to 2027-03-14 keeps 09:00 local EDT (13:00Z) and exact 60-min duration (14:00Z)
     const nyEvent = makeItem({
@@ -1956,12 +1972,13 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     const resizeCall = state.updateEventCalls[1]!;
     expect(Date.parse(String(resizeCall.endsAt)) - Date.parse(String(resizeCall.startsAt))).toBe(90 * 60_000);
 
-    // 6. Keyboard ArrowDown / ArrowUp on resize handle adjusts duration by +/-15 min (90 -> 105 -> 90 min)
+    // 6. Keyboard ArrowDown / ArrowUp on resize handle previews deltas and commits on keyup (90 -> 105 -> 90 min)
     const resizeHandleAfter = container.querySelector(
       `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
     ) as FakeDomNode | null;
     await act(async () => {
       resizeHandleAfter!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      resizeHandleAfter!.dispatchEvent({ type: 'keyup', key: 'ArrowDown', bubbles: true, cancelable: true });
       await new Promise((r) => setTimeout(r, 25));
     });
     expect(state.updateEventCalls).toHaveLength(3);
@@ -1973,45 +1990,103 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     ) as FakeDomNode | null;
     await act(async () => {
       resizeHandleShrink!.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      resizeHandleShrink!.dispatchEvent({ type: 'keyup', key: 'ArrowUp', bubbles: true, cancelable: true });
       await new Promise((r) => setTimeout(r, 25));
     });
     expect(state.updateEventCalls).toHaveLength(4);
     const kbResizeCall = state.updateEventCalls[3]!;
     expect(Date.parse(String(kbResizeCall.endsAt)) - Date.parse(String(kbResizeCall.startsAt))).toBe(90 * 60_000);
 
-    // 7. Failed updateEvent optimistically moves then rolls back card timestamp and emits an error toast
-    const savedStart = String(kbResizeCall.startsAt);
-    const savedEnd = String(kbResizeCall.endsAt);
-    let rejectUpdate!: (err: Error) => void;
-    state.updateEventImpl = () =>
-      new Promise((_resolve, reject) => {
-        rejectUpdate = reject;
-      });
-    const cardBeforeFail = container.querySelector(
+    // 7. Touch pointer on card body does not hijack scrolling; dedicated touch move handle reschedules
+    const cardTouchCheck = container.querySelector(
       `[data-testid="calendar-event-card-ev:${editableId}"]`,
     ) as FakeDomNode | null;
     await act(async () => {
-      cardBeforeFail!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 6, clientX: 350, clientY: 200, bubbles: true });
-      cardBeforeFail!.dispatchEvent({ type: 'pointermove', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
-      cardBeforeFail!.dispatchEvent({ type: 'pointerup', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      cardTouchCheck!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 200, bubbles: true });
+      cardTouchCheck!.dispatchEvent({ type: 'pointermove', pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 248, bubbles: true });
+      cardTouchCheck!.dispatchEvent({ type: 'pointerup', pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 248, bubbles: true });
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(state.updateEventCalls).toHaveLength(4);
+
+    // 8. Overlapping updates serialize per event; if #1 succeeds and #2 fails, rollback lands on #1's saved time
+    const pendingResolvers: Array<{
+      resolve: (val: unknown) => void;
+      reject: (err: Error) => void;
+      input: Record<string, unknown>;
+    }> = [];
+    state.updateEventImpl = (input) =>
+      new Promise((resolve, reject) => {
+        pendingResolvers.push({ resolve, reject, input });
+      });
+
+    const cardSerial = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    // Dispatch drag #1 (+60 min)
+    await act(async () => {
+      cardSerial!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 6, clientX: 350, clientY: 200, bubbles: true });
+      cardSerial!.dispatchEvent({ type: 'pointermove', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      cardSerial!.dispatchEvent({ type: 'pointerup', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
       await new Promise((r) => setTimeout(r, 10));
     });
+    expect(pendingResolvers).toHaveLength(1);
+    const req1Start = String(pendingResolvers[0]!.input.startsAt);
+    const req1End = String(pendingResolvers[0]!.input.endsAt);
+
+    // Dispatch drag #2 (+120 min) via touch move handle while #1 is still in flight -> must queue, NOT send concurrently
+    const moveHandle = container.querySelector(
+      `[data-testid="calendar-event-move-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(moveHandle).not.toBeNull();
+    await act(async () => {
+      moveHandle!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 200, bubbles: true });
+      moveHandle!.dispatchEvent({ type: 'pointermove', pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 296, bubbles: true });
+      moveHandle!.dispatchEvent({ type: 'pointerup', pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 296, bubbles: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    // Still only 1 RPC in flight!
+    expect(pendingResolvers).toHaveLength(1);
+
+    // Resolve #1 -> updates cache baseline and immediately flushes queued #2
+    state.items = state.items.map((it) =>
+      it.id === `ev:${editableId}` ? { ...it, startsAt: req1Start, endsAt: req1End } : it,
+    );
+    await act(async () => {
+      pendingResolvers[0]!.resolve({
+        id: editableId,
+        startsAt: req1Start,
+        endsAt: req1End,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Product Planning',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        attendees: [],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(pendingResolvers).toHaveLength(2);
+    const req2Start = String(pendingResolvers[1]!.input.startsAt);
     const cardInFlight = container.querySelector(
       `[data-testid="calendar-event-card-ev:${editableId}"]`,
     ) as FakeDomNode | null;
-    expect(cardInFlight?.getAttribute('data-starts-at')).not.toBe(savedStart);
+    expect(cardInFlight?.getAttribute('data-starts-at')).toBe(req2Start);
+
+    // Reject #2 -> card MUST roll back to #1's saved time (NOT the earlier pre-drag time) and show error toast
     await act(async () => {
-      rejectUpdate(new Error('Server rejected reschedule'));
+      pendingResolvers[1]!.reject(new Error('Server rejected reschedule'));
       await new Promise((r) => setTimeout(r, 25));
     });
     const cardAfterFail = container.querySelector(
       `[data-testid="calendar-event-card-ev:${editableId}"]`,
     ) as FakeDomNode | null;
-    expect(cardAfterFail?.getAttribute('data-starts-at')).toBe(savedStart);
-    expect(cardAfterFail?.getAttribute('data-ends-at')).toBe(savedEnd);
+    expect(cardAfterFail?.getAttribute('data-starts-at')).toBe(req1Start);
+    expect(cardAfterFail?.getAttribute('data-ends-at')).toBe(req1End);
     expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Server rejected reschedule'))).toBe(true);
 
-    // 8. Viewer role cannot drag or resize even editable-flagged items
+    // 9. Viewer role cannot drag or resize even editable-flagged items
     state.role = 'viewer';
     await act(async () => {
       await state.qc.invalidateQueries();

@@ -164,6 +164,17 @@ export function CalendarPage() {
   >({});
   const dragRequestSeqRef = useRef(0);
   const latestRequestByEventRef = useRef<Record<string, number>>({});
+  const inFlightByEventRef = useRef<Record<string, boolean>>({});
+  type DragMutationVars = {
+    readonly requestId: number;
+    readonly eventId: string;
+    readonly startsAt: string;
+    readonly endsAt: string;
+    readonly originOrg: string | null;
+    readonly originEpoch: number;
+    readonly kind: 'move' | 'resize';
+  };
+  const queuedByEventRef = useRef<Record<string, DragMutationVars>>({});
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const entity = useChosenEntity();
@@ -184,6 +195,8 @@ export function CalendarPage() {
     setSelectedTeammateIds([]);
     setPendingTimeOverrides({});
     latestRequestByEventRef.current = {};
+    inFlightByEventRef.current = {};
+    queuedByEventRef.current = {};
   }, [orgId]);
 
   const orgQuery = useQuery({
@@ -382,15 +395,7 @@ export function CalendarPage() {
   });
 
   const rescheduleEventMutation = useMutation({
-    mutationFn: (vars: {
-      readonly requestId: number;
-      readonly eventId: string;
-      readonly startsAt: string;
-      readonly endsAt: string;
-      readonly originOrg: string | null;
-      readonly originEpoch: number;
-      readonly kind: 'move' | 'resize';
-    }) =>
+    mutationFn: (vars: DragMutationVars) =>
       // Send only startsAt/endsAt so title, timeZone, allDay, joinUrl, syncExternal, and attendees stay untouched.
       client.calendar.updateEvent({
         eventId: vars.eventId,
@@ -401,9 +406,7 @@ export function CalendarPage() {
       if (captureCurrentOrg() !== vars.originOrg || getCacheEpoch(queryClient) !== vars.originEpoch) {
         return;
       }
-      if (latestRequestByEventRef.current[vars.eventId] !== vars.requestId) {
-        return;
-      }
+      // Always persist confirmed server state into the cache so a subsequent failed queued update rolls back to it.
       const queries =
         queryClient.getQueryCache?.().findAll?.({
           predicate: (query) => {
@@ -427,6 +430,16 @@ export function CalendarPage() {
           };
         });
       }
+      const queued = queuedByEventRef.current[vars.eventId];
+      if (queued && queued.originOrg === vars.originOrg && queued.originEpoch === vars.originEpoch) {
+        delete queuedByEventRef.current[vars.eventId];
+        rescheduleEventMutation.mutate(queued);
+        return;
+      }
+      delete inFlightByEventRef.current[vars.eventId];
+      if (latestRequestByEventRef.current[vars.eventId] !== vars.requestId) {
+        return;
+      }
       setPendingTimeOverrides((prev) => {
         const current = prev[vars.eventId];
         if (!current || current.requestId !== vars.requestId) return prev;
@@ -441,6 +454,13 @@ export function CalendarPage() {
       if (captureCurrentOrg() !== vars.originOrg || getCacheEpoch(queryClient) !== vars.originEpoch) {
         return;
       }
+      const queued = queuedByEventRef.current[vars.eventId];
+      if (queued && queued.originOrg === vars.originOrg && queued.originEpoch === vars.originEpoch) {
+        delete queuedByEventRef.current[vars.eventId];
+        rescheduleEventMutation.mutate(queued);
+        return;
+      }
+      delete inFlightByEventRef.current[vars.eventId];
       if (latestRequestByEventRef.current[vars.eventId] !== vars.requestId) {
         return;
       }
@@ -452,6 +472,7 @@ export function CalendarPage() {
         return next;
       });
       toast(errorMessage(err) || t('drag.updateFailedToast'), 'error');
+      invalidateCalendarQueries();
     },
   });
 
@@ -467,11 +488,7 @@ export function CalendarPage() {
     const requestId = dragRequestSeqRef.current + 1;
     dragRequestSeqRef.current = requestId;
     latestRequestByEventRef.current[eventId] = requestId;
-    setPendingTimeOverrides((prev) => ({
-      ...prev,
-      [eventId]: { requestId, startsAt: next.startsAt, endsAt: next.endsAt },
-    }));
-    rescheduleEventMutation.mutate({
+    const vars: DragMutationVars = {
       requestId,
       eventId,
       startsAt: next.startsAt,
@@ -479,7 +496,18 @@ export function CalendarPage() {
       originOrg,
       originEpoch,
       kind,
-    });
+    };
+    setPendingTimeOverrides((prev) => ({
+      ...prev,
+      [eventId]: { requestId, startsAt: next.startsAt, endsAt: next.endsAt },
+    }));
+    // Serialize per event so older requests can never arrive after and overwrite newer ones.
+    if (inFlightByEventRef.current[eventId]) {
+      queuedByEventRef.current[eventId] = vars;
+      return;
+    }
+    inFlightByEventRef.current[eventId] = true;
+    rescheduleEventMutation.mutate(vars);
   };
 
   const cancelEventMutation = useMutation({

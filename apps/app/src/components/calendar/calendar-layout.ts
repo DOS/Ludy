@@ -1195,20 +1195,24 @@ export function resolveEventMoveRange(params: {
     Number.isFinite(deltaY) && Number.isFinite(hourHeightPx) && hourHeightPx > 0
       ? Math.round((deltaY / hourHeightPx) * (60 / EVENT_SNAP_MINUTES)) * EVENT_SNAP_MINUTES
       : 0;
-  const snappedStartMinute = Math.max(
-    0,
-    Math.min(
-      1440 - EVENT_SNAP_MINUTES,
-      Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
-    ),
-  );
+  const snappedStartMinute =
+    deltaMin === 0
+      ? Math.max(0, Math.min(1439, anchorStartMinute))
+      : Math.max(
+          0,
+          Math.min(
+            1440 - EVENT_SNAP_MINUTES,
+            Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
+          ),
+        );
   const nextStartMs = localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
   const nextEndMs = nextStartMs + durationMs;
   const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(targetYmd, timeZone);
   const resolvedStartParts = zonedPartsOf(new Date(nextStartMs), timeZone);
+  const maxStartMinute = deltaMin === 0 ? 1439 : 1440 - EVENT_SNAP_MINUTES;
   const previewStartMinute =
     resolvedStartParts.ymd === targetYmd
-      ? Math.max(0, Math.min(1440 - EVENT_SNAP_MINUTES, resolvedStartParts.hour * 60 + resolvedStartParts.minute))
+      ? Math.max(0, Math.min(maxStartMinute, resolvedStartParts.hour * 60 + resolvedStartParts.minute))
       : snappedStartMinute;
   const previewEndMinute = previewEndMinuteOnDay(
     dayStartMs,
