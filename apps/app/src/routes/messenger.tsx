@@ -113,9 +113,10 @@ export function MessengerPage() {
   const projectsEnabled = useProjectsAppEnabled();
   const notesEnabled = useNotesAppEnabled();
 
+  const orgMembersMatchSlug = orgDetail.data?.slug === slug;
   const members: readonly MessengerOrgMember[] = useMemo(
-    () => orgDetail.data?.members ?? [],
-    [orgDetail.data?.members],
+    () => (orgMembersMatchSlug ? orgDetail.data?.members ?? [] : []),
+    [orgMembersMatchSlug, orgDetail.data?.members],
   );
 
   const channelsQueryOptions = orpc.messenger.channelList.queryOptions({
@@ -499,10 +500,12 @@ export function MessengerPage() {
       map.set(lowerId, {
         kind: 'human',
         id: member.userId,
+        userId: member.userId,
         displayName: label,
         subtitle: roleText,
         roleLabel: roleText,
         email: member.email,
+        avatarFileId: member.avatarFileId ?? null,
         isMe,
         canDirectMessage: !isMe && canParticipate,
       });
@@ -517,6 +520,7 @@ export function MessengerPage() {
       map.set(lowerId, {
         kind: 'human',
         id: human.userId,
+        userId: human.userId,
         displayName: label,
         subtitle: roleText,
         roleLabel: roleText,
@@ -529,6 +533,7 @@ export function MessengerPage() {
       map.set(currentLower, {
         kind: 'human',
         id: currentUserId,
+        userId: currentUserId,
         displayName: fallbackName,
         subtitle: role ? tRoles(role) : null,
         roleLabel: role ? tRoles(role) : null,
@@ -609,8 +614,18 @@ export function MessengerPage() {
   const activeRightPanel: MessengerRightPanelState | null = useMemo(() => {
     if (!activeChannel) return null;
     if (activeThreadParent) return { kind: 'thread', parentMessage: activeThreadParent };
+    if (
+      rightPanelMode?.kind === 'profile' &&
+      rightPanelMode.subject.kind === 'human' &&
+      !orgMembersMatchSlug
+    ) {
+      return {
+        kind: 'profile',
+        subject: { ...rightPanelMode.subject, avatarFileId: null },
+      };
+    }
     return rightPanelMode;
-  }, [activeChannel, activeThreadParent, rightPanelMode]);
+  }, [activeChannel, activeThreadParent, rightPanelMode, orgMembersMatchSlug]);
 
   const vyPanelOpen = activeRightPanel?.kind === 'vy';
   const effectiveMobilePane: MobilePane =

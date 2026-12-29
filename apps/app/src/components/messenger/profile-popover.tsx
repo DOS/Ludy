@@ -14,9 +14,11 @@ import { UserAvatar } from './user-avatar.tsx';
 export interface MessengerProfileSubject {
   readonly kind: 'human' | 'coworker' | 'app' | 'system';
   readonly id: string;
+  readonly userId?: string | null | undefined;
   readonly displayName: string;
   readonly subtitle?: string | null | undefined;
   readonly email?: string | null | undefined;
+  readonly avatarFileId?: string | null | undefined;
   readonly avatarUrl?: string | null | undefined;
   readonly avatarDataUrl?: string | null | undefined;
   readonly isMe?: boolean | undefined;
@@ -90,6 +92,9 @@ export function MessengerProfilePopover({
             <UserAvatar
               name={subject.displayName}
               seed={subject.id}
+              userId={subject.kind === 'human' ? (subject.userId ?? subject.id) : undefined}
+              orgSlug={slug}
+              avatarFileId={subject.kind === 'human' ? subject.avatarFileId : undefined}
               avatarUrl={subject.avatarUrl}
               avatarDataUrl={subject.avatarDataUrl}
               size="lg"

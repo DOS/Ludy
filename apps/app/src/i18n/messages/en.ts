@@ -81340,7 +81340,7 @@ export const en = {
       copyFailed: 'Could not copy',
       viewFullProfile: 'Full profile',
       openCoworkerSettings: 'Open AI Coworkers',
-      ownAvatarSoon: 'Profile photo upload is coming in the next update.',
+      changePhoto: 'Change photo',
       noExtraInfo: 'No additional details available yet.',
     },
     rightPanel: {

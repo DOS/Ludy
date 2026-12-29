@@ -81346,7 +81346,7 @@ export const vi = {
       copyFailed: 'Không thể sao chép',
       viewFullProfile: 'Hồ sơ đầy đủ',
       openCoworkerSettings: 'Mở Đồng nghiệp AI',
-      ownAvatarSoon: 'Tính năng tải ảnh đại diện sẽ sớm được cập nhật.',
+      changePhoto: 'Đổi ảnh đại diện',
       noExtraInfo: 'Chưa có thêm thông tin.',
     },
     rightPanel: {

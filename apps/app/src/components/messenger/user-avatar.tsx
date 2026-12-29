@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reusable avatar component for Ludy Messenger (#13782):
-// supports future avatarUrl/avatarDataUrl (#13783) with deterministic colorful rounded-lg initials fallback.
+// Reusable avatar component for Ludy Messenger (#13782, #13882):
+// reuses apps/app/src/components/user-avatar.tsx for authenticated org-scoped member photos (#13783),
+// supports safe avatarUrl/avatarDataUrl, and keeps deterministic semantic initials fallback.
 import { useEffect, useState } from 'react';
 import type { MessengerCoworkerKey } from '@ludy/kernel-contract';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { coworkerAvatarTone, coworkerInitial, humanInitials } from '../../lib/messenger-mentions.ts';
+import { UserAvatar as MemberBlobAvatar } from '../user-avatar.tsx';
 
 const AVATAR_TONES = [
   'border border-primary/30 bg-primary/15 text-primary',
@@ -73,6 +75,9 @@ const DOT_CLASSES: Record<UserAvatarSize, string> = {
 export interface UserAvatarProps {
   name: string;
   seed?: string | undefined;
+  userId?: string | null | undefined;
+  orgSlug?: string | null | undefined;
+  avatarFileId?: string | null | undefined;
   avatarUrl?: string | null | undefined;
   avatarDataUrl?: string | null | undefined;
   size?: UserAvatarSize | undefined;
@@ -88,6 +93,9 @@ export interface UserAvatarProps {
 export function UserAvatar({
   name,
   seed,
+  userId,
+  orgSlug,
+  avatarFileId,
   avatarUrl,
   avatarDataUrl,
   size = 'md',
@@ -108,6 +116,41 @@ export function UserAvatar({
 
   const resolvedRounded = rounded ?? (size === 'xl' ? '2xl' : size === 'lg' ? 'xl' : 'lg');
   const showImage = safeSrc !== null && !imgFailed;
+  const useMemberBlob =
+    !isAi && !isSystem && !isApp && !showImage && Boolean(userId && orgSlug && avatarFileId);
+
+  if (useMemberBlob) {
+    const memberAvatar = (
+      <MemberBlobAvatar
+        userId={userId}
+        orgSlug={orgSlug}
+        avatarFileId={avatarFileId}
+        name={name}
+        className={cn(
+          SIZE_CLASSES[size],
+          ROUNDED_CLASSES[resolvedRounded],
+          typeof online === 'boolean' ? undefined : className,
+        )}
+      />
+    );
+    if (typeof online !== 'boolean') {
+      return memberAvatar;
+    }
+    return (
+      <span className={cn('relative inline-flex shrink-0', SIZE_CLASSES[size], className)}>
+        {memberAvatar}
+        <span
+          aria-hidden="true"
+          className={cn(
+            'absolute -right-0.5 -bottom-0.5 rounded-full border-background',
+            online ? 'bg-success' : 'bg-muted-foreground/50',
+            DOT_CLASSES[size],
+          )}
+        />
+      </span>
+    );
+  }
+
   const toneClass =
     AVATAR_TONES[hashSeed((seed || name || 'ludy').toLowerCase()) % AVATAR_TONES.length]!;
 

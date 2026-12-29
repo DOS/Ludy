@@ -120,16 +120,26 @@ function PanelHeader({
 function ProfilePanelBody({
   slug,
   subject,
+  memberProfiles,
   onStartDm,
 }: {
   slug: string;
   subject: MessengerProfileSubject;
+  memberProfiles: ReadonlyMap<string, MessengerProfileSubject>;
   onStartDm: (userId: string) => void;
 }) {
   const t = useTranslations('messenger.profile');
   const f = useFormat();
 
   const canDm = subject.kind === 'human' && !subject.isMe && Boolean(subject.canDirectMessage);
+  const liveMemberProfile =
+    subject.kind === 'human' ? memberProfiles.get(subject.id.toLowerCase()) : undefined;
+  const resolvedAvatarFileId =
+    subject.kind === 'human'
+      ? liveMemberProfile
+        ? liveMemberProfile.avatarFileId
+        : subject.avatarFileId
+      : undefined;
 
   const handleCopyEmail = async () => {
     if (!subject.email) return;
@@ -149,6 +159,9 @@ function ProfilePanelBody({
         <UserAvatar
           name={subject.displayName}
           seed={subject.id}
+          userId={subject.kind === 'human' ? (subject.userId ?? subject.id) : undefined}
+          orgSlug={slug}
+          avatarFileId={resolvedAvatarFileId}
           avatarUrl={subject.avatarUrl}
           avatarDataUrl={subject.avatarDataUrl}
           size="xl"
@@ -189,12 +202,19 @@ function ProfilePanelBody({
       </div>
 
       {subject.isMe ? (
-        <div
-          className="rounded-xl border border-border/70 bg-background/70 p-3 text-xs text-muted-foreground"
-          data-testid="messenger-own-avatar-slot"
+        <Link
+          to="/$slug/settings/security"
+          params={{ slug }}
+          hash="profile-avatar"
+          className={cn(
+            buttonVariants({ variant: 'outline', size: 'sm' }),
+            'flex min-h-11 w-full items-center justify-center gap-1.5 text-xs md:min-h-9',
+          )}
+          data-testid="messenger-own-avatar-link"
         >
-          {t('ownAvatarSoon')}
-        </div>
+          <ProjectIcon name="edit" className="size-3.5" />
+          <span>{t('changePhoto')}</span>
+        </Link>
       ) : canDm ? (
         <div className="flex gap-2">
           <Button
@@ -261,6 +281,7 @@ function ProfilePanelBody({
 }
 
 function ChannelSettingsPanelBody({
+  slug,
   channel,
   members,
   memberNames,
@@ -273,6 +294,7 @@ function ChannelSettingsPanelBody({
   onLeftChannel,
   onChannelArchived,
 }: {
+  slug: string;
   channel: MessengerChannelView;
   members: readonly MessengerOrgMember[];
   memberNames: ReadonlyMap<string, string>;
@@ -771,7 +793,15 @@ function ChannelSettingsPanelBody({
                     return (
                       <li key={m.userId} className="flex items-center justify-between gap-2 py-1.5">
                         <div className="flex min-w-0 items-center gap-2">
-                          <UserAvatar name={label} seed={m.userId} size="xs" rounded="md" />
+                          <UserAvatar
+                            name={label}
+                            seed={m.userId}
+                            userId={m.userId}
+                            orgSlug={slug}
+                            avatarFileId={m.avatarFileId}
+                            size="xs"
+                            rounded="md"
+                          />
                           <span className="truncate font-medium text-foreground">{label}</span>
                         </div>
                         <Button
@@ -847,6 +877,9 @@ function ChannelSettingsPanelBody({
                       <UserAvatar
                         name={label}
                         seed={member.userId}
+                        userId={member.userId}
+                        orgSlug={slug}
+                        avatarFileId={subject.avatarFileId}
                         avatarUrl={subject.avatarUrl}
                         avatarDataUrl={subject.avatarDataUrl}
                         size="sm"
@@ -1031,13 +1064,17 @@ function ChannelSettingsPanelBody({
 }
 
 function ChannelSearchPanelBody({
+  slug,
   channel,
   memberNames,
+  memberProfiles,
   gmName,
   onSelectHit,
 }: {
+  slug: string;
   channel: MessengerChannelView;
   memberNames: ReadonlyMap<string, string>;
+  memberProfiles: ReadonlyMap<string, MessengerProfileSubject>;
   gmName: string;
   onSelectHit: (hit: MessengerMessageSearchHit) => void;
 }) {
@@ -1200,6 +1237,10 @@ function ChannelSearchPanelBody({
                             memberNames.get(hit.authorUserId.toLowerCase()) ??
                             t('unknownSender')
                           : t('unknownSender');
+                const authorProfile =
+                  hit.senderKind === 'user' && hit.authorUserId
+                    ? memberProfiles.get(hit.authorUserId.toLowerCase()) ?? null
+                    : null;
                 return (
                   <li key={hit.messageId}>
                     <button
@@ -1213,6 +1254,9 @@ function ChannelSearchPanelBody({
                           <UserAvatar
                             name={authorLabel}
                             seed={hit.authorUserId ?? hit.senderKind}
+                            userId={authorProfile ? (authorProfile.userId ?? authorProfile.id) : undefined}
+                            orgSlug={slug}
+                            avatarFileId={authorProfile?.avatarFileId}
                             size="xs"
                             rounded="md"
                             isAi={hit.senderKind === 'vy'}
@@ -1718,11 +1762,13 @@ export function MessengerChatRightPanel({
                 <ProfilePanelBody
                   slug={slug}
                   subject={panel.subject}
+                  memberProfiles={memberProfiles}
                   onStartDm={onStartDm}
                 />
               ) : panel.kind === 'settings' ? (
                 <ChannelSettingsPanelBody
                   key={channel.id}
+                  slug={slug}
                   channel={channel}
                   members={members}
                   memberNames={memberNames}
@@ -1738,8 +1784,10 @@ export function MessengerChatRightPanel({
               ) : panel.kind === 'search' ? (
                 <ChannelSearchPanelBody
                   key={channel.id}
+                  slug={slug}
                   channel={channel}
                   memberNames={memberNames}
+                  memberProfiles={memberProfiles}
                   gmName={gmName}
                   onSelectHit={(hit) => onSelectSearchHit?.(hit)}
                 />

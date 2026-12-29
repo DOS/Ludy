@@ -517,6 +517,9 @@ export function MessengerMessageItem({
               <UserAvatar
                 name={senderLabel}
                 seed={profileSubject.id}
+                userId={profileSubject.kind === 'human' ? (profileSubject.userId ?? profileSubject.id) : undefined}
+                orgSlug={slug}
+                avatarFileId={profileSubject.kind === 'human' ? profileSubject.avatarFileId : undefined}
                 avatarUrl={profileSubject.avatarUrl}
                 avatarDataUrl={profileSubject.avatarDataUrl}
                 size="md"
