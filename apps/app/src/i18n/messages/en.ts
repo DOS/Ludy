@@ -35197,6 +35197,12 @@ export const en = {
       variantIncluded: 'Included in draft',
       variantInclude: 'Include',
       creativeBriefLabel: 'Creative brief',
+      pictureLabel: 'Ad picture',
+      pictureNone: 'No picture',
+      pictureOption: '{title} ({ratio})',
+      pictureOptionDraft: '{title} ({ratio}, not approved)',
+      pictureAuto: 'Ludy chose an approved picture that matches the brief. You can change or remove it.',
+      pictureEmpty: 'No pictures yet. Create one in the Creative Asset Studio below.',
       policyBadge: {
         policy_prohibited_claim: 'Check restricted claim',
         policy_excessive_caps: 'Reduce ALL-CAPS or punctuation',

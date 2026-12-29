@@ -35224,6 +35224,12 @@ export const vi = {
       variantIncluded: 'Đã chọn lưu',
       variantInclude: 'Chọn lưu',
       creativeBriefLabel: 'Gợi ý hình ảnh',
+      pictureLabel: 'Ảnh quảng cáo',
+      pictureNone: 'Không dùng ảnh',
+      pictureOption: '{title} ({ratio})',
+      pictureOptionDraft: '{title} ({ratio}, chưa duyệt)',
+      pictureAuto: 'Ludy tự chọn ảnh đã duyệt khớp với mô tả. Bạn có thể đổi hoặc bỏ ảnh.',
+      pictureEmpty: 'Chưa có ảnh nào. Hãy tạo ảnh trong Studio sáng tạo quảng cáo ở bên dưới.',
       policyBadge: {
         policy_prohibited_claim: 'Rà soát cam kết nhạy cảm',
         policy_excessive_caps: 'Giảm chữ IN HOA hoặc dấu câu lặp',
