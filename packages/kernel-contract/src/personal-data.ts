@@ -86,6 +86,9 @@ export const zPersonalDataResult = z.object({
   documentReads: z.array(zPersonalDataReadCount).optional(),
   // The invoice reads of the organization could not be searched in time: the other rows are still here, and nothing here says the reads hold no match (#6389).
   documentReadsSkipped: z.boolean().optional(),
+  // Other members' private Vy topic channels whose name holds the value (#13588): count only, never channel text or IDs.
+  // Owners only; omitted when 0 or when called by an admin.
+  privateVyChannels: z.number().int().positive().optional(),
   // A column had more matching rows than the finder returns.
   truncated: z.boolean(),
 });

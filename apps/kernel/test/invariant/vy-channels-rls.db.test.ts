@@ -546,45 +546,195 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
     expect(actAfterRevoke.items.some((i) => i.taskId === privTaskId)).toBe(false);
   });
 
-  it('redacts personal data in member_vy_channel.name on PDPL erase and protects 8-9 digit short numbers', async () => {
+  it('pins PDPL channel definer metadata, execute grants, and owner-only guards', async () => {
+    const fns = [
+      'ludy_kernel.personal_data_redact_vy_channels(text,text)',
+      'ludy_kernel.personal_data_count_vy_channels(text,text)',
+    ] as const;
+
+    const meta = await admin((c) =>
+      c.query<{
+        sig: string;
+        prosecdef: boolean;
+        proconfig: string[] | null;
+        app_exec: boolean;
+        public_exec: boolean;
+        tenant_exec: boolean;
+        worker_exec: boolean;
+        definer_tenant_exec: boolean;
+      }>(
+        `SELECT p.oid::regprocedure::text AS sig,
+                p.prosecdef,
+                p.proconfig,
+                pg_catalog.has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app_exec,
+                pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+                pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec,
+                pg_catalog.has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker_exec,
+                pg_catalog.has_function_privilege('ludy_definer_tenant', p.oid, 'EXECUTE') AS definer_tenant_exec
+           FROM pg_catalog.pg_proc p
+          WHERE p.oid = ANY($1::regprocedure[])
+          ORDER BY sig ASC`,
+        [fns],
+      ),
+    );
+    expect(meta.rows).toHaveLength(2);
+    for (const row of meta.rows) {
+      expect(row.prosecdef).toBe(true);
+      expect(row.proconfig).toContain('search_path=pg_catalog, pg_temp');
+      expect(row.app_exec).toBe(true);
+      expect(row.public_exec).toBe(false);
+      expect(row.tenant_exec).toBe(false);
+      expect(row.worker_exec).toBe(false);
+      expect(row.definer_tenant_exec).toBe(false);
+    }
+
+    for (const fn of ['personal_data_redact_vy_channels', 'personal_data_count_vy_channels'] as const) {
+      const sqlStmt = `SELECT ludy_kernel.${fn}($1::text, $2::text)`;
+      // Unsealed context refused (42501).
+      const unsealed = await attemptSql(appUrl, async () => {}, sqlStmt, ['email', 'probe@example.test']);
+      expect(unsealed).toMatchObject({ ok: false, code: '42501' });
+      // Member and admin refused (owner-only, 42501).
+      const asMember = await attemptSql(appUrl, (c) => enterUser(c, memberA, orgA), sqlStmt, ['email', 'probe@example.test']);
+      expect(asMember).toMatchObject({ ok: false, code: '42501' });
+      const asAdmin = await attemptSql(appUrl, (c) => enterUser(c, adminA, orgA), sqlStmt, ['email', 'probe@example.test']);
+      expect(asAdmin).toMatchObject({ ok: false, code: '42501' });
+      // Worker system & agent contexts lack EXECUTE privilege (42501).
+      const asSys = await attemptSql(
+        workerUrl,
+        (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]),
+        sqlStmt,
+        ['email', 'probe@example.test'],
+      );
+      expect(asSys).toMatchObject({ ok: false, code: '42501' });
+      const asAgent = await attemptSql(
+        workerUrl,
+        (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, orgAgentId, orgAgentRunId]),
+        sqlStmt,
+        ['email', 'probe@example.test'],
+      );
+      expect(asAgent).toMatchObject({ ok: false, code: '42501' });
+      // Invalid kind rejected with 22023 even for owner.
+      const invalidKind = await attemptSql(appUrl, (c) => enterUser(c, ownerA, orgA), sqlStmt, ['bogus', 'probe@example.test']);
+      expect(invalidKind).toMatchObject({ ok: false, code: '22023' });
+    }
+  });
+
+  it('redacts personal data across all org members in member_vy_channel.name, clamps to 80 chars, and isolates admins/cross-org', async () => {
     const piiEmail = 'khach-vy-13588@example.test';
+    const shortEmail = 'a@test';
     const shortNum = '87654321';
 
-    const chanPii = await appRt.execute<VyChannelView>(
+    const chanOwner = await appRt.execute<VyChannelView>(
       'kernel.vy.channel.create',
       { name: `Hồ sơ ${piiEmail} mã ${shortNum}` },
       { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
+    // Member A's private channel with the customer email plus an 8-digit short number,
+    // and a second channel near 80 chars whose replacement ('[đã xóa]', 8 chars > 'a@test', 6 chars) expands past 80 chars.
+    const chanMemberPii = await appRt.execute<VyChannelView>(
+      'kernel.vy.channel.create',
+      { name: `Riêng A ${piiEmail} số ${shortNum}` },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const chanMemberLong = await appRt.execute<VyChannelView>(
+      'kernel.vy.channel.create',
+      { name: `${'K'.repeat(73)} ${shortEmail}` },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    // Org B channel with the same email must stay completely untouched by Org A's erasure.
+    const chanOrgBPii = await appRt.execute<VyChannelView>(
+      'kernel.vy.channel.create',
+      { name: `Org B ${piiEmail}` },
+      { actor: asUser(ownerB), orgId: orgB, idempotencyKey: randomUUID() },
+    );
 
-    const found = await appRt.execute<PersonalDataResult>(
+    // Admin calling find sees neither Member A's channel rows nor privateVyChannels (zero probe oracle).
+    const foundAdmin = await appRt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: piiEmail },
+      { actor: asUser(adminA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(foundAdmin.matches.some((m) => m.column === 'ludy_kernel.member_vy_channel.name')).toBe(false);
+    expect(foundAdmin.privateVyChannels).toBeUndefined();
+
+    // Owner calling find sees own channel in matches + count-only privateVyChannels: 1 (never Member A's channel text/ID).
+    const foundOwner = await appRt.execute<PersonalDataResult>(
       'kernel.personal_data.find',
       { value: piiEmail },
       { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
-    expect(found.matches.some((m) => m.column === 'ludy_kernel.member_vy_channel.name')).toBe(true);
+    const ownerChanMatches = foundOwner.matches.filter((m) => m.column === 'ludy_kernel.member_vy_channel.name');
+    expect(ownerChanMatches.map((m) => m.rowId)).toEqual([chanOwner.id]);
+    expect(foundOwner.privateVyChannels).toBe(1);
 
+    // Audit event for personal_data.find must never disclose privateVyChannels to admins.
+    const findAudit = await admin((c) =>
+      c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'kernel.personal_data.find'
+          ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA],
+      ),
+    );
+    expect(findAudit.rows[0]?.detail).not.toHaveProperty('privateVyChannels');
+    expect(findAudit.rows[0]?.detail).not.toHaveProperty('private_vy_channels');
+
+    // Owner erases piiEmail: redacts BOTH ownerA's and memberA's channels across Org A, leaving Org B intact.
     const erased = await appRt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
       { value: piiEmail },
       { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
-    expect(erased.erased.some((e) => e.column === 'ludy_kernel.member_vy_channel.name' && e.rows >= 1)).toBe(true);
+    expect(erased.erased.find((e) => e.column === 'ludy_kernel.member_vy_channel.name')?.rows).toBe(2);
 
     const afterErase = await admin((c) =>
-      c.query<{ name: string }>('SELECT name FROM ludy_kernel.member_vy_channel WHERE id = $1', [chanPii.id]),
+      c.query<{ id: string; name: string }>(
+        'SELECT id, name FROM ludy_kernel.member_vy_channel WHERE id = ANY($1::uuid[])',
+        [[chanOwner.id, chanMemberPii.id, chanOrgBPii.id]],
+      ),
     );
-    expect(afterErase.rows[0]?.name).toContain('[đã xóa]');
-    expect(afterErase.rows[0]?.name).not.toContain(piiEmail);
-    expect(afterErase.rows[0]?.name).toContain(shortNum);
+    const byId = new Map(afterErase.rows.map((r) => [r.id, r.name]));
+    expect(byId.get(chanOwner.id)).toContain('[đã xóa]');
+    expect(byId.get(chanOwner.id)).not.toContain(piiEmail);
+    expect(byId.get(chanOwner.id)).toContain(shortNum);
+    expect(byId.get(chanMemberPii.id)).toContain('[đã xóa]');
+    expect(byId.get(chanMemberPii.id)).not.toContain(piiEmail);
+    expect(byId.get(chanMemberPii.id)).toContain(shortNum);
+    expect(byId.get(chanOrgBPii.id)).toBe(`Org B ${piiEmail}`);
 
-    // 8-digit short number is listed in kept instead of redacted in place.
+    // Clamping test: redacting shortEmail ('a@test' -> '[đã xóa]') in an 80-char name succeeds and stays within 1..80 chars.
+    const erasedLong = await appRt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: shortEmail },
+      { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(erasedLong.erased.find((e) => e.column === 'ludy_kernel.member_vy_channel.name')?.rows).toBe(1);
+    const afterLong = await admin((c) =>
+      c.query<{ name: string }>('SELECT name FROM ludy_kernel.member_vy_channel WHERE id = $1', [chanMemberLong.id]),
+    );
+    expect(afterLong.rows[0]?.name).not.toContain(shortEmail);
+    expect([...(afterLong.rows[0]?.name.trim() ?? '')].length).toBeGreaterThanOrEqual(1);
+    expect([...(afterLong.rows[0]?.name.trim() ?? '')].length).toBeLessThanOrEqual(80);
+
+    // 8-digit short number: not redacted in place; kept reports 2 rows (1 owner + 1 member, zero double-counting),
+    // while audit_event kept omits Member A's hidden channel count (records only owner's 1 visible row).
     const erasedShort = await appRt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
       { value: shortNum },
       { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(erasedShort.erased.some((e) => e.column === 'ludy_kernel.member_vy_channel.name')).toBe(false);
-    expect(erasedShort.kept.some((k) => k.column === 'ludy_kernel.member_vy_channel.name')).toBe(true);
+    expect(erasedShort.kept.find((k) => k.column === 'ludy_kernel.member_vy_channel.name')?.rows).toBe(2);
+
+    const eraseShortAudit = await admin((c) =>
+      c.query<{ detail: { kept?: Record<string, number> } }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'kernel.personal_data.erase'
+          ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA],
+      ),
+    );
+    expect(eraseShortAudit.rows[0]?.detail.kept?.['ludy_kernel.member_vy_channel.name']).toBe(1);
   });
 
   it('purges Org A member_vy_channel and member_coworker_thread in ludy_kernel.org_purge without touching Org B', async () => {
@@ -610,6 +760,15 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
       await c.query('COMMIT');
     });
 
+    const bChansBefore = Number(
+      (
+        await admin((c) =>
+          c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.member_vy_channel WHERE org_id = $1', [orgB]),
+        )
+      ).rows[0]?.n ?? 0,
+    );
+    expect(bChansBefore).toBeGreaterThanOrEqual(2);
+
     const outcome = await purgeOrg(workerRt, 30, { ref: orgA, reason: 'vy-channels invariant purge test' });
     expect(outcome.kind).toBe('purged');
     if (outcome.kind === 'purged') {
@@ -627,6 +786,6 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
     );
     expect(Number(remaining.rows[0]?.a_chans)).toBe(0);
     expect(Number(remaining.rows[0]?.a_threads)).toBe(0);
-    expect(Number(remaining.rows[0]?.b_chans)).toBe(1);
+    expect(Number(remaining.rows[0]?.b_chans)).toBe(bChansBefore);
   });
 });

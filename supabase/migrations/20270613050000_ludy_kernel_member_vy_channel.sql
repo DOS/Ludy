@@ -10,6 +10,9 @@
 --     ON DELETE SET NULL (channel_id) so a thread can never point at another member's channel even across RLS,
 --     column-level UPDATE grant on channel_id, FK-supporting partial btree index leading with (org_id, channel_id, member_user_id),
 --     and member channel lookup index.
+--   * Add owner-only sealed-context PDPL helpers ludy_kernel.personal_data_redact_vy_channels(text, text)
+--     and ludy_kernel.personal_data_count_vy_channels(text, text) (ludy_app EXECUTE only) so org-wide
+--     kernel.personal_data.erase / find cover other members' private channels without weakening own_member_vy_channel RLS.
 --   * Restate ludy_kernel.org_purge(integer) verbatim from 20270612240000_ludy_mail_hosted_domains.sql
 --     with ludy_kernel.member_vy_channel added to v_kernel_first immediately after ludy_kernel.member_coworker_thread.
 -- Idempotent; applied files stay untouched.
@@ -97,6 +100,91 @@ CREATE INDEX IF NOT EXISTS member_coworker_thread_channel_fk_idx
 CREATE INDEX IF NOT EXISTS member_coworker_thread_member_channel_idx
   ON ludy_kernel.member_coworker_thread (org_id, member_user_id, channel_id, updated_at DESC)
   WHERE channel_id IS NOT NULL;
+
+-- ----------------------------------------------------------------------------
+-- 2b. Owner-only sealed-context PDPL helpers for ludy_kernel.member_vy_channel
+-- ----------------------------------------------------------------------------
+-- Mirror ludy_kernel.personal_data_redact_activity(text, text): own_member_vy_channel seals
+-- member_vy_channel rows to their owning member, so org-wide PDPL erasure/disclosure runs through
+-- narrow owner-only SECURITY DEFINER helpers that return integer row counts only and never expose
+-- private channel text, IDs, or member IDs.
+CREATE OR REPLACE FUNCTION ludy_kernel.personal_data_redact_vy_channels(p_kind text, p_value text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_rows integer;
+BEGIN
+  IF v_org IS NULL
+     OR v_user IS NULL
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
+     OR (ludy_kernel.ctx_verified() ->> 'role') IS DISTINCT FROM 'owner'
+  THEN
+    RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  -- Validate kind and value shape (22023) before reading any row.
+  PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+  IF p_kind = 'digits' AND pg_catalog.length(p_value) < 10 THEN
+    RETURN 0;
+  END IF;
+  UPDATE ludy_kernel.member_vy_channel c
+     SET name = COALESCE(
+           NULLIF(
+             pg_catalog.btrim(
+               pg_catalog.left(ludy_kernel.text_redact(c.name, p_kind, p_value, '[đã xóa]'), 80)
+             ),
+             ''
+           ),
+           '[đã xóa]'
+         ),
+         updated_at = pg_catalog.now()
+   WHERE c.org_id = v_org
+     AND ludy_kernel.text_mentions(c.name, p_kind, p_value);
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.personal_data_count_vy_channels(p_kind text, p_value text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_rows integer;
+BEGIN
+  IF v_org IS NULL
+     OR v_user IS NULL
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
+     OR (ludy_kernel.ctx_verified() ->> 'role') IS DISTINCT FROM 'owner'
+  THEN
+    RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  -- Validate kind and value shape (22023) before reading any row.
+  PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+  SELECT pg_catalog.count(*)::integer
+    INTO v_rows
+    FROM ludy_kernel.member_vy_channel c
+   WHERE c.org_id = v_org
+     AND c.member_user_id <> v_user
+     AND ludy_kernel.text_mentions(c.name, p_kind, p_value);
+  RETURN COALESCE(v_rows, 0);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.personal_data_redact_vy_channels(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.personal_data_count_vy_channels(text, text) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.personal_data_redact_vy_channels(text, text) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.personal_data_count_vy_channels(text, text) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.personal_data_redact_vy_channels(text, text) TO ludy_app;
+GRANT EXECUTE ON FUNCTION ludy_kernel.personal_data_count_vy_channels(text, text) TO ludy_app;
 
 -- ============================================================================
 -- 3. Restate ludy_kernel.org_purge (adding ludy_kernel.member_vy_channel)
