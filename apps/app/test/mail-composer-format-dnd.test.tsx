@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addSessionAttachmentFailure,
   applyPlainTextList,
+  attachmentStashKey,
   clearSessionAttachmentFailure,
   computeMinimalTextDiff,
   extractDroppedFiles,
@@ -15,6 +16,7 @@ import {
   insertPlainTextLink,
   partitionDroppedFilesBySize,
   rebindSessionAttachmentFailures,
+  remainingUnattachedSlice,
   validateMailLinkUrl,
 } from '../src/components/mail/mail-composer-format.ts';
 import { MailComposer } from '../src/components/mail/mail-composer.tsx';
@@ -314,6 +316,15 @@ describe('mail-composer-format helpers (#13883)', () => {
       failed: true,
       lastError: 'Too large (huge.pdf)',
     });
+
+    // Draft-keyed stash isolates saved drafts from unrelated drafts in the same mailbox.
+    expect(attachmentStashKey('draft-42', 'mb-1')).toBe('draft:draft-42');
+    expect(attachmentStashKey(null, 'mb-1')).toBe('mailbox:mb-1');
+
+    // Mid-batch abort includes the in-flight file when not uploaded, and skips it when uploaded.
+    expect(remainingUnattachedSlice([fileA, fileB, fileC], 0, 'aborted')).toEqual([fileA, fileB, fileC]);
+    expect(remainingUnattachedSlice([fileA, fileB, fileC], 0, 'uploaded')).toEqual([fileB, fileC]);
+    expect(remainingUnattachedSlice([fileA, fileB, fileC], 2, 'uploaded')).toEqual([]);
   });
 });
 

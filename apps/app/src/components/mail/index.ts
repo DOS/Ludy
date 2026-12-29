@@ -8,6 +8,7 @@ export {
 export {
   addSessionAttachmentFailure,
   applyPlainTextList,
+  attachmentStashKey,
   clearSessionAttachmentFailure,
   computeMinimalTextDiff,
   extractDroppedFiles,
@@ -17,6 +18,7 @@ export {
   insertPlainTextLink,
   partitionDroppedFilesBySize,
   rebindSessionAttachmentFailures,
+  remainingUnattachedSlice,
   validateMailLinkUrl,
   type AttachmentFileIdentity,
   type MailLinkValidationError,
@@ -24,6 +26,7 @@ export {
   type SessionAttachmentFailure,
   type SessionAttachmentFailureState,
   type TextEditResult,
+  type UploadAttachmentOutcome,
 } from './mail-composer-format.ts';
 export { MailFolderRail, type MailFolderRailProps } from './mail-folder-rail.tsx';
 export { MailMessageFrame, type MailMessageFrameProps } from './mail-message-frame.tsx';

@@ -385,3 +385,31 @@ export function hasSessionUploadFailureSince(
   }
   return { failed: true, lastError: entry.lastError };
 }
+
+export type UploadAttachmentOutcome = 'uploaded' | 'failed' | 'conflict' | 'aborted';
+
+/**
+ * Computes the stable lookup key for parked attachment failures across mailbox switches and reloads.
+ * Uses the server draft id when known so reopening an unrelated draft in the same mailbox never inherits them.
+ */
+export function attachmentStashKey(
+  draftId: string | null | undefined,
+  mailboxId: string | null | undefined,
+): string | null {
+  if (draftId) return `draft:${draftId}`;
+  if (mailboxId) return `mailbox:${mailboxId}`;
+  return null;
+}
+
+/**
+ * Returns the remaining slice of a batch that must be recorded as unattached after an abort or conflict:
+ * includes the current item `index` when it was not uploaded, or starts at `index + 1` when it succeeded.
+ */
+export function remainingUnattachedSlice<T>(
+  files: readonly T[],
+  index: number,
+  outcome: UploadAttachmentOutcome,
+): T[] {
+  const startIndex = outcome === 'uploaded' ? index + 1 : index;
+  return startIndex < files.length ? files.slice(startIndex) : [];
+}
