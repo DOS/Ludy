@@ -64,7 +64,34 @@ export type MeetingsTranscribeJob =
       orgId: string;
       meetingId: string;
       autoStart: true;
+      deferAttempt?: number;
     };
+
+// Bounded backoff schedule for post-call auto-transcribe when the recorder already has another active
+// meetings.transcribe run in flight (VY_RUN_BUSY, #13488): 6 deferred rounds totaling ~22.5 minutes before
+// stopping cleanly (audio_used_at stays unset and zero audio is sent or billed, so manual start still works).
+export const MEETINGS_TRANSCRIBE_BUSY_DELAYS_SECONDS = [30, 60, 120, 240, 300, 600] as const;
+export const MEETINGS_TRANSCRIBE_BUSY_MAX_ATTEMPTS = MEETINGS_TRANSCRIBE_BUSY_DELAYS_SECONDS.length;
+
+export interface MeetingsTranscribeBusyDeferral {
+  data: { orgId: string; meetingId: string; autoStart: true; deferAttempt: number };
+  keyTail: string;
+  startAfterSeconds: number;
+}
+
+export function meetingsTranscribeBusyDeferral(job: MeetingsTranscribeJob): MeetingsTranscribeBusyDeferral | null {
+  if (job.autoStart !== true) return null;
+  if (job.deferAttempt !== undefined && (!Number.isInteger(job.deferAttempt) || job.deferAttempt < 0)) return null;
+  const currentAttempt = job.deferAttempt ?? 0;
+  if (currentAttempt >= MEETINGS_TRANSCRIBE_BUSY_MAX_ATTEMPTS) return null;
+  const nextAttempt = currentAttempt + 1;
+  const startAfterSeconds = MEETINGS_TRANSCRIBE_BUSY_DELAYS_SECONDS[currentAttempt]!;
+  return {
+    data: { orgId: job.orgId, meetingId: job.meetingId, autoStart: true, deferAttempt: nextAttempt },
+    keyTail: `auto:${job.meetingId}:defer:${nextAttempt}`,
+    startAfterSeconds,
+  };
+}
 
 // Decide whether a meetings.media.recorded outbox payload represents a verified complete audio recording eligible for
 // automated post-call transcription (#13450). Recovery joins (complete === false, or legacy joinedFromPieces without complete)
@@ -115,6 +142,8 @@ const EXPECTED_AUTO_SKIP_CODES = new Set<string>([
   'TENANT_NOT_ACTIVE',
   'FORBIDDEN',
   'KILL_SWITCH_ON',
+  'MEETING_NOT_FOUND',
+  'SOURCE_RESULT_GONE',
 ]);
 
 interface RunAudio {
@@ -149,6 +178,7 @@ function summaryFailureCode(code: string): MemberVyRunErrorCode {
   if ((MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code)) return code as MemberVyRunErrorCode;
   if (code === 'KILL_SWITCH_ON') return 'AI_STOPPED';
   if (code === 'BUDGET_EXHAUSTED') return 'AI_BUDGET_EXHAUSTED';
+  if (code === 'SOURCE_RESULT_GONE' || code === 'VY_RUN_NOT_LIVE') return 'RUN_CANCELLED';
   if (code === 'SUMMARY_TIMEOUT') return 'TRANSCRIBE_TIMEOUT';
   if (code === 'SUMMARY_TOO_LONG') return 'TRANSCRIPT_TOO_LONG';
   return 'TRANSCRIBE_FAILED';
@@ -200,6 +230,7 @@ async function chainPostCallSummary(
   templateMeta: PostCallSummaryTemplateMeta,
   orgId: string,
   meetingId: string,
+  sourceTranscriptResultId: string,
   segments: ReadonlyArray<TranscriptSegment>,
   language: MeetingLanguage,
   glossary: readonly string[],
@@ -232,9 +263,17 @@ async function chainPostCallSummary(
   }
   let started: { runId: string; resultId: string; agentId: string };
   try {
+    // Bind the chained meetings.summary run to the exact source transcript result row (#13488):
+    // start_daily acquires FOR SHARE on the meeting row (serializing with redact, personal_erase, and delete)
+    // and verifies the bound source transcript result still exists, is ready, and has not expired before inserting the run.
     started = await deps.runtime.execute<{ runId: string; resultId: string; agentId: string }>(
       'kernel.member_vy.run.start_daily',
-      { userId: owner.recorderUserId, feature: 'meetings.summary', subjectId: meetingId },
+      {
+        userId: owner.recorderUserId,
+        feature: 'meetings.summary',
+        subjectId: meetingId,
+        sourceResultId: sourceTranscriptResultId,
+      },
       { actor: SYSTEM, orgId },
     );
   } catch (error: unknown) {
@@ -305,7 +344,7 @@ async function chainPostCallSummary(
       }
     }
   } catch (error: unknown) {
-    summaryCode = summaryFailureCode(failureCode(error));
+    summaryCode = error instanceof DomainError ? summaryFailureCode(error.code) : summaryFailureCode(failureCode(error));
     await summaryVy
       .execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: summaryCode } })
       .catch(() => undefined);
@@ -345,6 +384,7 @@ async function chainPostCallSummary(
 export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob): Promise<'succeeded' | 'failed' | 'skipped' | 'busy'> {
   let runId: string;
   let agentId: string;
+  let transcribeResultId: string | null = null;
   let owner: PostCallMeetingOwner | null = null;
 
   if (job.autoStart === true) {
@@ -364,6 +404,7 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
       );
       runId = started.runId;
       agentId = started.agentId;
+      transcribeResultId = started.resultId;
     } catch (error: unknown) {
       if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
         console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} auto-transcribe deferred VY_RUN_BUSY`);
@@ -457,7 +498,7 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
   });
   console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} run ${runId.slice(0, 8)} ${code === null ? 'succeeded' : `failed ${code}`}`);
 
-  if (code === null && job.autoStart === true && owner !== null && transcribedSegments.length > 0) {
+  if (code === null && job.autoStart === true && owner !== null && transcribeResultId !== null && transcribedSegments.length > 0) {
     try {
       await chainPostCallSummary(
         deps,
@@ -465,6 +506,7 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
         templateMeta,
         job.orgId,
         job.meetingId,
+        transcribeResultId,
         [...transcribedSegments],
         transcribedLanguage,
         [...transcribedTerms],

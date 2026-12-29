@@ -12,7 +12,15 @@ import {
   type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
-import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps } from '../src/meetings-transcribe.ts';
+import {
+  MEETINGS_TRANSCRIBE_BUSY_DELAYS_SECONDS,
+  MEETINGS_TRANSCRIBE_BUSY_MAX_ATTEMPTS,
+  meetingsTranscribeBusyDeferral,
+  runMeetingsTranscribe,
+  shouldAutoTranscribeRecordedMedia,
+  type MeetingsSummaryWriter,
+  type MeetingsTranscribeDeps,
+} from '../src/meetings-transcribe.ts';
 
 function setupAutoHarness(opts: {
   owner?: { meetingId: string; recorderUserId: string } | null;
@@ -20,6 +28,7 @@ function setupAutoHarness(opts: {
   markUsed?: boolean;
   startDailyError?: DomainError;
   summaryStartError?: DomainError;
+  summaryStoreError?: DomainError;
   summaryWriter?: MeetingsSummaryWriter | null;
   summaryTemplate?: 'general' | 'customer' | 'custom';
   minutesTemplateSections?: Array<{ title: string; key: string; hint: string }> | null;
@@ -33,7 +42,9 @@ function setupAutoHarness(opts: {
   const recorderUserId = randomUUID();
   const agentId = randomUUID();
   const transcribeRunId = randomUUID();
+  const transcribeResultId = randomUUID();
   const summaryRunId = randomUUID();
+  const summaryResultId = randomUUID();
   const keyId = 'k-post-call';
   const subkey = createHash('sha256').update('post-call-subkey').digest();
   const dataKey = randomBytes(32);
@@ -67,14 +78,14 @@ function setupAutoHarness(opts: {
     execute: vi.fn(async (name: string, input: unknown, ctx: { actor: { type: string } }) => {
       calls.push({ kind: 'execute', name, input, actorType: ctx.actor.type });
       if (name === 'kernel.member_vy.run.start_daily') {
-        const inp = input as { feature: string; userId: string; subjectId?: string };
+        const inp = input as { feature: string; userId: string; subjectId?: string; sourceResultId?: string };
         if (inp.feature === 'meetings.transcribe') {
           if (opts.startDailyError) throw opts.startDailyError;
-          return { runId: transcribeRunId, resultId: randomUUID(), agentId };
+          return { runId: transcribeRunId, resultId: transcribeResultId, agentId };
         }
         if (inp.feature === 'meetings.summary') {
           if (opts.summaryStartError) throw opts.summaryStartError;
-          return { runId: summaryRunId, resultId: randomUUID(), agentId };
+          return { runId: summaryRunId, resultId: summaryResultId, agentId };
         }
       }
       if (name === 'meetings.post_call.mark_used') {
@@ -111,10 +122,13 @@ function setupAutoHarness(opts: {
         return { recorded: true };
       }
       if (name === 'kernel.member_vy.result.store') {
-        const inp = input as { runId: string; outcome: unknown };
+        const inp = input as { runId: string; outcome: { status: string; body?: string; errorCode?: string } };
+        if (inp.runId === summaryRunId && inp.outcome.status === 'ready' && opts.summaryStoreError) {
+          throw opts.summaryStoreError;
+        }
         storedBodies.push(inp);
         if (inp.runId === summaryRunId && opts.summaryStore) return opts.summaryStore;
-        return { stored: true, status: 'ready' };
+        return { stored: inp.outcome.status === 'ready', status: inp.outcome.status };
       }
       if (name === 'kernel.member_vy.run.finish') {
         const inp = input as { runId: string; errorCode: string | null };
@@ -190,7 +204,9 @@ function setupAutoHarness(opts: {
     meetingId,
     recorderUserId,
     transcribeRunId,
+    transcribeResultId,
     summaryRunId,
+    summaryResultId,
     deps,
     summaryWriter,
     calls,
@@ -229,7 +245,7 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
       actorType: 'system',
     });
 
-    // Summary chains strictly under the recorder's member_vy run with trimmed segments and writes only member_vy_result.
+    // Summary chains strictly under the recorder's member_vy run with trimmed segments, bound to the exact source transcript result row, and writes only member_vy_result.
     const summaryStart = h.calls.find(
       (c) => c.name === 'kernel.member_vy.run.start_daily' && (c.input as { feature: string }).feature === 'meetings.summary',
     );
@@ -237,6 +253,7 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
       userId: h.recorderUserId,
       feature: 'meetings.summary',
       subjectId: h.meetingId,
+      sourceResultId: h.transcribeResultId,
     });
     expect(h.summaryWriter?.writePostCallSummary).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -385,5 +402,63 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
       { runId: h.transcribeRunId, errorCode: null },
       { runId: h.summaryRunId, errorCode: null },
     ]);
+  });
+
+  it.each(['SOURCE_RESULT_GONE', 'MEETING_NOT_FOUND'] as const)(
+    'skips auto-summary without calling model when start_daily refuses with %s (#13488)',
+    async (code) => {
+      const h = setupAutoHarness({ summaryStartError: new DomainError(code, 409, code) });
+      const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+      expect(outcome).toBe('succeeded');
+      expect(h.summaryWriter?.writePostCallSummary).not.toHaveBeenCalled();
+      expect(h.finishedRuns).toEqual([{ runId: h.transcribeRunId, errorCode: null }]);
+    },
+  );
+
+  it('closes chained summary run as RUN_CANCELLED without storing ready body when result.store hits SOURCE_RESULT_GONE (#13488)', async () => {
+    const h = setupAutoHarness({ summaryStoreError: new DomainError('SOURCE_RESULT_GONE', 409, 'source transcript removed') });
+    const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+    expect(outcome).toBe('succeeded');
+    expect(h.finishedRuns).toEqual([
+      { runId: h.transcribeRunId, errorCode: null },
+      { runId: h.summaryRunId, errorCode: 'RUN_CANCELLED' },
+    ]);
+    expect(
+      h.storedBodies.some(
+        (b) => b.runId === h.summaryRunId && (b.outcome as { status?: string }).status === 'ready',
+      ),
+    ).toBe(false);
+  });
+
+  it('computes bounded backoff deferrals for autoStart VY_RUN_BUSY and stops at max attempts or manual jobs (#13488)', () => {
+    const orgId = randomUUID();
+    const meetingId = randomUUID();
+    expect(
+      meetingsTranscribeBusyDeferral({ orgId, meetingId, runId: randomUUID(), agentId: randomUUID() }),
+    ).toBeNull();
+    expect(
+      meetingsTranscribeBusyDeferral({ orgId, meetingId, autoStart: true, deferAttempt: -1 }),
+    ).toBeNull();
+    expect(
+      meetingsTranscribeBusyDeferral({ orgId, meetingId, autoStart: true, deferAttempt: 1.5 }),
+    ).toBeNull();
+
+    let current: { orgId: string; meetingId: string; autoStart: true; deferAttempt?: number } = {
+      orgId,
+      meetingId,
+      autoStart: true,
+    };
+    const seenKeys = new Set<string>();
+    for (let i = 0; i < MEETINGS_TRANSCRIBE_BUSY_MAX_ATTEMPTS; i++) {
+      const next = meetingsTranscribeBusyDeferral(current);
+      expect(next).not.toBeNull();
+      expect(next!.data.deferAttempt).toBe(i + 1);
+      expect(next!.startAfterSeconds).toBe(MEETINGS_TRANSCRIBE_BUSY_DELAYS_SECONDS[i]);
+      expect(next!.keyTail).toBe(`auto:${meetingId}:defer:${i + 1}`);
+      expect(seenKeys.has(next!.keyTail)).toBe(false);
+      seenKeys.add(next!.keyTail);
+      current = next!.data;
+    }
+    expect(meetingsTranscribeBusyDeferral(current)).toBeNull();
   });
 });

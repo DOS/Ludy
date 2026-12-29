@@ -173,7 +173,7 @@ import {
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
-import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
+import { meetingsTranscribeBusyDeferral, runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepDyStaleDealTriage, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
@@ -3396,7 +3396,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
       if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
-      await runMeetingsTranscribe(transcribeDeps, job.data);
+      const outcome = await runMeetingsTranscribe(transcribeDeps, job.data);
+      // Bounded delayed re-enqueue on VY_RUN_BUSY (#13488): only for autoStart jobs before audio_used_at is stamped or any audio is read/sent.
+      // retryLimit stays 0 and each deferred round uses its own singletonKey tail so pg-boss accepts it while this job is active.
+      if (outcome === 'busy') {
+        const deferral = meetingsTranscribeBusyDeferral(job.data);
+        if (deferral) {
+          await boss.send(QUEUES.meetingsTranscribe, deferral.data, {
+            singletonKey: jobKey(job.data.orgId, QUEUES.meetingsTranscribe, deferral.keyTail),
+            startAfter: deferral.startAfterSeconds,
+            retryLimit: 0,
+            expireInSeconds: 4 * 3600,
+          });
+          console.log(
+            `[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe re-enqueued after VY_RUN_BUSY (attempt ${deferral.data.deferAttempt}, delay ${deferral.startAfterSeconds}s)`,
+          );
+        } else {
+          console.log(`[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe busy deferral cap reached; manual transcription remains available`);
+        }
+      }
     });
     // Live notes (#3110, L4a-2): one job per window the recorder's tick started, on the same provider and never retried for the same reason.
     const liveDeps: MeetingsLiveNotesDeps = { ...transcribeDeps };
@@ -4469,7 +4487,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           } satisfies AutomationFlowAiJob,
           {
             singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowAi, `${pending.runId}:${pending.stepIndex}`),
-            retryLimit: 2,
+            // automation-flow-ai uses pg-boss 'standard' queue policy: pair singletonSeconds with singletonKey
+            // so duplicate waiting_ai re-emits coalesce inside the 120s claim lease window (#13631).
+            // retryLimit: 4 with 30s exponential backoff (30+60+120+240s) outlasts the 120s claim lease on worker restart/DB errors.
+            singletonSeconds: 120,
+            retryLimit: 4,
             retryDelay: 30,
             retryBackoff: true,
           },
@@ -4492,6 +4514,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         },
         job.data,
       );
+      if (!res.resume && res.reasonCode === 'AI_STEP_CLAIM_ACTIVE') {
+        // Throw so pg-boss retries with exponential backoff past the 120s claim lease if the active owner
+        // crashed or hit a transient DB error before committing record_ai_step (#13631).
+        // True duplicates remain harmless: once the first worker commits, the retry gets RUN_NOT_WAITING_AI / ALREADY_RECORDED.
+        throw new Error(`AUTOMATION_FLOW_AI_CLAIM_ACTIVE:${job.data.runId}:${job.data.stepIndex}`);
+      }
       if (res.resume && res.dispatchJob) {
         await boss.send(QUEUES.automationFlowRun, res.dispatchJob, {
           singletonKey: jobKey(

@@ -9057,6 +9057,7 @@ export interface KernelMemberVyResultTable {
   private_read: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
+  source_result_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.member_vy_system_feature */

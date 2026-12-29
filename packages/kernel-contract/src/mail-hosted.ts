@@ -399,6 +399,7 @@ export const zMailHostedMailboxRecordPasswordResetInput = z.strictObject({
   mailboxId: zId,
   operatorManaged: z.boolean().default(false),
   operatorActionHint: z.string().max(120).nullable().optional(),
+  claimedIdempotencyKey: z.string().min(1).max(128).optional(),
 });
 export type MailHostedMailboxRecordPasswordResetInput = z.infer<typeof zMailHostedMailboxRecordPasswordResetInput>;
 
@@ -411,11 +412,31 @@ export const zMailHostedMailboxResetPasswordResult = z.strictObject({
 });
 export type MailHostedMailboxResetPasswordResult = z.infer<typeof zMailHostedMailboxResetPasswordResult>;
 
+export const zMailHostedMailboxBeginPasswordResetInput = z.strictObject({
+  mailboxId: zId,
+  idempotencyKey: z.string().min(1).max(128),
+});
+export type MailHostedMailboxBeginPasswordResetInput = z.infer<typeof zMailHostedMailboxBeginPasswordResetInput>;
+
+export const zMailHostedMailboxBeginPasswordResetResult = z.discriminatedUnion('replayed', [
+  z.strictObject({
+    replayed: z.literal(true),
+    result: zMailHostedMailboxResetPasswordResult,
+  }),
+  z.strictObject({
+    replayed: z.literal(false),
+    mailbox: zMailHostedMailboxView,
+    domainStatus: zMailHostedDomainStatus,
+  }),
+]);
+export type MailHostedMailboxBeginPasswordResetResult = z.infer<typeof zMailHostedMailboxBeginPasswordResetResult>;
+
 export const zMailHostedMailboxAckRevokeInput = z
   .strictObject({
     mailboxIds: z.array(zId).max(10_000).default([]),
     manualActionMailboxIds: z.array(zId).max(10_000).default([]),
     suspendMailboxIds: z.array(zId).max(10_000).default([]),
+    upstreamSuspendedMailboxIds: z.array(zId).max(10_000).default([]),
     rotatedAt: z.iso.datetime(),
     notifyManagers: z.boolean().default(false),
   })
