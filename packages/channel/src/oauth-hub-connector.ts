@@ -211,6 +211,8 @@ export interface HubFacebookDiscoveryResult {
   readonly accounts: ConnectedAccount[];
   /** Subscribes a discovered Page using the credential already resolved for this discovery call. */
   readonly subscribe: (account: ConnectedAccount) => Promise<HubWebhookSubscribeStatus>;
+  /** Probes Meta Graph API with the selected Page's token to reject revoked tokens hidden in cached metadata. */
+  readonly verifyPageToken: (externalAccountId: string) => Promise<void>;
 }
 
 export type HubWebhookSubscribeStatus = 'subscribed' | 'not_needed' | 'failed';
@@ -441,12 +443,23 @@ export class SocialOAuthHubConnector implements OAuthConnector {
         return 'failed';
       }
     };
+    const verifyPageToken = async (externalAccountId: string): Promise<void> => {
+      const entry = entryById.get(externalAccountId);
+      if (!entry || !NUMERIC_ID.test(entry.id)) {
+        throw new ConnectorError('invalid_grant', 'Facebook Page not found in OAuth hub grant', 'PAGE_NOT_FOUND');
+      }
+      const pageToken =
+        entry.pageAccessToken ??
+        (await resolveMetaPageAccessToken(this.graph, entry.id, cred.access_token, cred.metadata));
+      await this.graph.call('GET', entry.id, { token: pageToken, params: { fields: 'id' } });
+    };
     return {
       scopes,
       expiresAt,
       ...(validRootHash ? { grantedByHash: validRootHash } : {}),
       accounts,
       subscribe,
+      verifyPageToken,
     };
   }
 

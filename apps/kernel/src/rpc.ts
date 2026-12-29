@@ -11276,6 +11276,15 @@ export function createRpcHandler(
                     ),
                   }
                 : rawAccount;
+            // Verify the Page token is still accepted by Meta before writing active, catching revoked tokens
+            // hidden behind cached Hub metadata.accounts (#13678).
+            try {
+              await discovery.verifyPageToken(account.externalAccountId);
+            } catch (error) {
+              if (isHubFacebookReauthError(error)) sawReauthError = true;
+              else sawProviderError = true;
+              continue;
+            }
             const command: ChannelConnectInput = {
               ...pendingChannelConnectInput(sealPendingAccount(channels.broker, orgId, account)),
               requireActiveHubGrant: true,

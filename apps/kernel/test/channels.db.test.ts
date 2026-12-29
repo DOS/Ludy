@@ -92,7 +92,7 @@ suite('channel connections through the API (ADR-0025)', () => {
   let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads' | 'dual' | 'fbHub', ReturnType<typeof createHttpApp>>;
   const fbHubState = {
     hubId: randomUUID(),
-    mode: 'ok' as 'ok' | 'expired' | 'publish_only',
+    mode: 'ok' as 'ok' | 'expired' | 'publish_only' | 'meta_revoked',
     subscribed: [] as string[],
     unsubscribed: [] as string[],
   };
@@ -140,6 +140,13 @@ suite('channel connections through the API (ADR-0025)', () => {
     if (match && init?.method === 'DELETE') {
       fbHubState.unsubscribed.push(match[1] as string);
       return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    const pageProbe = /\/v24\.0\/(\d+)$/.exec(url.pathname);
+    if (pageProbe && (init?.method ?? 'GET') === 'GET') {
+      if (fbHubState.mode === 'meta_revoked') {
+        return new Response(JSON.stringify({ error: { code: 190, message: 'Token revoked' } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ id: pageProbe[1] }), { status: 200 });
     }
     return new Response(JSON.stringify({ error: { message: 'unexpected' } }), { status: 404 });
   };
@@ -1509,6 +1516,16 @@ suite('channel connections through the API (ADR-0025)', () => {
       );
       expect(expiredConnect.status).toBe(200);
       expect(expiredConnect.body).toEqual({ status: 'fallback_oauth', reason: 'reauth_required' });
+      // Cached Hub metadata.accounts whose Page token Meta revoked (code 190) must fail closed with reauth_required.
+      fbHubState.mode = 'meta_revoked';
+      const metaRevoked = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: connExpired.connectionId },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(metaRevoked.status).toBe(200);
+      expect(metaRevoked.body).toEqual({ status: 'fallback_oauth', reason: 'reauth_required' });
       fbHubState.mode = 'ok';
 
       // 7. Cross-org hubConnectionId and sourceConnectionId reuse MUST fail closed (404).

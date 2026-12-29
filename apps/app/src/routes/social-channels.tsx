@@ -609,6 +609,7 @@ export function SocialChannelsPage() {
       externalAccountId: string;
       sourceConnectionId?: string | undefined;
       requireComments?: boolean | undefined;
+      oauthComments?: boolean | undefined;
       redirectOnNoHub?: boolean | undefined;
     }) => {
       setFbHubActiveId(input.externalAccountId);
@@ -639,7 +640,8 @@ export function SocialChannelsPage() {
       }
       if (res.reason === 'hub_not_configured' || res.reason === 'no_hub_grant') {
         if (vars.redirectOnNoHub !== false) {
-          start.mutate({ provider: 'facebook_page', ...(vars.requireComments ? { comments: true } : {}) });
+          const fallbackComments = vars.oauthComments ?? vars.requireComments;
+          start.mutate({ provider: 'facebook_page', ...(fallbackComments ? { comments: true } : {}) });
         }
         return;
       }
@@ -651,7 +653,7 @@ export function SocialChannelsPage() {
             : res.reason === 'provider_error'
               ? 'fbHub.fallbackProviderError'
               : 'fbHub.fallbackReauth';
-      setFbHubNotice({ message: t(messageKey), comments: Boolean(vars.requireComments) });
+      setFbHubNotice({ message: t(messageKey), comments: Boolean(vars.oauthComments ?? vars.requireComments) });
       void queryClient.invalidateQueries({ queryKey: orpc.channels.facebookHubPages.key() });
     },
     onSettled: (_data, _err, vars) => {
@@ -745,7 +747,11 @@ export function SocialChannelsPage() {
     }
     if (oauth.includes(c.provider as OAuthProvider)) {
       const comments =
-        (c.provider === 'facebook_page' && (c.scopes.includes('pages_read_user_content') || c.scopes.includes('pages_messaging')) && c.scopes.includes('pages_manage_metadata')) ||
+        (c.provider === 'facebook_page' &&
+          (c.scopes.includes('pages_read_user_content') ||
+            c.scopes.includes('pages_messaging') ||
+            c.scopes.includes('leads_retrieval')) &&
+          c.scopes.includes('pages_manage_metadata')) ||
         (c.provider === 'instagram' && (c.scopes.includes('instagram_manage_comments') || c.scopes.includes('instagram_manage_messages')) && c.scopes.includes('pages_manage_metadata')) ||
         (c.provider === 'threads' && c.scopes.includes('threads_read_replies'));
       if (c.provider === 'facebook_page') {
@@ -758,6 +764,7 @@ export function SocialChannelsPage() {
           externalAccountId: c.externalAccountId,
           sourceConnectionId: c.id,
           requireComments: undefined,
+          oauthComments: comments,
           redirectOnNoHub: true,
         });
         return;
