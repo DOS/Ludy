@@ -13,6 +13,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
+import type { MailComposerLabels } from './mail-composer.tsx';
 import { MailFolderRail } from './mail-folder-rail.tsx';
 import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
 import {
@@ -106,6 +107,7 @@ export interface MailWorkspaceProps {
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
+  onDropFiles?: ((files: File[]) => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
   onComposerDraftChange?: ((draft: MailComposerDraft | null) => void) | undefined;
@@ -143,6 +145,7 @@ export interface MailWorkspaceProps {
   listLabels?: Partial<MailThreadListLabels> | undefined;
   readerLabels?: Partial<MailThreadReaderLabels> | undefined;
   printLabels?: Partial<MailThreadPrintLabels> | undefined;
+  composerLabels?: Partial<MailComposerLabels> | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -298,6 +301,7 @@ export function MailWorkspace({
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
+  onDropFiles,
   onRemoveAttachment,
   onRequestAiDraft,
   onComposerDraftChange,
@@ -334,6 +338,7 @@ export function MailWorkspace({
   listLabels,
   readerLabels,
   printLabels,
+  composerLabels,
   readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
@@ -1132,6 +1137,7 @@ export function MailWorkspace({
           onReloadDraft={onReloadDraft}
           onOverwriteDraft={onOverwriteDraft}
           onAttachFiles={onAttachFiles}
+          onDropFiles={onDropFiles}
           onRemoveAttachment={onRemoveAttachment}
           onRequestAiDraft={onRequestAiDraft}
           onCloseComposer={handleCloseComposer}
@@ -1151,6 +1157,7 @@ export function MailWorkspace({
           onExportEml={onExportEml}
           labels={readerLabels}
           printLabels={printLabels}
+          composerLabels={composerLabels}
           overrideContent={readerOverrideSlot}
           pendingThreadState={pendingThreadState}
         />

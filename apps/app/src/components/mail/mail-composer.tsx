@@ -4,7 +4,16 @@
 // - Subject, body editor (@ludy/ui Textarea), attachment strip, Markdown signature selector (@ludy/ui NativeSelect)
 // - 409 DRAFT_CONFLICT reload/overwrite banner
 // - Explicit human "Gửi email" CTA (never auto-sends; tainted drafts always carry a visible warning)
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -14,12 +23,31 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import {
+  applyPlainTextList,
+  computeMinimalTextDiff,
+  extractDroppedFiles,
+  hasDraggedFiles,
+  insertPlainTextLink,
+  validateMailLinkUrl,
+  type MailLinkValidationError,
+  type TextEditResult,
+} from './mail-composer-format.ts';
+import {
   MAIL_CONTACT_SOURCE_LABELS,
   filterMailContactSuggestions,
   splitRecipientInputPrefix,
   type MailContactSuggestion,
 } from './mail-contact-suggestions.ts';
-import { MailAlertIcon, MailPaperclipIcon, MailSendIcon, MailTrashIcon } from './mail-icons.tsx';
+import {
+  MailAlertIcon,
+  MailLinkIcon,
+  MailListIcon,
+  MailListOrderedIcon,
+  MailPaperclipIcon,
+  MailSendIcon,
+  MailTrashIcon,
+  MailUploadIcon,
+} from './mail-icons.tsx';
 import {
   MAIL_MAX_RECIPIENTS,
   formatAttachmentSize,
@@ -34,6 +62,54 @@ import type {
   MailSignatureOption,
 } from './types.ts';
 
+export interface MailComposerLabels {
+  formatToolbarLabel: string;
+  bulletListLabel: string;
+  bulletListAria: string;
+  numberedListLabel: string;
+  numberedListAria: string;
+  insertLinkLabel: string;
+  insertLinkAria: string;
+  plainTextNote: string;
+  linkPanelLabel: string;
+  linkUrlLabel: string;
+  linkUrlPlaceholder: string;
+  linkTextLabel: string;
+  linkTextPlaceholder: string;
+  linkInsertSubmit: string;
+  linkCancel: string;
+  linkErrorEmpty: string;
+  linkErrorControlChars: string;
+  linkErrorInvalidScheme: string;
+  linkErrorInvalidUrl: string;
+  dropzoneTitle: string;
+  dropzoneHint: string;
+}
+
+const DEFAULT_COMPOSER_LABELS: MailComposerLabels = {
+  formatToolbarLabel: 'Định dạng văn bản thuần',
+  bulletListLabel: 'Danh sách',
+  bulletListAria: 'Chèn hoặc bỏ danh sách dấu đầu dòng',
+  numberedListLabel: 'Đánh số',
+  numberedListAria: 'Chèn hoặc bỏ danh sách đánh số',
+  insertLinkLabel: 'Liên kết',
+  insertLinkAria: 'Chèn liên kết (Cmd/Ctrl+K)',
+  plainTextNote: 'Văn bản thuần',
+  linkPanelLabel: 'Chèn liên kết vào nội dung email',
+  linkUrlLabel: 'Đường dẫn URL',
+  linkUrlPlaceholder: 'https://example.com hoặc mailto:name@example.com',
+  linkTextLabel: 'Tên hiển thị (tùy chọn)',
+  linkTextPlaceholder: 'VD: Báo giá tháng 12',
+  linkInsertSubmit: 'Chèn liên kết',
+  linkCancel: 'Đóng',
+  linkErrorEmpty: 'Vui lòng nhập đường dẫn URL.',
+  linkErrorControlChars: 'Đường dẫn chứa ký tự điều khiển hoặc khoảng trắng không hợp lệ.',
+  linkErrorInvalidScheme: 'Chỉ hỗ trợ liên kết https:, http: hoặc mailto:.',
+  linkErrorInvalidUrl: 'Đường dẫn URL không hợp lệ.',
+  dropzoneTitle: 'Thả tệp vào đây để đính kèm',
+  dropzoneHint: 'Hỗ trợ tệp đính kèm tối đa 700 KB mỗi tệp.',
+};
+
 export interface MailComposerProps {
   initialDraft: MailComposerDraft;
   signatures?: MailSignatureOption[] | undefined;
@@ -46,12 +122,14 @@ export interface MailComposerProps {
   saving?: boolean | undefined;
   readOnly?: boolean | undefined;
   attachmentSlot?: ReactNode | undefined;
+  labels?: Partial<MailComposerLabels> | undefined;
   onSend: (payload: MailComposerSendPayload) => void;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
+  onDropFiles?: ((files: File[]) => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
   /** Asks to delete this draft. Closing the composer keeps it. */
@@ -281,18 +359,21 @@ export function MailComposer({
   saving = false,
   readOnly = false,
   attachmentSlot,
+  labels,
   onSend,
   onSaveDraft,
   onDraftChange,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
+  onDropFiles,
   onRemoveAttachment,
   onRequestAiDraft,
   onDiscard,
   onClose,
   className,
 }: MailComposerProps) {
+  const l = useMemo(() => ({ ...DEFAULT_COMPOSER_LABELS, ...labels }), [labels]);
   const [toList, setToList] = useState<string[]>(initialDraft.to);
   const [ccList, setCcList] = useState<string[]>(initialDraft.cc);
   const [bccList, setBccList] = useState<string[]>(initialDraft.bcc);
@@ -306,10 +387,235 @@ export function MailComposer({
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
+  const [linkPanelOpen, setLinkPanelOpen] = useState(false);
+  const [linkUrlInput, setLinkUrlInput] = useState('');
+  const [linkLabelInput, setLinkLabelInput] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const subjectId = useId();
   const bodyId = useId();
   const signatureSelectId = useId();
+  const linkUrlId = useId();
+  const linkLabelId = useId();
+  const linkErrorId = useId();
+  const linkPanelId = useId();
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const linkUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    };
+    document.addEventListener('dragend', clearDrag);
+    document.addEventListener('drop', clearDrag);
+    return () => {
+      document.removeEventListener('dragend', clearDrag);
+      document.removeEventListener('drop', clearDrag);
+    };
+  }, [isDraggingFiles]);
+
+  const linkErrorText = (reason: MailLinkValidationError): string => {
+    switch (reason) {
+      case 'empty':
+        return l.linkErrorEmpty;
+      case 'control_chars':
+        return l.linkErrorControlChars;
+      case 'invalid_scheme':
+        return l.linkErrorInvalidScheme;
+      case 'invalid_url':
+        return l.linkErrorInvalidUrl;
+    }
+  };
+
+  const applyBodyEdit = (edit: TextEditResult) => {
+    const el = bodyTextareaRef.current;
+    const previous = bodyText;
+    let appliedViaExec = false;
+
+    if (
+      el &&
+      typeof document !== 'undefined' &&
+      typeof document.execCommand === 'function' &&
+      edit.text !== previous
+    ) {
+      const diff = computeMinimalTextDiff(previous, edit.text);
+      try {
+        el.focus();
+        el.setSelectionRange(diff.start, diff.end);
+        appliedViaExec =
+          diff.replacement.length > 0
+            ? document.execCommand('insertText', false, diff.replacement)
+            : document.execCommand('delete', false);
+      } catch {
+        appliedViaExec = false;
+      }
+      if (appliedViaExec && el.value !== edit.text) {
+        appliedViaExec = false;
+      }
+    }
+
+    setBodyText(edit.text);
+
+    if (el) {
+      const restore = () => {
+        el.focus();
+        if (typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+        }
+      };
+      if (appliedViaExec) {
+        restore();
+      } else if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(restore);
+      } else {
+        restore();
+      }
+    }
+  };
+
+  const handleApplyList = (kind: 'bullet' | 'number') => {
+    if (readOnly || sending) return;
+    const el = bodyTextareaRef.current;
+    const current = bodyText;
+    const start = typeof el?.selectionStart === 'number' ? el.selectionStart : current.length;
+    const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
+    const edit = applyPlainTextList(current, start, end, kind);
+    applyBodyEdit(edit);
+  };
+
+  const openLinkPanel = () => {
+    if (readOnly || sending) return;
+    const el = bodyTextareaRef.current;
+    const current = bodyText;
+    const start = typeof el?.selectionStart === 'number' ? el.selectionStart : current.length;
+    const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
+    pendingSelectionRef.current = { start, end };
+    const selected = current.slice(start, end).trim();
+    if (selected && validateMailLinkUrl(selected).ok) {
+      setLinkUrlInput(selected);
+      setLinkLabelInput('');
+    } else {
+      setLinkUrlInput('');
+      setLinkLabelInput(selected);
+    }
+    setLinkError(null);
+    setLinkPanelOpen(true);
+    const focusUrl = () => linkUrlInputRef.current?.focus();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focusUrl);
+    } else {
+      focusUrl();
+    }
+  };
+
+  const closeLinkPanel = (restoreFocus = true) => {
+    setLinkPanelOpen(false);
+    setLinkError(null);
+    if (restoreFocus && bodyTextareaRef.current) {
+      const { start, end } = pendingSelectionRef.current;
+      const focusBody = () => {
+        const el = bodyTextareaRef.current;
+        if (!el) return;
+        el.focus();
+        if (typeof el.setSelectionRange === 'function') {
+          const clampedStart = Math.max(0, Math.min(start, el.value.length));
+          const clampedEnd = Math.max(clampedStart, Math.min(end, el.value.length));
+          el.setSelectionRange(clampedStart, clampedEnd);
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(focusBody);
+      } else {
+        focusBody();
+      }
+    }
+  };
+
+  const handleInsertLink = () => {
+    if (readOnly || sending) return;
+    const validation = validateMailLinkUrl(linkUrlInput);
+    if (!validation.ok) {
+      setLinkError(linkErrorText(validation.reason));
+      linkUrlInputRef.current?.focus();
+      return;
+    }
+    const { start, end } = pendingSelectionRef.current;
+    const current = bodyText;
+    const edit = insertPlainTextLink(current, start, end, validation.url, linkLabelInput);
+    setLinkPanelOpen(false);
+    setLinkUrlInput('');
+    setLinkLabelInput('');
+    setLinkError(null);
+    applyBodyEdit(edit);
+  };
+
+  const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly || sending) return;
+    if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      if (event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        event.stopPropagation();
+        openLinkPanel();
+      }
+    }
+  };
+
+  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict;
+
+  useEffect(() => {
+    if (!canDropAttachments && isDraggingFiles) {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    }
+  }, [canDropAttachments, isDraggingFiles]);
+
+  const handleComposerDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    // Keep the composer as a drop target for file drags so disabled/sending states cannot navigate away.
+    event.preventDefault();
+    if (!canDropAttachments) return;
+    dragDepthRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleComposerDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = canDropAttachments ? 'copy' : 'none';
+    }
+    if (!canDropAttachments) return;
+    if (!isDraggingFiles) setIsDraggingFiles(true);
+  };
+
+  const handleComposerDragLeave = () => {
+    if (!canDropAttachments) return;
+    if (!isDraggingFiles && dragDepthRef.current === 0) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleComposerDrop = (event: DragEvent<HTMLElement>) => {
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    // Prevent the browser from navigating away to open a dropped file even while disabled/sending.
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canDropAttachments || !onDropFiles) return;
+    const files = extractDroppedFiles(event.dataTransfer);
+    if (files.length > 0) {
+      onDropFiles(files);
+    }
+  };
 
   // Sync attachments dynamically from initialDraft.attachments so parent-uploaded files appear immediately,
   // while still supporting local removal when onRemoveAttachment is not managed by the parent.
@@ -527,11 +833,29 @@ export function MailComposer({
     <section
       aria-label={MODE_TITLES[initialDraft.mode]}
       data-testid="mail-composer"
+      data-drop-active={isDraggingFiles ? 'true' : undefined}
+      onDragEnter={handleComposerDragEnter}
+      onDragOver={handleComposerDragOver}
+      onDragLeave={handleComposerDragLeave}
+      onDrop={handleComposerDrop}
       className={cn(
-        'flex flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xs',
+        'relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xs transition-colors',
+        isDraggingFiles && 'border-dashed border-primary bg-primary/5',
         className,
       )}
     >
+      {isDraggingFiles && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="mail-composer-dropzone-overlay"
+          className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-primary bg-background/90 p-6 text-center text-foreground"
+        >
+          <MailUploadIcon className="size-6 text-primary" />
+          <p className="text-sm font-medium">{l.dropzoneTitle}</p>
+          <p className="text-xs text-muted-foreground">{l.dropzoneHint}</p>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{MODE_TITLES[initialDraft.mode]}</h2>
@@ -717,18 +1041,209 @@ export function MailComposer({
           />
         </div>
 
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2 py-1">
+            <div
+              role="toolbar"
+              aria-label={l.formatToolbarLabel}
+              data-testid="mail-composer-format-toolbar"
+              className="flex flex-wrap items-center gap-1"
+            >
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={readOnly || sending}
+                aria-label={l.bulletListAria}
+                data-testid="mail-composer-bullet-list-btn"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => handleApplyList('bullet')}
+                className="gap-1 max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailListIcon className="size-3.5" />
+                <span>{l.bulletListLabel}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={readOnly || sending}
+                aria-label={l.numberedListAria}
+                data-testid="mail-composer-numbered-list-btn"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => handleApplyList('number')}
+                className="gap-1 max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailListOrderedIcon className="size-3.5" />
+                <span>{l.numberedListLabel}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={readOnly || sending}
+                aria-label={l.insertLinkAria}
+                aria-expanded={linkPanelOpen}
+                aria-controls={linkPanelOpen ? linkPanelId : undefined}
+                data-testid="mail-composer-link-btn"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (linkPanelOpen) {
+                    closeLinkPanel(true);
+                  } else {
+                    openLinkPanel();
+                  }
+                }}
+                className="gap-1 max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailLinkIcon className="size-3.5" />
+                <span>{l.insertLinkLabel}</span>
+              </Button>
+            </div>
+            <span className="text-xs text-muted-foreground">{l.plainTextNote}</span>
+          </div>
+
+          {linkPanelOpen && (
+            <div
+              id={linkPanelId}
+              role="region"
+              aria-label={l.linkPanelLabel}
+              data-testid="mail-composer-link-panel"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeLinkPanel(true);
+                }
+              }}
+              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3"
+            >
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor={linkUrlId} className="text-xs font-medium text-foreground">
+                    {l.linkUrlLabel}
+                  </label>
+                  <Input
+                    ref={linkUrlInputRef}
+                    id={linkUrlId}
+                    type="url"
+                    inputMode="url"
+                    autoComplete="off"
+                    value={linkUrlInput}
+                    disabled={readOnly || sending}
+                    placeholder={l.linkUrlPlaceholder}
+                    aria-invalid={linkError ? true : undefined}
+                    aria-describedby={linkError ? linkErrorId : undefined}
+                    data-testid="mail-composer-link-url-input"
+                    onChange={(event) => {
+                      setLinkUrlInput(event.target.value);
+                      if (linkError) setLinkError(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        handleInsertLink();
+                      }
+                    }}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor={linkLabelId} className="text-xs font-medium text-foreground">
+                    {l.linkTextLabel}
+                  </label>
+                  <Input
+                    id={linkLabelId}
+                    type="text"
+                    autoComplete="off"
+                    value={linkLabelInput}
+                    disabled={readOnly || sending}
+                    placeholder={l.linkTextPlaceholder}
+                    data-testid="mail-composer-link-label-input"
+                    onChange={(event) => setLinkLabelInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        handleInsertLink();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              {linkError && (
+                <p
+                  id={linkErrorId}
+                  role="alert"
+                  data-testid="mail-composer-link-error"
+                  className="text-xs text-destructive"
+                >
+                  {linkError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => closeLinkPanel(true)}
+                  data-testid="mail-composer-link-cancel-btn"
+                  className="max-md:min-h-11"
+                >
+                  {l.linkCancel}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={readOnly || sending}
+                  onClick={handleInsertLink}
+                  data-testid="mail-composer-link-submit-btn"
+                  className="max-md:min-h-11"
+                >
+                  {l.linkInsertSubmit}
+                </Button>
+              </div>
+            </div>
+          )}
+
           <label htmlFor={bodyId} className="sr-only">
             Nội dung email
           </label>
           <Textarea
+            ref={bodyTextareaRef}
             id={bodyId}
             value={bodyText}
             disabled={readOnly || sending}
             placeholder="Nhập nội dung thư..."
             rows={6}
             data-testid="mail-composer-body-input"
-            onChange={(e) => setBodyText(e.target.value)}
+            onChange={(e) => {
+              setBodyText(e.target.value);
+              if (linkPanelOpen && typeof e.target.selectionStart === 'number') {
+                pendingSelectionRef.current = {
+                  start: e.target.selectionStart,
+                  end:
+                    typeof e.target.selectionEnd === 'number'
+                      ? e.target.selectionEnd
+                      : e.target.selectionStart,
+                };
+              }
+            }}
+            onSelect={(e) => {
+              if (!linkPanelOpen) return;
+              const target = e.currentTarget;
+              if (typeof target.selectionStart === 'number') {
+                pendingSelectionRef.current = {
+                  start: target.selectionStart,
+                  end:
+                    typeof target.selectionEnd === 'number'
+                      ? target.selectionEnd
+                      : target.selectionStart,
+                };
+              }
+            }}
+            onKeyDown={handleBodyKeyDown}
             className="min-h-36"
           />
         </div>
