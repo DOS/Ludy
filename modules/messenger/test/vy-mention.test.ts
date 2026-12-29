@@ -1238,5 +1238,41 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         });
       }
     }
+
+    // Destination-account qualifiers stay attached to R3 transfers in both shared runs and suffix chains.
+    const accountSharedMsg = 'Chuyển khoản 5 triệu @Ly và @Dy vào tài khoản 0123456789 Vietcombank';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(accountSharedMsg, key);
+      expect(info.prompt).toContain('0123456789');
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    const accountSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly vào tài khoản 0123456789';
+    expect(extractCoworkerSegment(accountSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    const accountSuffixFinance = extractCoworkerSegmentInfo(accountSuffixMsg, 'finance');
+    expect(accountSuffixFinance.prompt).toBe('chuyển khoản 5 triệu; vào tài khoản 0123456789');
+    expect(detectR2R3ActionIntent(accountSuffixFinance.classificationText)).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Common non-R2/R3 task verbs ("gửi hợp đồng", "cập nhật CRM") split cleanly across ';' and ','.
+    const sendContractMsg = 'Gửi hợp đồng cho khách ABC @Dy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(sendContractMsg, 'sales')).toBe('Gửi hợp đồng cho khách ABC');
+    expect(extractCoworkerSegment(sendContractMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(sendContractMsg, 'sales').classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(sendContractMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const commaTwoTasksMsg = 'Cập nhật CRM @Dy, @Ly kiểm tra công nợ';
+    expect(extractCoworkerSegment(commaTwoTasksMsg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(commaTwoTasksMsg, 'finance')).toBe('kiểm tra công nợ');
   });
 });

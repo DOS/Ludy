@@ -410,9 +410,9 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
 const QUALIFIER_LEAD_NFC_RE =
-  /^(?:cho|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|đợi|chờ|for|from|via|by|at|on|with|memo|note|if|when|after|unless|but|only)(?!\p{L})/iu;
+  /^(?:cho|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|trước khi|đợi|chờ|vào|đến|tới|kèm|vì|for|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
   /^(?:nếu|khi|if|when)(?!\p{L})[^.!?\n]{1,200}(?<!\p{L})(?:thì|thi|then)(?!\p{L})/iu;
 const CHO_PERSON_VERB_NFC_RE =
@@ -708,7 +708,7 @@ export function extractCoworkerSegmentInfo(
     }
     if (
       lastExplicit >= 0 &&
-      ((tailHasRisk && (runLeadingIsAction || runLeadingIsTask)) || (runLeadingIsAction && !tailIsQualifier))
+      ((tailIsSeparate && runLeadingIsTask) || (runLeadingIsAction && (tailHasRisk || !tailIsQualifier)))
     ) {
       return lastExplicit;
     }
