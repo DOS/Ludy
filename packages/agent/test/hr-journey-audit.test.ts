@@ -531,6 +531,17 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(proposalAtDay30Out.usedAi).toBe(true);
     expect(proposalAtDay30Out.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const overdueAndProposalAtDay30Out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: '1 bước quá hạn và 2 đề xuất ở ngày 30.',
+          proposedTemplateKeys: ['onb_d30_training_basics', 'onb_d30_goals_probation'],
+        },
+      }),
+    });
+    expect(overdueAndProposalAtDay30Out.usedAi).toBe(true);
+    expect(overdueAndProposalAtDay30Out.ai).toEqual({ ok: true, reason: 'ok' });
+
     const remainingRatioOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
         output: {
@@ -588,7 +599,11 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Cần làm việc với quản lý.',
       'Công ty thiếu nhóm việc đào tạo.',
       'Cần tổ chức các bước đào tạo.',
+      'Cần bổ sung tài khoản ngân hàng và mục tiêu.',
       'Trình bày các bước hội nhập.',
+      'Còn 2 bước cần hoàn thành.',
+      '2 steps to be completed.',
+      '1 bước trễ hạn.',
       'Đã hoàn thành 1/3 bước và còn lại 2 bước.',
       '1 quá hạn và còn lại 2 bước.',
       '2/3 bước chưa được hoàn thành.',
@@ -695,6 +710,12 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       '1 of 3 steps not yet completed.',
       'Đã hoàn tất 3 bước hội nhập.',
       '3 steps are done.',
+      'Còn 1 bước cần hoàn thành.',
+      '1 step to be completed.',
+      '3 bước đang trễ hạn.',
+      '3 steps are late.',
+      'Thiếu mốc ngày 1.',
+      'Ngày 90 quá hạn.',
       'Đã hoàn thành 2/3 bước và còn lại 2 bước.',
       '1 of 3 steps remain.',
       '3 buoc qua han.',

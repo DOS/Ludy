@@ -205,24 +205,26 @@ function foldVi(text: string): string {
 const RATIO_RE =
   /(\d+(?:[.,]\d+)?)(?:\s*\/\s*|\s+(?:(?:buoc|muc|viec|steps?|items?|tasks?)\s+)?(?:out\s+of(?:\s+(?:the|all))?|of(?:\s+(?:the|all))?|tren(?:\s+tong(?:\s+so)?)?|trong(?:\s+(?:tong\s+)?so)?)\s+)(\d+(?:[.,]\d+)?)/giu;
 const DONE_WORDS = '(?:hoan\\s+thanh|hoan\\s+tat|xong|completed|done|finished)';
+const PENDING_DONE_MOD = '(?:can|phai|cho|to\\s+be|needs?\\s+to\\s+be)';
+const LATE_WORDS = '(?:qua\\s+han|tre\\s+han|overdue|tre|cham|muon|late|delayed|past\\s+due)';
 const RATIO_COMPLETED_CTX_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!not\\s)(?<!not\\syet\\s)(?:da\\s+)?${DONE_WORDS}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!can\\s)(?<!phai\\s)(?<!cho\\s)(?<!to\\sbe\\s)(?<!not\\s)(?<!not\\syet\\s)(?:da\\s+)?${DONE_WORDS}(?![\\p{L}\\p{N}])`,
   'iu',
 );
 const RATIO_REMAINING_CTX_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|con\\s+lai|not(?:\\s+yet)?\\s+${DONE_WORDS}|incomplete|uncompleted|remain(?:s|ing)?)(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:(?:chua(?:\\s+duoc)?|not(?:\\s+yet)?|${PENDING_DONE_MOD})\\s+${DONE_WORDS}|con\\s+lai|incomplete|uncompleted|remain(?:s|ing)?)(?![\\p{L}\\p{N}])`,
   'iu',
 );
-const RATIO_OVERDUE_CTX_RE = /(?<![\p{L}\p{N}])(?:qua\s+han|overdue)(?![\p{L}\p{N}])/iu;
+const RATIO_OVERDUE_CTX_RE = new RegExp(`(?<![\\p{L}\\p{N}])${LATE_WORDS}(?![\\p{L}\\p{N}])`, 'iu');
 const RATIO_CONJUNCTION_SPLIT_RE = /(?<![\p{L}\p{N}])(?:va|and|nhung|but|voi|with)(?![\p{L}\p{N}])/iu;
 
 // Reject spelled-out counts in Vietnamese/English next to journey count nouns (0 to 2 intervening words).
-// Run diacritic-sensitive Vietnamese words on NFC text so "làm việc", "từ mốc", "công ty", "tổ chức", and "trình bày" stay allowed;
+// Run diacritic-sensitive Vietnamese words on NFC text so "làm việc", "từ mốc", "công ty", "tổ chức", "trình bày", and "ngân hàng" stay allowed;
 // run only unambiguous forms on diacritic-folded text.
 const SPELLED_COUNT_NOUN_NFC_RE =
-  /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|trễ\s+hạn|buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|tre\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 const SPELLED_COUNT_NOUN_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:mot(?!\s+so(?![\p{L}\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|ngan|trieu|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:mot(?!\s+so(?![\p{L}\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|trieu|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|tre\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 
 const ONB_MS = '(?:1|30|60|90)';
 const ONB_MS_RANGE_SEP = '\\s*[-/\u2013]\\s*';
@@ -249,7 +251,6 @@ const ONBOARDING_MILESTONE_SUFFIX_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])${ONB_MS}(?:(?:${ONB_MS_LIST_SEP}${ONB_MS}){1,3})?[-\\s]+(?:ngay|days?)(?![\\p{L}\\p{N}])(?!\\s+(?:buoc|muc|nhom|viec|de\\s+xuat|steps?|items?|tasks?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))`,
   'giu',
 );
-const LATE_WORDS = '(?:qua\\s+han|overdue|tre|cham|muon|late|delayed|past\\s+due)';
 const SUFFIX_OVERDUE_BEFORE_RE = new RegExp(
   `${LATE_WORDS}\\s*(?:[:=]\\s*)?(?:[\\p{L}-]+\\s+){0,3}$`,
   'iu',
@@ -260,26 +261,34 @@ const SUFFIX_OVERDUE_AFTER_RE = new RegExp(
 );
 
 const GAP_WORD = '(?!(?:va|and|nhung|but|or|hoac|con|voi|with)(?![\\p{L}\\p{N}]))[\\p{L}-]+';
+const MISSING_MILESTONE_DAY_RE =
+  /(?<![\p{L}\p{N}])(?:thieu|missing)\s+(?:moc\s+ngay|moc|ngay|day)\s+(1|30|60|90)(?![\p{L}\p{N}])/giu;
+const OVERDUE_MILESTONE_ONLY_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are|dang))?\\s*${LATE_WORDS}(?![\\p{L}\\p{N}])`,
+  'giu',
+);
 const OVERDUE_BY_MILESTONE_COUNT_FIRST_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}(?:\\s+(?:dang|are|is))?(?:\\s+(?:qua\\s+han|overdue))?\\s+(?:o|tai|at|on)\\s+(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}(?:\\s+(?:dang|are|is))?(?:\\s+${LATE_WORDS})?\\s+(?:o|tai|at|on)\\s+(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const OVERDUE_BY_MILESTONE_MS_FIRST_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:qua\\s+han|overdue)(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+${LATE_WORDS}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const OVERDUE_BY_MILESTONE_MS_LATE_FIRST_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*(?:qua\\s+han|overdue)(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*${LATE_WORDS}(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 
 function hasOverdueContextForMatch(text: string, start: number, end: number): boolean {
   const matched = text.slice(start, end);
   if (RATIO_OVERDUE_CTX_RE.test(matched)) return true;
-  // Same clause (bounded by punctuation).
-  const clauseBefore = text.slice(0, start).split(/[,.;:!?]/).pop() ?? '';
-  const clauseAfter = (text.slice(end).split(/[,.;:!?]/)[0] ?? '').slice(0, 40);
-  if (RATIO_OVERDUE_CTX_RE.test(clauseBefore.slice(-40)) || RATIO_OVERDUE_CTX_RE.test(clauseAfter)) {
+  // Same clause (bounded by punctuation and conjunctions so "1 buoc qua han va 2 de xuat o ngay 30" does not leak).
+  const rawClauseBefore = text.slice(0, start).split(/[,.;:!?]/).pop() ?? '';
+  const rawClauseAfter = (text.slice(end).split(/[,.;:!?]/)[0] ?? '').slice(0, 40);
+  const clauseBefore = rawClauseBefore.slice(-40).split(RATIO_CONJUNCTION_SPLIT_RE).pop() ?? '';
+  const clauseAfter = rawClauseAfter.split(RATIO_CONJUNCTION_SPLIT_RE)[0] ?? '';
+  if (RATIO_OVERDUE_CTX_RE.test(clauseBefore) || RATIO_OVERDUE_CTX_RE.test(clauseAfter)) {
     return true;
   }
   // Enclosing parenthetical preceded by an overdue label, e.g. "5 qua han (1 o ngay 1, 4 o ngay 30)".
@@ -304,11 +313,11 @@ function stripSafeOnboardingSuffixMilestones(text: string): string {
 }
 
 const OVERDUE_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:qua\\s+han|overdue)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+${LATE_WORDS}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const OVERDUE_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:qua\\s+han|overdue)(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])${LATE_WORDS}(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const PROPOSAL_BEFORE_RE = new RegExp(
@@ -320,16 +329,19 @@ const PROPOSAL_AFTER_RE = new RegExp(
   'giu',
 );
 const COMPLETED_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!not\\s)(?<!not\\syet\\s)${DONE_WORDS}(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!can\\s)(?<!phai\\s)(?<!cho\\s)(?<!to\\sbe\\s)(?<!not\\s)(?<!not\\syet\\s)${DONE_WORDS}(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const COMPLETED_BEFORE_RE = new RegExp(
   `${NUM_TOKEN}((?:\\s+[\\p{L}-]+){0,3})\\s+${DONE_WORDS}(?![\\p{L}\\p{N}])`,
   'giu',
 );
-const NEGATION_WORD_RE = /(?<![\p{L}\p{N}])(?:chua|khong|not|no|uncompleted|incomplete)(?![\p{L}\p{N}])/iu;
+const NON_COMPLETED_MOD_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:chua|khong|not|no|uncompleted|incomplete|${PENDING_DONE_MOD})(?![\\p{L}\\p{N}])`,
+  'iu',
+);
 const REMAINING_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|not(?:\\s+yet)?\\s+${DONE_WORDS}|incomplete|uncompleted|remaining|remains?|con\\s+lai)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:(?:chua(?:\\s+duoc)?|not(?:\\s+yet)?|${PENDING_DONE_MOD})\\s+${DONE_WORDS}|incomplete|uncompleted|remaining|remains?|con\\s+lai)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const REMAINING_BEFORE_NOUN_RE = new RegExp(
@@ -337,11 +349,11 @@ const REMAINING_BEFORE_NOUN_RE = new RegExp(
   'giu',
 );
 const REMAINING_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])con(?:\\s+lai)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:buoc|muc|viec|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:qua\\s+han|overdue|de\\s+xuat|proposals?|da\\s+${DONE_WORDS}|${DONE_WORDS})(?![\\p{L}\\p{N}]))`,
+  `(?<![\\p{L}\\p{N}])con(?:\\s+lai)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:buoc|muc|viec|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:${LATE_WORDS}|de\\s+xuat|proposals?|da\\s+${DONE_WORDS})(?![\\p{L}\\p{N}]))`,
   'giu',
 );
 const REMAINING_COMPLETION_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|not(?:\\s+yet)?\\s+${DONE_WORDS})(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:(?:chua(?:\\s+duoc)?|not(?:\\s+yet)?|${PENDING_DONE_MOD})\\s+${DONE_WORDS})(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const MISSING_CATEGORY_AFTER_RE = new RegExp(
@@ -375,6 +387,7 @@ interface JourneyGrounding {
   remainingItems: number;
   missingCategoryCount: number;
   missingMilestoneCount: number;
+  missingMilestones: ReadonlySet<string>;
   proposalCount: number;
   overdueItems: number;
   countNumbers: ReadonlySet<string>;
@@ -409,6 +422,7 @@ function buildJourneyGrounding(
     remainingItems,
     missingCategoryCount: deterministic.missingCategories.length,
     missingMilestoneCount: deterministic.missingMilestones.length,
+    missingMilestones: new Set(deterministic.missingMilestones),
     proposalCount,
     overdueItems: input.overdueItems,
     countNumbers,
@@ -449,6 +463,16 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
   if (SPELLED_COUNT_NOUN_FOLDED_RE.test(rest)) return true;
 
   if (grounding.allowOnboardingMilestones) {
+    // Verify named milestone claims ("Thieu moc ngay 1.", "Ngay 90 qua han.") before stripping milestone text.
+    for (const match of rest.matchAll(MISSING_MILESTONE_DAY_RE)) {
+      const dayToken = match[1];
+      if (!dayToken || !grounding.missingMilestones.has(`day_${dayToken}`)) return true;
+    }
+    for (const match of rest.matchAll(OVERDUE_MILESTONE_ONLY_RE)) {
+      const dayToken = match[1];
+      if (!dayToken || (grounding.overdueByMilestone[`day_${dayToken}`] ?? 0) <= 0) return true;
+    }
+
     // Check per-milestone overdue counts (all word orders) on an offset-preserving copy with ratios masked
     // so "1/3 buoc o ngay 1" is never misread, then strip validated milestone-overdue spans so bare overdue checks stay strict.
     const restNoRatios = rest.replace(RATIO_RE, (m) => ' '.repeat(m.length));
@@ -546,7 +570,7 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
   }
   for (const match of rest.matchAll(COMPLETED_BEFORE_RE)) {
     const gap = match[2] ?? '';
-    const expected = NEGATION_WORD_RE.test(gap) ? expectedRemaining : expectedCompleted;
+    const expected = NON_COMPLETED_MOD_RE.test(gap) ? expectedRemaining : expectedCompleted;
     if (match[1] !== expected) return true;
   }
 
