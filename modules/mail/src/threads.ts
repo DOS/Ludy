@@ -548,7 +548,7 @@ function foldableWords(search: string): string[] {
 
 /** What the person typed, as a tsquery for search_tsv: every word as typed, or every word without accents and by its start. */
 function mailSearchQuery(search: string): RawBuilder<unknown> {
-  const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})`;
+  const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search.normalize('NFC')})`;
   const words = foldableWords(search);
   if (words.length === 0) return asTyped;
   const parts: RawBuilder<unknown>[] = [];
@@ -1062,6 +1062,7 @@ export const mailAttachmentList = defineQuery({
           sql<boolean>`a.filename ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`t.subject ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`m.from_address ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`m.from_name ILIKE ${pattern} ESCAPE '\\'`,
           ...(foldedWords.length > 0
             ? [
                 sql<boolean>`pg_catalog.strpos(ludy_kernel.search_fold(a.filename || ' ' || t.subject || ' ' || m.from_address || ' ' || COALESCE(m.from_name, '')), ludy_kernel.search_fold(${foldedWords.join(' ')})) > 0`,
