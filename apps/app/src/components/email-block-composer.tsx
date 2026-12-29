@@ -450,6 +450,8 @@ export interface EmailBlockComposerProps {
   blocks: EmailBlock[];
   allowedFields: readonly string[];
   aiDrafted?: boolean | undefined;
+  idPrefix?: string | undefined;
+  hideHeaderFields?: boolean | undefined;
   onSubjectChange: (next: string) => void;
   onPreheaderChange: (next: string) => void;
   onBlocksChange: (next: EmailBlock[]) => void;
@@ -469,6 +471,8 @@ export function EmailBlockComposer({
   blocks,
   allowedFields,
   aiDrafted = false,
+  idPrefix: composerIdPrefix = 'email-tpl',
+  hideHeaderFields = false,
   onSubjectChange,
   onPreheaderChange,
   onBlocksChange,
@@ -643,38 +647,40 @@ export function EmailBlockComposer({
         <p role="status" className="sr-only">
           {reorderStatus}
         </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('subjectLabel')} id="email-tpl-subject">
-            {(control) => (
-              <Input
-                {...control}
-                className="min-h-11"
-                value={subject}
-                onFocus={(e) => trackFocus({ kind: 'subject' }, e.currentTarget)}
-                onSelect={(e) => trackFocus({ kind: 'subject' }, e.currentTarget)}
-                onChange={(e) => {
-                  trackFocus({ kind: 'subject' }, e.currentTarget);
-                  onSubjectChange(e.target.value);
-                }}
-              />
-            )}
-          </Field>
-          <Field label={t('preheaderLabel')} id="email-tpl-preheader">
-            {(control) => (
-              <Input
-                {...control}
-                className="min-h-11"
-                value={preheader}
-                onFocus={(e) => trackFocus({ kind: 'preheader' }, e.currentTarget)}
-                onSelect={(e) => trackFocus({ kind: 'preheader' }, e.currentTarget)}
-                onChange={(e) => {
-                  trackFocus({ kind: 'preheader' }, e.currentTarget);
-                  onPreheaderChange(e.target.value);
-                }}
-              />
-            )}
-          </Field>
-        </div>
+        {!hideHeaderFields && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t('subjectLabel')} id={`${composerIdPrefix}-subject`}>
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={subject}
+                  onFocus={(e) => trackFocus({ kind: 'subject' }, e.currentTarget)}
+                  onSelect={(e) => trackFocus({ kind: 'subject' }, e.currentTarget)}
+                  onChange={(e) => {
+                    trackFocus({ kind: 'subject' }, e.currentTarget);
+                    onSubjectChange(e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+            <Field label={t('preheaderLabel')} id={`${composerIdPrefix}-preheader`}>
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={preheader}
+                  onFocus={(e) => trackFocus({ kind: 'preheader' }, e.currentTarget)}
+                  onSelect={(e) => trackFocus({ kind: 'preheader' }, e.currentTarget)}
+                  onChange={(e) => {
+                    trackFocus({ kind: 'preheader' }, e.currentTarget);
+                    onPreheaderChange(e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+          </div>
+        )}
 
         <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3" data-testid="email-merge-field-chips">
           <div className="flex items-center gap-1.5">
@@ -731,7 +737,7 @@ export function EmailBlockComposer({
         <div className="space-y-3" data-testid="email-block-list">
           {blocks.map((block, index) => {
             const blockId = getStableId(block);
-            const idPrefix = `email-block-${blockId}`;
+            const idPrefix = `${composerIdPrefix}-block-${blockId}`;
             const isDropTarget = dropIndex === index && dragIndex !== null && dragIndex !== index;
             return (
               <div

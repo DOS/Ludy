@@ -32,6 +32,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHea
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailBlockComposer, EmailSafeBlockPreview, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import type { EmailTemplateSeed } from './email-template-picker.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
@@ -78,8 +79,10 @@ function serializeTemplateSnapshot(input: {
 
 export function EmailTemplatesPanel({
   localizationPack,
+  onCreateCampaignFromTemplate,
 }: {
   localizationPack?: LocalizationPack | undefined;
+  onCreateCampaignFromTemplate?: ((seed: EmailTemplateSeed) => void) | undefined;
 } = {}) {
   const t = useTranslations('email.templates');
   const tCommon = useTranslations('common');
@@ -566,6 +569,26 @@ export function EmailTemplatesPanel({
                             >
                               {t('previewButton')}
                             </Button>
+                            {onCreateCampaignFromTemplate && tpl.kind === 'campaign' && tpl.publishedVersion !== null && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                className={TOUCH_BUTTON}
+                                data-testid={`create-campaign-from-template-${tpl.id}`}
+                                onClick={() =>
+                                  onCreateCampaignFromTemplate({
+                                    name: tpl.name,
+                                    locale: tpl.locale,
+                                    subject: tpl.subject,
+                                    preheader: tpl.preheader,
+                                    blocks: structuredClone(tpl.blocks),
+                                    aiDrafted: tpl.aiDrafted,
+                                  })
+                                }
+                              >
+                                {t('createCampaignFromTemplate')}
+                              </Button>
+                            )}
                           </>
                         )}
                         {tpl.publishedVersion === null ? (

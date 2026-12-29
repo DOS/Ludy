@@ -20,8 +20,11 @@ import {
   EMAIL_AB_DEFAULT_WAIT_HOURS,
   EMAIL_AB_MIN_RECIPIENTS,
   EMAIL_AB_VARIANTS,
+  EMAIL_CAMPAIGN_TEST_SEND_HOURLY_CAP,
+  EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL,
   EMAIL_DEFAULT_FOUR_EYES_ABOVE,
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
+  isMailAddress,
   lintEmailCampaignContent,
   lintEmailContent,
   tableWrite,
@@ -2690,27 +2693,158 @@ export const emailCampaignTestSend = defineCommand({
     }
 
     const requestedIds = [...new Set(input.memberUserIds)];
-    // Strictly restrict test sends to active members of this org via ludy_kernel.member_profiles(uuid[]).
-    const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
-      SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${requestedIds}::uuid[])`.execute(ctx.trx);
-    const profileByUser = new Map<string, { email: string; displayName: string }>();
-    for (const r of profileRows) {
-      const em = r.email?.trim().toLowerCase() ?? '';
-      if (em) {
-        profileByUser.set(r.user_id, { email: em, displayName: r.display_name?.trim() || em });
+    const requestedEmails = [...new Set((input.emails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean))];
+    if (requestedIds.length === 0 && requestedEmails.length === 0) {
+      throw new DomainError('VALIDATION', 422, 'Select at least one member or enter an email address for test sending');
+    }
+    if (requestedEmails.length > EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        `You can test-send to at most ${EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL} external email addresses per request`,
+      );
+    }
+    for (const em of requestedEmails) {
+      if (!isMailAddress(em)) {
+        throw new DomainError('VALIDATION', 422, 'Invalid external email address');
       }
     }
 
-    const validTargets: Array<{ userId: string; email: string; displayName: string }> = [];
+    // Serialize test-send rate-limit and quota checks per org.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`email.campaign.test_send:${ctx.orgId}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const profileByUser = new Map<string, { email: string; displayName: string }>();
+    if (requestedIds.length > 0) {
+      // Strictly restrict member test sends to active members of this org via ludy_kernel.member_profiles(uuid[]).
+      const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
+        SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${requestedIds}::uuid[])`.execute(ctx.trx);
+      for (const r of profileRows) {
+        const em = r.email?.trim().toLowerCase() ?? '';
+        if (em) {
+          profileByUser.set(r.user_id, { email: em, displayName: r.display_name?.trim() || em });
+        }
+      }
+    }
+
+    type TestTarget =
+      | { kind: 'member'; userId: string; email: string; displayName: string }
+      | { kind: 'external'; email: string; displayName: string; hash: string };
+
+    const validTargets: TestTarget[] = [];
     const seenEmails = new Set<string>();
     for (const userId of requestedIds) {
       const prof = profileByUser.get(userId);
       if (!prof || seenEmails.has(prof.email)) continue;
       seenEmails.add(prof.email);
-      validTargets.push({ userId, ...prof });
+      validTargets.push({ kind: 'member', userId, ...prof });
     }
+
+    const externalCandidates = requestedEmails.filter((em) => !seenEmails.has(em));
+    let skippedCount = 0;
+    let externalSuppressedCount = 0;
+    const externalEmailHashes: string[] = [];
+    if (externalCandidates.length > 0) {
+      if (setting.guardPausedAt) {
+        throw new DomainError(
+          'MARKETING_GUARD_PAUSED',
+          422,
+          'Marketing sending is paused by the deliverability guard; resume the guard before sending external test emails',
+        );
+      }
+      // Explicitly check both 'all' and 'marketing' suppression scopes because test mails use transactional stream.
+      const hashByEmail = await mailAddressHashes(ctx, externalCandidates);
+      const uniqueHashes = [...new Set(hashByEmail.values())];
+      const suppressedHashes = new Set<string>();
+      if (uniqueHashes.length > 0) {
+        const supRows = await ctx.trx
+          .selectFrom('ludy_kernel.mail_suppression')
+          .select(['to_hash'])
+          .where('org_id', '=', ctx.orgId)
+          .where('to_hash', 'in', uniqueHashes)
+          .where('lifted_at', 'is', null)
+          .where('scope', 'in', ['all', 'marketing'])
+          .execute();
+        for (const r of supRows) suppressedHashes.add(r.to_hash);
+      }
+      for (const email of externalCandidates) {
+        seenEmails.add(email);
+        const hash = hashByEmail.get(email)!;
+        if (suppressedHashes.has(hash)) {
+          skippedCount += 1;
+          externalSuppressedCount += 1;
+          continue;
+        }
+        externalEmailHashes.push(hash);
+        validTargets.push({ kind: 'external', email, displayName: email, hash });
+      }
+    }
+
     if (validTargets.length === 0) {
-      throw new DomainError('NO_MEMBER_RECIPIENTS', 422, 'Chỉ gửi thử được tới thành viên hiện tại có email của tổ chức');
+      if (requestedEmails.length === 0) {
+        throw new DomainError('NO_MEMBER_RECIPIENTS', 422, 'Chỉ gửi thử được tới thành viên hiện tại có email của tổ chức');
+      }
+      ctx.audit({
+        campaignId: campaign.id,
+        queuedCount: 0,
+        skippedCount,
+        memberCount: 0,
+        externalCount: 0,
+        externalSuppressedCount,
+      });
+      return { queuedCount: 0, skippedCount, mailedUserIds: [], mailedEmails: [] };
+    }
+
+    const hourAgo = new Date(ctx.now.getTime() - 60 * 60 * 1000);
+    const { rows: recentTestRows } = await sql<{ n: number }>`
+      SELECT pg_catalog.count(*)::integer AS n
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.campaign_test'
+         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+         AND m.created_at >= ${hourAgo}`.execute(ctx.trx);
+    const sentInLastHour = Number(recentTestRows[0]?.n ?? 0);
+    if (sentInLastHour + validTargets.length > EMAIL_CAMPAIGN_TEST_SEND_HOURLY_CAP) {
+      throw new DomainError(
+        'TEST_SEND_RATE_LIMITED',
+        429,
+        `Test-send hourly limit reached (${sentInLastHour}/${EMAIL_CAMPAIGN_TEST_SEND_HOURLY_CAP} per hour for this organization)`,
+      );
+    }
+
+    if (externalEmailHashes.length > 0) {
+      const { metrics: capMetrics } = await computeGuardMetrics(ctx, setting, ctx.now);
+      const todayStr = vietnamToday(ctx.now);
+      const { start: todayStart, end: todayEnd } = vietnamDayBounds(todayStr);
+      const monthStart = vietnamDayBounds(`${vietnamMonth(ctx.now)}-01`).start;
+      const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
+      const { rows: testCapRows } = await sql<{ today_cnt: string; month_cnt: string }>`
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE m.created_at >= ${todayStart} AND m.created_at < ${todayEnd})::text AS today_cnt,
+          pg_catalog.count(*) FILTER (WHERE m.created_at >= ${monthStart} AND m.created_at < ${nextMonthStart})::text AS month_cnt
+          FROM ludy_kernel.mail_message m
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.source = 'email.campaign_test'
+           AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+           AND m.created_at >= ${monthStart}
+           AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
+      const testSentToday = Number(testCapRows[0]?.today_cnt ?? '0');
+      const testSentThisMonth = Number(testCapRows[0]?.month_cnt ?? '0');
+      if (capMetrics.sentToday + testSentToday + validTargets.length > capMetrics.effectiveDailyCap) {
+        throw new DomainError(
+          'DAILY_CAP_EXCEEDED',
+          429,
+          `Daily send cap exceeded (${capMetrics.sentToday + testSentToday}/${capMetrics.effectiveDailyCap})`,
+        );
+      }
+      if (capMetrics.sentThisMonth + testSentThisMonth + validTargets.length > capMetrics.effectiveMonthlyCap) {
+        throw new DomainError(
+          'MONTHLY_CAP_EXCEEDED',
+          429,
+          `Monthly send cap exceeded (${capMetrics.sentThisMonth + testSentThisMonth}/${capMetrics.effectiveMonthlyCap})`,
+        );
+      }
     }
 
     const mailRecords = await batchCreateMailMessages(
@@ -2734,8 +2868,8 @@ export const emailCampaignTestSend = defineCommand({
     );
 
     let queuedCount = 0;
-    let skippedCount = 0;
     const mailedUserIds: string[] = [];
+    const mailedEmails: string[] = [];
     for (let i = 0; i < mailRecords.length; i += 1) {
       const rec = mailRecords[i]!;
       const target = validTargets[i]!;
@@ -2743,12 +2877,24 @@ export const emailCampaignTestSend = defineCommand({
         skippedCount += 1;
       } else {
         queuedCount += 1;
-        mailedUserIds.push(target.userId);
+        if (target.kind === 'member') {
+          mailedUserIds.push(target.userId);
+        } else {
+          mailedEmails.push(target.email);
+        }
       }
     }
 
-    ctx.audit({ campaignId: campaign.id, queuedCount, skippedCount });
-    return { queuedCount, skippedCount, mailedUserIds };
+    ctx.audit({
+      campaignId: campaign.id,
+      queuedCount,
+      skippedCount,
+      memberCount: mailedUserIds.length,
+      externalCount: mailedEmails.length,
+      externalSuppressedCount,
+      ...(externalEmailHashes.length > 0 ? { externalEmailHashes } : {}),
+    });
+    return { queuedCount, skippedCount, mailedUserIds, mailedEmails };
   },
 });
 

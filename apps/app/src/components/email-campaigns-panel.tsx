@@ -11,7 +11,10 @@ import {
   EMAIL_AB_MIN_WAIT_HOURS,
   EMAIL_AB_WINNER_METRICS,
   EMAIL_AI_REWRITE_ACTIONS,
+  EMAIL_CAMPAIGN_MERGE_FIELDS,
+  EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL,
   EMAIL_TEMPLATE_LOCALES,
+  isMailAddress,
   lintEmailCampaignContent,
   type EmailAbWinner,
   type EmailAbWinnerMetric,
@@ -40,7 +43,9 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { EmailBlockComposer, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { EmailTemplatePicker, type EmailTemplateSeed } from './email-template-picker.tsx';
 import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
@@ -106,61 +111,35 @@ function stripQcPrefixUi(raw: string): string {
   return s;
 }
 
-function readFirstHeading(blocks: readonly EmailBlock[]): string {
-  const b = blocks.find((item) => item.type === 'heading');
-  return b && b.type === 'heading' ? b.text : '';
-}
-
-function readFirstText(blocks: readonly EmailBlock[]): string {
-  const b = blocks.find((item) => item.type === 'text');
-  return b && b.type === 'text' ? b.text : '';
-}
-
 function readFirstButton(blocks: readonly EmailBlock[]): { label: string; url: string } {
   const b = blocks.find((item) => item.type === 'button');
   return b && b.type === 'button' ? { label: b.label, url: b.url } : { label: '', url: '' };
 }
 
-function updateFirstHeading(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'heading');
-  if (!text.trim()) {
-    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  }
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'heading') {
-      return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
+function parseTestExternalEmails(raw: string): {
+  valid: string[];
+  invalid: string[];
+  tooMany: boolean;
+} {
+  const tokens = raw
+    .split(/[\s,;]+/)
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  const unique = [...new Set(tokens)];
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const email of unique) {
+    if (isMailAddress(email)) {
+      valid.push(email);
+    } else {
+      invalid.push(email);
     }
   }
-  return [{ type: 'heading', level: 2, text }, ...blocks];
-}
-
-function updateFirstText(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'text');
-  if (!text.trim()) {
-    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  }
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'text') {
-      return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
-    }
-  }
-  return [...blocks, { type: 'text', text, tone: 'normal' }];
-}
-
-function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'button');
-  if (!label.trim() && !url.trim()) {
-    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  }
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'button') {
-      return blocks.map((b, i) => (i === idx ? { ...existing, label, url } : b));
-    }
-  }
-  return [...blocks, { type: 'button', label, url }];
+  return {
+    valid,
+    invalid,
+    tooMany: valid.length > EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL,
+  };
 }
 
 function formatPercentRate(numerator: number, denominator: number): string {
@@ -247,16 +226,21 @@ export function EmailCampaignsPanel({
   active = true,
   orgSlug,
   localizationPack,
+  initialTemplateSeed,
+  onTemplateSeedConsumed,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
   active?: boolean;
   orgSlug?: string | undefined;
   localizationPack?: LocalizationPack | undefined;
+  initialTemplateSeed?: (EmailTemplateSeed & { key: string }) | null | undefined;
+  onTemplateSeedConsumed?: (() => void) | undefined;
 }) {
   const effectivePack = resolveEmailDefaultPack(localizationPack);
   const defaultCampaignLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : 'vi';
   const t = useTranslations('email.campaigns');
+  const tTemplates = useTranslations('email.templates');
   const tUtm = useTranslations('email.utm');
   const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
@@ -334,6 +318,7 @@ export function EmailCampaignsPanel({
   const [scheduleAt, setScheduleAt] = useState('');
   const [abPickReason, setAbPickReason] = useState('');
   const [testMemberIds, setTestMemberIds] = useState<string[]>([]);
+  const [testExternalEmailsInput, setTestExternalEmailsInput] = useState('');
   const [testSendVariant, setTestSendVariant] = useState<EmailAbWinner>('A');
   const [guardResumeReason, setGuardResumeReason] = useState('');
   const [fourEyesThresholdInput, setFourEyesThresholdInput] = useState('500');
@@ -344,6 +329,7 @@ export function EmailCampaignsPanel({
   selectedIdRef.current = selectedId;
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewViewport, setPreviewViewport] = useState<PreviewViewport>('desktop');
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   // The preview of a draft an AI app wrote loads no remote image (the preview page says so itself); this only tells the person why a picture is missing.
@@ -502,7 +488,17 @@ export function EmailCampaignsPanel({
   const testSendMutation = useMutation(
     orpc.email.testSendCampaign.mutationOptions({
       onSuccess: (res) => {
-        toast(t('testSentToast', { count: String(res.queuedCount) }));
+        setTestExternalEmailsInput('');
+        if (res.skippedCount > 0) {
+          toast(
+            t('testSentWithSkippedToast', {
+              count: String(res.queuedCount),
+              skipped: String(res.skippedCount),
+            }),
+          );
+        } else {
+          toast(t('testSentToast', { count: String(res.queuedCount) }));
+        }
       },
     }),
   );
@@ -687,8 +683,10 @@ export function EmailCampaignsPanel({
     setSelectedId(null);
     setScheduleAt('');
     setTestSendVariant('A');
+    setTestExternalEmailsInput('');
     setAbPickReason('');
     setPreviewUrl(null);
+    setPreviewViewport('desktop');
     setPreviewError(null);
     setPreviewImagesBlocked(false);
     setSummaryState(null);
@@ -699,8 +697,10 @@ export function EmailCampaignsPanel({
     if (selectedId !== id) {
       setScheduleAt('');
       setTestSendVariant('A');
+      setTestExternalEmailsInput('');
       setAbPickReason('');
       setPreviewUrl(null);
+      setPreviewViewport('desktop');
       setPreviewError(null);
       setPreviewImagesBlocked(false);
       setSummaryState(null);
@@ -714,6 +714,44 @@ export function EmailCampaignsPanel({
     closeDetailSheet();
     setComposerOpen(true);
   };
+
+  const applyTemplateSeed = (seed: EmailTemplateSeed, options?: { setNameIfEmpty?: boolean }) => {
+    composerEpochRef.current += 1;
+    if (options?.setNameIfEmpty) {
+      setName((prev) => (prev.trim() ? prev : seed.name));
+    }
+    setLocale(seed.locale);
+    setSubject(qcLabelEnabled ? stripQcPrefixUi(seed.subject) : seed.subject);
+    setPreheader(seed.preheader);
+    applyBlocksToComposer(
+      seed.blocks.length > 0 ? structuredClone(seed.blocks) : defaultCampaignBlocks(seed.locale, effectivePack),
+    );
+    if (seed.aiDrafted) {
+      setAiDrafted(true);
+    }
+    setFormError(null);
+  };
+
+  const consumedSeedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !initialTemplateSeed) return;
+    if (consumedSeedKeyRef.current === initialTemplateSeed.key) return;
+    consumedSeedKeyRef.current = initialTemplateSeed.key;
+    resetComposer();
+    closeDetailSheet();
+    setName(initialTemplateSeed.name);
+    setLocale(initialTemplateSeed.locale);
+    setSubject(qcLabelEnabled ? stripQcPrefixUi(initialTemplateSeed.subject) : initialTemplateSeed.subject);
+    setPreheader(initialTemplateSeed.preheader);
+    applyBlocksToComposer(
+      initialTemplateSeed.blocks.length > 0
+        ? structuredClone(initialTemplateSeed.blocks)
+        : defaultCampaignBlocks(initialTemplateSeed.locale, effectivePack),
+    );
+    setAiDrafted(initialTemplateSeed.aiDrafted);
+    setComposerOpen(true);
+    onTemplateSeedConsumed?.();
+  }, [active, initialTemplateSeed, qcLabelEnabled, effectivePack, onTemplateSeedConsumed]);
 
   const loadIntoComposer = (c: EmailCampaign) => {
     composerEpochRef.current += 1;
@@ -740,7 +778,7 @@ export function EmailCampaignsPanel({
     setUtmMedium(c.utmMedium ?? '');
     setUtmCampaign(c.utmCampaign ?? '');
     setUtmContent(c.utmContent ?? '');
-    applyBlocksToComposer(c.blocks);
+    applyBlocksToComposer(c.blocks.length > 0 ? c.blocks : defaultCampaignBlocks(c.locale, effectivePack));
     setAiDrafted(c.aiDrafted);
     setAiOpen(false);
     setSubjectVariants([]);
@@ -759,10 +797,7 @@ export function EmailCampaignsPanel({
   const detail = detailQuery.data;
   const verifiedDomain = domainsQuery.data?.domains.find((d) => d.marketingReady);
 
-  const headingText = readFirstHeading(composerBlocks);
-  const bodyText = readFirstText(composerBlocks);
   const firstButton = readFirstButton(composerBlocks);
-  const ctaLabel = firstButton.label;
   const ctaUrl = firstButton.url;
 
   const buildBlocks = (): EmailBlock[] => (composerBlocks.length > 0 ? composerBlocks : defaultCampaignBlocks(locale, effectivePack));
@@ -1286,7 +1321,7 @@ export function EmailCampaignsPanel({
       </div>
 
       <Sheet open={active && composerOpen} onOpenChange={setComposerOpen}>
-        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-composer-sheet">
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-5xl" data-testid="email-campaign-composer-sheet">
           <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
               <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
@@ -1687,6 +1722,16 @@ export function EmailCampaignsPanel({
                 </Field>
               </div>
 
+              <EmailTemplatePicker
+                locale={locale}
+                canLoadOrgTemplates={canManage}
+                active={active && composerOpen}
+                localizationPack={effectivePack}
+                idPrefix="email-campaign-template-picker"
+                testIdPrefix="email-campaign-template-picker"
+                onApplyTemplate={(seed) => applyTemplateSeed(seed, { setNameIfEmpty: true })}
+              />
+
               <Field
                 label={t('subjectLabel')}
                 id="email-campaign-subject"
@@ -1945,63 +1990,30 @@ export function EmailCampaignsPanel({
                 )}
               </Card>
 
-              <Field label={t('headingLabel')} id="email-campaign-heading">
-                {(control) => (
-                  <Input
-                    {...control}
-                    className="min-h-11"
-                    value={headingText}
-                    onChange={(e) => {
-                      composerEpochRef.current += 1;
-                      setComposerBlocks((prev) => updateFirstHeading(prev, e.target.value));
-                    }}
-                  />
-                )}
-              </Field>
-
-              <Field label={t('bodyLabel')} id="email-campaign-body">
-                {(control) => (
-                  <Textarea
-                    {...control}
-                    rows={4}
-                    value={bodyText}
-                    onChange={(e) => {
-                      composerEpochRef.current += 1;
-                      setComposerBlocks((prev) => updateFirstText(prev, e.target.value));
-                    }}
-                  />
-                )}
-              </Field>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label={t('ctaLabelField')} id="email-campaign-cta-label">
-                  {(control) => (
-                    <Input
-                      {...control}
-                      className="min-h-11"
-                      value={ctaLabel}
-                      onChange={(e) => {
-                        composerEpochRef.current += 1;
-                        setComposerBlocks((prev) => updateFirstButton(prev, e.target.value, readFirstButton(prev).url));
-                      }}
-                    />
-                  )}
-                </Field>
-                <Field label={t('ctaUrlField')} id="email-campaign-cta-url">
-                  {(control) => (
-                    <Input
-                      {...control}
-                      type="url"
-                      className="min-h-11"
-                      value={ctaUrl}
-                      onChange={(e) => {
-                        composerEpochRef.current += 1;
-                        setComposerBlocks((prev) => updateFirstButton(prev, readFirstButton(prev).label, e.target.value));
-                      }}
-                    />
-                  )}
-                </Field>
-              </div>
+              <EmailBlockComposer
+                kind="campaign"
+                locale={locale}
+                localizationPack={effectivePack}
+                subject={qcLabelEnabled && subject.trim() ? `[QC] ${stripQcPrefixUi(subject)}` : subject}
+                preheader={preheader}
+                blocks={composerBlocks}
+                allowedFields={EMAIL_CAMPAIGN_MERGE_FIELDS}
+                aiDrafted={aiDrafted}
+                idPrefix="email-campaign-block"
+                hideHeaderFields
+                onSubjectChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setSubject(qcLabelEnabled ? stripQcPrefixUi(next) : next);
+                }}
+                onPreheaderChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setPreheader(next);
+                }}
+                onBlocksChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setComposerBlocks(next);
+                }}
+              />
 
               <EmailUtmSection
                 testIdPrefix="email-campaign-utm"
@@ -2161,20 +2173,36 @@ export function EmailCampaignsPanel({
                 {cloneMutation.error && <ErrorText>{errorMessage(cloneMutation.error)}</ErrorText>}
                 {(previewLoading || previewError || trustedPreviewUrl) && (
                   <Card className="space-y-3 p-4" data-testid="email-campaign-preview-card">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-medium text-foreground">{t('previewTitle')}</h3>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className={TOUCH_BUTTON}
-                        onClick={() => {
-                          setPreviewUrl(null);
-                          setPreviewError(null);
-                        }}
-                      >
-                        {t('previewClose')}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SegmentedControl
+                          size="sm"
+                          value={previewViewport}
+                          onValueChange={setPreviewViewport}
+                          aria-label={t('previewTitle')}
+                          data-testid="email-campaign-preview-viewport"
+                        >
+                          <SegmentedControlItem value="desktop" data-testid="email-campaign-preview-desktop">
+                            {tTemplates('previewDesktop')}
+                          </SegmentedControlItem>
+                          <SegmentedControlItem value="mobile" data-testid="email-campaign-preview-mobile">
+                            {tTemplates('previewMobile')}
+                          </SegmentedControlItem>
+                        </SegmentedControl>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={TOUCH_BUTTON}
+                          onClick={() => {
+                            setPreviewUrl(null);
+                            setPreviewError(null);
+                          }}
+                        >
+                          {t('previewClose')}
+                        </Button>
+                      </div>
                     </div>
                     {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
                     {previewImagesBlocked && (
@@ -2184,13 +2212,25 @@ export function EmailCampaignsPanel({
                     )}
                     {previewError && <ErrorText>{previewError}</ErrorText>}
                     {trustedPreviewUrl && (
-                      <iframe
-                        aria-label={t('previewTitle')}
-                        sandbox=""
-                        src={trustedPreviewUrl}
-                        referrerPolicy="no-referrer"
-                        className="h-96 w-full rounded-md border border-border bg-background"
-                      />
+                      <div
+                        className="rounded-md bg-muted/40 p-2"
+                        data-testid="email-campaign-preview-frame-wrap"
+                        data-viewport={previewViewport}
+                      >
+                        <div
+                          className={`mx-auto w-full transition-all ${
+                            previewViewport === 'mobile' ? 'max-w-[375px]' : 'max-w-[600px]'
+                          }`}
+                        >
+                          <iframe
+                            aria-label={t('previewTitle')}
+                            sandbox=""
+                            src={trustedPreviewUrl}
+                            referrerPolicy="no-referrer"
+                            className="h-96 w-full rounded-md border border-border bg-background"
+                          />
+                        </div>
+                      </div>
                     )}
                   </Card>
                 )}
@@ -2683,60 +2723,92 @@ export function EmailCampaignsPanel({
                   </div>
                 )}
 
-                {canManage && orgMembers.length > 0 && (
-                  <div className="space-y-2 rounded-md border border-border p-3">
-                    <p className="text-sm font-medium text-foreground">{t('testSendTitle')}</p>
-                    <p className="text-xs text-muted-foreground">{t('testSendHint')}</p>
-                    {detail.campaign.abEnabled && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span id="email-campaign-test-variant-label" className="text-xs font-medium text-muted-foreground">
-                          {t('abTestSendVariantLabel')}
-                        </span>
-                        <SegmentedControl
-                          size="sm"
-                          value={testSendVariant}
-                          onValueChange={(next) => setTestSendVariant(next)}
-                          aria-labelledby="email-campaign-test-variant-label"
-                        >
-                          <SegmentedControlItem value="A">{t('abVariantALabel')}</SegmentedControlItem>
-                          <SegmentedControlItem value="B">{t('abVariantBLabel')}</SegmentedControlItem>
-                        </SegmentedControl>
-                      </div>
-                    )}
-                    <div className="flex flex-wrap gap-3">
-                      {orgMembers.map((m) => (
-                        <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                          <Checkbox
-                            checked={testMemberIds.includes(m.userId)}
-                            onCheckedChange={() =>
-                              setTestMemberIds((prev) =>
-                                prev.includes(m.userId) ? prev.filter((x) => x !== m.userId) : [...prev, m.userId],
-                              )
-                            }
+                {canManage && (() => {
+                  const parsedExternal = parseTestExternalEmails(testExternalEmailsInput);
+                  const hasExternalError = parsedExternal.invalid.length > 0 || parsedExternal.tooMany;
+                  const canSubmitTestSend =
+                    !hasExternalError && (testMemberIds.length > 0 || parsedExternal.valid.length > 0);
+                  return (
+                    <div className="space-y-3 rounded-md border border-border p-3" data-testid="email-campaign-test-send-card">
+                      <p className="text-sm font-medium text-foreground">{t('testSendTitle')}</p>
+                      <p className="text-xs text-muted-foreground">{t('testSendHint')}</p>
+                      {detail.campaign.abEnabled && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span id="email-campaign-test-variant-label" className="text-xs font-medium text-muted-foreground">
+                            {t('abTestSendVariantLabel')}
+                          </span>
+                          <SegmentedControl
+                            size="sm"
+                            value={testSendVariant}
+                            onValueChange={(next) => setTestSendVariant(next)}
+                            aria-labelledby="email-campaign-test-variant-label"
+                          >
+                            <SegmentedControlItem value="A">{t('abVariantALabel')}</SegmentedControlItem>
+                            <SegmentedControlItem value="B">{t('abVariantBLabel')}</SegmentedControlItem>
+                          </SegmentedControl>
+                        </div>
+                      )}
+                      {orgMembers.length > 0 && (
+                        <div className="flex flex-wrap gap-3">
+                          {orgMembers.map((m) => (
+                            <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+                              <Checkbox
+                                checked={testMemberIds.includes(m.userId)}
+                                onCheckedChange={() =>
+                                  setTestMemberIds((prev) =>
+                                    prev.includes(m.userId) ? prev.filter((x) => x !== m.userId) : [...prev, m.userId],
+                                  )
+                                }
+                              />
+                              <span>{m.displayName ? `${m.displayName} (${m.email})` : m.email}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      <Field
+                        label={t('testSendExternalLabel')}
+                        id="email-campaign-test-external-emails"
+                        hint={t('testSendExternalHint')}
+                      >
+                        {(control) => (
+                          <Textarea
+                            {...control}
+                            rows={2}
+                            value={testExternalEmailsInput}
+                            placeholder={t('testSendExternalPlaceholder')}
+                            data-testid="email-campaign-test-external-emails"
+                            onChange={(e) => setTestExternalEmailsInput(e.target.value)}
                           />
-                          <span>{m.displayName ? `${m.displayName} (${m.email})` : m.email}</span>
-                        </label>
-                      ))}
+                        )}
+                      </Field>
+                      {parsedExternal.invalid.length > 0 && (
+                        <ErrorText>{t('testSendExternalInvalidError', { emails: parsedExternal.invalid.join(', ') })}</ErrorText>
+                      )}
+                      {parsedExternal.tooMany && (
+                        <ErrorText>{t('testSendExternalTooManyError', { max: String(EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL) })}</ErrorText>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        disabled={!canSubmitTestSend || testSendMutation.isPending}
+                        data-testid="email-campaign-test-send-button"
+                        onClick={() =>
+                          testSendMutation.mutate({
+                            id: detail.campaign.id,
+                            memberUserIds: testMemberIds,
+                            ...(parsedExternal.valid.length > 0 ? { emails: parsedExternal.valid } : {}),
+                            ...(detail.campaign.abEnabled ? { abVariant: testSendVariant } : {}),
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                      >
+                        {t('testSendButton')}
+                      </Button>
+                      {testSendMutation.error && <ErrorText>{errorMessage(testSendMutation.error)}</ErrorText>}
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className={TOUCH_BUTTON}
-                      disabled={testMemberIds.length === 0 || testSendMutation.isPending}
-                      onClick={() =>
-                        testSendMutation.mutate({
-                          id: detail.campaign.id,
-                          memberUserIds: testMemberIds,
-                          ...(detail.campaign.abEnabled ? { abVariant: testSendVariant } : {}),
-                          idempotencyKey: crypto.randomUUID(),
-                        })
-                      }
-                    >
-                      {t('testSendButton')}
-                    </Button>
-                    {testSendMutation.error && <ErrorText>{errorMessage(testSendMutation.error)}</ErrorText>}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {detail.approvals.length > 0 && (
                   <div className="space-y-2 border-t border-border pt-3">

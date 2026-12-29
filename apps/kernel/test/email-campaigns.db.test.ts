@@ -409,6 +409,66 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     );
     expect(testRes.queuedCount).toBe(1);
     expect(testRes.mailedUserIds).toEqual([adminUser.userId]);
+    expect(testRes.mailedEmails).toEqual([]);
+
+    // External test-send accepts validated emails, deduplicates with members, respects marketing suppression,
+    // rejects invalid/empty/>5 inputs, and leaves real send approval untouched (#13810).
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: [] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['not-an-email'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        {
+          id: camp.id,
+          memberUserIds: [],
+          emails: ['a@example.test', 'b@example.test', 'c@example.test', 'd@example.test', 'e@example.test', 'f@example.test'],
+        },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await api.execute(
+      'kernel.mail.suppression.add',
+      { address: 'suppressed-ext@example.test', scope: 'marketing', reason: 'unsubscribed' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const extTestRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      {
+        id: camp.id,
+        memberUserIds: [adminUser.userId],
+        emails: ['qa-ext@example.test', 'suppressed-ext@example.test'],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(extTestRes.queuedCount).toBe(2);
+    expect(extTestRes.skippedCount).toBe(1);
+    expect(extTestRes.mailedUserIds).toEqual([adminUser.userId]);
+    expect(extTestRes.mailedEmails).toEqual(['qa-ext@example.test']);
+
+    const { rows: extMailRows } = await sql<{ to_address: string; subject: string }>`
+      SELECT to_address, subject
+        FROM ludy_kernel.mail_message
+       WHERE org_id = ${owner.orgId}::uuid
+         AND source = 'email.campaign_test'
+         AND to_address = 'qa-ext@example.test'`.execute(db);
+    expect(extMailRows).toHaveLength(1);
+    expect(extMailRows[0]!.subject).toMatch(/^\[TEST\] /);
 
     // A test mail loads a remote image for a person's own draft, and for a draft an AI app wrote shows each image as its description (#6481): no server outside learns when a member opens it.
     const imageBlocks = [

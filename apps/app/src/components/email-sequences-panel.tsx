@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useTranslations } from 'use-intl';
 import {
+  EMAIL_CAMPAIGN_MERGE_FIELDS,
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
   EMAIL_SEQUENCE_MAX_STEPS,
   EMAIL_SEQUENCE_TRIGGER_KINDS,
@@ -42,14 +43,16 @@ import {
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
+import { EmailBlockComposer, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { EmailSequenceFunnelPanel } from './email-sequence-funnel-panel.tsx';
+import { EmailTemplatePicker } from './email-template-picker.tsx';
 import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -200,49 +203,9 @@ const refreshSequences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequenceFunnel.key() });
 };
 
-function readFirstHeading(blocks: readonly EmailBlock[]): string {
-  const b = blocks.find((item) => item.type === 'heading');
-  return b && b.type === 'heading' ? b.text : '';
-}
-
-function readFirstText(blocks: readonly EmailBlock[]): string {
-  const b = blocks.find((item) => item.type === 'text');
-  return b && b.type === 'text' ? b.text : '';
-}
-
 function readFirstButton(blocks: readonly EmailBlock[]): { label: string; url: string } {
   const b = blocks.find((item) => item.type === 'button');
   return b && b.type === 'button' ? { label: b.label, url: b.url } : { label: '', url: '' };
-}
-
-function updateFirstHeading(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'heading');
-  if (!text.trim()) return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'heading') return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
-  }
-  return [{ type: 'heading', level: 2, text }, ...blocks];
-}
-
-function updateFirstText(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'text');
-  if (!text.trim()) return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'text') return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
-  }
-  return [...blocks, { type: 'text', text, tone: 'normal' }];
-}
-
-function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: string): EmailBlock[] {
-  const idx = blocks.findIndex((b) => b.type === 'button');
-  if (!label.trim() && !url.trim()) return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
-  if (idx >= 0) {
-    const existing = blocks[idx]!;
-    if (existing.type === 'button') return blocks.map((b, i) => (i === idx ? { ...existing, label, url } : b));
-  }
-  return [...blocks, { type: 'button', label, url }];
 }
 
 function escapeHtml(raw: string | null | undefined): string {
@@ -340,6 +303,7 @@ export function EmailSequencesPanel({
   localizationPack?: LocalizationPack | undefined;
 }) {
   const t = useTranslations('email.sequences');
+  const tTemplates = useTranslations('email.templates');
   const tUtm = useTranslations('email.utm');
   const f = useFormat();
   const effectivePack = resolveEmailDefaultPack(localizationPack);
@@ -376,6 +340,7 @@ export function EmailSequencesPanel({
   const [aiDrafted, setAiDrafted] = useState(false);
   const [steps, setSteps] = useState<StepDraft[]>(() => defaultSequenceSteps(effectivePack));
   const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [stepPreviewViewport, setStepPreviewViewport] = useState<PreviewViewport>('desktop');
   const [aiGoal, setAiGoal] = useState('');
   const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
@@ -1050,7 +1015,7 @@ export function EmailSequencesPanel({
       )}
 
       <Sheet open={active && sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl">
+        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-5xl">
           <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
             <SheetHeader>
               <div className="flex items-center gap-1.5">
@@ -1389,96 +1354,107 @@ export function EmailSequencesPanel({
                       </div>
                     </div>
 
-                    <Field label={t('stepSubjectLabel')}>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          required
-                          maxLength={200}
-                          value={activeStep.subject}
-                          onChange={(e) => updateActiveStep({ subject: e.target.value })}
-                          data-testid="email-sequence-step-subject-input"
-                        />
-                      )}
-                    </Field>
+                    <EmailTemplatePicker
+                      locale={activeStep.locale}
+                      canLoadOrgTemplates={canApprove}
+                      active={active && sheetOpen}
+                      localizationPack={effectivePack}
+                      idPrefix="email-sequence-template-picker"
+                      testIdPrefix="email-sequence-template-picker"
+                      onApplyTemplate={(seed) => {
+                        updateActiveStep({
+                          locale: seed.locale,
+                          subject: qcLabelEnabled ? seed.subject.replace(/^\[qc\]\s*/i, '') : seed.subject,
+                          preheader: seed.preheader,
+                          blocks: seed.blocks.length > 0 ? structuredClone(seed.blocks) : [{ type: 'text', text: seed.subject }],
+                        });
+                        if (seed.aiDrafted) {
+                          setAiDrafted(true);
+                        }
+                      }}
+                    />
 
-                    <Field label={t('stepHeadingLabel')}>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          maxLength={200}
-                          value={readFirstHeading(activeStep.blocks)}
-                          onChange={(e) => updateActiveStep({ blocks: updateFirstHeading(activeStep.blocks, e.target.value) })}
-                        />
-                      )}
-                    </Field>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('stepSubjectLabel')}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            required
+                            maxLength={200}
+                            className="min-h-11"
+                            value={activeStep.subject}
+                            onChange={(e) => updateActiveStep({ subject: e.target.value })}
+                            data-testid="email-sequence-step-subject-input"
+                          />
+                        )}
+                      </Field>
+                      <Field label={t('stepPreheaderLabel')}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            maxLength={200}
+                            className="min-h-11"
+                            value={activeStep.preheader}
+                            onChange={(e) => updateActiveStep({ preheader: e.target.value })}
+                          />
+                        )}
+                      </Field>
+                    </div>
 
-                    <Field label={t('stepBodyLabel')}>
-                      {(control) => (
-                        <Textarea
-                          {...control}
-                          rows={4}
-                          value={readFirstText(activeStep.blocks)}
-                          onChange={(e) => updateActiveStep({ blocks: updateFirstText(activeStep.blocks, e.target.value) })}
-                          data-testid="email-sequence-step-body-input"
-                        />
-                      )}
-                    </Field>
-
-                    <DisclosureCard title={t('optionalFieldsSummary')}>
-                      <div className="space-y-3">
-                        <Field label={t('stepPreheaderLabel')}>
-                          {(control) => (
-                            <Input
-                              {...control}
-                              maxLength={200}
-                              value={activeStep.preheader}
-                              onChange={(e) => updateActiveStep({ preheader: e.target.value })}
-                            />
-                          )}
-                        </Field>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <Field label={t('stepButtonLabel')}>
-                            {(control) => (
-                              <Input
-                                {...control}
-                                maxLength={120}
-                                value={activeButton.label}
-                                onChange={(e) =>
-                                  updateActiveStep({ blocks: updateFirstButton(activeStep.blocks, e.target.value, activeButton.url) })
-                                }
-                              />
-                            )}
-                          </Field>
-                          <Field label={t('stepButtonUrlLabel')}>
-                            {(control) => (
-                              <Input
-                                {...control}
-                                maxLength={1000}
-                                placeholder="https://"
-                                value={activeButton.url}
-                                onChange={(e) =>
-                                  updateActiveStep({ blocks: updateFirstButton(activeStep.blocks, activeButton.label, e.target.value) })
-                                }
-                              />
-                            )}
-                          </Field>
-                        </div>
-                      </div>
-                    </DisclosureCard>
+                    <EmailBlockComposer
+                      kind="campaign"
+                      locale={activeStep.locale}
+                      localizationPack={effectivePack}
+                      subject={
+                        qcLabelEnabled && activeStep.subject.trim()
+                          ? `[QC] ${activeStep.subject.replace(/^\[qc\]\s*/i, '')}`
+                          : activeStep.subject
+                      }
+                      preheader={activeStep.preheader}
+                      blocks={activeStep.blocks}
+                      allowedFields={EMAIL_CAMPAIGN_MERGE_FIELDS}
+                      aiDrafted={aiDrafted}
+                      idPrefix="email-sequence-block"
+                      hideHeaderFields
+                      onSubjectChange={(next) =>
+                        updateActiveStep({ subject: qcLabelEnabled ? next.replace(/^\[qc\]\s*/i, '') : next })
+                      }
+                      onPreheaderChange={(next) => updateActiveStep({ preheader: next })}
+                      onBlocksChange={(next) => updateActiveStep({ blocks: next })}
+                    />
 
                     <EmailLintChecklist issues={activeStepLint} />
 
-                    <div className="space-y-1">
-                      <p className="text-xs font-medium text-muted-foreground">{t('previewHeading')}</p>
-                      <iframe
-                        aria-label={t('previewHeading')}
-                        sandbox=""
-                        srcDoc={buildSandboxedStepPreviewHtml(activeStep, { qcLabelEnabled })}
-                        className="h-52 w-full rounded-md border border-border bg-card"
-                        data-testid="email-sequence-step-preview"
-                      />
-                    </div>
+                    <DisclosureCard title={t('previewHeading')}>
+                      <div className="space-y-2">
+                        <div className="flex justify-end">
+                          <SegmentedControl
+                            size="sm"
+                            value={stepPreviewViewport}
+                            onValueChange={setStepPreviewViewport}
+                            aria-label={t('previewHeading')}
+                          >
+                            <SegmentedControlItem value="desktop">{tTemplates('previewDesktop')}</SegmentedControlItem>
+                            <SegmentedControlItem value="mobile">{tTemplates('previewMobile')}</SegmentedControlItem>
+                          </SegmentedControl>
+                        </div>
+                        <div className="rounded-md bg-muted/40 p-2">
+                          <div
+                            className={`mx-auto w-full transition-all ${
+                              stepPreviewViewport === 'mobile' ? 'max-w-[375px]' : 'max-w-[600px]'
+                            }`}
+                          >
+                            <iframe
+                              aria-label={t('previewHeading')}
+                              sandbox=""
+                              srcDoc={buildSandboxedStepPreviewHtml(activeStep, { qcLabelEnabled })}
+                              className="h-52 w-full rounded-md border border-border bg-card"
+                              data-testid="email-sequence-step-preview"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </DisclosureCard>
                   </div>
                 )}
               </div>
