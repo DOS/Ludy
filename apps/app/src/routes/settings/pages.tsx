@@ -32,6 +32,7 @@ import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx'
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
 import { SalesProcessCard } from '../../components/sales-process-card.tsx';
 import { MySessions } from '../../components/sessions.tsx';
+import { ProfileAvatarCard } from '../../components/profile-avatar-card.tsx';
 import { TwoFactorCard } from '../../components/two-factor.tsx';
 import { AccountRulesCard } from '../account-rules.tsx';
 import { ChartOfAccountsCard } from '../accounts.tsx';
@@ -533,8 +534,20 @@ export function SettingsSecurityPage() {
   const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'notifications']) ?? 'security';
   return (
     <SettingsFrame>
-      {({ org, me, canManage, modules }) => (
+      {({ org, me, canManage, modules }) => {
+        const myAvatarFileId = me ? (org.members.find((m) => m.userId === me.userId)?.avatarFileId ?? null) : null;
+        return (
         <>
+          {me && (
+            <ProfileAvatarCard
+              key={`profile-avatar:${org.slug}:${me.userId}`}
+              orgSlug={org.slug}
+              userId={me.userId}
+              displayName={me.displayName}
+              email={me.email}
+              avatarFileId={myAvatarFileId}
+            />
+          )}
           <SettingsSection id="security" title={t('accountSecurity')} cards={ACCOUNT_SECTION_CARDS.security} defaultOpen={first === 'security'}>
             <Anchor id={SETTINGS_CARD.twoFactor}>
               <TwoFactorCard />
@@ -561,7 +574,8 @@ export function SettingsSecurityPage() {
             <NotificationPreferences key={`notification-preferences:${org.slug}`} />
           </SettingsSection>
         </>
-      )}
+        );
+      }}
     </SettingsFrame>
   );
 }

@@ -41636,6 +41636,10 @@ export const en = {
         member: {
           change_role: "Changed a member's role",
           remove: 'Removed a member from the organization',
+          avatar: {
+            set: 'Updated their profile photo',
+            clear: 'Removed their profile photo',
+          },
           invite: { create: 'Invited a member', accept: 'Accepted an invitation to the organization', revoke: 'Withdrew an invitation' },
         },
         agent: {
@@ -41740,6 +41744,17 @@ export const en = {
     edit: 'Edit',
     done: 'Done',
     accountSecurity: 'Account security',
+    profileAvatar: {
+      title: 'Profile photo',
+      hint: 'JPEG, PNG, or WebP up to 2 MB. Photo metadata is removed automatically.',
+      upload: 'Upload photo',
+      change: 'Change photo',
+      remove: 'Remove photo',
+      updated: 'Profile photo updated.',
+      removed: 'Profile photo removed.',
+      invalidType: 'Only JPEG, PNG, or WebP images are supported.',
+      tooLarge: 'Image must be 2 MB or smaller.',
+    },
     adminOnlyTab: 'Only owners and admins can change these settings.',
     taxProfile: 'Tax profile',
     taxCalendarNone: 'No obligations selected',
@@ -67040,6 +67055,11 @@ export const en = {
         },
       },
       member: {
+        avatar: {
+          clear: 'Remove your profile photo',
+          get: "Read a member's profile photo",
+          set: 'Upload your profile photo',
+        },
         change_role: "Change a member's role",
         home_layout: {
           get: 'Read the Home layout',

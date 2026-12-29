@@ -76,6 +76,7 @@ import {
 } from './approval.ts';
 import { archiveCommands } from './archives.ts';
 import { imageSizeCommands } from './image-sizes.ts';
+import { userAvatarCommands } from './user-avatar.ts';
 import { fileHoldCommands } from './evidence-holds.ts';
 import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileReextracting } from './extraction.ts';
 import { ingestFileRow, zIngestFile } from './files.ts';
@@ -1980,6 +1981,7 @@ const otherKernelCommands = [
   revokeInvite,
   changeMemberRole,
   removeMember,
+  ...userAvatarCommands,
   ingestFile,
   claimUpload,
   receiveInbound,

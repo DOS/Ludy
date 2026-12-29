@@ -470,7 +470,7 @@ export const zOrgDetail = z.object({
   conversationAddress: z.string().nullable().optional(),
   // Messages to the org's addresses retired in the last 30 days that were dropped (#139); null when inboundAddress is.
   inboundDroppedCount: z.number().int().nonnegative().nullable(),
-  members: z.array(z.object({ userId: zId, email: z.string(), displayName: z.string().nullable(), role: zRole })),
+  members: z.array(z.object({ userId: zId, email: z.string(), displayName: z.string().nullable(), role: zRole, avatarFileId: zId.nullable().optional() })),
   // The permissions the signed-in member holds through org-wide role assignments (issue #1279), such as
   // finance.proposal.approve for a chief accountant, sorted. The screens use it to show what the server would allow;
   // the server checks again on every command.

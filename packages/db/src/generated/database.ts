@@ -9561,6 +9561,7 @@ export interface KernelTenantMemberTable {
   org_id: ColumnType<string, NotGranted, NotGranted>;
   user_id: ColumnType<string, NotGranted, NotGranted>;
   role: ColumnType<string, NotGranted, string>;
+  avatar_file_id: ColumnType<string | null, NotGranted, string | null>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
 }
 

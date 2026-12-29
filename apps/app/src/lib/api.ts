@@ -237,6 +237,28 @@ export async function fetchOAuthSelectionAvatar(slug: string, selectionId: strin
   return (await apiFetch(path, { orgSlug: slug })).blob();
 }
 
+// First-party user profile avatar helpers (#13783): authenticated upload (EXIF stripped server-side),
+// self-only removal, and org-scoped verified raster read.
+export async function uploadMyAvatar(
+  orgSlug: string,
+  file: File,
+): Promise<{ userId: string; avatarFileId: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await apiFetch('/api/me/avatar', { method: 'POST', body: form, orgSlug });
+  return (await response.json()) as { userId: string; avatarFileId: string };
+}
+
+export async function deleteMyAvatar(orgSlug: string): Promise<{ userId: string; avatarFileId: null }> {
+  const response = await apiFetch('/api/me/avatar', { method: 'DELETE', orgSlug });
+  return (await response.json()) as { userId: string; avatarFileId: null };
+}
+
+export async function fetchMemberAvatar(orgSlug: string, userId: string): Promise<Blob> {
+  const path = `/api/org/members/${encodeURIComponent(userId)}/avatar`;
+  return (await apiFetch(path, { orgSlug })).blob();
+}
+
 // A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the
 // thread (a member who may not read the thread gets a 404). Documents always download as attachments; images/audio/video are
 // shown from object URLs with strict sandbox CSP and never rendered as HTML.

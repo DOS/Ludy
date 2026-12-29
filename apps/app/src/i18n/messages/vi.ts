@@ -41664,6 +41664,10 @@ export const vi = {
         member: {
           change_role: 'Đã đổi vai trò của một thành viên',
           remove: 'Đã xóa một thành viên khỏi tổ chức',
+          avatar: {
+            set: 'Đã cập nhật ảnh đại diện cá nhân',
+            clear: 'Đã gỡ ảnh đại diện cá nhân',
+          },
           invite: { create: 'Đã mời một thành viên', accept: 'Đã nhận lời mời vào tổ chức', revoke: 'Đã thu hồi một lời mời' },
         },
         agent: {
@@ -41768,6 +41772,17 @@ export const vi = {
     edit: 'Sửa',
     done: 'Xong',
     accountSecurity: 'Bảo mật tài khoản',
+    profileAvatar: {
+      title: 'Ảnh đại diện',
+      hint: 'Hỗ trợ JPEG, PNG hoặc WebP tối đa 2 MB. Dữ liệu ẩn của ảnh tự động được xóa.',
+      upload: 'Tải ảnh lên',
+      change: 'Đổi ảnh',
+      remove: 'Gỡ ảnh',
+      updated: 'Đã cập nhật ảnh đại diện.',
+      removed: 'Đã gỡ ảnh đại diện.',
+      invalidType: 'Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.',
+      tooLarge: 'Ảnh đại diện phải nhỏ hơn hoặc bằng 2 MB.',
+    },
     adminOnlyTab: 'Chỉ chủ sở hữu và quản trị viên thay đổi được các mục này.',
     taxProfile: 'Hồ sơ thuế',
     taxCalendarNone: 'Chưa chọn việc nào',
@@ -67097,6 +67112,11 @@ export const vi = {
         },
       },
       member: {
+        avatar: {
+          clear: 'Gỡ ảnh đại diện cá nhân',
+          get: 'Xem ảnh đại diện của thành viên',
+          set: 'Tải ảnh đại diện cá nhân',
+        },
         change_role: 'Đổi vai trò thành viên',
         home_layout: {
           get: 'Xem bố cục Tổng quan',
