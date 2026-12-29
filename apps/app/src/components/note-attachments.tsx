@@ -136,18 +136,19 @@ export function useNoteAttachmentUploader({
       let uploadedAny = false;
       let failed = false;
       for (const file of files) {
-        if (!mountedRef.current) return;
-        setUploadingName(file.name || 'dinh-kem');
+        if (mountedRef.current) {
+          setUploadingName(file.name || 'dinh-kem');
+        }
         try {
           const created = await uploadNoteAttachment(noteId, file, slug);
           uploadedAny = true;
-          if (!mountedRef.current) return;
           if (isSafeNoteRasterImage(created.contentType)) {
             uploadedImages.push(created);
           }
         } catch (err) {
-          if (!mountedRef.current) return;
-          setUploadError(err);
+          if (mountedRef.current) {
+            setUploadError(err);
+          }
           failed = true;
           break;
         }
@@ -196,54 +197,174 @@ export function useNoteAttachmentUploader({
   };
 }
 
-/** Renders a safe org-scoped note attachment raster image via authenticated blob fetch and object URL. */
+interface InlineImageCacheEntry {
+  objectUrl: string | null;
+  failed: boolean;
+  deleted: boolean;
+  refCount: number;
+  promise: Promise<string | null> | null;
+}
+
+const MAX_INLINE_IMAGE_CACHE = 32;
+const inlineImageCache = new Map<string, InlineImageCacheEntry>();
+
+function inlineImageCacheKey(slug: string, attachmentId: string): string {
+  return `${slug}\0${attachmentId.toLowerCase()}`;
+}
+
+function pruneInlineImageCache(): void {
+  if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE) return;
+  for (const [key, entry] of inlineImageCache) {
+    if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE) break;
+    if (entry.refCount > 0 || entry.promise !== null) continue;
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+  }
+}
+
+function evictInlineImageCacheEntry(slug: string, attachmentId: string): void {
+  const key = inlineImageCacheKey(slug, attachmentId);
+  const entry = inlineImageCache.get(key);
+  if (!entry) return;
+  entry.deleted = true;
+  if (entry.refCount === 0 && entry.promise === null) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+  }
+}
+
+function acquireInlineImageUrl(
+  slug: string,
+  attachment: Pick<NoteAttachment, 'id' | 'contentType'>,
+): { entry: InlineImageCacheEntry; promise: Promise<string | null> | null } {
+  const key = inlineImageCacheKey(slug, attachment.id);
+  let entry = inlineImageCache.get(key);
+  if (entry && entry.deleted && entry.refCount === 0) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+    entry = undefined;
+  }
+  if (!entry) {
+    entry = { objectUrl: null, failed: false, deleted: false, refCount: 0, promise: null };
+    inlineImageCache.set(key, entry);
+  } else {
+    // Refresh insertion order for simple LRU eviction.
+    inlineImageCache.delete(key);
+    inlineImageCache.set(key, entry);
+  }
+  entry.refCount += 1;
+
+  if (entry.objectUrl || entry.failed) {
+    return { entry, promise: null };
+  }
+  if (entry.promise) {
+    return { entry, promise: entry.promise };
+  }
+  const current = entry;
+  const promise = fetchNoteAttachmentBlob(attachment.id, slug)
+    .then((blob) => {
+      const actualType = blob.type.trim().toLowerCase();
+      if (actualType && !isSafeNoteRasterImage(actualType)) {
+        current.failed = true;
+        return null;
+      }
+      if (current.deleted) {
+        current.failed = true;
+        return null;
+      }
+      const typed = new Blob([blob], { type: attachment.contentType });
+      current.objectUrl = URL.createObjectURL(typed);
+      return current.objectUrl;
+    })
+    .catch(() => {
+      current.failed = true;
+      return null;
+    })
+    .finally(() => {
+      current.promise = null;
+      if (current.deleted && current.refCount === 0) {
+        if (current.objectUrl) URL.revokeObjectURL(current.objectUrl);
+        inlineImageCache.delete(key);
+      } else {
+        pruneInlineImageCache();
+      }
+    });
+  current.promise = promise;
+  return { entry: current, promise };
+}
+
+function releaseInlineImageUrl(slug: string, attachmentId: string, entry: InlineImageCacheEntry): void {
+  entry.refCount = Math.max(0, entry.refCount - 1);
+  if (entry.deleted && entry.refCount === 0 && entry.promise === null) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(inlineImageCacheKey(slug, attachmentId));
+    return;
+  }
+  pruneInlineImageCache();
+}
+
+/** Renders a safe org-scoped note attachment raster image via shared, ref-counted blob object URLs. */
 export function NoteInlineAttachmentImage({
   attachment,
   alt,
   slug,
   eager = false,
+  onLoadStateChange,
 }: {
   attachment: Pick<NoteAttachment, 'id' | 'filename' | 'contentType'>;
   alt: string;
   slug: string;
   eager?: boolean | undefined;
+  onLoadStateChange?: ((attachmentId: string, loading: boolean) => void) | undefined;
 }) {
   const t = useTranslations('notes.attachments');
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
   const safeType = isSafeNoteRasterImage(attachment.contentType);
   const label = alt.trim() || attachment.filename;
+  const cached = safeType ? inlineImageCache.get(inlineImageCacheKey(slug, attachment.id)) : undefined;
+  const [objectUrl, setObjectUrl] = useState<string | null>(() => (cached && !cached.deleted ? cached.objectUrl : null));
+  const [failed, setFailed] = useState<boolean>(() => !safeType || Boolean(cached && !cached.deleted && cached.failed));
 
   useEffect(() => {
     if (!safeType) {
       setFailed(true);
       setObjectUrl(null);
+      onLoadStateChange?.(attachment.id, false);
       return;
     }
     let cancelled = false;
-    let currentUrl: string | null = null;
-    setFailed(false);
-    setObjectUrl(null);
-    void fetchNoteAttachmentBlob(attachment.id, slug)
-      .then((blob) => {
-        if (cancelled) return;
-        const actualType = blob.type.trim().toLowerCase();
-        if (actualType && !isSafeNoteRasterImage(actualType)) {
-          setFailed(true);
-          return;
-        }
-        const typed = new Blob([blob], { type: attachment.contentType });
-        currentUrl = URL.createObjectURL(typed);
-        setObjectUrl(currentUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
+    const { entry, promise } = acquireInlineImageUrl(slug, attachment);
+    if (entry.objectUrl) {
+      setObjectUrl(entry.objectUrl);
+      setFailed(false);
+      onLoadStateChange?.(attachment.id, false);
+    } else if (entry.failed) {
+      setObjectUrl(null);
+      setFailed(true);
+      onLoadStateChange?.(attachment.id, false);
+    } else {
+      setObjectUrl(null);
+      setFailed(false);
+      onLoadStateChange?.(attachment.id, true);
+      if (promise) {
+        void promise.then((url) => {
+          if (cancelled) return;
+          if (url) {
+            setObjectUrl(url);
+            setFailed(false);
+          } else {
+            setObjectUrl(null);
+            setFailed(true);
+          }
+          onLoadStateChange?.(attachment.id, false);
+        });
+      }
+    }
     return () => {
       cancelled = true;
-      if (currentUrl) URL.revokeObjectURL(currentUrl);
+      onLoadStateChange?.(attachment.id, false);
+      releaseInlineImageUrl(slug, attachment.id, entry);
     };
-  }, [attachment.id, attachment.contentType, safeType, slug]);
+  }, [attachment.id, attachment.contentType, onLoadStateChange, safeType, slug]);
 
   if (!safeType || failed) {
     return (
@@ -569,6 +690,7 @@ export function NoteAttachments({
     mutationFn: (attachmentId: string) => api.notes.attachments.delete({ attachmentId }),
     onSuccess: (_data, attachmentId) => {
       setActionError(null);
+      evictInlineImageCacheEntry(slug, attachmentId);
       onAttachmentDeleted?.(attachmentId);
       toast(t('deletedToast'), 'success');
       void refreshNotes();

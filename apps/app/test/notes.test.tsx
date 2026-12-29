@@ -311,6 +311,24 @@ describe('note Markdown (#1671)', () => {
     // Manual insert with no preferred range uses live selection.
     expect(resolveNoteImageInsertRange('abc def', undefined, { start: 4, end: 7 })).toEqual({ start: 4, end: 7 });
   });
+
+  it('caps table columns and total padded cells to prevent quadratic expansion (#13800)', () => {
+    const wideCols = Array.from({ length: 100 }, (_, i) => `C${i}`).join('|');
+    const wideSep = Array.from({ length: 100 }, () => '---').join('|');
+    const wideBlocks = parseBlocks(`|${wideCols}|\n|${wideSep}|\n||`);
+    expect(wideBlocks.some((b) => b.kind === 'table')).toBe(false);
+
+    const sixtyCols = Array.from({ length: 64 }, (_, i) => `C${i}`).join('|');
+    const sixtySep = Array.from({ length: 64 }, () => '---').join('|');
+    const manyRows = Array.from({ length: 200 }, () => '||').join('\n');
+    const cappedBlocks = parseBlocks(`|${sixtyCols}|\n|${sixtySep}|\n${manyRows}`);
+    const tableBlock = cappedBlocks.find((b) => b.kind === 'table');
+    expect(tableBlock).toBeDefined();
+    if (tableBlock && tableBlock.kind === 'table') {
+      // 1 header + 155 body rows = 156 * 64 = 9,984 <= 10,000 total cells.
+      expect(tableBlock.rows.length).toBeLessThanOrEqual(155);
+    }
+  });
 });
 
 describe('note helpers (#1671)', () => {

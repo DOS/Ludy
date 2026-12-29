@@ -663,9 +663,26 @@ function Editor({
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
   const [uploadedImages, setUploadedImages] = useState<Readonly<Record<string, NoteAttachment>>>({});
+  const [loadingPrintImageIds, setLoadingPrintImageIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     setUploadedImages({});
+    setLoadingPrintImageIds(new Set());
   }, [note.id]);
+  useEffect(() => {
+    if (!printOpen) {
+      setLoadingPrintImageIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  }, [printOpen]);
+  const handlePrintImageLoadState = useCallback((attachmentId: string, loading: boolean) => {
+    const key = attachmentId.toLowerCase();
+    setLoadingPrintImageIds((prev) => {
+      if (loading === prev.has(key)) return prev;
+      const next = new Set(prev);
+      if (loading) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const onImagesUploadedRef = useRef<
     (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: NoteImageInsertRange) => void
   >(() => undefined);
@@ -717,9 +734,17 @@ function Editor({
           </span>
         );
       }
-      return <NoteInlineAttachmentImage attachment={att} alt={image.alt} slug={slug} eager={eager} />;
+      return (
+        <NoteInlineAttachmentImage
+          attachment={att}
+          alt={image.alt}
+          slug={slug}
+          eager={eager}
+          onLoadStateChange={eager ? handlePrintImageLoadState : undefined}
+        />
+      );
     },
-    [noteAttachmentsById, slug],
+    [handlePrintImageLoadState, noteAttachmentsById, slug],
   );
 
   // Focus body immediately when opening a newly created Daily Note.
@@ -790,7 +815,9 @@ function Editor({
     if (!editable || locked) return;
     const body = latestBodyRef.current;
     const el = bodyRef.current;
-    const useLiveSelection = el !== null && (typeof document === 'undefined' || document.activeElement === el);
+    // Manual inserts keep the textarea's saved caret even after keyboard Tab blurs the field.
+    const useLiveSelection =
+      el !== null && (!preferredRange || typeof document === 'undefined' || document.activeElement === el);
     const liveSelection = useLiveSelection
       ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
       : null;
@@ -3041,6 +3068,7 @@ function Editor({
               calloutLabels={calloutLabels}
               renderEmbed={(embed) => renderResolvedEmbed(embed, false)}
               renderImage={(image) => renderNoteImage(image, true)}
+              imagesLoading={loadingPrintImageIds.size > 0}
             />
           </Suspense>
         )}

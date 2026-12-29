@@ -39,6 +39,7 @@ const hookDriver = vi.hoisted(
 const mockRefreshNotes = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => undefined));
 const mockToast = vi.hoisted(() => vi.fn());
 const mockDeleteMutation = vi.hoisted(() => vi.fn(async (_id: string) => ({ deleted: true })));
+const mockUploadNoteAttachment = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<NoteAttachment>>());
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
@@ -48,6 +49,10 @@ vi.mock('react', async (importOriginal) => {
       if (!hookDriver.inTarget) return actual.useId();
       return `:note-att-${hookDriver.idIdx++}:`;
     },
+    useCallback: (<T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]) => {
+      if (!hookDriver.inTarget) return actual.useCallback(fn, deps);
+      return fn;
+    }) as typeof actual.useCallback,
     useState: (<S,>(initial?: S | (() => S)) => {
       if (!hookDriver.inTarget) return actual.useState(initial as S);
       const idx = hookDriver.stateIdx++;
@@ -142,7 +147,7 @@ vi.mock('../src/lib/api.ts', async () => {
     clientForOrg: () => ({ notes: { attachments: { delete: mockDeleteMutation } } }),
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     fetchNoteAttachmentBlob: vi.fn(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' })),
-    uploadNoteAttachment: vi.fn(async () => ({})),
+    uploadNoteAttachment: mockUploadNoteAttachment,
   };
 });
 
@@ -169,6 +174,7 @@ const {
   isSafeNoteAudio,
   isSafeNoteRasterImage,
   nextNoteAttachmentPollDelayMs,
+  useNoteAttachmentUploader,
   validateNoteAttachmentFile,
 } = await import('../src/components/note-attachments.tsx');
 
@@ -564,5 +570,66 @@ describe('NoteAttachments bounded polling lifecycle and accessible retry recover
     rejectRetry(new Error('Post-unmount failure'));
     await rejectedPromise;
     expect(hookDriver.states).toEqual(rejectSnapshot);
+  });
+
+  it('continues uploading remaining files and refreshes notes after unmount while skipping stale onImageUploaded (#13800)', async () => {
+    const onImageUploaded = vi.fn();
+    let resolveFirst!: (att: NoteAttachment) => void;
+    const firstAtt = makeAttachment({ id: 'att-up-1', filename: 'one.png', contentType: 'image/png', extractStatus: 'skipped' });
+    const secondAtt = makeAttachment({ id: 'att-up-2', filename: 'two.png', contentType: 'image/png', extractStatus: 'skipped' });
+    mockUploadNoteAttachment
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise<NoteAttachment>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(secondAtt);
+
+    let uploader!: ReturnType<typeof useNoteAttachmentUploader>;
+    function UploaderProbe() {
+      hookDriver.inTarget = true;
+      hookDriver.stateIdx = 0;
+      hookDriver.refIdx = 0;
+      hookDriver.memoIdx = 0;
+      hookDriver.idIdx = 0;
+      hookDriver.effectIdx = 0;
+      try {
+        uploader = useNoteAttachmentUploader({
+          noteId: '22222222-2222-4222-8222-222222222222',
+          slug: 'demo-org',
+          enabled: true,
+          onImageUploaded,
+        });
+        return null;
+      } finally {
+        hookDriver.inTarget = false;
+      }
+    }
+
+    renderToStaticMarkup(
+      <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+        <UploaderProbe />
+      </IntlProvider>,
+    );
+
+    const file1 = new File(['1'], 'one.png', { type: 'image/png' });
+    const file2 = new File(['2'], 'two.png', { type: 'image/png' });
+    const uploadPromise = uploader.uploadFiles([file1, file2], 'paste', { start: 0, end: 0, sourceBody: '' });
+    expect(mockUploadNoteAttachment).toHaveBeenCalledTimes(1);
+
+    // Simulate switching away from the note while file 1 is still uploading.
+    for (const entry of hookDriver.effects) entry.cleanup?.();
+    const stateSnapshot = [...hookDriver.states];
+
+    resolveFirst(firstAtt);
+    await uploadPromise;
+
+    expect(mockUploadNoteAttachment).toHaveBeenCalledTimes(2);
+    expect(mockRefreshNotes).toHaveBeenCalledTimes(1);
+    expect(onImageUploaded).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(hookDriver.states).toEqual(stateSnapshot);
   });
 });

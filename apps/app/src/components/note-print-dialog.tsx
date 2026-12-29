@@ -27,6 +27,7 @@ export interface NotePrintDialogProps {
   calloutLabels?: Partial<Record<CalloutVariant, string>> | undefined;
   renderEmbed?: ((embed: MarkdownEmbedBlock) => ReactNode) | undefined;
   renderImage?: MarkdownImageRenderer | undefined;
+  imagesLoading?: boolean | undefined;
   onPrint?: (() => void) | undefined;
 }
 
@@ -41,6 +42,7 @@ export function NotePrintDialog({
   calloutLabels,
   renderEmbed,
   renderImage,
+  imagesLoading = false,
   onPrint,
 }: NotePrintDialogProps) {
   const t = useTranslations('notes');
@@ -85,6 +87,8 @@ export function NotePrintDialog({
             <Button
               type="button"
               className="min-h-11"
+              loading={imagesLoading}
+              disabled={imagesLoading}
               onClick={triggerPrint}
               data-testid="note-print-trigger"
             >

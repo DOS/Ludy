@@ -337,6 +337,8 @@ const TASK = /^\[( |x|X)\]\s+(.*)$/;
 const CALLOUT_START = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING)\]\s*(.*)$/i;
 const BLOCKQUOTE_LINE = /^\s*>\s?(.*)$/;
 const TABLE_SEP_CELL = /^:?-{1,}:?$/;
+const MAX_TABLE_COLUMNS = 64;
+const MAX_TOTAL_TABLE_CELLS = 10_000;
 
 function hasClosingBacktickRun(text: string, from: number, len: number): boolean {
   let p = from;
@@ -489,6 +491,7 @@ export function parseBlocks(text: string): Block[] {
   const blocks: Block[] = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   let activeFence: { char: '`' | '~'; len: number; lang: string; codeLines: string[] } | null = null;
+  let totalTableCells = 0;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const line = lines[lineIndex]!;
@@ -559,11 +562,19 @@ export function parseBlocks(text: string): Block[] {
       const trimmedHeader = line.trim();
       const validSingleCol =
         headerCells !== null && (headerCells.length > 1 || trimmedHeader.startsWith('|') || trimmedHeader.endsWith('|'));
-      if (headerCells && alignments && validSingleCol && headerCells.length === alignments.length) {
+      if (
+        headerCells &&
+        alignments &&
+        validSingleCol &&
+        headerCells.length === alignments.length &&
+        headerCells.length <= MAX_TABLE_COLUMNS &&
+        totalTableCells + headerCells.length <= MAX_TOTAL_TABLE_CELLS
+      ) {
         const colCount = headerCells.length;
+        totalTableCells += colCount;
         const rows: string[][] = [];
         lineIndex++;
-        while (lineIndex + 1 < lines.length) {
+        while (lineIndex + 1 < lines.length && totalTableCells + colCount <= MAX_TOTAL_TABLE_CELLS) {
           const nextLine = lines[lineIndex + 1]!;
           if (
             nextLine.trim() === '' ||
@@ -580,6 +591,7 @@ export function parseBlocks(text: string): Block[] {
           const rawRow = splitTableRow(nextLine);
           if (!rawRow) break;
           rows.push(Array.from({ length: colCount }, (_, colIdx) => rawRow[colIdx] ?? ''));
+          totalTableCells += colCount;
           lineIndex++;
         }
         blocks.push({ kind: 'table', headers: headerCells, alignments, rows });
