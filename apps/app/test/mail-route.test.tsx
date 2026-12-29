@@ -1199,6 +1199,29 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(otherMailboxDraft.saveDraftOnSwitch).toBe(true);
     expect(otherMailboxDraft.parkedToStore?.sendSessionId).toBeNull();
     expect(otherMailboxDraft.restoredDraft?.sendSessionId).toBe(6);
+
+    // Remove during first-switch in-flight upload: allocated chainToken carries removal into switch-save.
+    const existingAtt = { id: 'a1', filename: 'old.pdf', sizeBytes: 10, contentType: 'application/pdf', sha256: 's1', storageKey: 'k1' };
+    const uploadedAtt = { id: 'a2', filename: 'new.pdf', sizeBytes: 20, contentType: 'application/pdf', sha256: 's2', storageKey: 'k2' };
+    const removedAtt = { id: 'a3', filename: 'gone.pdf', sizeBytes: 30, contentType: 'application/pdf', sha256: 's3', storageKey: 'k3' };
+    const removeChainSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: { ...draft, attachments: [existingAtt] },
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: 42,
+      edits: { sessionId: 9, revision: 2, savedRevision: 1 },
+      sessionId: 9,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 43,
+    });
+    expect(removeChainSwitch.parkedToStore?.chainToken).toBe(42);
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
+      existingAtt,
+      uploadedAtt,
+    ]);
   });
 
   it('resolves reader folder kind from real thread_folder ids and releases held unread on Back (#13694)', () => {
@@ -1233,25 +1256,6 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     // Fast A->B->A->B: save 2 omits removed X while save 1 recorded a newer version still holding X.
     expect(mergeSavedAttachments([existingAtt], [existingAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
       existingAtt,
-    ]);
-    // Remove during first-switch in-flight upload: allocated chainToken carries removal into switch-save.
-    const removeChainSwitch = planMailboxSwitchDraftTransition({
-      previousMailboxId: mbA,
-      nextMailboxId: mbB,
-      currentDraft: { ...draft, attachments: [existingAtt] },
-      currentConflict: null,
-      currentReplyContext: replyContext,
-      currentChainToken: 42,
-      edits: { sessionId: 9, revision: 2, savedRevision: 1 },
-      sessionId: 9,
-      sendInFlight: false,
-      parkedByMailbox: new Map(),
-      nextSaveToken: 43,
-    });
-    expect(removeChainSwitch.parkedToStore?.chainToken).toBe(42);
-    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
-      existingAtt,
-      uploadedAtt,
     ]);
 
     const mapped = mapThreadDetailToUi(
