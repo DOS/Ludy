@@ -410,7 +410,7 @@ export const transcriptRedactCandidates = defineQuery({
   input: zMeetingRef,
   access: ROLES,
   sensitive: true,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: canonicalId(input.meetingId) }),
   handler: async (ctx, rawInput): Promise<TranscriptRedactCandidates> => {
     const input = { ...rawInput, meetingId: canonicalId(rawInput.meetingId) };
     const userId = userOf(ctx.actor);
@@ -650,7 +650,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
   risk: 'R1',
   sideEffect: 'internal',
   access: ROLES,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: canonicalId(input.meetingId) }),
   handler: async (ctx, rawInput): Promise<TranscriptRedacted> => {
     const input = {
       ...rawInput,
@@ -1188,6 +1188,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // the value just redacted, sealed to them, for up to 30 days. They go here, once every row is rewritten (the command is one transaction: a failure above leaves them as they were), by the recorder-only
     // definer, which checks the recorder again under the meeting row lock. Its count is the other members' results removed; the recorder's own are in droppedVyResults.
     const droppedOtherVy = Number((await sql<{ n: number }>`SELECT ludy_meetings.redact_drop_private_results(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    // Drop short-lived post-meeting summary email previews for this meeting so redacted values cannot render in queued mail (#13619).
+    await sql`SELECT ludy_meetings.summary_mail_preview_clear(${input.meetingId}::uuid)`.execute(ctx.trx);
 
     const redactedCount = input.items.length;
     // The items whose title was redacted and that already have a task: the task was made from the title as it was and keeps it (#6071).

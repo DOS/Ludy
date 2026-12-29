@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -192,6 +192,8 @@ function matchesCountScope(
   if (kindFilter && info.kind !== kindFilter) return false;
   const connFilter = input?.connectionId as string | undefined;
   if (connFilter && info.connectionId !== connFilter) return false;
+  const postFilter = input?.externalPostId;
+  if (typeof postFilter === 'string' && (info.kind !== 'comment_thread' || info.postId !== postFilter)) return false;
   const postsFilter = input?.posts;
   if (Array.isArray(postsFilter)) {
     if (!info.postId) return false;
@@ -2277,6 +2279,62 @@ function ComposingNote({ userIds, members }: { userIds: readonly string[]; membe
   );
 }
 
+// Compact original post context card rendered at the top of comment_thread timelines (#13677).
+// Shows excerpt (when synced/published via Ludy) and a validated https: link to the original post (with facebook_page fallback).
+export function ConversationPostContextCard({
+  provider,
+  postId,
+  postContext,
+}: {
+  provider: string;
+  postId: string | null;
+  postContext?: ConversationPostContext | null | undefined;
+}) {
+  const t = useTranslations('conversations.postContext');
+  const permalink = resolveConversationPostPermalink({
+    provider,
+    postId,
+    storedPermalink: postContext?.permalink,
+  });
+  const excerpt = postContext?.excerpt?.trim() || null;
+  if (!excerpt && !permalink) return null;
+  return (
+    <section
+      aria-label={t('label')}
+      data-testid="conversation-post-context"
+      className="rounded-xl border border-border/70 bg-card px-3 py-2 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-foreground">{t('label')}</span>
+        {permalink && (
+          <a
+            href={permalink}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t('openLinkAria')}
+            data-testid="conversation-post-link"
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              TOUCH_BUTTON,
+            )}
+          >
+            {t('openLink')}
+          </a>
+        )}
+      </div>
+      {excerpt ? (
+        <p className="mt-1 line-clamp-2 break-words leading-relaxed text-muted-foreground" data-testid="conversation-post-excerpt">
+          {excerpt}
+        </p>
+      ) : (
+        <p className="mt-0.5 text-muted-foreground" data-testid="conversation-post-external-hint">
+          {t('externalHint')}
+        </p>
+      )}
+    </section>
+  );
+}
+
 // Read-only context card for a Meta Lead Ads submission (#8175): shows the form and ad metadata,
 // reminds the team that form answers are external customer-typed data and that Meta Lead Ads has no reply path.
 export function LeadCard({ conversation }: { conversation: ConversationSummary }) {
@@ -2693,7 +2751,7 @@ export function ConversationThread({
                     </p>
                   </div>
                 </div>
-                <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
+                <div className="ludy-thread-actions flex flex-wrap items-center gap-2">
                   {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
@@ -2872,6 +2930,9 @@ export function ConversationThread({
                   </Button>
                 </div>
               )}
+              {c.kind === 'comment_thread' && timelineFilter === 'all' && (
+                <ConversationPostContextCard provider={c.channel.provider} postId={c.postId} postContext={data.postContext} />
+              )}
               {c.kind === 'lead' && timelineFilter === 'all' && <LeadCard conversation={c} />}
               {timelineFilter === 'notes' && filteredTimeline.length === 0 ? (
                 <p data-testid="conversation-notes-empty" className="py-8 text-center text-xs text-muted-foreground">
@@ -2988,8 +3049,8 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
     },
   });
   return (
-    <div>
-      <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
+    <div className="max-w-full min-w-0">
+      <NativeSelect size="sm" className="flex max-w-full items-center rounded-md text-xs md:h-7" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
         <option value="">{t('unassigned')}</option>
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>

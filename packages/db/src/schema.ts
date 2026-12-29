@@ -4856,6 +4856,11 @@ export type MeetingsNextMeetingBlockTable = Refine<
 export const MORNING_NOTICE_CONTENTS = ['count', 'full'] as const;
 export type MorningNoticeContent = (typeof MORNING_NOTICE_CONTENTS)[number];
 export type MeetingsMorningNoticeTable = Refine<G.MeetingsMorningNoticeTable, { content: Generated<MorningNoticeContent> }>;
+// Short-lived 36h post-meeting AI summary email preview (#13619, ADR-0049): read-only for ludy_tenant, language is 'vi' | 'en'.
+export type MeetingsSummaryMailPreviewTable = Refine<
+  G.MeetingsSummaryMailPreviewTable,
+  { language: ColumnType<MeetingLanguage, never, never> }
+>;
 
 // Pre-meeting facts draft kept privately by one member for a synced calendar event, booking, or meeting (#4991 PM1).
 export const MEETING_BRIEF_DRAFT_TARGET_KINDS = ['agenda', 'booking', 'meeting'] as const;
@@ -6911,6 +6916,7 @@ type Refined = Tables<{
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
   'ludy_meetings.next_meeting_block': MeetingsNextMeetingBlockTable;
   'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
+  'ludy_meetings.summary_mail_preview': MeetingsSummaryMailPreviewTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
   'ludy_meetings.translation': MeetingsTranslationTable;

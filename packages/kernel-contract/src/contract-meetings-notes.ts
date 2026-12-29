@@ -308,6 +308,9 @@ import {
   zMeetingContextHistoryInput,
   zSeriesOpenItems,
   zSeriesOpenItemsInput,
+  zSummaryMailSettingEmpty,
+  zSummaryMailSettingSet,
+  zSummaryMailSettingState,
   zSeriesSet,
   zSeriesSetResult,
   zSpeakerGuessAnswer,
@@ -1078,6 +1081,11 @@ export const meetingsContract = {
   morning: {
     get: oc.input(zMorningEmpty).output(zMorningState),
     set: oc.input(zMorningSet).output(zMorningState),
+  },
+  // Per-recorder opt-in to auto-email post-meeting summaries to internal org attendees (#13619): defaults OFF for privacy.
+  summaryMail: {
+    get: oc.input(zSummaryMailSettingEmpty).output(zSummaryMailSettingState),
+    set: oc.input(zSummaryMailSettingSet).output(zSummaryMailSettingState),
   },
   // The opt-in weekly notice of the week's meetings (#4967): the member's own setting (off until they turn it on, a Monday time in their own zone); the worker sends one in-app notice and one mail a week with the
   // counts of the "this week" card and a link to it, never a title.

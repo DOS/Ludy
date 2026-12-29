@@ -36,6 +36,8 @@ function hasAnyWeeklyActivity(summary: SalesWeekSummary): boolean {
     summary.orders.count > 0 ||
     summary.deliveries.delivered > 0 ||
     summary.deliveries.failed > 0 ||
+    summary.support.inquiries > 0 ||
+    summary.support.partial ||
     summary.openDealsByStage.some((s) => s.count > 0) ||
     summary.staleDeals.length > 0
   );
@@ -70,6 +72,13 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
   const orderValueText = formatCurrencyTotals(summary.orders.valueByCurrency, locale, baseCurrency);
   const stageNameById = new Map(summary.openDealsByStage.map((s) => [s.stageId, s.stageName]));
   const active = hasAnyWeeklyActivity(summary);
+  // A reply time in hours past the first one: '95 phút' reads worse than '1 giờ 35 phút'.
+  const replyDuration = (total: number): string => {
+    const hours = Math.floor(total / 60);
+    const minutes = total % 60;
+    if (hours === 0) return t('tiles.supportMinutes', { minutes });
+    return minutes === 0 ? t('tiles.supportHours', { hours }) : t('tiles.supportHoursMinutes', { hours, minutes });
+  };
   const sourceLabel = (source: SalesWeekContactSource) => t(`sources.${source}`);
 
   return (
@@ -166,6 +175,31 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
                   })}
                 </dd>
               </div>
+
+              {(summary.support.inquiries > 0 || summary.support.partial) && (
+                <div className="col-span-2 sm:col-span-3 lg:col-span-5" data-testid="sales-week-support">
+                  <dt className="text-xs text-subtle-foreground">{t('tiles.support')}</dt>
+                  <dd className="font-mono tabular-nums text-foreground">
+                    {t('tiles.supportDetail', {
+                      inquiries: summary.support.inquiries,
+                      answered: summary.support.answered,
+                    })}
+                  </dd>
+                  {(summary.support.medianReplyMinutes !== null || summary.support.waiting > 0 || summary.support.partial) && (
+                    <dd className="mt-0.5 text-xs tabular-nums text-subtle-foreground">
+                      {[
+                        summary.support.medianReplyMinutes !== null
+                          ? t('tiles.supportMedian', { duration: replyDuration(summary.support.medianReplyMinutes) })
+                          : null,
+                        summary.support.waiting > 0 ? t('tiles.supportWaiting', { count: summary.support.waiting }) : null,
+                        summary.support.partial ? t('tiles.supportPartial') : null,
+                      ]
+                        .filter((part) => part !== null)
+                        .join(' · ')}
+                    </dd>
+                  )}
+                </div>
+              )}
             </dl>
 
             {summary.openDealsByStage.length > 0 && (

@@ -110,7 +110,7 @@ import {
   type ProjectKickoffFromNoteStatus, type ProjectKickoffProposeInput, type ProjectKickoffProposeResult,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
   type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus,
-  type Summarized, type SummaryStatus, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
+  type Summarized, type SummaryMailPreview, type SummaryStatus, extractSummaryMailPreview, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
   type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource,
   type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated,
   type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
@@ -689,9 +689,12 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
       console.error('[meetings-summary] run failed: AI_STOPPED');
       return { meetingId, runId, state: 'failed', errorCode: 'AI_STOPPED' };
     }
-    // The recorder's notice that the draft is waiting (#3730): only for a summary (not the notes run), only once the result is stored as ready, and best effort: a notice that could not be
-    // queued never fails the run, and a failed run (every path above) sends nothing. The event holds ids and the language, no text of the summary or the meeting.
-    if (kind === 'summary') await notifySummaryReady(deps.runtime, as, { meetingId, runId });
+    // The recorder's notice that the draft is waiting (#3730, #13619): only for a summary (not the notes run), only once the result is stored as ready, and best effort: a notice that could not be
+    // queued never fails the run, and a failed run (every path above) sends nothing. The outbox event holds ids and the language; the optional bounded preview goes only to the 36h sealed preview table.
+    if (kind === 'summary') {
+      const preview = extractSummaryMailPreview(body);
+      await notifySummaryReady(deps.runtime, as, { meetingId, runId, ...(preview ? { preview } : {}) });
+    }
     return { meetingId, runId, state: 'ready', errorCode: null };
   } finally {
     ticket.release();
@@ -2380,7 +2383,11 @@ export async function runMeetingDealUpdate(
 }
 
 // One outbox event for a finished run, written by the recorder's own command; the worker turns it into the notice (the API's role cannot write a notification). Only the code of a failure is logged.
-async function notifySummaryReady(runtime: Runtime, as: { actor: UserActor; orgId: string }, input: { meetingId: string; runId: string }): Promise<void> {
+async function notifySummaryReady(
+  runtime: Runtime,
+  as: { actor: UserActor; orgId: string },
+  input: { meetingId: string; runId: string; preview?: SummaryMailPreview | undefined },
+): Promise<void> {
   try {
     await runtime.execute('meetings.summary.ready', input, as);
   } catch (error: unknown) {

@@ -530,27 +530,42 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       await expect(query<ConversationDetail>(o, o.lan, 'kernel.conversation.get', { conversationId: e3 })).rejects.toMatchObject({ status: 404 });
     });
 
-    it('answers Home the conversations that wait for the member by their own rule: no text, no name, nothing of a thread they may not read', async () => {
+    it('answers Home the conversations that wait for the member by their own rule: grouped by channel, no text, no name, nothing of a thread they may not read', async () => {
       const o = await org();
       await ingest(o, [event('direct', 't1', 'Nhắn riêng bí mật', 'Phạm Văn Kín'), event('comment_thread', 't2', 'Bình luận bí mật', 'Võ Thị Kín')]);
       const [t1, t2] = [await threadOf(o, 't1'), await threadOf(o, 't2')];
       const today = (user: string) => query<TodayItem[]>(o, user, 'kernel.conversation.today', {});
       const owner = await today(o.owner);
       expect(zTodayItems.safeParse(owner).success).toBe(true);
-      expect(owner[0]).toMatchObject({ kind: 'message', app: 'conversations', id: 'unanswered', count: 2, title: { key: 'conversations.unanswered', params: { count: 2 } }, href: '/social/inbox?status=new' });
-      expect(owner.slice(1).map((i) => i.id).sort()).toEqual([`conversation:${t1}`, `conversation:${t2}`].sort());
-      expect(owner.find((i) => i.id === `conversation:${t1}`)).toMatchObject({ title: { key: 'conversations.oneUnanswered', params: { provider: 'sandbox' } }, href: `/social/inbox?c=${t1}` });
-      // The comment thread only for a member with no desk role, both for the desk member; none for a viewer.
-      expect((await today(o.lan))[0]).toMatchObject({ count: 1 });
-      expect((await today(o.desk))[0]).toMatchObject({ count: 2 });
+      expect(owner).toHaveLength(1);
+      expect(owner[0]).toMatchObject({
+        kind: 'message',
+        app: 'conversations',
+        id: 'channel:sandbox',
+        count: 2,
+        title: { key: 'conversations.channelUnanswered.other', params: { count: 2 } },
+        href: `/social/inbox?status=new&channel=${o.connectionId}`,
+      });
+      // The comment thread only for a member with no desk role (deep-linked directly when count === 1), both for the desk member; none for a viewer.
+      expect(await today(o.lan)).toEqual([
+        expect.objectContaining({
+          kind: 'message',
+          app: 'conversations',
+          id: 'channel:sandbox',
+          count: 1,
+          title: { key: 'conversations.oneUnanswered', params: { provider: 'sandbox' } },
+          href: `/social/inbox?c=${t2}`,
+        }),
+      ]);
+      expect((await today(o.desk))[0]).toMatchObject({ count: 2, id: 'channel:sandbox' });
       expect(await today(o.viewer)).toEqual([]);
       // Nothing a customer wrote, no name, no channel name.
       const text = JSON.stringify([owner, await today(o.lan)]);
       for (const typed of ['bí mật', 'Kín', 'Kênh thử']) expect(text).not.toContain(typed);
       // Assigned to another member: not waiting for this one; answered (pending): for nobody.
       await exec(o, o.owner, 'kernel.conversation.assign', { conversationId: t1, assigneeUserId: o.admin });
-      expect((await today(o.desk))[0]).toMatchObject({ count: 1 });
-      expect((await today(o.admin))[0]).toMatchObject({ count: 2 });
+      expect((await today(o.desk))[0]).toMatchObject({ count: 1, title: { key: 'conversations.oneUnanswered', params: { provider: 'sandbox' } } });
+      expect((await today(o.admin))[0]).toMatchObject({ count: 2, title: { key: 'conversations.channelUnanswered.other', params: { count: 2 } } });
       // A member limited to another channel gets nothing.
       const other = randomUUID();
       await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh khác', $4)", [o.orgId, other, `acct-${randomUUID().slice(0, 8)}`, o.owner]);
@@ -560,6 +575,53 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       await rows("UPDATE ludy_kernel.conversation SET status = 'pending' WHERE org_id = $1", [o.orgId]);
       expect(await today(o.owner)).toEqual([]);
       expect(await today(o.admin)).toEqual([]);
+    });
+
+    it('groups waiting conversations across multiple providers and multiple connections of the same provider (#13663)', async () => {
+      const o = await org();
+      const fbPageA = randomUUID();
+      const fbPageB = randomUUID();
+      const zaloOa = randomUUID();
+      await rows(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'facebook_page', $3, 'FB Page A', $4),
+                ($1, $5, 'facebook_page', $6, 'FB Page B', $4),
+                ($1, $7, 'zalo_oa', $8, 'Zalo OA', $4)`,
+        [o.orgId, fbPageA, `fb-a-${randomUUID().slice(0, 8)}`, o.owner, fbPageB, `fb-b-${randomUUID().slice(0, 8)}`, zaloOa, `zalo-${randomUUID().slice(0, 8)}`],
+      );
+      const expiredWindow = new Date(Date.now() - 60 * 60 * 1000);
+      const openWindow = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      const insertWaiting = (conn: string, tag: string, replyWindow: Date | null = null) =>
+        rows(
+          `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, status, reply_window_until)
+           VALUES ($1, $2, 'direct', $3, 'new', $4)`,
+          [o.orgId, conn, tag, replyWindow],
+        );
+      await insertWaiting(fbPageA, 'fb-1', expiredWindow);
+      await insertWaiting(fbPageA, 'fb-2', openWindow);
+      await insertWaiting(fbPageB, 'fb-3', null);
+      await insertWaiting(zaloOa, 'zalo-1', null);
+      await insertWaiting(zaloOa, 'zalo-2', null);
+
+      const items = await query<TodayItem[]>(o, o.owner, 'kernel.conversation.today', {});
+      expect(zTodayItems.safeParse(items).success).toBe(true);
+      expect(items).toHaveLength(2);
+      expect(items[0]).toMatchObject({
+        id: 'channel:facebook_page',
+        count: 3,
+        title: { key: 'conversations.channelUnanswered.facebook_page', params: { count: 3 } },
+        // Spans two Facebook connections, so links to the unfiltered new inbox view.
+        href: '/social/inbox?status=new',
+      });
+      // Expired reply window is skipped in favor of the open one.
+      expect(Date.parse(items[0]!.dueAt ?? '')).toBe(openWindow.getTime());
+      expect(items[1]).toMatchObject({
+        id: 'channel:zalo_oa',
+        count: 2,
+        title: { key: 'conversations.channelUnanswered.zalo_oa', params: { count: 2 } },
+        // Single Zalo connection, so links directly to that channel's new inbox view.
+        href: `/social/inbox?status=new&channel=${zaloOa}`,
+      });
     });
   });
 });

@@ -39,6 +39,7 @@ import {
   zMailMailboxMemberView,
   zMailMailboxMembersInput,
   zMailMailboxSyncNowInput,
+  zMailMailboxUpdateInput,
   zMailMailboxView,
   zMailMessagePreviewTicketInput,
   zMailMessagePreviewTicketResult,
@@ -82,6 +83,10 @@ export const mailContract = {
   mailboxDisconnect: oc
     .input(zMailMailboxDisconnectInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMailMailboxDisconnectResult),
+  mailboxUpdate: oc
+    // safeExtend keeps the "at least one setting" check.
+    .input(zMailMailboxUpdateInput.safeExtend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailMailboxView),
   mailboxSyncNow: oc
     .input(zMailMailboxSyncNowInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(z.object({ mailboxId: z.string(), queued: z.boolean() })),

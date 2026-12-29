@@ -20,6 +20,7 @@ import {
   PAYMENT_REMINDER_TEXT_MAX,
   VOUCHER_KIND,
   hasNamePlaceholder,
+  pgJsonbByteLength,
   zAdsCampaignLaunchPayload,
   zCashVoucherRequest,
   zEInvoiceDraftSave,
@@ -2929,24 +2930,30 @@ function redactSummary(
   return { redacted: true };
 }
 
-function serializeStepSummary(
+export function serializeStepSummary(
   summary: Record<string, unknown>,
   confidential: boolean,
-  maxBytes = 4096,
+  maxBytes: number = FLOW_LIMITS.MAX_STEP_SUMMARY_BYTES,
 ): string {
   const redacted = redactSummary(summary, confidential);
-  const direct = JSON.stringify(redacted);
-  if (Buffer.byteLength(direct, 'utf8') <= maxBytes) return direct;
+  if (pgJsonbByteLength(redacted) <= maxBytes) {
+    return JSON.stringify(redacted);
+  }
 
   // Trim string fields progressively (including one-level nested objects such as ai.extract's
   // `extracted` map) so downstream {{steps.<id>.extracted.<field>}} references stay intact
-  // inside the 4096-byte JSONB column CHECK budget.
-  for (const perStringCap of [3072, 2048, 1536, 1024, 512, 256, 128, 64]) {
+  // inside the PostgreSQL jsonb::text octet_length CHECK budget (#13649).
+  for (const perStringCap of [3840, 3584, 3072, 2048, 1536, 1024, 512, 256, 128, 64]) {
     const trimmed: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(redacted)) {
       if (typeof v === 'string') {
         trimmed[k] = truncateUtf8Bytes(v, perStringCap);
-      } else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      } else if (
+        v !== null &&
+        typeof v === 'object' &&
+        !Array.isArray(v) &&
+        typeof (v as { toJSON?: unknown }).toJSON !== 'function'
+      ) {
         const nested: Record<string, unknown> = {};
         for (const [nk, nv] of Object.entries(v as Record<string, unknown>)) {
           nested[nk] = typeof nv === 'string' ? truncateUtf8Bytes(nv, perStringCap) : nv;
@@ -2957,14 +2964,28 @@ function serializeStepSummary(
       }
     }
     trimmed.truncated = true;
-    const candidate = JSON.stringify(trimmed);
-    if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) return candidate;
+    if (pgJsonbByteLength(trimmed) <= maxBytes) {
+      return JSON.stringify(trimmed);
+    }
   }
 
-  return JSON.stringify({
-    truncated: true,
-    keys: Object.keys(redacted).slice(0, 16),
-  });
+  const fallbackKeys: string[] = [];
+  for (const key of Object.keys(redacted).slice(0, 16)) {
+    const truncatedKey = truncateUtf8Bytes(key, 64);
+    const candidateKeys = [...fallbackKeys, truncatedKey];
+    if (pgJsonbByteLength({ truncated: true, keys: candidateKeys }) > maxBytes) {
+      break;
+    }
+    fallbackKeys.push(truncatedKey);
+  }
+  const fallback =
+    fallbackKeys.length > 0
+      ? { truncated: true, keys: fallbackKeys }
+      : { truncated: true };
+  if (pgJsonbByteLength(fallback) <= maxBytes) {
+    return JSON.stringify(fallback);
+  }
+  return '{}';
 }
 
 // --- CRUD Commands ---

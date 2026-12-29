@@ -558,6 +558,46 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một khách hàng ({provider}) đang chờ bạn trả lời',
     en: 'A customer ({provider}) is waiting for your reply',
   },
+  'conversations.channelUnanswered': {
+    vi: '{count} khách hàng ({provider}) đang chờ bạn trả lời',
+    en: '{count} customer(s) ({provider}) waiting for your reply',
+  },
+  'conversations.channelUnanswered.facebook_page': {
+    vi: '{count} khách trên Facebook đang chờ bạn trả lời',
+    en: '{count} customer(s) on Facebook waiting for your reply',
+  },
+  'conversations.channelUnanswered.instagram': {
+    vi: '{count} khách trên Instagram đang chờ bạn trả lời',
+    en: '{count} customer(s) on Instagram waiting for your reply',
+  },
+  'conversations.channelUnanswered.zalo_oa': {
+    vi: '{count} khách trên Zalo đang chờ bạn trả lời',
+    en: '{count} customer(s) on Zalo waiting for your reply',
+  },
+  'conversations.channelUnanswered.telegram': {
+    vi: '{count} khách trên Telegram đang chờ bạn trả lời',
+    en: '{count} customer(s) on Telegram waiting for your reply',
+  },
+  'conversations.channelUnanswered.whatsapp': {
+    vi: '{count} khách trên WhatsApp đang chờ bạn trả lời',
+    en: '{count} customer(s) on WhatsApp waiting for your reply',
+  },
+  'conversations.channelUnanswered.tiktok_shop': {
+    vi: '{count} khách trên TikTok Shop đang chờ bạn trả lời',
+    en: '{count} customer(s) on TikTok Shop waiting for your reply',
+  },
+  'conversations.channelUnanswered.web_chat': {
+    vi: '{count} khách trên Chat trực tuyến đang chờ bạn trả lời',
+    en: '{count} visitor(s) on Website chat waiting for your reply',
+  },
+  'conversations.channelUnanswered.email': {
+    vi: '{count} khách qua email đang chờ bạn trả lời',
+    en: '{count} customer(s) via email waiting for your reply',
+  },
+  'conversations.channelUnanswered.other': {
+    vi: '{count} khách đang chờ bạn trả lời',
+    en: '{count} customer(s) waiting for your reply',
+  },
   'meetings.draftsWaiting': {
     vi: '{count} biên bản nháp đang chờ bạn công bố',
     en: '{count} set(s) of draft minutes waiting for you to publish',

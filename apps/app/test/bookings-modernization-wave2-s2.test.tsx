@@ -325,6 +325,16 @@ describe('CRM UX Wave 2 Slice 2 (#10658): Bookings & Event-Types modernization',
     expect(emptyHtml).toContain('data-testid="booking-share-open"');
     expect(emptyHtml).toContain('data-testid="booking-search-input"');
     expect(emptyHtml).toContain('data-testid="booking-filter-button"');
+    expect(emptyHtml).toContain('data-testid="booking-timezone-note"');
+    expect(emptyHtml).toMatch(/<div class="[^"]*w-full basis-full[^"]*"><input[^>]*data-testid="booking-search-input"/);
+    const timezoneNote = /<p\b[^>]*data-testid="booking-timezone-note"[^>]*>/.exec(emptyHtml)?.[0] ?? '';
+    expect(timezoneNote).toContain('w-full');
+    expect(timezoneNote).toContain('basis-full');
+    expect(timezoneNote).toContain('pt-1');
+    expect(timezoneNote).toContain('sm:ml-auto');
+    const filterBtn = /<button\b[^>]*data-testid="booking-filter-button"[^>]*>/.exec(emptyHtml)?.[0] ?? '';
+    expect(filterBtn).toContain('max-md:min-w-11');
+    expect(filterBtn).toContain('max-md:min-h-11');
     // Popover filter controls stay unmounted until opened so single-type empty SSR has zero <select>.
     expect(emptyHtml).not.toContain('<select');
 

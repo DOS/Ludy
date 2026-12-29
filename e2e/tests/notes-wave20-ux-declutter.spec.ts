@@ -86,6 +86,7 @@ test('Wave 20 Slice 3: /notes decluttered docs canvas, tabbed inspector, slim SO
 
   const personalTitle = 'Nhật ký ý tưởng cá nhân';
   const sopTitle = 'SOP Bàn giao ca bán hàng';
+  let personalNoteId = '';
   let sopNoteId = '';
   let sopUrl = `/${slug}/notes`;
 
@@ -101,10 +102,15 @@ test('Wave 20 Slice 3: /notes decluttered docs canvas, tabbed inspector, slim SO
 
     await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-blank-btn').click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('note') ?? '')
+      .toMatch(/^[0-9a-f-]{36}$/i);
+    personalNoteId = new URL(page.url()).searchParams.get('note') ?? '';
 
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
     await expect(titleInput).toBeVisible();
+    await expect(titleInput).toBeEnabled();
     await titleInput.fill(personalTitle);
 
     // Inspector closed by default, zero SOP chrome, zero breadcrumbs on root note, Aa format bar collapsed.
@@ -135,14 +141,22 @@ test('Wave 20 Slice 3: /notes decluttered docs canvas, tabbed inspector, slim SO
   await test.step('Step 2: Create shared Active SOP with headings & subpage, verify slim SOP strip & Tabbed Inspector', async () => {
     await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-blank-btn').click();
+    await expect
+      .poll(() => {
+        const id = new URL(page.url()).searchParams.get('note') ?? '';
+        return /^[0-9a-f-]{36}$/i.test(id) && id !== personalNoteId ? id : '';
+      })
+      .not.toBe('');
+    sopNoteId = new URL(page.url()).searchParams.get('note') ?? '';
+    expect(sopNoteId).not.toBe(personalNoteId);
 
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
+    await expect(titleInput).toBeEnabled();
     await titleInput.fill(sopTitle);
     await bodyInput.fill('# Mở đầu\nKiểm đếm két tiền đầu ca.\n\n## Kiểm tra [[Nhật ký ý tưởng cá nhân]]');
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
-    sopNoteId = new URL(page.url()).searchParams.get('note') ?? '';
-    expect(sopNoteId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(new URL(page.url()).searchParams.get('note')).toBe(sopNoteId);
 
     // Share with org via Share popover
     await page.getByTestId('note-share-popover-trigger').click();
@@ -295,4 +309,118 @@ test('Wave 20 Slice 3: /notes decluttered docs canvas, tabbed inspector, slim SO
     expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
     expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
   });
+});
+
+test('Delayed or failed New note creation locks the open editor, flushes prior edits, and never overwrites the old note (#13650)', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+
+  const email = newEmail('notes-create-lock');
+  await signInNewUser(page, email);
+  const slug = await createOrg(page, 'Notes Create Lock Co');
+
+  await page.goto(`/${slug}/notes`);
+  await page.waitForLoadState('networkidle');
+
+  // Create Note A and save its initial content.
+  await page.getByTestId('notes-new-menu-btn').click();
+  await page.getByTestId('notes-new-blank-btn').click();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get('note') ?? '')
+    .toMatch(/^[0-9a-f-]{36}$/i);
+  const oldNoteId = new URL(page.url()).searchParams.get('note') ?? '';
+
+  const titleInput = page.getByLabel('Tiêu đề', { exact: true });
+  const bodyInput = page.getByLabel('Nội dung', { exact: true });
+  await expect(titleInput).toBeEnabled();
+  await titleInput.fill('Ghi chú cũ ban đầu');
+  await bodyInput.fill('Nội dung cũ cần giữ nguyên.');
+  await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
+
+  const updates: Array<{ noteId?: string | undefined; title?: string | undefined; body?: string | undefined }> = [];
+  await page.route('**/api/rpc/notes/update**', async (route) => {
+    try {
+      const raw = route.request().postDataJSON() as
+        | { json?: { noteId?: string; title?: string; body?: string }; noteId?: string; title?: string; body?: string }
+        | null;
+      const payload = raw?.json ?? raw ?? {};
+      updates.push({ noteId: payload.noteId, title: payload.title, body: payload.body });
+    } catch {
+      updates.push({});
+    }
+    await route.continue();
+  });
+
+  let createMode: 'fail' | 'delay' = 'fail';
+  let releaseFailure!: () => void;
+  const failureGate = new Promise<void>((resolve) => {
+    releaseFailure = resolve;
+  });
+  await page.route('**/api/rpc/notes/create**', async (route) => {
+    if (createMode === 'fail') {
+      await failureGate;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ json: { message: 'Temporary create failure' } }),
+      });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 2_000));
+    await route.continue();
+  });
+
+  // 1) Pre-click edit flushes to oldNoteId, typing after click is blocked, and a failed create leaves oldNoteId open and editable.
+  const preClickTitle = 'Ghi chú cũ đã sửa trước khi tạo';
+  await titleInput.fill(preClickTitle);
+  await page.getByTestId('notes-new-menu-btn').click();
+  await page.getByTestId('notes-new-blank-btn').click();
+
+  await expect(titleInput).toBeDisabled();
+  await expect(bodyInput).toBeDisabled();
+  await page.keyboard.type('VAN BAN GO NHAM KHI LOI');
+  releaseFailure();
+
+  await expect(titleInput).toBeEnabled({ timeout: 10_000 });
+  await expect(bodyInput).toBeEnabled();
+  expect(new URL(page.url()).searchParams.get('note')).toBe(oldNoteId);
+  await expect(titleInput).toHaveValue(preClickTitle);
+  await expect(bodyInput).toHaveValue('Nội dung cũ cần giữ nguyên.');
+  await expect
+    .poll(() => updates.some((u) => u.noteId === oldNoteId && u.title === preClickTitle))
+    .toBe(true);
+  expect(updates.some((u) => (u.title ?? '').includes('GO NHAM') || (u.body ?? '').includes('GO NHAM'))).toBe(false);
+
+  // 2) With notes.create delayed 2s, typing after New > Blank note never sends a notes/update for oldNoteId.
+  await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
+  updates.length = 0;
+  createMode = 'delay';
+
+  await page.getByTestId('notes-new-menu-btn').click();
+  await page.getByTestId('notes-new-blank-btn').click();
+
+  await expect(titleInput).toBeDisabled();
+  await expect(bodyInput).toBeDisabled();
+  await page.keyboard.type('VAN BAN GO NHAM KHI CHAM');
+
+  await expect
+    .poll(
+      () => {
+        const id = new URL(page.url()).searchParams.get('note') ?? '';
+        return /^[0-9a-f-]{36}$/i.test(id) && id !== oldNoteId ? id : '';
+      },
+      { timeout: 15_000 },
+    )
+    .not.toBe('');
+  const newNoteId = new URL(page.url()).searchParams.get('note') ?? '';
+  expect(newNoteId).not.toBe(oldNoteId);
+
+  await expect(titleInput).toBeEnabled({ timeout: 10_000 });
+  expect(updates.filter((u) => u.noteId === oldNoteId)).toEqual([]);
+
+  // Reload oldNoteId and confirm its saved title and body were not overwritten.
+  await page.goto(`/${slug}/notes?list=mine&note=${oldNoteId}`);
+  await expect(page.getByLabel('Tiêu đề', { exact: true })).toHaveValue(preClickTitle, { timeout: 10_000 });
+  await expect(page.getByLabel('Nội dung', { exact: true })).toHaveValue('Nội dung cũ cần giữ nguyên.');
 });

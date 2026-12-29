@@ -151,8 +151,8 @@ export function IntentBar({ conversation: c, paused = false, aiOff = false }: { 
   const suggested = paused || aiOff ? null : (suggestion.data?.suggestions.find((s) => s.conversationId === c.id)?.intent ?? null);
   const shown = shownIntent({ id: c.id, intent: c.intent }, new Map([[c.id, suggested]]));
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="intent-bar">
-      <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('applied')} value={c.intent ?? ''} disabled={set.isPending} data-testid="intent-select" onChange={(e) => set.mutate(e.target.value === '' ? null : (e.target.value as ConversationIntent))}>
+    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs" data-testid="intent-bar">
+      <NativeSelect size="sm" className="flex max-w-full items-center rounded-md text-xs md:h-7" aria-label={t('applied')} value={c.intent ?? ''} disabled={set.isPending} data-testid="intent-select" onChange={(e) => set.mutate(e.target.value === '' ? null : (e.target.value as ConversationIntent))}>
         <option value="">{t('none')}</option>
         {CONVERSATION_INTENTS.map((intent) => (
           <option key={intent} value={intent}>

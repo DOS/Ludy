@@ -252,6 +252,15 @@ export function formatMailTimestamp(iso: string): string {
   return `${pad(date.getDate())}/${pad(date.getMonth() + 1)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** True when all three panes are visible at once (the `lg` breakpoint); false on a phone or narrow window. */
+export function isWideMailLayout(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(min-width: 1024px)').matches
+  );
+}
+
 /**
  * Returns true when keyboard focus is inside an editable form field or contenteditable region
  * so single-key webmail shortcuts (j/k/r/a/f/e/s/#/c) do not hijack typing (WCAG 2.1 SC 2.1.4).

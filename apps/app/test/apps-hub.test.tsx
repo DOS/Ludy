@@ -392,6 +392,103 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).not.toBeNull();
   });
 
+  it('shows the Mail quick-pin pill only when mail is enabled and toggles /$slug/mail via AppRailPinProvider (#13679)', async () => {
+    const togglePin = vi.fn();
+
+    // When mail module is NOT installed/enabled, the pill is hidden cleanly.
+    seedQueries({ role: 'member', canChange: false });
+    const withoutMailHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin }}>
+            <AppsPage />
+          </AppRailPinProvider>
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(withoutMailHtml).not.toContain('data-testid="apps-hub-quick-pin-mail"');
+
+    // When mail module IS enabled and unpinned, pill renders with aria-pressed="false" and 44px mobile touch target.
+    const modsWithMail = ['kernel', 'finance', 'crm', 'social', 'sign', 'notes', 'projects', 'meetings', 'messenger', 'analytics', 'mail'];
+    seedQueries({ role: 'member', canChange: false, activeModules: modsWithMail });
+    const unpinnedMailHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin }}>
+            <AppsPage />
+          </AppRailPinProvider>
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(unpinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-mail"');
+    expect(unpinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-calendar"');
+    expect(unpinnedMailHtml).toContain('Ghim nhanh Mail');
+    expect(unpinnedMailHtml).toContain('aria-pressed="false"');
+    expect(unpinnedMailHtml).toContain('min-h-11');
+
+    // When pinned in AppRail, pill shows aria-pressed="true" and English copy works in en locale.
+    const pinnedMailHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <AppRailPinProvider value={{ pinnedPaths: new Set(['/$slug/mail']), togglePin }}>
+            <AppsPage />
+          </AppRailPinProvider>
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(pinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-mail"');
+    expect(pinnedMailHtml).toContain('Quick-pin Mail');
+    expect(pinnedMailHtml).toContain('aria-pressed="true"');
+
+    // Clicking toggles /$slug/mail via AppRailPinProvider.
+    const body = domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin }}>
+              <AppsPage />
+            </AppRailPinProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const mailPill = body.querySelector('[data-testid="apps-hub-quick-pin-mail"]')!;
+    expect(mailPill).not.toBeNull();
+    expect(mailPill.getAttribute('aria-pressed')).toBe('false');
+    expect(mailPill.getAttribute('class')).toContain('min-h-11');
+    await act(async () => {
+      mailPill.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(togglePin).toHaveBeenCalledWith('/$slug/mail');
+    expect(togglePin).toHaveBeenCalledTimes(1);
+
+    // Re-rendering with /$slug/mail pinned updates aria-pressed="true" and clicking again unpins via togglePin.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AppRailPinProvider value={{ pinnedPaths: new Set(['/$slug/mail']), togglePin }}>
+              <AppsPage />
+            </AppRailPinProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const mailPillPinned = body.querySelector('[data-testid="apps-hub-quick-pin-mail"]')!;
+    expect(mailPillPinned.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
+      mailPillPinned.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(togglePin).toHaveBeenNthCalledWith(2, '/$slug/mail');
+  });
+
   it('maps each workspace app to its expected Setup route and maintains VI/EN i18n parity without em dashes', () => {
     expect(resolveAppSetupTarget('finance', ['kernel', 'finance'])).toEqual({ to: '/$slug/settings/accounting' });
     expect(resolveAppSetupTarget('crm', ['kernel', 'crm'])).toEqual({ to: '/$slug/settings/sales' });

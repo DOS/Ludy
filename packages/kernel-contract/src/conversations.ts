@@ -54,6 +54,75 @@ export const CONVERSATION_BULK_MAX = 50;
 export const CONVERSATION_SEARCH_MAX = 100;
 // The posts one list asks about at most (the post page lists the threads of all its channels).
 export const CONVERSATION_POSTS_MAX = 20;
+export const CONVERSATION_POST_EXCERPT_MAX = 500;
+export const CONVERSATION_POST_PERMALINK_MAX = 2000;
+
+function hasPostControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+// Validates a social post permalink as a safe https: URL with no embedded credentials, whitespace or control chars (#13677).
+export function safeConversationPostPermalink(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > CONVERSATION_POST_PERMALINK_MAX) return null;
+  if (hasPostControlChars(trimmed) || /\s/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (!parsed.hostname) return null;
+  const normalized = parsed.toString();
+  return normalized.length <= CONVERSATION_POST_PERMALINK_MAX ? normalized : null;
+}
+
+// Picks the stored canonical https: permalink when valid; for facebook_page falls back safely to facebook.com/<encoded postId>.
+export function resolveConversationPostPermalink(args: {
+  provider: string;
+  postId: string | null | undefined;
+  storedPermalink?: string | null | undefined;
+}): string | null {
+  const canonical = safeConversationPostPermalink(args.storedPermalink);
+  if (canonical) return canonical;
+  if (args.provider !== 'facebook_page' || typeof args.postId !== 'string') return null;
+  const trimmedId = args.postId.trim();
+  if (trimmedId === '' || trimmedId.length > 300 || hasPostControlChars(trimmedId)) return null;
+  return safeConversationPostPermalink(`https://www.facebook.com/${encodeURIComponent(trimmedId)}`);
+}
+
+// Collapses whitespace and clips a post caption/excerpt without splitting surrogate pairs or exceeding UTF-16 max length.
+export function clipConversationPostExcerpt(raw: string | null | undefined, max = CONVERSATION_POST_EXCERPT_MAX): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.replace(/\s+/gu, ' ').trim();
+  if (normalized === '') return undefined;
+  if (normalized.length <= max) return normalized;
+  let out = '';
+  for (const ch of normalized) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  const clipped = out.trimEnd();
+  return clipped === '' ? undefined : clipped;
+}
+
+export const zConversationPostContext = z.strictObject({
+  excerpt: z.string().min(1).max(CONVERSATION_POST_EXCERPT_MAX).optional(),
+  permalink: z
+    .string()
+    .min(1)
+    .max(CONVERSATION_POST_PERMALINK_MAX)
+    .refine((value) => safeConversationPostPermalink(value) !== null, 'https URL only')
+    .optional(),
+});
+export type ConversationPostContext = z.infer<typeof zConversationPostContext>;
 // The posts one post-count read asks about at most: a page of the post list or a month of the calendar.
 export const CONVERSATION_POST_COUNTS_MAX = 200;
 // A message shown in a list is cut to this many characters.
@@ -1057,6 +1126,8 @@ export const zConversationDetail = z.strictObject({
     })
     .nullable()
     .optional(),
+  // Original post excerpt and safe https: permalink for comment_thread conversations (#13677).
+  postContext: zConversationPostContext.nullable().optional(),
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
@@ -1077,6 +1148,8 @@ export const zConversationList = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  // Filter comment_thread conversations to one platform post id (combined with connectionId when known).
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
   // The threads under these posts (a post page lists the threads of all its channels).
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POSTS_MAX).optional(),
   assignee: z.enum(['me', 'none']).optional(),
@@ -1105,6 +1178,8 @@ export type ConversationAvatarsResult = z.infer<typeof zConversationAvatarsResul
 export const zConversationCounts = z.strictObject({
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  // Filter comment_thread counts to one platform post id (matches list filter).
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
   // The same posts filter as the list, so the tabs of a post page count what the list shows.
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POSTS_MAX).optional(),
 });
@@ -1124,6 +1199,7 @@ export const zConversationInboxFacetsInput = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
 });
 export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
 export const zConversationChannelFacet = z.strictObject({
@@ -1156,11 +1232,22 @@ export type ConversationInboxFacets = z.infer<typeof zConversationInboxFacets>;
 
 // The comment threads still New (nobody has answered or resolved them) under each of the posts a screen shows (#3298): one grouped read for the whole
 // page of the post list or the calendar. Only a post with at least one is listed; a count carries no text and no name.
+// When includeTotal is true (#13687), `totals` also carries all comment_thread counts across statuses so Social Posts can link straight into Inbox.
 export const zConversationPostCounts = z.strictObject({
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POST_COUNTS_MAX),
+  includeTotal: z.boolean().optional(),
 });
+export const zConversationPostTotal = z.strictObject({
+  connectionId: zId,
+  externalPostId: z.string(),
+  total: z.number().int().min(1),
+  pending: z.number().int().min(0),
+  resolved: z.number().int().min(0),
+});
+export type ConversationPostTotal = z.infer<typeof zConversationPostTotal>;
 export const zConversationPostCounted = z.strictObject({
   counts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string(), unanswered: z.number().int().min(1) })),
+  totals: z.array(zConversationPostTotal).optional(),
 });
 export type ConversationPostCounted = z.infer<typeof zConversationPostCounted>;
 

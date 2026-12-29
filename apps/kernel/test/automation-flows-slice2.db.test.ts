@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FlowAiRunner } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
@@ -15,8 +16,9 @@ import {
   kernelQueries,
   upsertIdentity,
   type FlowDispatchResult,
+  type FlowRecordAiStepResult,
 } from '@ludy/kernel';
-import type { FlowTemplateView, FlowView } from '@ludy/kernel-contract';
+import { pgJsonbByteLength, type FlowTemplateView, type FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -819,5 +821,269 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
     });
     expect(proposalRow?.legal_entity_id).toBe(entityBId);
     expect(proposalRow?.payload.legalEntityId).toBe(entityBId);
+  });
+
+  it('persists near-boundary Vietnamese and dense-key AI step output_summary within PostgreSQL jsonb::text 4096-byte CHECK (#13649)', async () => {
+    // 1. Verify pgJsonbByteLength matches PostgreSQL 17 octet_length(val::jsonb::text) byte-for-byte.
+    const denseKeys: Record<string, string> = {};
+    for (let i = 0; i < 316; i += 1) {
+      denseKeys[`k${String(i).padStart(3, '0')}`] = 'a';
+    }
+    const samples: unknown[] = [
+      { subject: null, body: `${'ạ'.repeat(1356)}ab` },
+      { subject: null, body: `${'ạ'.repeat(1355)}ab` },
+      denseKeys,
+      {
+        extracted: {
+          note: 'Báo giá "khách hàng"\nĐợt 1 \\ ưu tiên 🎉',
+          tags: ['một', 'hai', 'ba'],
+        },
+        at: new Date('2026-12-29T08:00:00.000Z'),
+        big: 1e21,
+        small: 1e-7,
+      },
+    ];
+    await admin(async (c) => {
+      for (const sample of samples) {
+        const row = (
+          await c.query<{ bytes: number }>(
+            'SELECT pg_catalog.octet_length(($1::jsonb)::text)::int AS bytes',
+            [JSON.stringify(sample)],
+          )
+        ).rows[0]!;
+        expect(pgJsonbByteLength(sample)).toBe(row.bytes);
+      }
+    });
+
+    // 2. End-to-end AI draft step returning 4096 compact bytes / 4099 PostgreSQL jsonb::text bytes
+    // must truncate cleanly and resume to waiting_approval instead of rolling back on the DB CHECK.
+    const draftFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Inbound AI draft near 4096 jsonb::text boundary',
+        triggerType: 'event',
+        triggerEvent: 'kernel.conversation.inbound_recorded',
+        steps: [
+          {
+            id: 'ai_draft',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              purpose: 'inbound_reply',
+              fallbackBody: 'Cam on anh/chi da lien he.',
+            },
+          },
+          {
+            id: 'propose_reply',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: {
+              conversationId: '{{trigger.conversation.id}}',
+              body: '{{steps.ai_draft.body}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: draftFlow.id }, { orgId, actor: asUser(owner) });
+
+    const convId = randomUUID();
+    const msgId = randomUUID();
+    await admin(async (c) => {
+      // Hire & billing-entitle 'sales' (crm domain coworker) so runAutomationFlowAiJob invokes mockRunner.
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (
+           org_id, coworker_key, status, billing_entitled, billing_disabled, updated_by
+         ) VALUES ($1, 'sales', 'active', true, false, $2)
+         ON CONFLICT (org_id, coworker_key)
+         DO UPDATE SET status = 'active', billing_entitled = true, billing_disabled = false`,
+        [orgId, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (
+           org_id, id, channel_connection_id, kind, external_thread_id, party_id,
+           last_seq, last_inbound_at, reply_window_until
+         ) VALUES (
+           $1, $2, $3, 'direct', 'thread-jsonb-4096-boundary', $4,
+           1, pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+         )`,
+        [orgId, convId, channelConnId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (
+           org_id, id, conversation_id, channel_connection_id, kind, seq, direction,
+           sent_at, received_at, author_kind, body, tainted
+         ) VALUES (
+           $1, $2, $3, $4, 'direct', 1, 'in',
+           pg_catalog.now(), pg_catalog.now(), 'contact', 'Cho toi hoi thong tin chi tiet goi dich vu', true
+         )`,
+        [orgId, msgId, convId, channelConnId],
+      );
+    });
+
+    const eventId = randomUUID();
+    const parked = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: draftFlow.id,
+        triggerEventId: eventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msgId },
+      },
+    );
+    expect(parked.status).toBe('waiting_ai');
+
+    // With sourceMessageSeq: 1 merged by runAutomationFlowAiJob, compact JSON is exactly 4096 bytes
+    // while PostgreSQL jsonb::text is 4101 bytes (> 4096 CHECK).
+    const boundaryBody = `${'ạ'.repeat(1349)}ab`;
+    expect(
+      Buffer.byteLength(JSON.stringify({ subject: null, body: boundaryBody, sourceMessageSeq: 1 }), 'utf8'),
+    ).toBe(4096);
+    expect(pgJsonbByteLength({ subject: null, body: boundaryBody, sourceMessageSeq: 1 })).toBe(4101);
+    const mockRunner: FlowAiRunner = {
+      executeStep: async () => ({
+        mode: 'ai_executed',
+        tainted: true,
+        output: { subject: null, body: boundaryBody },
+        tokensIn: 120,
+        tokensOut: 340,
+        reasonCode: null,
+      }),
+    };
+
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: worker,
+        flowAiRunner: mockRunner,
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId,
+        flowId: draftFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: eventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msgId },
+      },
+    );
+    expect(aiRes.resume).toBe(true);
+    expect(aiRes.executionMode).toBe('ai_executed');
+
+    await admin(async (c) => {
+      const stepRow = (
+        await c.query<{
+          status: string;
+          bytes: number;
+          output_summary: { body?: string; sourceMessageSeq?: number; truncated?: boolean };
+        }>(
+          `SELECT status, pg_catalog.octet_length(output_summary::text)::int AS bytes, output_summary
+           FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_index = 0`,
+          [orgId, parked.pendingAiStep!.runId],
+        )
+      ).rows[0]!;
+      expect(stepRow.status).toBe('succeeded');
+      expect(stepRow.bytes).toBeLessThanOrEqual(4096);
+      expect(stepRow.output_summary.truncated).toBe(true);
+      expect(stepRow.output_summary.sourceMessageSeq).toBe(1);
+      expect(stepRow.output_summary.body?.length).toBeGreaterThan(1000);
+    });
+
+    const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
+    expect(resumed.status).toBe('waiting_approval');
+    expect(resumed.proposalsEnqueued).toHaveLength(1);
+
+    // 3. Direct kernel.flow.record_ai_step at exact 4096 PG bytes (no truncation) and dense keys (4108 PG bytes -> fallback).
+    const exactEventId = randomUUID();
+    const parkedExact = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: draftFlow.id,
+        triggerEventId: exactEventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msgId },
+      },
+    );
+    expect(parkedExact.status).toBe('waiting_ai');
+
+    const exactPayload = { subject: null, body: `${'ạ'.repeat(1355)}ab` };
+    const exactRecorded = await worker.execute<FlowRecordAiStepResult>(
+      'kernel.flow.record_ai_step',
+      {
+        runId: parkedExact.pendingAiStep!.runId,
+        stepIndex: 0,
+        executionMode: 'ai_executed',
+        status: 'succeeded',
+        taintedOutput: true,
+        outputSummary: exactPayload,
+        tokensIn: 10,
+        tokensOut: 20,
+        stopRun: true,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows.ai' } },
+    );
+    expect(exactRecorded.resume).toBe(false);
+
+    const denseEventId = randomUUID();
+    const parkedDense = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: draftFlow.id,
+        triggerEventId: denseEventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msgId },
+      },
+    );
+    expect(parkedDense.status).toBe('waiting_ai');
+
+    const denseRecorded = await worker.execute<FlowRecordAiStepResult>(
+      'kernel.flow.record_ai_step',
+      {
+        runId: parkedDense.pendingAiStep!.runId,
+        stepIndex: 0,
+        executionMode: 'ai_executed',
+        status: 'succeeded',
+        taintedOutput: true,
+        outputSummary: denseKeys,
+        tokensIn: 10,
+        tokensOut: 20,
+        stopRun: true,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows.ai' } },
+    );
+    expect(denseRecorded.resume).toBe(false);
+
+    await admin(async (c) => {
+      const exactRow = (
+        await c.query<{ bytes: number; output_summary: { body?: string; truncated?: boolean } }>(
+          `SELECT pg_catalog.octet_length(output_summary::text)::int AS bytes, output_summary
+           FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_index = 0`,
+          [orgId, parkedExact.pendingAiStep!.runId],
+        )
+      ).rows[0]!;
+      expect(exactRow.bytes).toBe(4096);
+      expect(exactRow.output_summary.truncated).toBeUndefined();
+      expect(exactRow.output_summary.body).toBe(exactPayload.body);
+
+      const denseRow = (
+        await c.query<{ bytes: number; output_summary: { truncated?: boolean; keys?: string[] } }>(
+          `SELECT pg_catalog.octet_length(output_summary::text)::int AS bytes, output_summary
+           FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_index = 0`,
+          [orgId, parkedDense.pendingAiStep!.runId],
+        )
+      ).rows[0]!;
+      expect(denseRow.bytes).toBeLessThanOrEqual(4096);
+      expect(denseRow.output_summary.truncated).toBe(true);
+      expect(denseRow.output_summary.keys).toHaveLength(16);
+    });
   });
 });

@@ -46,6 +46,7 @@ import type {
   MailMailboxView,
   MailThreadDetailView,
   MailThreadLinkView,
+  MessengerMessageChannelRef,
 } from '@ludy/kernel-contract';
 import {
   LocalDiskStore,
@@ -1658,5 +1659,131 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       }),
     ).rejects.toMatchObject({ code: 'MAILBOX_INACTIVE', status: 409 });
     expect(draftCalls).toBe(2);
+  });
+
+  it('enforces fail-closed private/DM channel membership, non-user 403, and cross-org isolation on messenger.message.channels and mail.thread.links (#13648)', async () => {
+    const seeded = await seedInboundMessage({
+      orgId: orgA,
+      mailboxId: sharedBoxA.id,
+      providerMessageId: 'inv-chatlink-13648',
+      providerThreadId: 'inv-thread-chatlink-13648',
+      fromAddress: 'vip@buyer.test',
+      fromName: 'VIP Buyer',
+      subject: 'Private escalation link check',
+      bodyText: 'Check channel privacy across shared mailbox readers.',
+    });
+
+    const publicChan = await api.execute<{ id: string }>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Inv Public Escalation' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const privateChan = await api.execute<{ id: string }>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Inv Exec Private' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const ownerMemberADm = await api.execute<{ id: string }>(
+      'messenger.dm.open',
+      { peerUserId: memberA.userId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const fwdPublic = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId: seeded.threadId, channelId: publicChan.id, note: 'Public forward' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const fwdPrivate = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId: seeded.threadId, channelId: privateChan.id, note: 'Private forward' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const fwdDm = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId: seeded.threadId, channelId: ownerMemberADm.id, note: 'DM forward' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const byTarget = (links: MailThreadLinkView[]) => new Map(links.map((l) => [l.targetId, l]));
+
+    // 1. Non-member of privateChan & owner-memberA DM (both memberB and viewerA) must NEVER learn private/DM channelIds.
+    for (const nonMember of [memberB, viewerA]) {
+      const links = byTarget(
+        await api.query<MailThreadLinkView[]>(
+          'mail.thread.links',
+          { threadId: seeded.threadId },
+          { actor: asUser(nonMember), orgId: orgA },
+        ),
+      );
+      expect(links.get(fwdPublic.messageId)?.channelId).toBe(publicChan.id);
+      expect(links.get(fwdPrivate.messageId)?.channelId).toBeNull();
+      expect(links.get(fwdPrivate.messageId)?.parentMessageId).toBeNull();
+      expect(links.get(fwdDm.messageId)?.channelId).toBeNull();
+      expect(links.get(fwdDm.messageId)?.parentMessageId).toBeNull();
+    }
+
+    // 2. Granting and revoking private channel membership dynamically toggles resolution without stale leaks.
+    await api.execute(
+      'messenger.member.add',
+      { channelId: privateChan.id, userId: memberB.userId, role: 'member' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const linksAfterAdd = byTarget(
+      await api.query<MailThreadLinkView[]>(
+        'mail.thread.links',
+        { threadId: seeded.threadId },
+        { actor: asUser(memberB), orgId: orgA },
+      ),
+    );
+    expect(linksAfterAdd.get(fwdPrivate.messageId)?.channelId).toBe(privateChan.id);
+    expect(linksAfterAdd.get(fwdDm.messageId)?.channelId).toBeNull();
+
+    await api.execute(
+      'messenger.member.remove',
+      { channelId: privateChan.id, userId: memberB.userId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const linksAfterRemove = byTarget(
+      await api.query<MailThreadLinkView[]>(
+        'mail.thread.links',
+        { threadId: seeded.threadId },
+        { actor: asUser(memberB), orgId: orgA },
+      ),
+    );
+    expect(linksAfterRemove.get(fwdPrivate.messageId)?.channelId).toBeNull();
+
+    // 3. Direct messenger.message.channels refuses system & agent actors, isolates orgs, and filters non-members.
+    const allChatMsgIds = [fwdPublic.messageId, fwdPrivate.messageId, fwdDm.messageId];
+    await expect(
+      workerRuntime.query<MessengerMessageChannelRef[]>(
+        'messenger.message.channels',
+        { messageIds: allChatMsgIds },
+        { actor: SYSTEM_SYNC, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const fakeAgent: AgentActor = { type: 'agent', agentId: randomUUID(), runId: randomUUID() };
+    await expect(
+      workerRuntime.query<MessengerMessageChannelRef[]>(
+        'messenger.message.channels',
+        { messageIds: allChatMsgIds },
+        { actor: fakeAgent, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const crossOrgRefs = await api.query<MessengerMessageChannelRef[]>(
+      'messenger.message.channels',
+      { messageIds: allChatMsgIds },
+      { actor: asUser(ownerB), orgId: orgB },
+    );
+    expect(crossOrgRefs).toEqual([]);
+
+    const memberBRefs = await api.query<MessengerMessageChannelRef[]>(
+      'messenger.message.channels',
+      { messageIds: allChatMsgIds },
+      { actor: asUser(memberB), orgId: orgA },
+    );
+    expect(memberBRefs.map((r) => r.messageId)).toEqual([fwdPublic.messageId]);
   });
 });

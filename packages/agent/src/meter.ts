@@ -125,6 +125,8 @@ export const AI_FEATURES = {
   'finance.month_end_summary': 'finance',
   // Ly's Auto-Close Autopilot executive brief (#13374, Wave 31-1): strictly zero-PII aggregate counts, regime, account codes, and decimal totals only; deterministic fallback when AI is off or over budget.
   'finance.close_autopilot_brief': 'finance',
+  // Ly's 3-way reconciliation discrepancy brief (Wave 36-2, #13684): strictly zero-PII bucket counts and severities only (no names, MSTs, emails, invoice numbers, or amounts); deterministic fallback when AI is off or over budget.
+  'finance.portal_three_way_brief': 'finance',
   // Wave 31-3 Vy -> Ly draft-only action-proposal dispatcher (#13376): classifies task text into the 3 draft-only kinds and allowed read-only LY_FINANCE_TOOLS; deterministic fallback with AI off; zero ledger/send/bank side effect.
   'finance.vy_ly_dispatch': 'finance',
   // Ly's autonomous tax calendar priority brief (#9886, Wave 5A-1; Refs #9885): reads strictly PII-free counts, obligation codes, periods, daysLeft, and readiness states only (zero amounts/names/tax codes), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.

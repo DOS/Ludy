@@ -1726,6 +1726,7 @@ const socialInboxRoute = createRoute({
     ...(search.status ? { status: search.status } : {}),
     ...(search.kind ? { kind: search.kind } : {}),
     ...(search.channel ? { channel: search.channel } : {}),
+    ...(search.post ? { post: search.post } : {}),
     ...(search.c ? { c: search.c } : {}),
   }),
   loader: ({ params, deps }) => {

@@ -44,7 +44,6 @@ import {
   flowI18nKey,
   getAllowedOpsForFieldKind,
   type NestedConditionGroup,
-  type StarterFlowPreset,
 } from './flow-catalog.ts';
 import { FlowDryRunPanel } from './flow-dry-run-panel.tsx';
 
@@ -104,24 +103,6 @@ export function buildInitialStateFromFlow(flow: FlowView): BuilderInitialState {
         ? flow.steps.map((s) => ({ ...s, config: { ...s.config } }))
         : buildEmptyInitialState().steps,
     legalEntityId: flow.legalEntityId,
-  };
-}
-
-export function buildInitialStateFromPreset(
-  preset: StarterFlowPreset,
-  localizedTitle: string,
-  localizedSummary: string,
-): BuilderInitialState {
-  return {
-    mode: 'create',
-    name: localizedTitle,
-    description: localizedSummary,
-    templateKey: preset.templateKey,
-    triggerType: preset.triggerType,
-    triggerEvent: preset.triggerEvent,
-    conditions: extractFlatConditionRules(preset.conditions as unknown as Record<string, unknown>),
-    steps: preset.steps.map((s) => ({ ...s, config: { ...s.config } })),
-    legalEntityId: null,
   };
 }
 
@@ -1628,7 +1609,9 @@ export function FlowBuilderSheet({
                 )}
               </Field>
             </div>
-            <p className="text-xs text-muted-foreground">{t('builder.scheduleUnavailableHint')}</p>
+            {initial.mode === 'create' && (
+              <p className="text-xs text-muted-foreground">{t('builder.scheduleFromTemplateHint')}</p>
+            )}
           </Card>
 
           <Card padding="md" className="space-y-3">
@@ -1750,7 +1733,7 @@ export function FlowBuilderSheet({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="min-h-11 text-destructive hover:text-destructive md:min-h-8"
+                          className="min-h-11 max-md:min-w-11 text-destructive hover:text-destructive md:min-h-8"
                           aria-label={t('builder.removeConditionAria')}
                           onClick={() => removeConditionRow(idx)}
                         >
@@ -1846,7 +1829,7 @@ export function FlowBuilderSheet({
                           type="button"
                           variant="ghost"
                           size="xs"
-                          className="text-destructive hover:text-destructive max-md:min-h-11"
+                          className="text-destructive hover:text-destructive max-md:min-h-11 max-md:min-w-11"
                           disabled={steps.length <= 1}
                           aria-label={t('builder.removeStepAria')}
                           onClick={() => removeStep(idx)}

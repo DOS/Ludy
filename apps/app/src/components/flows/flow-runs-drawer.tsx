@@ -19,6 +19,13 @@ import {
   formatSummaryEntries,
   isConfidentialTrigger,
 } from './flow-catalog.ts';
+import { describeRunReason, describeStepReason, type FlowReasonTone } from './flow-run-reason.ts';
+
+const REASON_CLASS: Readonly<Record<FlowReasonTone, string>> = {
+  error: 'text-destructive',
+  warning: 'text-warning',
+  note: 'text-muted-foreground',
+};
 
 export interface FlowPendingProposalRef {
   readonly id: string;
@@ -28,14 +35,17 @@ export interface FlowPendingProposalRef {
 
 function StepTraceItem({
   slug,
+  run,
   step,
   confidential,
 }: {
   slug: string;
+  run: FlowRunView;
   step: FlowStepRunView;
   confidential: boolean;
 }) {
   const t = useTranslations('aiFlowsPage');
+  const reason = describeStepReason(step, run, useTranslations());
   const deepLink = buildStepDeepLink(slug, step);
   const outputEntries = formatSummaryEntries(step.outputSummary);
   const isRedacted = confidential;
@@ -95,8 +105,10 @@ function StepTraceItem({
         </dl>
       )}
 
-      {step.errorCode && (
-        <p className="text-destructive">{t('trace.errorOccurred')}</p>
+      {reason && (
+        <p className={REASON_CLASS[reason.tone]} data-testid={`trace-step-reason-${step.id}`} data-tone={reason.tone}>
+          {reason.text}
+        </p>
       )}
 
       {deepLink && (
@@ -162,6 +174,7 @@ export function FlowRunsDrawer({
 }) {
   const t = useTranslations('aiFlowsPage');
   const common = useTranslations('common');
+  const tAll = useTranslations();
   const f = useFormat();
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
@@ -262,6 +275,7 @@ export function FlowRunsDrawer({
                 const steps = run.steps ?? [];
                 const confidential = isConfidentialTrigger(run.triggerEventType);
                 const duration = durationLabel(run);
+                const reason = describeRunReason(run, tAll);
                 const totalTokens = run.aiTokensIn + run.aiTokensOut;
 
                 return (
@@ -294,6 +308,16 @@ export function FlowRunsDrawer({
                       </Button>
                     </div>
 
+                    {reason && (
+                      <p
+                        className={`text-xs ${REASON_CLASS[reason.tone]}`}
+                        data-testid={`trace-run-reason-${run.id}`}
+                        data-tone={reason.tone}
+                      >
+                        {reason.text}
+                      </p>
+                    )}
+
                     {confidential && (
                       <Badge variant="warning" data-testid={`trace-run-confidential-${run.id}`}>
                         {t('trace.confidentialRunBadge')}
@@ -310,6 +334,7 @@ export function FlowRunsDrawer({
                               <StepTraceItem
                                 key={step.id}
                                 slug={slug}
+                                run={run}
                                 step={step}
                                 confidential={confidential}
                               />

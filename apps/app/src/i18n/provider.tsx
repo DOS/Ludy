@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { IntlProvider, useTranslations } from 'use-intl';
-import { formatDate, formatDateTime, formatFileSize, formatTime, formatDecimal, formatMoney, formatMonthYear, formatNumber, formatWeekdayShort } from '../lib/format.ts';
+import { formatDate, formatCompactDateTime, formatDateTime, formatFileSize, formatTime, formatDecimal, formatMoney, formatMonthYear, formatNumber, formatWeekdayShort } from '../lib/format.ts';
 import { LOCALES, LOCALE_NAMES, type Locale } from './locale.ts';
 import { brandName, subscribeBrand } from './brand.ts';
 import { activeLocale, catalog, catalogVersion, setActiveLocale, subscribeCatalog, subscribeLocale } from './runtime.ts';
@@ -69,6 +69,7 @@ export function useFormat() {
       aiAmount: (value: string) => formatDecimal(value, locale, 6),
       date: (value: string | null | undefined) => formatDate(value, locale),
       dateTime: (value: string | null | undefined) => formatDateTime(value, locale),
+      compactDateTime: (value: string | null | undefined) => formatCompactDateTime(value, locale),
       time: (value: string | null | undefined) => formatTime(value, locale),
       // A file size ("2,0 MB" in Vietnamese).
       fileSize: (bytes: number) => formatFileSize(bytes, locale),

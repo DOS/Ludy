@@ -550,7 +550,14 @@ async function sendOne(
   const briefingUserId =
     mail.templateKey === 'meetings.morning' && mail.source === 'meetings.morning' && typeof mail.sourceId === 'string' && mail.sourceId !== ''
       ? mail.sourceId
-      : null;
+      : mail.templateKey === 'meetings.summary_ready' &&
+          mail.source === 'meetings.summary_ready' &&
+          typeof mail.sourceId === 'string' &&
+          mail.sourceId !== '' &&
+          typeof mail.payload.recipientUserId === 'string' &&
+          UUID_RE.test(mail.payload.recipientUserId)
+        ? mail.payload.recipientUserId
+        : null;
   // Email E6 RFC 8058 headers apply to ludy_email marketing messages carrying (contactPointId, topicId);
   // projects.roadmap_shipped (#4400) uses its own board-subscriber fragment unsubscribe (public_roadmap_unsubscribe).
   const keyRing = deps.unsubscribeKeyRing ?? getConfiguredUnsubscribeKeyRing();
@@ -697,9 +704,11 @@ async function sendOne(
     ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}),
   };
   try {
-    const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
+    const isSensitiveBriefingMail =
+      (mail.templateKey === 'meetings.morning' && !('count' in mail.payload)) ||
+      (mail.templateKey === 'meetings.summary_ready' && typeof mail.payload.recipientUserId === 'string');
     if (!effectiveMailer.enabled) {
-      // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
+      // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer, a full morning briefing, or a rich post-meeting summary is not shown: its contents are sensitive.
       if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
         await Promise.resolve()
           .then(() => effectiveMailer.send(outbound))

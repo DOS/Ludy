@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Frontend metadata catalog, curated Vietnamese OPC/SME starter presets, and pure helpers for Ludy Flows UI (#13542, Refs #13365).
+// Frontend metadata catalog and pure helpers for Ludy Flows UI (#13542, Refs #13365). The starter templates come from the server
+// (`flows.templatesList`, #13613); the trigger fields here mirror FLOW_TRIGGER_SPECS in packages/kernel.
 import {
   FLOW_LIMITS,
   type FlowAllowedAction,
   type FlowConditionLeaf,
   type FlowConditionOp,
-  type FlowConditions,
   type FlowProposalAction,
   type FlowRisk,
   type FlowRunStatus,
@@ -39,21 +39,6 @@ export interface FlowActionMeta {
   readonly module: string;
   readonly batchEligible: boolean;
   readonly defaultConfig: Readonly<Record<string, unknown>>;
-}
-
-export type FlowPresetCategory = 'sales' | 'finance' | 'ops' | 'support';
-
-export interface StarterFlowPreset {
-  readonly templateKey: string;
-  readonly category: FlowPresetCategory;
-  readonly requiredModules: readonly string[];
-  readonly triggerType: FlowTriggerType;
-  readonly triggerEvent: FlowTriggerEvent;
-  readonly conditions: FlowConditions;
-  readonly steps: readonly FlowStep[];
-  readonly hasAiStep: boolean;
-  readonly hasAutoRun: boolean;
-  readonly hasProposal: boolean;
 }
 
 export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTriggerMeta>> = {
@@ -141,6 +126,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.confidential', kind: 'boolean' },
       { key: 'envelope.hasDeal', kind: 'boolean' },
       { key: 'envelope.hasDeposit', kind: 'boolean' },
+      { key: 'deal.id', kind: 'string' },
     ],
   },
   'finance.payment_collection.received': {
@@ -283,6 +269,8 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'deal.amount', kind: 'decimal' },
       { key: 'deal.stageId', kind: 'string' },
       { key: 'deal.ownerUserId', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
+      { key: 'conversation.id', kind: 'string' },
     ],
   },
   'sign.envelope.expiring_soon': {
@@ -308,6 +296,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'invoice.amountDue', kind: 'decimal' },
       { key: 'invoice.currency', kind: 'string' },
       { key: 'invoice.legalEntityId', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.hasZaloConsent', kind: 'boolean' },
     ],
   },
@@ -558,282 +547,6 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'finance.voucher.recorded',
   'kernel.conversation.inbound_recorded',
 ]);
-
-// Curated Vietnamese OPC/SME presets strictly backed by merged Slice 1b event triggers, R0/R1 adapters, and FLOW_PROPOSAL_PREPARERS.
-export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
-  {
-    templateKey: 'deal_won_handoff',
-    category: 'sales',
-    requiredModules: ['crm'],
-    triggerType: 'event',
-    triggerEvent: 'crm.deal.won',
-    conditions: { combinator: 'and', rules: [] },
-    steps: [
-      {
-        id: 'kickoff_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Triển khai hợp đồng {{trigger.deal.id}}' },
-      },
-      {
-        id: 'notify_team',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'quote_accepted_kickoff',
-    category: 'sales',
-    requiredModules: ['crm'],
-    triggerType: 'event',
-    triggerEvent: 'crm.quote.accepted',
-    conditions: { combinator: 'and', rules: [] },
-    steps: [
-      {
-        id: 'kickoff_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Chuẩn bị triển khai báo giá {{trigger.quote.id}}' },
-      },
-      {
-        id: 'order_zns_proposal',
-        kind: 'action',
-        actionType: 'crm.order.zns_notify_approved',
-        config: {
-          title: 'Đề xuất gửi ZNS xác nhận đơn hàng từ báo giá',
-          payload: {
-            orderId: '{{trigger.salesOrder.id}}',
-            noticeType: 'order_confirmed',
-          },
-        },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: true,
-  },
-  {
-    templateKey: 'esign_signed_close_notify',
-    category: 'sales',
-    requiredModules: ['sign'],
-    triggerType: 'event',
-    triggerEvent: 'sign.envelope.completed',
-    conditions: { combinator: 'and', rules: [] },
-    steps: [
-      {
-        id: 'post_sign_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Kiểm tra và lưu hồ sơ eSign đã hoàn tất' },
-      },
-      {
-        id: 'notify_owner',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'payment_received_alert',
-    category: 'finance',
-    requiredModules: ['finance'],
-    triggerType: 'event',
-    triggerEvent: 'finance.payment_collection.received',
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'collection.hasExistingProposal', op: 'eq', value: false }],
-    },
-    steps: [
-      {
-        id: 'notify_finance',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-      {
-        id: 'reconcile_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Đối chiếu khoản tiền mới về tài khoản' },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'hr_leave_calendar_block',
-    category: 'ops',
-    requiredModules: ['hr'],
-    triggerType: 'event',
-    triggerEvent: 'hr.leave.approved',
-    conditions: { combinator: 'and', rules: [] },
-    steps: [
-      {
-        id: 'block_calendar',
-        kind: 'action',
-        actionType: 'kernel.calendar.leave_block_add',
-        config: { title: 'Nghỉ phép (OOO)', allDay: true },
-      },
-      {
-        id: 'notify_lead',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'meeting_minutes_followup_tasks',
-    category: 'ops',
-    requiredModules: ['meetings'],
-    triggerType: 'event',
-    triggerEvent: 'meetings.minutes.published',
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'meeting.actionItemCount', op: 'gt', value: 0 }],
-    },
-    steps: [
-      {
-        id: 'followup_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Theo dõi đầu việc sau cuộc họp' },
-      },
-      {
-        id: 'notify_attendees',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-    ],
-    hasAiStep: false,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'project_budget_80pct_alert',
-    category: 'ops',
-    requiredModules: ['projects'],
-    triggerType: 'event',
-    triggerEvent: 'projects.budget.threshold_crossed',
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'budget.usedPercent', op: 'gte', value: 80 }],
-    },
-    steps: [
-      {
-        id: 'summarize_budget',
-        kind: 'ai',
-        actionType: 'ai.summarize',
-        config: { language: 'vi', coworker: 'gm' },
-        onAiUnavailable: 'use_deterministic_fallback',
-      },
-      {
-        id: 'notify_owner',
-        kind: 'action',
-        actionType: 'kernel.notification.dispatch',
-        config: { kind: 'kernel.flow_notice' },
-      },
-    ],
-    hasAiStep: true,
-    hasAutoRun: true,
-    hasProposal: false,
-  },
-  {
-    templateKey: 'inbound_message_triage_reply',
-    category: 'support',
-    requiredModules: ['crm'],
-    triggerType: 'event',
-    triggerEvent: 'kernel.conversation.inbound_recorded',
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'conversation.isFirstMessage', op: 'eq', value: true }],
-    },
-    steps: [
-      {
-        id: 'classify_msg',
-        kind: 'ai',
-        actionType: 'ai.classify',
-        config: { allowedLabels: ['sales', 'support', 'billing'] },
-        onAiUnavailable: 'use_deterministic_fallback',
-      },
-      {
-        id: 'internal_note',
-        kind: 'action',
-        actionType: 'kernel.flow.add_conversation_note',
-        config: {
-          conversationId: '{{trigger.conversation.id}}',
-          body: 'Phân loại tự động: {{steps.classify_msg.label}}',
-        },
-      },
-      {
-        id: 'reply_proposal',
-        kind: 'action',
-        actionType: 'kernel.conversation.reply_approved',
-        config: {
-          title: 'Đề xuất trả lời tin nhắn khách hàng mới',
-          payload: {
-            conversationId: '{{trigger.conversation.id}}',
-            body: 'Cảm ơn bạn đã liên hệ. Đội ngũ sẽ phản hồi sớm nhất.',
-          },
-        },
-      },
-    ],
-    hasAiStep: true,
-    hasAutoRun: true,
-    hasProposal: true,
-  },
-  {
-    templateKey: 'booking_scheduled_prep_brief',
-    category: 'support',
-    requiredModules: ['crm'],
-    triggerType: 'event',
-    triggerEvent: 'crm.booking.scheduled',
-    conditions: { combinator: 'and', rules: [] },
-    steps: [
-      {
-        id: 'prep_brief',
-        kind: 'ai',
-        actionType: 'ai.summarize',
-        config: { language: 'vi', coworker: 'sales' },
-        onAiUnavailable: 'use_deterministic_fallback',
-      },
-      {
-        id: 'prep_task',
-        kind: 'action',
-        actionType: 'kernel.flow.create_task',
-        config: { title: 'Chuẩn bị lịch hẹn {{trigger.booking.id}}' },
-      },
-      {
-        id: 'booking_zns_proposal',
-        kind: 'action',
-        actionType: 'crm.booking.zns_remind_approved',
-        config: {
-          title: 'Đề xuất gửi ZNS nhắc lịch hẹn cho khách',
-          payload: {
-            bookingId: '{{trigger.booking.id}}',
-          },
-        },
-      },
-    ],
-    hasAiStep: true,
-    hasAutoRun: true,
-    hasProposal: true,
-  },
-];
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';
 

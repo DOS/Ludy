@@ -69,13 +69,10 @@ const REQUIRED_BRIEFING_TABLES = [
   "ludy_meetings.meeting_result",
   "ludy_meetings.action_item",
   "ludy_meetings.morning_brief_lines",
+  "ludy_meetings.summary_mail_preview",
 ] as const;
 
-const ALLOWED_MEETINGS_TABLES = new Set<string>([
-  ...REQUIRED_BRIEFING_TABLES,
-  // #13619 (ADR-0049 Slice 3, Step 0): 36h short-lived post-meeting summary preview read at mail-render time.
-  "ludy_meetings.summary_mail_preview",
-]);
+const ALLOWED_MEETINGS_TABLES = new Set<string>(REQUIRED_BRIEFING_TABLES);
 
 const ALLOWED_LOOKUP_COLUMNS = new Set([
   "org_id",
@@ -3527,6 +3524,42 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         "PUBLIC and all non-system non-owner roles must hold zero TRUNCATE privileges on summary_mail_preview",
       ).toEqual([]);
 
+      const writePrivs = await c.query<{ role_name: string; priv: string }>(
+        `SELECT r.role_name, p.priv
+         FROM (VALUES ('public'), ('ludy_tenant'), ('ludy_app'), ('ludy_worker')) AS r(role_name)
+         CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE')) AS p(priv)
+         WHERE CASE
+                 WHEN r.role_name = 'public' THEN pg_catalog.has_table_privilege('public', pg_catalog.to_regclass($1), p.priv)
+                 ELSE pg_catalog.has_table_privilege(r.role_name, pg_catalog.to_regclass($1), p.priv)
+               END
+         ORDER BY r.role_name, p.priv`,
+        [idsHelper.table("ludy_meetings.summary_mail_preview")],
+      );
+      expect(
+        writePrivs.rows,
+        "PUBLIC and tenant/login roles must hold zero INSERT/UPDATE/DELETE privileges on summary_mail_preview",
+      ).toEqual([]);
+
+      const colWritePrivs = await c.query<{ role_name: string; col: string; priv: string }>(
+        `SELECT r.role_name, a.attname AS col, p.priv
+         FROM pg_catalog.pg_attribute a
+         CROSS JOIN (VALUES ('public'), ('ludy_tenant'), ('ludy_app'), ('ludy_worker')) AS r(role_name)
+         CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) AS p(priv)
+         WHERE a.attrelid = pg_catalog.to_regclass($1)
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+           AND CASE
+                 WHEN r.role_name = 'public' THEN pg_catalog.has_column_privilege('public', a.attrelid, a.attnum, p.priv)
+                 ELSE pg_catalog.has_column_privilege(r.role_name, a.attrelid, a.attnum, p.priv)
+               END
+         ORDER BY r.role_name, a.attname, p.priv`,
+        [idsHelper.table("ludy_meetings.summary_mail_preview")],
+      );
+      expect(
+        colWritePrivs.rows,
+        "PUBLIC and tenant/login roles must hold zero column-level INSERT/UPDATE privileges on summary_mail_preview",
+      ).toEqual([]);
+
       const cat = (
         await c.query<{ mode: string }>(
           `SELECT mode FROM ludy_kernel.member_briefing_table WHERE table_name = 'ludy_meetings.summary_mail_preview'`,
@@ -3578,13 +3611,18 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       return mailId;
     };
 
-    const expectEntryRefused = async (label: string, memberUserId: string, mailId: string) => {
+    const expectEntryRefused = async (label: string, memberUserId: string, mailId: string, expectedMessage?: string | RegExp) => {
       for (const readOnly of [true, false] as const) {
         const res = await outcome(
           inContext(workerUrl, briefingEnter(orgId, memberUserId, mailId), async () => true, { readOnly }),
         );
         expect(res.ok, `${label} (readOnly=${readOnly}) must be refused`).toBe(false);
-        if (!res.ok) expect(res.code, `${label} (readOnly=${readOnly}) errcode`).toBe("42501");
+        if (!res.ok) {
+          expect(res.code, `${label} (readOnly=${readOnly}) errcode`).toBe("42501");
+          if (expectedMessage) {
+            expect(res.message, `${label} (readOnly=${readOnly}) message`).toMatch(expectedMessage);
+          }
+        }
       }
     };
 
@@ -3864,6 +3902,94 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
             orgId,
             users.other,
           ]),
+        );
+        await upsertMorningNotice(orgId, users.other, {
+          enabled: true,
+          content: "full",
+          vyLines: true,
+          timeZone: dueTz,
+          sendMinuteSql: "(pg_catalog.date_part('hour', pg_catalog.now() AT TIME ZONE $3)::integer * 60)",
+        });
+      }
+
+      // Muting meetings.summary_ready after queueing refuses entry with BRIEFING_MAIL_MUTED (42501) for both
+      // recorder and internal attendee, scoped to (org_id, user_id, 'meetings.summary_ready'), without affecting
+      // unmuted members or meetings.morning opt-in behavior (#13695).
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.summary_ready')`,
+          [orgId, users.member],
+        ),
+      );
+      try {
+        await expectEntryRefused("muted recorder for meetings.summary_ready", users.member, recMailId, /BRIEFING_MAIL_MUTED/);
+        const unmutedAttendeeOk = await inContext(
+          workerUrl,
+          briefingEnter(orgId, users.other, attendeeAllowedMailId),
+          async (c) => (await c.query<{ ok: boolean }>(`SELECT true AS ok`)).rows[0]?.ok,
+          { readOnly: true },
+        );
+        expect(unmutedAttendeeOk, "unmuted member must still enter meetings.summary_ready context").toBe(true);
+        const morningStillOk = await inContext(
+          workerUrl,
+          briefingEnter(orgId, users.member, morningMailId),
+          async (c) => (await c.query<{ ok: boolean }>(`SELECT true AS ok`)).rows[0]?.ok,
+          { readOnly: true },
+        );
+        expect(morningStillOk, "muting meetings.summary_ready must not affect meetings.morning entry").toBe(true);
+      } finally {
+        await admin((c) =>
+          c.query(
+            `DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = 'meetings.summary_ready'`,
+            [orgId, users.member],
+          ),
+        );
+      }
+
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.summary_ready')`,
+          [otherOrg, users.other],
+        ),
+      );
+      try {
+        const crossOrgMuteIgnored = await inContext(
+          workerUrl,
+          briefingEnter(orgId, users.other, attendeeAllowedMailId),
+          async (c) => (await c.query<{ ok: boolean }>(`SELECT true AS ok`)).rows[0]?.ok,
+          { readOnly: true },
+        );
+        expect(crossOrgMuteIgnored, "mute in another org must not affect entry in p_org_id").toBe(true);
+      } finally {
+        await admin((c) =>
+          c.query(
+            `DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = 'meetings.summary_ready'`,
+            [otherOrg, users.other],
+          ),
+        );
+      }
+
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.summary_ready')`,
+          [orgId, users.other],
+        ),
+      );
+      try {
+        await expectEntryRefused("muted internal attendee for meetings.summary_ready", users.other, attendeeAllowedMailId, /BRIEFING_MAIL_MUTED/);
+        const unmutedRecorderOk = await inContext(
+          workerUrl,
+          briefingEnter(orgId, users.member, recMailId),
+          async (c) => (await c.query<{ ok: boolean }>(`SELECT true AS ok`)).rows[0]?.ok,
+          { readOnly: true },
+        );
+        expect(unmutedRecorderOk, "unmuted recorder must still enter meetings.summary_ready context").toBe(true);
+      } finally {
+        await admin((c) =>
+          c.query(
+            `DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = 'meetings.summary_ready'`,
+            [orgId, users.other],
+          ),
         );
       }
 

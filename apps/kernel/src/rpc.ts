@@ -123,6 +123,7 @@ import type {
   ExpenseCatRuleOut,
   FinanceCloseAutopilotPrepareResult,
   FinanceCloseAutopilotPreviewResult,
+  PortalThreeWayReconciliation,
 } from '@ludy/kernel-contract';
 import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
@@ -886,6 +887,7 @@ import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { closeAutopilotBriefAi, explainCloseAutopilotBrief } from './finance-close-autopilot-ai.ts';
+import { explainPortalThreeWayBrief, portalThreeWayBriefAi } from './portal-three-way-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
@@ -1909,6 +1911,12 @@ export function createRpcHandler(
   const financeCloseAutopilotBriefAi = closeAutopilotBriefAi(
     conversationReader?.closeAutopilotBrief
       ? { closeAutopilotBrief: conversationReader.closeAutopilotBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financePortalThreeWayBriefAi = portalThreeWayBriefAi(
+    conversationReader?.portalThreeWayBrief
+      ? { portalThreeWayBrief: conversationReader.portalThreeWayBrief.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -7394,6 +7402,11 @@ export function createRpcHandler(
       morning: {
         get: os.meetings.morning.get.handler(meetingsQuery('meetings.morning.get')),
         set: os.meetings.morning.set.handler(meetingsCommand('meetings.morning.set')),
+      },
+      // Per-recorder opt-in to auto-email post-meeting summaries to internal org attendees (#13619): defaults OFF for privacy.
+      summaryMail: {
+        get: os.meetings.summaryMail.get.handler(meetingsQuery('meetings.summary_mail.get')),
+        set: os.meetings.summaryMail.set.handler(meetingsCommand('meetings.summary_mail.set')),
       },
       // The opt-in weekly notice of the week's meetings (#4967): the member's own setting; see modules/meetings/src/weekly.ts.
       weekly: {
@@ -15360,6 +15373,26 @@ export function createRpcHandler(
       ),
       reconcileThreeWay: os.portalList.reconcileThreeWay.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_reconcile.three_way', input, { actor, orgId })),
+      ),
+      threeWayBrief: os.portalList.threeWayBrief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...threeWayInput } = input;
+          const reconciliation = await runtime.query<PortalThreeWayReconciliation>(
+            'finance.portal_reconcile.three_way',
+            threeWayInput,
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financePortalThreeWayBriefAi);
+          return explainPortalThreeWayBrief(
+            ai,
+            orgId,
+            actor.userId,
+            reconciliation,
+            input.legalEntityId ?? null,
+            lang ?? 'vi',
+            Date.now,
+          );
+        }),
       ),
       import: os.portalList.import.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.portal_list.import', input, { actor, orgId })),
@@ -24303,7 +24336,8 @@ export function createRpcHandler(
               mailboxId,
               provider: input.provider,
               emailAddress: account.emailAddress,
-              displayName: account.displayName,
+              // Signing in again keeps the sender name a person may have changed since (#13645).
+              displayName: existing?.displayName ?? account.displayName,
               credential: {
                 keyId: sealed.keyId,
                 envelope: sealed.envelope.toString('base64'),
@@ -24404,6 +24438,7 @@ export function createRpcHandler(
       ),
       mailboxGet: os.mail.mailboxGet.handler(mailQuery('mail.mailbox.get')),
       mailboxDisconnect: os.mail.mailboxDisconnect.handler(mailCommand('mail.mailbox.disconnect')),
+      mailboxUpdate: os.mail.mailboxUpdate.handler(mailCommand('mail.mailbox.update')),
       mailboxSyncNow: os.mail.mailboxSyncNow.handler(mailCommand('mail.mailbox.sync_now')),
       mailboxMembers: os.mail.mailboxMembers.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {

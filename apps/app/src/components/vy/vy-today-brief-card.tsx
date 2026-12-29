@@ -125,7 +125,7 @@ export function VyTodayBriefCard({
         isStrip
           ? cn(
               'border-b border-border/70 bg-background/90',
-              collapsed ? 'px-3 py-1.5 md:px-5' : 'max-h-[28vh] overflow-y-auto px-3 py-2.5 md:px-5',
+              collapsed ? 'px-3 md:px-5' : 'max-h-[28vh] overflow-y-auto px-3 pb-2.5 md:px-5',
             )
           : cn(
               'rounded-2xl border border-border/80 bg-card/80 shadow-xs',
@@ -133,7 +133,7 @@ export function VyTodayBriefCard({
             ),
       )}
     >
-      <div className={cn('flex items-center justify-between gap-2', isStrip && 'mx-auto w-full max-w-3xl')}>
+      <div className={cn('flex items-center justify-between gap-2', isStrip && 'mx-auto min-h-12 w-full max-w-3xl lg:h-12')}>
         <div className="flex min-w-0 items-center gap-2">
           {leadingSlot}
           <h1 id={`${contentId}-heading`} className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">

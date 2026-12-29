@@ -195,23 +195,8 @@ export function MessengerThreadPanel({
       className="flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30"
       data-testid="messenger-thread-panel"
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2.5">
-        <div className="min-w-0">
-          <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
-          {parentMessage.objectType && parentMessage.objectId ? (
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <Badge variant="outline" className="px-1.5 py-0 text-xs">
-                {t('objectBanner', { type: tObj(parentMessage.objectType) })}
-              </Badge>
-              <Link
-                to={objectRecordPath(slug, parentMessage.objectType, parentMessage.objectId) as never}
-                className="text-xs text-link hover:underline"
-              >
-                {tCh('objectLinkLabel')}
-              </Link>
-            </div>
-          ) : null}
-        </div>
+      <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 lg:h-12 lg:py-0">
+        <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{t('title')}</h2>
         <div className="flex shrink-0 items-center gap-1">
           {canPackageThread && onOpenVyPackager ? (
             <Button
@@ -254,6 +239,20 @@ export function MessengerThreadPanel({
           </Button>
         </div>
       </header>
+
+      {parentMessage.objectType && parentMessage.objectId ? (
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-3 py-1.5">
+          <Badge variant="outline" className="px-1.5 py-0 text-xs">
+            {t('objectBanner', { type: tObj(parentMessage.objectType) })}
+          </Badge>
+          <Link
+            to={objectRecordPath(slug, parentMessage.objectType, parentMessage.objectId) as never}
+            className="text-xs text-link hover:underline"
+          >
+            {tCh('objectLinkLabel')}
+          </Link>
+        </div>
+      ) : null}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         <div className="border-b border-border/60 pb-3">

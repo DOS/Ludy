@@ -353,7 +353,7 @@ describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', (
     expect(executedHtml).not.toContain(`data-testid="messenger-approval-approve-${PENDING_CARD.id}"`);
   });
 
-  it('gates @Vy composer button on real permissions and AI availability while keeping core messaging active', () => {
+  it('renders unified inside-box composer without duplicate @Vy button while surfacing real AI/permission status hints (#9639, #13701)', () => {
     const readyHtml = renderWithIntl(
       createElement(MessengerComposer, {
         channelName: 'general',
@@ -365,7 +365,15 @@ describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', (
       }),
       'vi',
     );
-    expect(readyHtml).toContain('@Vy');
+    expect(readyHtml).toContain('data-testid="messenger-composer-box"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-toolbar"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-mention-btn"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-format-toggle"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-emoji-btn"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-expand-btn"');
+    expect(readyHtml).toContain('data-testid="messenger-composer-send"');
+    expect(readyHtml).not.toContain('data-testid="messenger-composer-vy-btn"');
+    expect(readyHtml).not.toContain('data-testid="messenger-composer-format-bar"');
     expect(readyHtml).not.toContain('data-testid="messenger-composer-vy-status"');
 
     const aiOffHtml = renderWithIntl(
@@ -380,7 +388,8 @@ describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', (
       'vi',
     );
     expect(aiOffHtml).toContain('AI đang tắt');
-    expect(aiOffHtml).toContain('disabled=""');
+    expect(aiOffHtml).toContain('data-testid="messenger-composer-vy-status"');
+    expect(aiOffHtml).not.toMatch(/data-testid="messenger-composer-input"[^>]*disabled=/);
 
     const noPermHtml = renderWithIntl(
       createElement(MessengerComposer, {

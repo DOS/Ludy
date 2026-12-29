@@ -1403,6 +1403,7 @@ const UNIONS = unions({
   'ludy_meetings.translation.source_stage': MEETING_RESULT_STAGES,
   'ludy_meetings.translation.target_language': TRANSLATION_TARGET_LANGUAGES,
   'ludy_meetings.morning_notice.content': MORNING_NOTICE_CONTENTS,
+  'ludy_meetings.summary_mail_preview.language': MEETING_LANGUAGES,
   'ludy_meetings.meeting_brief_draft.target_kind': MEETING_BRIEF_DRAFT_TARGET_KINDS,
   'ludy_notes.attachment.extract_status': NOTE_ATTACHMENT_EXTRACT_STATUSES,
   'ludy_notes.link.target_type': NOTE_LINK_TARGET_TYPES,

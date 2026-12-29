@@ -262,6 +262,15 @@ export function VyProgressTimeline({
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                  {/* The glyph is decoration; a delegation badge above already says the state in words. */}
+                  {step.delegationStatus ? null : (
+                    <>
+                      <span data-testid="vy-timeline-step-status" className="font-medium">
+                        {t(`stepStatuses.${step.status}`)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
                   <span>{actorLabel}</span>
                   <span aria-hidden="true">·</span>
                   <time dateTime={step.occurredAt} className="tabular-nums">

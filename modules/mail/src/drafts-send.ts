@@ -500,6 +500,8 @@ export const mailDraftSave = defineCommand({
       const updated = await ctx.trx
         .updateTable('ludy_mail.message')
         .set({
+          // A draft started before the sender name changed goes out under the current name (#13645).
+          from_name: mailbox.display_name,
           to_addresses: JSON.stringify(recipients.to),
           cc_addresses: JSON.stringify(recipients.cc),
           bcc_addresses: JSON.stringify(recipients.bcc),

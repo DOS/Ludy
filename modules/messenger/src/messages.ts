@@ -11,6 +11,7 @@ import {
   tableWrite,
   zMessengerAppCard,
   zMessengerMentionCandidatesInput,
+  zMessengerMessageChannelsInput,
   zMessengerMessageDeleteInput,
   zMessengerMessageEditInput,
   zMessengerMessageGetInput,
@@ -32,6 +33,7 @@ import {
   type MessengerMentionCandidateCoworker,
   type MessengerMentionCandidateHuman,
   type MessengerMentionCandidatesResult,
+  type MessengerMessageChannelRef,
   type MessengerMessageListResult,
   type MessengerMessageSearchResult,
   type MessengerMessageSenderKind,
@@ -486,6 +488,51 @@ export const messengerMessageGet = defineQuery({
       : null;
 
     return toMessageView(row, reactions, approvalCard);
+  },
+});
+
+export const messengerMessageChannels = defineQuery({
+  name: 'messenger.message.channels',
+  input: zMessengerMessageChannelsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<MessengerMessageChannelRef[]> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Messenger messages require a signed-in user');
+    }
+    const uniqueIds = [...new Set(input.messageIds)];
+    if (uniqueIds.length === 0) return [];
+
+    // Fail-closed: RLS on ludy_messenger.message + ludy_messenger.channel and the explicit
+    // public/membership predicate ensure private/DM channelIds are never returned to non-members.
+    const userId = ctx.actor.userId;
+    const rows = await ctx.trx
+      .selectFrom('ludy_messenger.message as m')
+      .innerJoin('ludy_messenger.channel as c', (join) =>
+        join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.channel_id'),
+      )
+      .select(['m.id as message_id', 'm.channel_id', 'm.parent_message_id'])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.id', 'in', uniqueIds)
+      .where((eb) =>
+        eb.or([
+          eb('c.kind', '=', 'public'),
+          eb.exists(
+            eb
+              .selectFrom('ludy_messenger.channel_member as cm')
+              .select('cm.user_id')
+              .where('cm.org_id', '=', ctx.orgId)
+              .whereRef('cm.channel_id', '=', 'c.id')
+              .where('cm.user_id', '=', userId),
+          ),
+        ]),
+      )
+      .execute();
+
+    return rows.map((row) => ({
+      messageId: row.message_id,
+      channelId: row.channel_id,
+      parentMessageId: row.parent_message_id,
+    }));
   },
 });
 
@@ -1692,6 +1739,7 @@ export const messageCommands = [
 export const messageQueries = [
   messengerMessageList,
   messengerMessageGet,
+  messengerMessageChannels,
   messengerMessageSearch,
   messengerMessageVyReplyStatus,
   messengerMentionCandidates,

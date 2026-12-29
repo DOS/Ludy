@@ -15,10 +15,13 @@ import {
   MailArchiveIcon,
   MailArrowLeftIcon,
   MailForwardIcon,
+  MailInboxIcon,
   MailPaperclipIcon,
   MailReplyIcon,
+  MailSpamIcon,
   MailStarIcon,
   MailTrashIcon,
+  MailUnreadIcon,
 } from './mail-icons.tsx';
 import { MailMessageFrame } from './mail-message-frame.tsx';
 import {
@@ -65,6 +68,9 @@ export interface MailThreadReaderProps {
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onArchiveThread?: ((threadId: string) => void) | undefined;
   onTrashThread?: ((threadId: string) => void) | undefined;
+  onRestoreThread?: ((threadId: string) => void) | undefined;
+  onSpamThread?: ((threadId: string) => void) | undefined;
+  onMarkThreadUnread?: ((threadId: string) => void) | undefined;
   onForwardToChat?: ((threadId: string) => void) | undefined;
   onCreateTask?: ((threadId: string, actionItem?: MailAiActionItem) => void) | undefined;
   onLinkCrm?: ((threadId: string) => void) | undefined;
@@ -85,6 +91,8 @@ export interface MailThreadReaderProps {
   onEditDraft?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
+  /** Why no thread is shown, when the address names one: still loading, or it cannot be opened. */
+  pendingThreadState?: 'loading' | 'unavailable' | undefined;
   className?: string | undefined;
 }
 
@@ -113,6 +121,9 @@ export function MailThreadReader({
   onToggleStar,
   onArchiveThread,
   onTrashThread,
+  onRestoreThread,
+  onSpamThread,
+  onMarkThreadUnread,
   onForwardToChat,
   onCreateTask,
   onLinkCrm,
@@ -133,6 +144,7 @@ export function MailThreadReader({
   onEditDraft,
   onMessageExpand,
   overrideContent,
+  pendingThreadState,
   className,
 }: MailThreadReaderProps) {
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
@@ -172,14 +184,31 @@ export function MailThreadReader({
             </Button>
           </div>
         )}
-        <Empty data-testid="mail-reader-empty">
-          <EmptyHeader>
-            <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
-            <EmptyDescription>
-              Chọn email từ danh sách bên trái hoặc bấm Soạn thư để bắt đầu.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        {pendingThreadState === 'loading' ? (
+          <Empty data-testid="mail-reader-loading">
+            <EmptyHeader>
+              <EmptyTitle>Đang mở email...</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        ) : pendingThreadState === 'unavailable' ? (
+          <Empty data-testid="mail-reader-unavailable">
+            <EmptyHeader>
+              <EmptyTitle>Không mở được email này</EmptyTitle>
+              <EmptyDescription>
+                Email có thể đã bị xóa, hoặc bạn không có quyền xem. Hãy tải lại trang hoặc chọn email khác.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Empty data-testid="mail-reader-empty">
+            <EmptyHeader>
+              <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
+              <EmptyDescription>
+                Chọn email từ danh sách bên trái hoặc bấm Soạn thư để bắt đầu.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
       </main>
     );
   }
@@ -218,9 +247,9 @@ export function MailThreadReader({
       className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
     >
       {thread ? (
-        <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <header className="shrink-0 bg-card text-card-foreground">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5 lg:h-12 lg:flex-nowrap lg:py-0">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             {onBack && (
               <Button
                 type="button"
@@ -239,7 +268,7 @@ export function MailThreadReader({
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 lg:shrink-0 lg:flex-nowrap">
             {!canSend && (
               <Badge variant="outline" data-testid="mail-reader-readonly-badge">
                 Chỉ xem
@@ -259,6 +288,34 @@ export function MailThreadReader({
                 <MailStarIcon filled={thread.isFlagged} />
               </Button>
             )}
+            {canSend && onRestoreThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Chuyển hội thoại về hộp thư đến"
+                onClick={() => onRestoreThread(thread.id)}
+                data-testid="mail-reader-restore-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailInboxIcon />
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Về hộp thư đến</span>
+              </Button>
+            )}
+            {canSend && onMarkThreadUnread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Đánh dấu hội thoại chưa đọc"
+                onClick={() => onMarkThreadUnread(thread.id)}
+                data-testid="mail-reader-unread-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailUnreadIcon />
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Chưa đọc</span>
+              </Button>
+            )}
             {canSend && onArchiveThread && (
               <Button
                 type="button"
@@ -267,9 +324,24 @@ export function MailThreadReader({
                 aria-label="Lưu trữ hội thoại"
                 onClick={() => onArchiveThread(thread.id)}
                 data-testid="mail-reader-archive-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailArchiveIcon />
-                <span className="hidden sm:inline">Lưu trữ</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Lưu trữ</span>
+              </Button>
+            )}
+            {canSend && onSpamThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Chuyển hội thoại vào thư rác"
+                onClick={() => onSpamThread(thread.id)}
+                data-testid="mail-reader-spam-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <MailSpamIcon />
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Thư rác</span>
               </Button>
             )}
             {canSend && onTrashThread && (
@@ -280,15 +352,16 @@ export function MailThreadReader({
                 aria-label="Xóa hội thoại vào thùng rác"
                 onClick={() => onTrashThread(thread.id)}
                 data-testid="mail-reader-trash-btn"
+                className="max-md:min-h-11 max-md:min-w-11"
               >
                 <MailTrashIcon />
-                <span className="hidden sm:inline">Xóa</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">Xóa</span>
               </Button>
             )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {thread.hasInvoiceCandidate && <Badge variant="secondary">Có hóa đơn</Badge>}
             {aiEnabled && thread.aiCategory && (
@@ -417,7 +490,7 @@ export function MailThreadReader({
             )}
           </div>
         </div>
-        {threadLinksSlot}
+        {threadLinksSlot ? <div className="border-b border-border/60 px-4 py-1.5">{threadLinksSlot}</div> : null}
       </header>
       ) : onBack ? (
         <div className="px-4 pt-4 lg:hidden">
