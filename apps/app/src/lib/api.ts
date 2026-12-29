@@ -286,9 +286,11 @@ export async function uploadConversationOutboundAttachment(
 }> {
   const form = new FormData();
   form.append('file', file, file.name || 'attachment');
-  const response = await apiFetch(
-    `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments`,
-    { method: 'POST', body: form },
+  const response = await retryWhileBusy(() =>
+    apiFetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments`,
+      { method: 'POST', body: form },
+    ),
   );
   return (await response.json()) as {
     id: string;

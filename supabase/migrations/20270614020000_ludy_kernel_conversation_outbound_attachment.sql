@@ -1547,6 +1547,3 @@ BEGIN
       CHECK (pg_catalog.cardinality(external_message_ids) <= 6) NOT VALID;
   END IF;
 END $$;
-CREATE INDEX IF NOT EXISTS conversation_message_external_ids_gin_idx
-  ON ludy_kernel.conversation_message USING gin (external_message_ids)
-  WHERE pg_catalog.cardinality(external_message_ids) > 0;

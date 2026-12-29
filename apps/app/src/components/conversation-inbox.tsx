@@ -3433,8 +3433,13 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               )}
               {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (() => {
                 const isPartialMedia = typeof m.sendErrorCode === 'string' && m.sendErrorCode.endsWith('_PARTIAL_MEDIA');
+                const isLostWithMedia =
+                  m.sendState === 'unknown' &&
+                  (m.sendErrorCode === 'WORKER_LOST' || m.sendErrorCode === 'ADAPTER_ERROR') &&
+                  Boolean(m.attachments && m.attachments.length > 0);
                 const hideRetry =
                   isPartialMedia ||
+                  isLostWithMedia ||
                   (m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind));
                 return (
                   <>
