@@ -478,18 +478,24 @@ describe('hot leads in the conversation list (#13721)', () => {
     expect(q.staleTime({ state: { data: null } })).toBe(0);
     expect(q.staleTime({ state: { data: staleTriage } })).toBe(10 * 60_000);
 
-    // Refresh mutation with persisted=false must not write stale data, must invalidate both queries, and toast an error.
+    // Refresh mutation with persisted=false must clear stale data (not cache it), invalidate hot leads without auto-refetching triage, and toast an error.
     const refreshOpts = state.mutations[0]!;
     const ctx = refreshOpts.onMutate?.();
     state.invalidateQueriesCalls = [];
+    state.setQueryDataCalls = [];
     refreshOpts.onSuccess?.({ ai: 'used', persisted: false, triage: staleTriage }, undefined, ctx);
-    expect(state.setQueryDataCalls).toEqual([]);
-    expect(state.invalidateQueriesCalls).toEqual([
-      { queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] },
-      { queryKey: ['crm', 'dyCskh', 'triage', 'ludy-shop', 'a', 1, 'vi'] },
+    expect(state.setQueryDataCalls).toEqual([
+      { queryKey: ['crm', 'dyCskh', 'triage', 'ludy-shop', 'a', 1, 'vi'], data: null },
     ]);
+    expect(state.invalidateQueriesCalls).toEqual([{ queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] }]);
     expect(state.toasts).toHaveLength(1);
     expect(state.toasts[0]?.[1]).toBe('error');
+
+    // Read-only viewer keeps 10-minute staleTime even when triageGet returns null.
+    state.queries = [];
+    wrap(<DyTriageBadge conversation={row('a')} canWrite={false} />);
+    const readQ = state.queries[0] as { staleTime: (query: { state: { data: unknown } }) => number };
+    expect(readQ.staleTime({ state: { data: null } })).toBe(10 * 60_000);
 
     // Cached server result (ai: 'cached', persisted: false) is still returned and synced to the list.
     state.queries = [];

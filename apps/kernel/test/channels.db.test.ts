@@ -1780,7 +1780,7 @@ suite('channel connections through the API (ADR-0025)', () => {
         },
         { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
       );
-      expect(messengerIntake).toEqual({ stored: 1, duplicates: 0, ignored: 1 });
+      expect(messengerIntake).toMatchObject({ stored: 1, duplicates: 0, ignored: 1 });
       const { rows: storedKinds } = await admin((c) =>
         c.query<{ kind: string }>(
           'SELECT kind FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2',
@@ -1808,7 +1808,18 @@ suite('channel connections through the API (ADR-0025)', () => {
         },
         { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
       );
-      expect(commentRemoval.ignored).toBeLessThanOrEqual(1);
+      expect(commentRemoval).toMatchObject({ stored: 1, duplicates: 0, ignored: 0 });
+      const { rows: tombstones } = await admin((c) =>
+        c.query<{ body: string; platform_removed_at: Date | null }>(
+          `SELECT body, platform_removed_at
+             FROM ludy_kernel.conversation_message
+            WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = 'cmt_missing'`,
+          [orgD.orgId, messengerOnly.connectionId],
+        ),
+      );
+      expect(tombstones).toHaveLength(1);
+      expect(tombstones[0]?.body).toBe('');
+      expect(tombstones[0]?.platform_removed_at).not.toBeNull();
 
       // Lead Ads ingestion is also refused after opt-out (missing leads_retrieval scope).
       expect(
