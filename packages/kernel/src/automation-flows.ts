@@ -5818,6 +5818,148 @@ async function loadDryRunSamples(
       }));
     }
 
+    case 'crm.booking.scheduled': {
+      // Bookings are org-level (no legal_entity_id); fail closed when scoped to specific legal entities.
+      if (effectiveEntityIds !== null) return [];
+      const bookings = await ctx.trx
+        .selectFrom('ludy_crm.booking as b')
+        .innerJoin('ludy_crm.event_type as et', (join) =>
+          join.onRef('et.org_id', '=', 'b.org_id').onRef('et.id', '=', 'b.event_type_id'),
+        )
+        .leftJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'b.org_id').onRef('p.id', '=', 'b.party_id'),
+        )
+        .select([
+          'b.id',
+          'b.event_type_id',
+          'b.deal_id',
+          'b.party_id',
+          'b.status',
+          'b.starts_at',
+          'et.host_user_id',
+          'p.kind as party_kind',
+        ])
+        .where('b.org_id', '=', ctx.orgId)
+        .where('b.status', '=', 'confirmed')
+        .orderBy('b.created_at', 'desc')
+        .orderBy('b.id', 'desc')
+        .limit(limit)
+        .execute();
+      return bookings.map((b) => ({
+        recordId: b.id,
+        values: {
+          'booking.id': b.id,
+          'booking.eventTypeId': b.event_type_id,
+          'booking.hostUserId': b.host_user_id,
+          'booking.hasDeal': b.deal_id !== null,
+          ...(b.party_id && b.party_kind
+            ? { 'party.id': b.party_id, 'party.kind': b.party_kind }
+            : {}),
+        },
+        summary: {
+          bookingId: b.id,
+          eventTypeId: b.event_type_id,
+          status: b.status,
+          startsAt: toIso(b.starts_at),
+        },
+      }));
+    }
+
+    case 'finance.payment_collection.received': {
+      let q = ctx.trx
+        .selectFrom('ludy_finance.payment_collection_webhook_event')
+        .select([
+          'id',
+          'intent_id',
+          'amount',
+          'currency',
+          'provider',
+          'legal_entity_id',
+          'proposal_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('processing_status', '!=', 'ignored');
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const events = await q
+        .orderBy('received_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit)
+        .execute();
+      return events.map((e) => ({
+        recordId: e.id,
+        values: {
+          ...(e.intent_id ? { 'collection.intentId': e.intent_id } : {}),
+          'collection.amount': e.amount,
+          'collection.currency': e.currency,
+          'collection.provider': e.provider,
+          'collection.legalEntityId': e.legal_entity_id,
+          'collection.hasExistingProposal': e.proposal_id !== null,
+        },
+        summary: {
+          eventId: e.id,
+          amount: e.amount,
+          currency: e.currency,
+          provider: e.provider,
+        },
+      }));
+    }
+
+    case 'projects.task.created': {
+      // Join project_task and project so Postgres project_visibility RLS and private_project_scope
+      // filter out tasks in projects the caller cannot read, and allow org-level tasks (legal_entity_id IS NULL)
+      // matching both ludy_kernel.task le_scope and runtime entityAllowed().
+      let q = ctx.trx
+        .selectFrom('ludy_kernel.task as t')
+        .innerJoin('ludy_projects.project_task as pt', (join) =>
+          join.onRef('pt.org_id', '=', 't.org_id').onRef('pt.task_id', '=', 't.id'),
+        )
+        .innerJoin('ludy_projects.project as p', (join) =>
+          join.onRef('p.org_id', '=', 'pt.org_id').onRef('p.id', '=', 'pt.project_id'),
+        )
+        .leftJoin('ludy_kernel.position as pos', (join) =>
+          join.onRef('pos.org_id', '=', 't.org_id').onRef('pos.id', '=', 't.assignee_position_id'),
+        )
+        .select([
+          't.id',
+          't.status',
+          'pt.project_id',
+          'pt.priority',
+          'pt.issue_type',
+          'pos.holder_user_id as assignee_user_id',
+        ])
+        .where('t.org_id', '=', ctx.orgId);
+      if (effectiveEntityIds !== null) {
+        q = q.where((eb) =>
+          eb.or([
+            eb('t.legal_entity_id', 'is', null),
+            eb('t.legal_entity_id', 'in', [...effectiveEntityIds]),
+          ]),
+        );
+      }
+      const tasks = await q
+        .orderBy('pt.created_at', 'desc')
+        .orderBy('t.id', 'desc')
+        .limit(limit)
+        .execute();
+      return tasks.map((t) => ({
+        recordId: t.id,
+        values: {
+          'task.id': t.id,
+          'task.projectId': t.project_id,
+          'task.priority': t.priority,
+          'task.issueType': t.issue_type,
+          'task.status': t.status,
+          ...(t.assignee_user_id ? { 'task.assigneeUserId': t.assignee_user_id } : {}),
+        },
+        summary: {
+          taskId: t.id,
+          projectId: t.project_id,
+          priority: t.priority,
+          status: t.status,
+        },
+      }));
+    }
+
     default:
       return [];
   }
