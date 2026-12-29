@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Task comment @mentions (#13813).
 -- Adds mentioned_user_ids to append-only ludy_kernel.task_comment (capped at 20 UUIDs, no NULLs, default '{}').
--- Added NOT VALID here and validated in 20270613220050_ludy_kernel_task_comment_mentions_validate.sql.
+-- Added NOT VALID here and validated in 20270614000000_ludy_kernel_task_comment_mentions_validate.sql.
 
 SET LOCAL lock_timeout = '2s';
 
