@@ -8,9 +8,11 @@ import {
   MEETING_VIDEO_ACCEPT,
   computeUploadProgress,
   formatUploadBytes,
+  isMediaAlreadyRecorded,
   isMeetingUploadAborted,
   validateMeetingMediaFile,
 } from '../src/lib/meeting-upload.ts';
+import { isNetworkFailure } from '../src/lib/network-error.ts';
 import { attachStreamAnalyser, prefersReducedMotion } from '../src/lib/meeting-recording-health.ts';
 
 describe('computeUploadProgress (#13870)', () => {
@@ -31,13 +33,20 @@ describe('computeUploadProgress (#13870)', () => {
   });
 });
 
-describe('isMeetingUploadAborted (#13870)', () => {
+describe('isMeetingUploadAborted and network error mapping (#13870)', () => {
   it('detects DOMException AbortError and abort-shaped errors only', () => {
     expect(isMeetingUploadAborted(new DOMException('Upload aborted', 'AbortError'))).toBe(true);
     expect(isMeetingUploadAborted({ name: 'AbortError' })).toBe(true);
     expect(isMeetingUploadAborted(new Error('network down'))).toBe(false);
     expect(isMeetingUploadAborted(null)).toBe(false);
     expect(isMeetingUploadAborted(undefined)).toBe(false);
+  });
+
+  it('recognizes MEDIA_ALREADY_RECORDED and maps XHR network failure text', () => {
+    expect(isMediaAlreadyRecorded({ code: 'MEDIA_ALREADY_RECORDED' })).toBe(true);
+    expect(isMediaAlreadyRecorded({ code: 'OTHER_ERROR' })).toBe(false);
+    expect(isMediaAlreadyRecorded(null)).toBe(false);
+    expect(isNetworkFailure(new TypeError('Failed to fetch'))).toBe(true);
   });
 });
 

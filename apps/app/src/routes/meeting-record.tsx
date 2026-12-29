@@ -58,7 +58,7 @@ import { MeetingMediaDropzone } from '../components/meeting-media-dropzone.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
-import { isMeetingUploadAborted, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
+import { isMediaAlreadyRecorded, isMeetingUploadAborted, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
 import { formatTime } from '../lib/format.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
@@ -1715,6 +1715,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   // Synchronous lock (a double click lands before React re-renders) and a sequence that retires an upload when the org changes.
   const uploadingFileRef = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const abortedFileByKindRef = useRef<Partial<Record<'audio' | 'video', File>>>({});
+  const uploadProgressRef = useRef<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
   const uploadSeqRef = useRef(0);
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -1738,6 +1740,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     uploadSeqRef.current += 1;
     uploadAbortRef.current?.abort();
     uploadAbortRef.current = null;
+    abortedFileByKindRef.current = {};
+    uploadProgressRef.current = null;
     uploadingFileRef.current = false;
     batchSeqRef.current += 1;
     batchUploadingRef.current = false;
@@ -2057,9 +2061,6 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     if (getRecorderSnapshot().phase === 'idle') clearRecorderError();
     return () => {
       unmounted.current = true;
-      uploadSeqRef.current += 1;
-      uploadAbortRef.current?.abort();
-      uploadAbortRef.current = null;
     };
   }, []);
 
@@ -2160,6 +2161,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   };
 
   const cancelUpload = () => {
+    if (uploadProgressRef.current !== null && uploadProgressRef.current.progress.percent >= 100) return;
     uploadAbortRef.current?.abort();
   };
 
@@ -2218,15 +2220,31 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         activeKind = 'audio';
         const controller = new AbortController();
         uploadAbortRef.current = controller;
-        if (live()) setUploadProgress({ kind: 'audio', progress: { loaded: 0, total: audioFile.size, percent: 0 } });
-        await uploadMeetingMedia(meetingId, 'audio', audioFile, undefined, undefined, {
-          orgSlug: startSlug,
-          signal: controller.signal,
-          onProgress: (progress) => {
-            if (live()) setUploadProgress({ kind: 'audio', progress });
-          },
-        });
+        const initialProgress = { loaded: 0, total: audioFile.size, percent: 0 };
+        uploadProgressRef.current = { kind: 'audio', progress: initialProgress };
+        if (live()) setUploadProgress({ kind: 'audio', progress: initialProgress });
+        try {
+          await uploadMeetingMedia(meetingId, 'audio', audioFile, undefined, undefined, {
+            orgSlug: startSlug,
+            signal: controller.signal,
+            onProgress: (progress) => {
+              if (!current()) return;
+              uploadProgressRef.current = { kind: 'audio', progress };
+              if (live()) setUploadProgress({ kind: 'audio', progress });
+            },
+          });
+        } catch (err) {
+          if (isMediaAlreadyRecorded(err)) {
+            const prevAborted = abortedFileByKindRef.current.audio;
+            if (prevAborted && prevAborted !== audioFile && live()) {
+              toast(t('record.mediaUpload.keptPrevious'), 'success');
+            }
+          } else {
+            throw err;
+          }
+        }
         if (!current()) return;
+        delete abortedFileByKindRef.current.audio;
         uploadedKindsRef.current.add('audio');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
@@ -2234,19 +2252,36 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         activeKind = 'video';
         const controller = new AbortController();
         uploadAbortRef.current = controller;
-        if (live()) setUploadProgress({ kind: 'video', progress: { loaded: 0, total: videoFile.size, percent: 0 } });
-        await uploadMeetingMedia(meetingId, 'video', videoFile, undefined, undefined, {
-          orgSlug: startSlug,
-          signal: controller.signal,
-          onProgress: (progress) => {
-            if (live()) setUploadProgress({ kind: 'video', progress });
-          },
-        });
+        const initialProgress = { loaded: 0, total: videoFile.size, percent: 0 };
+        uploadProgressRef.current = { kind: 'video', progress: initialProgress };
+        if (live()) setUploadProgress({ kind: 'video', progress: initialProgress });
+        try {
+          await uploadMeetingMedia(meetingId, 'video', videoFile, undefined, undefined, {
+            orgSlug: startSlug,
+            signal: controller.signal,
+            onProgress: (progress) => {
+              if (!current()) return;
+              uploadProgressRef.current = { kind: 'video', progress };
+              if (live()) setUploadProgress({ kind: 'video', progress });
+            },
+          });
+        } catch (err) {
+          if (isMediaAlreadyRecorded(err)) {
+            const prevAborted = abortedFileByKindRef.current.video;
+            if (prevAborted && prevAborted !== videoFile && live()) {
+              toast(t('record.mediaUpload.keptPrevious'), 'success');
+            }
+          } else {
+            throw err;
+          }
+        }
         if (!current()) return;
+        delete abortedFileByKindRef.current.video;
         uploadedKindsRef.current.add('video');
         if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
       uploadAbortRef.current = null;
+      uploadProgressRef.current = null;
       if (live()) setUploadProgress(null);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       if (!live()) return;
@@ -2255,17 +2290,26 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     } catch (err) {
       if (!live()) return;
       if (isMeetingUploadAborted(err)) {
-        setUploadCancelledKind(activeKind);
+        if (activeKind !== null) {
+          const activeFile = activeKind === 'audio' ? audioFile : videoFile;
+          if (activeFile) abortedFileByKindRef.current[activeKind] = activeFile;
+          setUploadCancelledKind(activeKind);
+        }
         return;
       }
       if (isConsentMethodNotAllowed(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
       }
-      if (activeKind !== null) setUploadFailedKind(activeKind);
+      if (activeKind !== null) {
+        const activeFile = activeKind === 'audio' ? audioFile : videoFile;
+        if (activeFile) abortedFileByKindRef.current[activeKind] = activeFile;
+        setUploadFailedKind(activeKind);
+      }
       setFormError(errorMessage(err));
     } finally {
       if (uploadSeqRef.current === seq) {
         uploadAbortRef.current = null;
+        uploadProgressRef.current = null;
         uploadingFileRef.current = false;
       }
       if (live()) {

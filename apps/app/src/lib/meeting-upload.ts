@@ -100,6 +100,10 @@ export function isMeetingUploadAborted(error: unknown): boolean {
   return false;
 }
 
+export function isMediaAlreadyRecorded(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'MEDIA_ALREADY_RECORDED';
+}
+
 export function validateMeetingMediaFile(
   kind: 'audio' | 'video',
   file: { type: string; name: string; size: number },

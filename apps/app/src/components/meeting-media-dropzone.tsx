@@ -66,10 +66,15 @@ export interface MeetingMediaDropzoneProps {
   resetKey?: string | undefined;
 }
 
-function validationMessageKey(kind: 'audio' | 'video', error: MeetingMediaValidationError): string {
+function validationMessageKey(kind: 'audio' | 'video', error: MeetingMediaValidationError, extractAudio: boolean): string {
   if (error === 'empty') return 'record.mediaUpload.errors.empty';
   if (error === 'type') return kind === 'audio' ? 'record.mediaUpload.errors.typeAudio' : 'record.mediaUpload.errors.typeVideo';
-  return kind === 'audio' ? 'record.mediaUpload.errors.tooLargeAudio' : 'record.mediaUpload.errors.tooLargeVideo';
+  return kind === 'audio' && !extractAudio ? 'record.mediaUpload.errors.tooLargeAudio' : 'record.mediaUpload.errors.tooLargeVideo';
+}
+
+interface ValidationErrorDetail {
+  error: MeetingMediaValidationError;
+  extractAudio: boolean;
 }
 
 export function MeetingMediaDropzone({
@@ -96,7 +101,7 @@ export function MeetingMediaDropzone({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const [dragging, setDragging] = useState(false);
-  const [validationError, setValidationError] = useState<MeetingMediaValidationError | null>(null);
+  const [validationError, setValidationError] = useState<ValidationErrorDetail | null>(null);
 
   useEffect(() => {
     setValidationError(null);
@@ -114,6 +119,7 @@ export function MeetingMediaDropzone({
 
   const resolvedAccept = accept ?? (kind === 'audio' ? MEETING_AUDIO_ACCEPT : MEETING_VIDEO_ACCEPT);
   const isUploading = progress !== null;
+  const isProcessing = progress !== null && progress.percent >= 100;
   const extractAudio = kind === 'audio' && file !== null && needsAudioExtraction(file);
   const mergedDescribedBy = [describedBy, validationError !== null ? errorId : null].filter(Boolean).join(' ') || undefined;
 
@@ -127,7 +133,7 @@ export function MeetingMediaDropzone({
     }
   };
 
-  const applyCandidate = (candidate: File | null) => {
+  const applyCandidate = (candidate: File | null, fromDrop = false) => {
     if (candidate === null) {
       setValidationError(null);
       onFileChange(null);
@@ -136,30 +142,39 @@ export function MeetingMediaDropzone({
     }
     const problem = validateMeetingMediaFile(kind, candidate);
     if (problem !== null) {
-      setValidationError(problem);
+      setValidationError({ error: problem, extractAudio: kind === 'audio' && needsAudioExtraction(candidate) });
       onFileChange(null);
       clearNativeInput();
       return;
     }
     setValidationError(null);
+    if (fromDrop) {
+      clearNativeInput();
+    }
     onFileChange(candidate);
   };
 
   const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (disabled || isUploading) return;
-    applyCandidate(event.target.files?.[0] ?? null);
+    applyCandidate(event.target.files?.[0] ?? null, false);
   };
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (disabled || isUploading || uploaded) return;
     event.preventDefault();
+    if (disabled || isUploading || uploaded) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      return;
+    }
     dragDepthRef.current += 1;
     setDragging(true);
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (disabled || isUploading || uploaded) return;
     event.preventDefault();
+    if (disabled || isUploading || uploaded) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      return;
+    }
     if (!dragging) setDragging(true);
   };
 
@@ -179,12 +194,13 @@ export function MeetingMediaDropzone({
     if (disabled || isUploading || uploaded) return;
     const dropped = event.dataTransfer?.files?.[0] ?? null;
     if (dropped) {
-      applyCandidate(dropped);
+      applyCandidate(dropped, true);
     }
   };
 
   const openPicker = () => {
     if (disabled || isUploading || uploaded) return;
+    clearNativeInput();
     inputRef.current?.click();
   };
 
@@ -260,6 +276,9 @@ export function MeetingMediaDropzone({
               size="sm"
               className="shrink-0 max-md:min-h-11 max-md:min-w-11"
               disabled={disabled || isUploading || uploaded}
+              aria-label={kind === 'audio' ? t('record.mediaUpload.chooseAudioFile') : t('record.mediaUpload.chooseVideoFile')}
+              aria-describedby={mergedDescribedBy}
+              aria-invalid={validationError !== null || undefined}
               onClick={openPicker}
               data-testid={`${id}-pick`}
             >
@@ -303,6 +322,9 @@ export function MeetingMediaDropzone({
                     size="sm"
                     className="max-md:min-h-11 max-md:min-w-11"
                     disabled={disabled}
+                    aria-label={kind === 'audio' ? t('record.mediaUpload.replaceAudioFile') : t('record.mediaUpload.replaceVideoFile')}
+                    aria-describedby={mergedDescribedBy}
+                    aria-invalid={validationError !== null || undefined}
                     onClick={openPicker}
                     data-testid={`${id}-replace`}
                   >
@@ -353,7 +375,11 @@ export function MeetingMediaDropzone({
                     {`${progress.percent}% · ${loadedText} / ${totalText}`}
                   </span>
                 </div>
-                {onCancel && (
+                {isProcessing ? (
+                  <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid={`${id}-processing`}>
+                    {t('record.mediaUpload.processing')}
+                  </p>
+                ) : onCancel ? (
                   <div className="flex justify-end">
                     <Button
                       type="button"
@@ -367,7 +393,7 @@ export function MeetingMediaDropzone({
                       {t('record.mediaUpload.cancel')}
                     </Button>
                   </div>
-                )}
+                ) : null}
               </div>
             )}
 
@@ -400,7 +426,7 @@ export function MeetingMediaDropzone({
       {validationError !== null && (
         <div data-testid={`${id}-validation-error`}>
           <ErrorText id={errorId}>
-            {t(validationMessageKey(kind, validationError))}
+            {t(validationMessageKey(kind, validationError.error, validationError.extractAudio))}
           </ErrorText>
         </div>
       )}

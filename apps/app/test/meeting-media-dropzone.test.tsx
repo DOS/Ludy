@@ -169,5 +169,54 @@ describe('MeetingMediaDropzone (#13870)', () => {
     expect(container.querySelector('[data-testid="meeting-audio-uploaded-badge"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="meeting-audio-remove"]')).toBeNull();
     expect(container.querySelector('#meeting-audio')!.disabled).toBe(true);
+
+    // At 100% bytes sent, Cancel is replaced by a processing notice while the server seals the media.
+    await renderProps({
+      id: 'meeting-audio',
+      kind: 'audio',
+      file,
+      onFileChange,
+      progress: { loaded: 1024, total: 1024, percent: 100 },
+      onCancel,
+    });
+    expect(container.querySelector('[data-testid="meeting-audio-cancel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-audio-processing"]')).not.toBeNull();
+  });
+
+  it('prevents default browser drop navigation when locked and shows 2 GB error for oversized MP4 in audio field', async () => {
+    const onFileChange = vi.fn();
+    const { container, renderProps } = await mount({
+      id: 'meeting-audio',
+      kind: 'audio',
+      file: null,
+      onFileChange,
+      disabled: true,
+    });
+
+    const dropzone = container.querySelector('[data-testid="meeting-audio-dropzone"]')!;
+    const preventDefault = vi.fn();
+    const dataTransfer = { dropEffect: 'copy', files: [] };
+    await act(async () => {
+      dropzone.dispatchEvent({ type: 'dragover', bubbles: true, cancelable: true, preventDefault, dataTransfer });
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(dataTransfer.dropEffect).toBe('none');
+    expect(dropzone.getAttribute('data-dragging')).toBe('false');
+
+    // Re-enable and drop an MP4 > 2 GB: error must cite 2 GB, not 300 MB.
+    await renderProps({ id: 'meeting-audio', kind: 'audio', file: null, onFileChange, disabled: false });
+    const hugeVideo = { name: 'huge.mp4', type: 'video/mp4', size: 2 * 1024 * 1024 * 1024 + 1 } as File;
+    await act(async () => {
+      dispatchDrop(dropzone, hugeVideo);
+    });
+    const errorText = container.querySelector('[data-testid="meeting-audio-validation-error"]')!.textContent;
+    expect(errorText).toContain('2 GB');
+    expect(errorText).not.toContain('300 MB');
+
+    // Visible pick button has a field-specific accessible name and references the validation error.
+    const pickBtn = container.querySelector('[data-testid="meeting-audio-pick"]')!;
+    expect(pickBtn.getAttribute('aria-label')).toContain('audio');
+    expect(pickBtn.getAttribute('aria-invalid')).toBe('true');
+    expect(pickBtn.getAttribute('aria-describedby')).toBeTruthy();
   });
 });

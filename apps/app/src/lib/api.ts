@@ -450,7 +450,8 @@ async function sendWithProgress(input: {
     };
     xhr.onerror = () => {
       cleanup();
-      reject(new TypeError('Network request failed'));
+      // Match standard fetch() browser text so isNetworkFailure() maps XHR drops to common.networkError.
+      reject(new TypeError('Failed to fetch'));
     };
     xhr.onabort = () => {
       cleanup();
