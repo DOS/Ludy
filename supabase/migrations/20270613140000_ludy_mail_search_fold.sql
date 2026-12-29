@@ -6,7 +6,8 @@
 -- Bcc is left out on purpose. Idempotent; no column, table grant or policy changes.
 SET LOCAL lock_timeout = '2s';
 
--- One definition for the trigger and the backfill. Pure: reads no table and no setting.
+-- One definition for the trigger and the backfill of stored emails, which is the next file: this one locks the table
+-- against writes until it commits, so it must stay short. Pure: reads no table and no setting.
 CREATE OR REPLACE FUNCTION ludy_mail.message_search_vector(
   p_subject text,
   p_from_address text,
@@ -66,9 +67,3 @@ CREATE OR REPLACE TRIGGER a_message_refresh_search_tsv
   BEFORE INSERT OR UPDATE OF subject, from_address, from_name, to_addresses, cc_addresses, body_text
   ON ludy_mail.message
   FOR EACH ROW EXECUTE FUNCTION ludy_mail.message_refresh_search_tsv();
-
--- Emails already stored. search_tsv is not in the trigger's column list, so this does not compute it twice.
-UPDATE ludy_mail.message
-   SET search_tsv = ludy_mail.message_search_vector(
-         subject, from_address, from_name, to_addresses, cc_addresses, body_text
-       );

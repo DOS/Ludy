@@ -530,16 +530,32 @@ export async function refreshFolderUnreadCounts(
 // Queries
 // ============================================================================
 
+// The letters ludy_kernel.search_fold keeps: a to z and the Vietnamese ones. It turns any other letter into a space.
+const FOLDED_LETTERS = 'a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ';
+const OTHER_LETTER = new RegExp(`[^\\P{L}${FOLDED_LETTERS}]`, 'u');
+const FOLDED_WORD = new RegExp(`[0-9${FOLDED_LETTERS}]+`, 'gu');
+// ludy_kernel.search_query reads the first 8 words only.
+const SEARCH_QUERY_WORDS = 8;
+
 /**
- * What the person typed, as a tsquery for ludy_mail.message.search_tsv or ludy_kernel.search_vector (#13745).
- * Latin text also matches without accents and by the start of each word. Folding drops other scripts, so a search
- * that holds one (Chinese, Korean...) keeps to the words as typed instead of matching on what is left of it.
+ * The words of a search that can be matched without accents (#13745). None when it holds a letter folding would drop
+ * (Chinese, "ü"...): such a search keeps to the words as typed instead of matching on what is left of them.
  */
+function foldableWords(search: string): string[] {
+  const text = search.normalize('NFC').toLowerCase();
+  return OTHER_LETTER.test(text) ? [] : (text.match(FOLDED_WORD) ?? []);
+}
+
+/** What the person typed, as a tsquery for search_tsv: every word as typed, or every word without accents and by its start. */
 function mailSearchQuery(search: string): RawBuilder<unknown> {
   const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})`;
-  const hasOtherScript = /[^\p{Script=Latin}\P{L}]/u.test(search);
-  if (hasOtherScript) return asTyped;
-  return sql`(${asTyped} || COALESCE(ludy_kernel.search_query(${search}), ''::pg_catalog.tsquery))`;
+  const words = foldableWords(search);
+  if (words.length === 0) return asTyped;
+  const parts: RawBuilder<unknown>[] = [];
+  for (let i = 0; i < words.length; i += SEARCH_QUERY_WORDS) {
+    parts.push(sql`ludy_kernel.search_query(${words.slice(i, i + SEARCH_QUERY_WORDS).join(' ')})`);
+  }
+  return sql`(${asTyped} || (${sql.join(parts, sql` && `)}))`;
 }
 
 export const mailFolderList = defineQuery({
@@ -1040,12 +1056,17 @@ export const mailAttachmentList = defineQuery({
     if (input.search) {
       const escaped = input.search.replace(/[%_\\]/g, '\\$&');
       const pattern = `%${escaped}%`;
+      const foldedWords = foldableWords(input.search);
       query = query.where((eb) =>
         eb.or([
           sql<boolean>`a.filename ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`t.subject ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`m.from_address ILIKE ${pattern} ESCAPE '\\'`,
-          sql<boolean>`ludy_kernel.search_vector(a.filename || ' ' || t.subject || ' ' || m.from_address || ' ' || COALESCE(m.from_name, '')) @@ ${mailSearchQuery(input.search!)}`,
+          ...(foldedWords.length > 0
+            ? [
+                sql<boolean>`pg_catalog.strpos(ludy_kernel.search_fold(a.filename || ' ' || t.subject || ' ' || m.from_address || ' ' || COALESCE(m.from_name, '')), ludy_kernel.search_fold(${foldedWords.join(' ')})) > 0`,
+              ]
+            : []),
         ]),
       );
     }

@@ -30,7 +30,7 @@ import { contextToken } from './invariant/fixtures/context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SEARCH_FOLD_MIGRATION = '20270613140000_ludy_mail_search_fold.sql';
+const SEARCH_BACKFILL_MIGRATION = '20270613150000_ludy_mail_search_backfill.sql';
 const suite = ADMIN ? describe : describe.skip;
 
 const MAIL_TENANT_TABLES = [
@@ -680,6 +680,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
             bccAddresses: [{ email: 'giamdoc@kinmat.test', name: null }],
           }),
           mail('chinese', { subject: '报价单 invoice' }),
+          mail('german', { subject: 'Rechnung für Februar' }),
+          mail('long', { subject: 'mot hai ba bon nam sau bay tam chin' }),
         ],
       },
       { actor: { type: 'system', component: 'mail.sync' }, orgId },
@@ -706,6 +708,12 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       // The Chinese word is not dropped: it does not match every email with an invoice, or a word start.
       ['合同 invoice', []],
       ['bao gia hoasen', []],
+      // Folding would leave "f" and "r" of this word, which start words of other emails.
+      ['für', ['german']],
+      ['für rechn', []],
+      // Every word counts, also after the eighth.
+      ['một hai ba bốn năm sáu bảy tám chín', ['long']],
+      ['một hai ba bốn năm sáu bảy tám mười', []],
       ['???', []],
     ] as const) {
       expect(await find(search), search).toEqual(keys);
@@ -751,8 +759,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       (
         await api.query<MailAttachmentFinderItem[]>('mail.attachment.list', { mailboxId: shared.id, search }, { actor: asUser(owner.id), orgId })
       ).map((item) => item.filename);
-    for (const search of ['hoa don', 'bao gia', 'nguyen van', 'óa đơn']) expect(await files(search), search).toEqual(['Hóa đơn-T12.pdf']);
-    expect(await files('hop dong')).toEqual([]);
+    for (const search of ['hoa don', 'bao gia', 'nguyen van', 'óa đơn', 'oa don']) expect(await files(search), search).toEqual(['Hóa đơn-T12.pdf']);
+    for (const search of ['hop dong', '???', 'ü']) expect(await files(search), search).toEqual([]);
 
     // A recipient taken out of an email leaves the index (personal-data erasure rewrites this column).
     await withAdmin((c) =>
@@ -761,8 +769,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await find('tran thi thu')).toEqual([]);
     expect(await find('ketoan')).toEqual(['sent']);
 
-    // The migration also indexes the emails stored before it, and can run again.
-    const migration = await readFile(join(MIGRATIONS, SEARCH_FOLD_MIGRATION), 'utf8');
+    // The backfill indexes the emails stored before it, and can run again.
+    const migration = await readFile(join(MIGRATIONS, SEARCH_BACKFILL_MIGRATION), 'utf8');
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_mail.message SET search_tsv = pg_catalog.to_tsvector('simple', subject) WHERE org_id = $1 AND id = $2`, [orgId, quoteId]);
     });
