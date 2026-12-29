@@ -642,9 +642,12 @@ export const analyticsOverviewSeries = defineQuery({
       .limit(MAX_SERIES_POINTS)
       .execute();
     const isIncompleteSeriesMonth = isFullCalendarMonthRange(from, to) && today >= from && today < to;
+    const isPartialFutureEndRange = !isIncompleteSeriesMonth && from <= today && today < to;
     const kpiBounds = isIncompleteSeriesMonth
       ? monthToDateRanges(from.slice(0, 7), today)
-      : { range: { from, to }, prevRange: previousPeriodRange(from, to) };
+      : isPartialFutureEndRange
+        ? { range: { from, to: today }, prevRange: previousPeriodRange(from, today) }
+        : { range: { from, to }, prevRange: previousPeriodRange(from, to) };
     const kpis = await loadCrossAppKpis(
       ctx,
       kpiBounds.range,

@@ -693,6 +693,16 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       expect(futureOverview.comparison?.crm.wonDealsCount.deltaPct).toBeNull();
       expect(futureOverview.comparison?.crm.wonAmount.deltaPct).toBeNull();
       expect(futureOverview.comparison?.marketing.blendedRoas).toBeNull();
+
+      // Non-full-month series spanning today (Dec 1..20 with today = Dec 15) clamps KPI bounds to Dec 1..15 vs Nov 16..30.
+      const partialFutureSeries = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-20', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(partialFutureSeries.comparison?.previousFrom).toBe('2026-11-16');
+      expect(partialFutureSeries.comparison?.previousTo).toBe('2026-11-30');
+      expect(partialFutureSeries.comparison?.finance.snapshotTo).toBe('2026-12-15');
     } finally {
       vi.useRealTimers();
     }
@@ -714,36 +724,43 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         [org.orgId],
       );
       const entityId = entityRes.rows[0]?.id;
-      const entryOct = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.journal_entry
-           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Oct 31 month-end revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
-        [org.orgId, entryOct, randomUUID(), entityId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line
-           (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Oct 31', $3::uuid),
-                ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
-        [org.orgId, entryOct, entityId],
-      );
-      // Seed non-zero November revenue (300) and expense (100) so the incomplete-month guard is meaningfully exercised.
-      const entryNov = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.journal_entry
-           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, '2026-11-15'::date, 'Nov revenue and opex', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
-        [org.orgId, entryNov, randomUUID(), entityId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line
-           (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, 1, '111', '200', '0', 'Cash Nov 15', $3::uuid),
-                ($1::uuid, $2::uuid, 2, '642', '100', '0', 'Expense Nov 15', $3::uuid),
-                ($1::uuid, $2::uuid, 3, '511', '0', '300', 'Revenue Nov 15', $3::uuid)`,
-        [org.orgId, entryNov, entityId],
-      );
+      await c.query('BEGIN');
+      try {
+        const entryOct = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Oct 31 month-end revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+          [org.orgId, entryOct, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Oct 31', $3::uuid),
+                  ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
+          [org.orgId, entryOct, entityId],
+        );
+        // Seed non-zero November revenue (300) and expense (100) so the incomplete-month guard is meaningfully exercised.
+        const entryNov = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '2026-11-15'::date, 'Nov revenue and opex', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+          [org.orgId, entryNov, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, '111', '200', '0', 'Cash Nov 15', $3::uuid),
+                  ($1::uuid, $2::uuid, 2, '642', '100', '0', 'Expense Nov 15', $3::uuid),
+                  ($1::uuid, $2::uuid, 3, '511', '0', '300', 'Revenue Nov 15', $3::uuid)`,
+          [org.orgId, entryNov, entityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     const overview = await rt.execute<AnalyticsOverviewView>(
