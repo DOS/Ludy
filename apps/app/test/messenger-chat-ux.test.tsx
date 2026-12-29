@@ -116,7 +116,7 @@ const MEMBER_PROFILES = new Map<string, MessengerProfileSubject>([
       displayName: 'Anh Le',
       subtitle: 'Chủ sở hữu',
       roleLabel: 'Chủ sở hữu',
-      email: 'joy@ludy.vn',
+      email: 'owner@example.com',
       isMe: true,
       canDirectMessage: false,
     },
@@ -129,7 +129,7 @@ const MEMBER_PROFILES = new Map<string, MessengerProfileSubject>([
       displayName: 'Linh Nguyễn',
       subtitle: 'Thành viên',
       roleLabel: 'Thành viên',
-      email: 'linh@ludy.vn',
+      email: 'member@example.com',
       isMe: false,
       canDirectMessage: true,
     },
@@ -287,7 +287,7 @@ describe('Chat UX Part 1 components (#13782)', () => {
     expect(profileHtml).toContain('data-panel-kind="profile"');
     expect(profileHtml).toContain('data-panel-mode="overlay"');
     expect(profileHtml).toContain('data-testid="messenger-right-panel-backdrop"');
-    expect(profileHtml).toContain('linh@ludy.vn');
+    expect(profileHtml).toContain('member@example.com');
     expect(profileHtml).toContain(`data-testid="messenger-profile-panel-dm-${USER_LINH}"`);
 
     const viewerProfileHtml = renderWithIntl(

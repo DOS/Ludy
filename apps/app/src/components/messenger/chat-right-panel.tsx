@@ -379,7 +379,7 @@ function ChannelSettingsPanelBody({
       <div className="flex items-center gap-3 border-b border-border/60 pb-3">
         <span
           aria-hidden="true"
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-base font-bold text-white"
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-primary/30 bg-primary/15 text-base font-bold text-primary"
         >
           {channel.kind === 'dm' ? '@' : '#'}
         </span>

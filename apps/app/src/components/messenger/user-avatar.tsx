@@ -8,13 +8,13 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { coworkerAvatarTone, coworkerInitial, humanInitials } from '../../lib/messenger-mentions.ts';
 
-const AVATAR_GRADIENTS = [
-  'bg-gradient-to-br from-blue-600 to-sky-500 text-white',
-  'bg-gradient-to-br from-emerald-600 to-teal-500 text-white',
-  'bg-gradient-to-br from-violet-600 to-purple-500 text-white',
-  'bg-gradient-to-br from-orange-500 to-rose-500 text-white',
-  'bg-gradient-to-br from-indigo-600 to-blue-500 text-white',
-  'bg-gradient-to-br from-amber-600 to-orange-500 text-white',
+const AVATAR_TONES = [
+  'border border-primary/30 bg-primary/15 text-primary',
+  'border border-success/35 bg-success/15 text-success',
+  'border border-proposal/35 bg-proposal/15 text-proposal',
+  'border border-brand-spark/35 bg-brand-spark/15 text-brand-spark',
+  'border border-link/30 bg-link/15 text-link',
+  'border border-warning/40 bg-warning/15 text-foreground',
 ] as const;
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -108,8 +108,8 @@ export function UserAvatar({
 
   const resolvedRounded = rounded ?? (size === 'xl' ? '2xl' : size === 'lg' ? 'xl' : 'lg');
   const showImage = safeSrc !== null && !imgFailed;
-  const gradientClass =
-    AVATAR_GRADIENTS[hashSeed((seed || name || 'ludy').toLowerCase()) % AVATAR_GRADIENTS.length]!;
+  const toneClass =
+    AVATAR_TONES[hashSeed((seed || name || 'ludy').toLowerCase()) % AVATAR_TONES.length]!;
 
   const fallbackClass = isAi
     ? cn('border', coworkerAvatarTone(coworkerKey))
@@ -117,7 +117,7 @@ export function UserAvatar({
       ? 'border border-border bg-muted text-muted-foreground'
       : isApp
         ? 'border border-primary/30 bg-primary/10 text-primary'
-        : gradientClass;
+        : toneClass;
 
   return (
     <span
