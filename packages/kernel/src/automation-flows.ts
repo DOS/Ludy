@@ -6046,6 +6046,11 @@ async function loadDryRunSamples(
     }
 
     case 'sign.obligation.renewal_due': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching crm.booking.scheduled and sign_ops_pulse) so org-wide renewals never leak.
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
       const { rows } = await sql<{
         id: string;
         envelope_id: string;
@@ -7539,8 +7544,9 @@ export const flowScheduleCandidates = defineCommand({
           AND NOT EXISTS (
             SELECT 1 FROM ludy_kernel.proposal p
             WHERE p.org_id = ${ctx.orgId}::uuid
-              AND p.source_flow_id = ${flow.id}::uuid
               AND p.status = 'pending'
+              AND p.command = ${SIGN_FLOW_DRAFT_COMMAND}
+              AND p.payload ->> 'relationshipKind' = 'renewal'
               AND p.payload ->> 'sourceEnvelopeId' = el.envelope_id::text
           )
           AND NOT EXISTS (

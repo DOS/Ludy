@@ -675,7 +675,8 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         actionType: 'sign.envelope_draft.create_approved',
         when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
         config: {
-          title: 'Đề xuất bản nháp gia hạn hợp đồng {{trigger.envelope.id}}',
+          title:
+            'Đề xuất bản nháp gia hạn hợp đồng (mốc {{trigger.obligation.bucket}}, hết hạn {{trigger.obligation.expiryDate}})',
           payload: {
             sourceEnvelopeId: '{{trigger.envelope.id}}',
             relationshipKind: 'renewal',

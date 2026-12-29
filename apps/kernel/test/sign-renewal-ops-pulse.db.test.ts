@@ -24,8 +24,10 @@ import {
   type VyRoutineDomainReadResult,
 } from '@ludy/kernel';
 import {
+  FLOW_SCHEDULE_TRIGGER_EVENTS,
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
+  VY_ROUTINE_DOMAIN_READS,
   type FlowDryRunResult,
   type FlowTemplateView,
   type FlowView,
@@ -436,6 +438,9 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
   });
 
   it('lists and installs sign_renewal_draft_proposal in one click with zero em dashes and no Ask Ly buttons', async () => {
+    expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('sign.obligation.renewal_due');
+    expect(VY_ROUTINE_DOMAIN_READS).toContain('sign_ops_pulse');
+
     const spec = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_renewal_draft_proposal');
     expect(spec).toBeDefined();
     expect(spec!.titleVi).not.toMatch(/[\u2013\u2014]/);
@@ -512,17 +517,19 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       },
     );
     expect(firstPass.status).toBe('waiting_ai');
+    expect(firstPass.runId).toBeTruthy();
+    const d7RunId = firstPass.runId!;
 
     const aiRes = await runAutomationFlowAiJob(
       {
         runtime: worker,
         flowAiRunner: null,
-        aiMeter: systemMeter(worker),
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
       },
       {
         orgId: orgA,
         flowId: flow.id,
-        runId: firstPass.runId,
+        runId: d7RunId,
         stepIndex: 0,
         idempotencyKey: candD7.idempotencyKey,
         triggerEventId: candD7.triggerEventId,
@@ -584,12 +591,14 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
         idempotencyKey: candD14.idempotencyKey,
       },
     );
+    expect(d14First.runId).toBeTruthy();
+    const d14RunId = d14First.runId!;
     const d14Ai = await runAutomationFlowAiJob(
-      { runtime: worker, flowAiRunner: stubRunner, aiMeter: systemMeter(worker) },
+      { runtime: worker, flowAiRunner: stubRunner, aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }) },
       {
         orgId: orgA,
         flowId: flow.id,
-        runId: d14First.runId,
+        runId: d14RunId,
         stepIndex: 0,
         idempotencyKey: candD14.idempotencyKey,
         triggerEventId: candD14.triggerEventId,
@@ -722,16 +731,25 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       expect(blocked.reasonCode, label).toBe('RECORD_UNREADABLE');
     }
 
-    // Dry run returns only the 3 safe Org A obligations with zero PII.
-    const dryRun = await app.query<FlowDryRunResult>(
+    // Dry run fails closed for entity-scoped flows/requests (eSign envelopes have no legal_entity_id)
+    // and returns only the 3 safe Org A obligations with zero PII for org-scoped dry runs.
+    const entityScopedDryRun = await app.query<FlowDryRunResult>(
       'kernel.flow.dry_run',
       { flowId: flow.id, limit: 20 },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(dryRun.checked).toBe(3);
-    expect(dryRun.matched).toBe(3);
-    expect(JSON.stringify(dryRun.samples)).not.toContain('PII-COUNTERPARTY');
-    expect(JSON.stringify(dryRun.samples)).not.toContain('SECRET-');
+    expect(entityScopedDryRun.checked).toBe(0);
+    expect(entityScopedDryRun.samples).toEqual([]);
+
+    const orgScopedDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { triggerType: 'schedule', triggerEvent: 'sign.obligation.renewal_due', limit: 20 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(orgScopedDryRun.checked).toBe(3);
+    expect(orgScopedDryRun.matched).toBe(3);
+    expect(JSON.stringify(orgScopedDryRun.samples)).not.toContain('PII-COUNTERPARTY');
+    expect(JSON.stringify(orgScopedDryRun.samples)).not.toContain('SECRET-');
   });
 
   it('returns non-confidential count-only sign_ops_pulse in Vy Routines and isolates orgs and disabled sign app', async () => {

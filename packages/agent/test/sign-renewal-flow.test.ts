@@ -5,19 +5,13 @@
 //   - sign.obligation.renewal_due trigger and sign_renewal_draft_proposal template metadata
 import { describe, expect, it } from 'vitest';
 import {
-  FLOW_SCHEDULE_TRIGGER_EVENTS,
-  VY_ROUTINE_DOMAIN_READS,
-} from '@ludy/kernel-contract';
-import {
   VY_ROUTINE_DRAFT_DOMAIN_READS,
   parseVyRoutineDraftDeterministic,
 } from '../src/vy-routine.ts';
 import { runFlowAiDeterministicFallback } from '../src/automation-flows.ts';
 
 describe('Wave 37-5 sign renewal brief flow fallback & sign_ops_pulse (#13755)', () => {
-  it('registers sign.obligation.renewal_due and sign_ops_pulse in contracts', () => {
-    expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('sign.obligation.renewal_due');
-    expect(VY_ROUTINE_DOMAIN_READS).toContain('sign_ops_pulse');
+  it('registers sign_ops_pulse in the agent routine draft parser allowlist', () => {
     expect(VY_ROUTINE_DRAFT_DOMAIN_READS).toContain('sign_ops_pulse');
   });
 
