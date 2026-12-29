@@ -215,8 +215,23 @@ BEGIN
   WITH latest_emp AS (
     SELECT DISTINCT ON (pe.employee_id)
       pe.employee_id,
+      pe.effective_from,
+      pe.contract_type,
+      pe.term_months,
       pe.probation_end_on,
-      pe.contract_end_on
+      pe.contract_end_on AS raw_contract_end_on,
+      CASE
+        WHEN pe.contract_type = 'fixed_term' THEN
+          coalesce(
+            pe.contract_end_on,
+            CASE
+              WHEN pe.term_months IS NOT NULL
+                THEN (pe.effective_from + pg_catalog.make_interval(months => pe.term_months) - interval '1 day')::date
+              ELSE NULL
+            END
+          )
+        ELSE NULL
+      END AS effective_contract_end_on
     FROM ludy_hr.payroll_employment pe
     INNER JOIN ludy_hr.payroll_employee e
       ON e.org_id = pe.org_id
@@ -234,20 +249,40 @@ BEGIN
   ),
   raw_alerts AS (
     SELECT
-      employee_id,
+      le.employee_id,
       'probation_ending'::text AS kind,
-      (probation_end_on - p_as_of)::integer AS days_until
-    FROM latest_emp
-    WHERE probation_end_on IS NOT NULL
-      AND probation_end_on <= v_cutoff
+      (le.probation_end_on - p_as_of)::integer AS days_until
+    FROM latest_emp le
+    WHERE le.probation_end_on IS NOT NULL
+      AND le.probation_end_on <= v_cutoff
+      AND NOT EXISTS (
+        SELECT 1
+          FROM ludy_hr.payroll_employment fut
+         WHERE fut.org_id = v_org
+           AND fut.employee_id = le.employee_id
+           AND fut.effective_from > pg_catalog.greatest(p_as_of, le.probation_end_on)
+           AND fut.probation_end_on IS NULL
+      )
     UNION ALL
     SELECT
-      employee_id,
+      le.employee_id,
       'contract_expiring'::text AS kind,
-      (contract_end_on - p_as_of)::integer AS days_until
-    FROM latest_emp
-    WHERE contract_end_on IS NOT NULL
-      AND contract_end_on <= v_cutoff
+      (le.effective_contract_end_on - p_as_of)::integer AS days_until
+    FROM latest_emp le
+    WHERE le.contract_type = 'fixed_term'
+      AND le.effective_contract_end_on IS NOT NULL
+      AND le.effective_contract_end_on <= v_cutoff
+      AND NOT EXISTS (
+        SELECT 1
+          FROM ludy_hr.payroll_employment fut
+         WHERE fut.org_id = v_org
+           AND fut.employee_id = le.employee_id
+           AND fut.effective_from > le.effective_from
+           AND (
+             fut.contract_end_on IS DISTINCT FROM le.raw_contract_end_on
+             OR (le.raw_contract_end_on IS NOT NULL AND fut.effective_from > le.raw_contract_end_on)
+           )
+      )
   ),
   ordered AS (
     SELECT
@@ -520,8 +555,24 @@ BEGIN
 
   WITH latest_emp AS (
     SELECT DISTINCT ON (pe.employee_id)
+      pe.employee_id,
+      pe.effective_from,
+      pe.contract_type,
+      pe.term_months,
       pe.probation_end_on,
-      pe.contract_end_on
+      pe.contract_end_on AS raw_contract_end_on,
+      CASE
+        WHEN pe.contract_type = 'fixed_term' THEN
+          coalesce(
+            pe.contract_end_on,
+            CASE
+              WHEN pe.term_months IS NOT NULL
+                THEN (pe.effective_from + pg_catalog.make_interval(months => pe.term_months) - interval '1 day')::date
+              ELSE NULL
+            END
+          )
+        ELSE NULL
+      END AS effective_contract_end_on
     FROM ludy_hr.payroll_employment pe
     INNER JOIN ludy_hr.payroll_employee e
       ON e.org_id = pe.org_id
@@ -537,10 +588,36 @@ BEGIN
     ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
   )
   SELECT
-    pg_catalog.count(*) FILTER (WHERE probation_end_on IS NOT NULL AND probation_end_on BETWEEN p_as_of AND v_cutoff),
-    pg_catalog.count(*) FILTER (WHERE contract_end_on IS NOT NULL AND contract_end_on BETWEEN p_as_of AND v_cutoff)
+    pg_catalog.count(*) FILTER (
+      WHERE le.probation_end_on IS NOT NULL
+        AND le.probation_end_on BETWEEN p_as_of AND v_cutoff
+        AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment fut
+           WHERE fut.org_id = v_org
+             AND fut.employee_id = le.employee_id
+             AND fut.effective_from > pg_catalog.greatest(p_as_of, le.probation_end_on)
+             AND fut.probation_end_on IS NULL
+        )
+    ),
+    pg_catalog.count(*) FILTER (
+      WHERE le.contract_type = 'fixed_term'
+        AND le.effective_contract_end_on IS NOT NULL
+        AND le.effective_contract_end_on BETWEEN p_as_of AND v_cutoff
+        AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment fut
+           WHERE fut.org_id = v_org
+             AND fut.employee_id = le.employee_id
+             AND fut.effective_from > le.effective_from
+             AND (
+               fut.contract_end_on IS DISTINCT FROM le.raw_contract_end_on
+               OR (le.raw_contract_end_on IS NOT NULL AND fut.effective_from > le.raw_contract_end_on)
+             )
+        )
+    )
   INTO v_probation, v_contract
-  FROM latest_emp;
+  FROM latest_emp le;
 
   SELECT
     pg_catalog.count(*),

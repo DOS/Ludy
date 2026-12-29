@@ -65,6 +65,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
   const privateOnboardingTitle = 'ONBOARDING-LAPTOP-13753';
   const privateLeaveReason = 'PRIVATE-LEAVE-REASON-13753';
   let empActiveA1 = '';
+  let empResolvedA1 = '';
   let empPreExitA1 = '';
   let empDisclosedExitA1 = '';
   let empErasedA1 = '';
@@ -122,6 +123,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       privateOnboardingTitle,
       privateLeaveReason,
       empActiveA1,
+      empResolvedA1,
       empPreExitA1,
       empDisclosedExitA1,
       empErasedA1,
@@ -184,6 +186,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
     companyGrantA = randomUUID();
     memberGrantA = randomUUID();
     empActiveA1 = randomUUID();
+    empResolvedA1 = randomUUID();
     empPreExitA1 = randomUUID();
     empDisclosedExitA1 = randomUUID();
     empErasedA1 = randomUUID();
@@ -198,7 +201,9 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
     const yesterday = addDays(vnToday, -1);
     const in5Days = addDays(vnToday, 5);
     const in20Days = addDays(vnToday, 20);
+    const in21Days = addDays(vnToday, 21);
     const in60Days = addDays(vnToday, 60);
+    const in365Days = addDays(vnToday, 365);
     const monthVn = vnToday.slice(0, 7);
 
     await admin(async (c) => {
@@ -239,6 +244,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
         `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, phone, address, job_title, status, ended_on, erased_at, bank_code, created_by)
          VALUES
            ($1, $2, $3, $4, $5, $6, $7, 'active', NULL, NULL, 'VCB', $8),
+           ($1, $20, $3, 'Resolved Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $9, $3, 'Pre Exit Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $10, $3, 'Disclosed Exit Emp', NULL, NULL, NULL, 'ended', $11, NULL, NULL, $8),
            ($1, $12, $3, 'Erased Emp', NULL, NULL, NULL, 'ended', $11, now(), NULL, $8),
@@ -251,20 +257,26 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
           empErasedA1,
           empActiveA2, entityA2,
           orgB, empActiveB1, entityB1, users.ownerB,
+          empResolvedA1,
         ],
       );
 
       // Employment terms with sensitive salary amounts (must NEVER leak)
+      // empResolvedA1 has a recorded future conversion & renewal, so it MUST NOT trigger either alert.
       await c.query(
         `INSERT INTO ludy_hr.payroll_employment (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_wage, probation_end_on, contract_end_on, created_by)
          VALUES
            ($1, $2, $3, $4, $5, 'fixed_term', 'I', $6, $7, $8, $9, $10),
+           ($1, $20, $3, $21, $5, 'fixed_term', 'I', 40000000, 35000000, $8, $9, $10),
+           ($1, $22, $3, $21, $23, 'fixed_term', 'I', 42000000, NULL, NULL, $24, $10),
            ($1, $11, $12, $13, $5, 'fixed_term', 'I', 45000000, NULL, NULL, $14, $10),
            ($15, $16, $17, $18, $5, 'fixed_term', 'I', 55000000, NULL, $8, NULL, $19)`,
         [
           orgA, randomUUID(), entityA1, empActiveA1, yesterday, privateSalaryA, privateProbationWageA, in5Days, in20Days, users.ownerA,
           randomUUID(), entityA2, empActiveA2, in60Days,
           orgB, randomUUID(), entityB1, empActiveB1, users.ownerB,
+          randomUUID(), empResolvedA1,
+          randomUUID(), in21Days, in365Days,
         ],
       );
 
