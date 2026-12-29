@@ -18,7 +18,6 @@ import {
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-  SIGN_MAX_LINK_HOURS,
   SIGN_MAX_SIGNERS,
   zApprovedCall,
   zSignEnvelopeDraftCreateApprovedPayload,
@@ -48,6 +47,7 @@ import {
 } from './reminders.ts';
 import {
   SIGNING_EVENT_WRITE,
+  SIGN_MAX_LINK_HOURS,
   actorLabelOfCtx,
   assertEsignQuotaForCreate,
   assertSignSourceFileConfidentiality,
@@ -494,15 +494,29 @@ async function resolveTemplateRolesStrict(
       .where('role', 'in', ['owner', 'admin', 'member'])
       .execute();
     const activeSet = new Set(activeWriters.map((m) => m.user_id));
-    const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
-      SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
-    `.execute(ctx.trx);
-    for (const p of profileRows) {
-      if (activeSet.has(p.user_id)) {
-        fixedProfiles.set(p.user_id, {
-          displayName: p.display_name ? p.display_name.trim() : null,
-          email: p.email ? p.email.trim().toLowerCase() : null,
-        });
+    if (ctx.actor.type === 'system') {
+      const { rows: emailRows } = await sql<{ user_id: string; email: string | null }>`
+        SELECT user_id, email FROM ludy_kernel.member_emails(${fixedUserIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const p of emailRows) {
+        if (activeSet.has(p.user_id)) {
+          fixedProfiles.set(p.user_id, {
+            displayName: null,
+            email: p.email ? p.email.trim().toLowerCase() : null,
+          });
+        }
+      }
+    } else {
+      const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
+        SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const p of profileRows) {
+        if (activeSet.has(p.user_id)) {
+          fixedProfiles.set(p.user_id, {
+            displayName: p.display_name ? p.display_name.trim() : null,
+            email: p.email ? p.email.trim().toLowerCase() : null,
+          });
+        }
       }
     }
     for (const uid of fixedUserIds) {
