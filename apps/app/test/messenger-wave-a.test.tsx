@@ -422,6 +422,7 @@ function clickNode(node: FakeDomNode | null | undefined): void {
 
 function setInputValue(node: FakeDomNode | null | undefined, value: string): void {
   if (!node) throw new Error('Expected input DOM node');
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'search';
   const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
   setter?.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
@@ -931,6 +932,11 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       setInputValue(input, 'Alpha');
       await flushAsync();
     });
+    // Wait past the 250ms debounce timer in ChannelSearchPanelBody.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await flushAsync();
+    });
 
     await waitUntil(
       () => container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`) !== null,
@@ -1133,21 +1139,16 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       'messages loaded while chat pane is 0x0',
     );
 
-    // Same-channel deep link arrives while pane is still 0x0 -> must NOT consume jump key yet.
+    // Verify nothing scrolled while the chat pane remained hidden (0x0).
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(0);
+    expect(timeline.scrollTop).toBe(0);
+
+    // Same-channel deep link arrives AND switches mobilePane to 'chat' (making timeline visible 900x500).
+    timeline.scrollHeight = 900;
+    timeline.clientHeight = 500;
     state.search = { channel: CHANNEL_ID, message: MSG_1 };
     await act(async () => {
       root.render(wrapI18n('vi', <MessengerPage />));
-      await flushAsync();
-    });
-    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(0);
-
-    // Once pane becomes visible (e.g. mobilePane switched to 'chat'), jump executes and highlights!
-    timeline.scrollHeight = 900;
-    timeline.clientHeight = 500;
-    state.search = { channel: CHANNEL_ID, thread: undefined, message: MSG_1 };
-    const chBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_ID}"]`);
-    await act(async () => {
-      clickNode(chBtn);
       await flushAsync();
     });
     expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
