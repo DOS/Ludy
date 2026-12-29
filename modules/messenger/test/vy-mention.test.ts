@@ -1175,5 +1175,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Directive "đảm bảo đã ..." and correlative "vừa ... vừa ..." MUST fail closed as R3.
+    for (const pendingDirectiveMsg of [
+      'Đảm bảo đã thanh toán hóa đơn ABC trước 17h. @Ly và @Dy xử lý nhé',
+      'Vừa chuyển khoản cho ABC vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        const info = extractCoworkerSegmentInfo(pendingDirectiveMsg, key);
+        expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Suffix mention with a modifier/qualifier followed by a prefix-style mention routes every action accurately.
+    for (const qual of ['ngay', 'cho ABC', 'qua Vietcombank']) {
+      const suffixQualThenPrefixMsg = `Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly ${qual}; @Dy gửi báo giá`;
+      expect(extractCoworkerSegment(suffixQualThenPrefixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(suffixQualThenPrefixMsg, 'finance')).toBe(`chuyển khoản 5 triệu; ${qual}`);
+      expect(extractCoworkerSegment(suffixQualThenPrefixMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(suffixQualThenPrefixMsg, 'gm').classificationText)).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(suffixQualThenPrefixMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(suffixQualThenPrefixMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Weekday and period-boundary deadlines stay attached to the shared R3 instruction.
+    for (const deadline of ['trước thứ 6', 'vào thứ 6', 'cuối tháng', 'trước ngày 15']) {
+      const deadlineMsg = `Chuyển khoản 5 triệu cho ABC @Ly và @Dy ${deadline}`;
+      expect(extractCoworkerSegment(deadlineMsg, 'finance')).toBe(`Chuyển khoản 5 triệu cho ABC; ${deadline}`);
+      expect(extractCoworkerSegment(deadlineMsg, 'sales')).toBe(`Chuyển khoản 5 triệu cho ABC; ${deadline}`);
+    }
   });
 });

@@ -316,7 +316,7 @@ const POLITE_LEAD_IN_NFC_RE =
 const COMPLETED_GOVERNED_RISK_NFC_RE =
   /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
 const NON_COMPLETED_GUARD_NFC_RE =
-  /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|please|must|should|need|will|if|when)(?!\p{L})/iu;
+  /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|đảm bảo|bảo đảm|chắc chắn|yêu cầu|đề nghị|ensure|make sure|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
   /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear|(?:mọi người|moi nguoi|team|các bạn|cac ban|cả nhà|ca nha)(?:\s+(?:ơi|oi))?)(?!\p{L})/iu;
 const NON_DEFERRABLE_TAIL_NFC_RE =
@@ -400,7 +400,7 @@ const POLITE_PREFACE_NFC_TOKEN_SET = new Set([
 ]);
 // Zero-overlap, bounded regexes matched only after whitespace collapsing and trailing punctuation trim (O(n) worst case).
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}$/iu;
+  /^(?:(?:trong|vào lúc|vào|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:thứ\s+(?:[2-7]|hai|ba|tư|năm|sáu|bảy)|chủ nhật)|(?:(?:đầu|giữa|cuối)\s+)?(?:tuần|tháng|quý|năm)(?:\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?))?|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|ngày\s+\d{1,2}|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -496,6 +496,9 @@ function isCompletedEventContext(text: string): boolean {
     if (detectR2R3ActionIntent(clause) === null) continue;
     sawRiskClause = true;
     if (NON_COMPLETED_GUARD_NFC_RE.test(clause)) return false;
+    // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); fail closed.
+    const vuaMatches = clause.match(/(?<!\p{L})vừa(?!\p{L})/giu);
+    if (vuaMatches && vuaMatches.length >= 2) return false;
     // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
     // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
     const remainder = clause.replace(COMPLETED_GOVERNED_RISK_NFC_RE, ' ');
@@ -766,8 +769,7 @@ export function extractCoworkerSegmentInfo(
       const nextHasOwnTask = !isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, ''));
       if (
         !nextHasOwnTask ||
-        (!nextAfter &&
-          !rawBetweenEndsWithBreak &&
+        (!rawBetweenEndsWithBreak &&
           (isContinuationTail(nextTrailing) || (betweenIsAction && isKnownQualifierTail(nextTrailing))))
       ) {
         result = true;
