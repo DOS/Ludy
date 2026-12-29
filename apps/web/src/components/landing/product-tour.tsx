@@ -294,7 +294,7 @@ export function ProductTour({
           <div
             role="group"
             aria-label={tour.shortcutsLabel}
-            className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4"
+            className="grid grid-cols-2 gap-2 md:grid-cols-4 lg:grid-cols-2"
           >
             {keys.items.map((item) => {
               const isActive =
@@ -323,7 +323,7 @@ export function ProductTour({
                       </Kbd>
                     ))}
                   </span>
-                  <span className="truncate">{item.label}</span>
+                  <span className="min-w-0 leading-tight">{item.label}</span>
                 </button>
               );
             })}
