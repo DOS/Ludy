@@ -1485,6 +1485,39 @@ export const zInboxVyLyDraftApItem = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
 });
 
+export const zInboxVyLyDraftTaxRiskItem = z.object({
+  pair: z.enum([
+    'invoices_vat',
+    'vat_ledger',
+    'bank_cash_arap',
+    'payroll_ledger',
+    'stock_ledger',
+    'cash_threshold_unusual',
+    'cit_deductibility_provisional',
+  ]),
+  code: z.string().min(1).max(80).regex(/^[a-z0-9_]+$/),
+  severity: z.enum(['high', 'medium', 'low']),
+  hardBlocker: z.boolean(),
+  count: z.number().int().nonnegative(),
+  amount: zMoney.nullable(),
+  explanationDraft: z.string().max(1200).nullable(),
+  checklist: z.array(z.string().max(220)).max(4),
+});
+
+export const zInboxVyLyDraftRecurringItem = z.object({
+  templateId: zId,
+  expenseAccount: z.string().min(1).max(20),
+  cashAccount: z.string().min(1).max(20),
+  voucherType: z.enum(['cash_payment', 'bank_debit']),
+  voucherDate: zLocalDate,
+  expectedAmount: zMoney,
+  postedAmount: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+  varianceAmount: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+  varianceStatus: z.enum(['missing_bill', 'price_spike', 'on_track', 'inactive']),
+  generationStatus: z.enum(['not_generated', 'pending_approval', 'approved', 'rejected']),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+
 export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
   z.object({
     draftType: z.literal('ar_reminder_drafts'),
@@ -1508,6 +1541,39 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     itemCount: z.number().int().positive(),
     taintedAiInput: z.boolean(),
     items: z.array(zInboxVyLyDraftApItem).min(1).max(50),
+  }),
+  z.object({
+    draftType: z.literal('tax_risk_audit_brief'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    month: z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    hasData: z.boolean(),
+    score: z.number().int().min(0).max(100),
+    riskBand: z.enum(['low_risk', 'needs_review', 'high_risk', 'no_data']),
+    highCount: z.number().int().nonnegative(),
+    mediumCount: z.number().int().nonnegative(),
+    lowCount: z.number().int().nonnegative(),
+    hardBlockers: z.number().int().nonnegative(),
+    totalAmount: zMoney,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftTaxRiskItem).max(30),
+  }),
+  z.object({
+    draftType: z.literal('recurring_expense_draft_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    month: z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zMoney,
+    itemCount: z.number().int().positive(),
+    missingBillCount: z.number().int().nonnegative(),
+    priceSpikeCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftRecurringItem).min(1).max(50),
   }),
 ]);
 export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;

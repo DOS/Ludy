@@ -515,4 +515,49 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(validateVyRoutineSummary('Hiện có 5 hóa đơn quá hạn cần rà soát.', input)).not.toBeNull();
     expect(validateVyRoutineSummary('Hiện có 999 hóa đơn quá hạn cần rà soát.', input)).toBeNull();
   });
+
+  it('extracts finance_cash_risk and finance_month_close_status in deterministic draft parsing', () => {
+    const parsed = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi sáng thứ Hai 8h nhờ Ly cảnh báo rủi ro dòng tiền và trạng thái chốt sổ tháng trước',
+      locale: 'vi',
+    });
+    expect(parsed.coworkers).toEqual(['gm', 'finance']);
+    expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_cash_risk');
+    expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_month_close_status');
+  });
+
+  it('allows grounded string amounts and dates in validateVyRoutineSummary', () => {
+    const input = {
+      routineName: 'Rà soát dòng tiền thứ Hai',
+      starterKind: 'custom',
+      instruction: 'Cảnh báo điểm thấp nhất và trạng thái chốt sổ',
+      scheduledOn: '2026-12-28',
+      deterministicCounts: {
+        cash_risk_low_point_amount: '2000000',
+        cash_risk_low_point_date: '2026-12-30',
+        month_close_month: '2026-11',
+      },
+      steps: [],
+    };
+    expect(
+      validateVyRoutineSummary(
+        'Tháng 2026-11 cần rà soát; điểm thấp nhất 2000000 vào ngày 2026-12-30.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Điểm thấp nhất 9999999 vào ngày 2026-12-30.', input),
+    ).toBeNull();
+
+    // Negative shortfall amounts must never allow-list the bare positive magnitude, even if another count matches it.
+    const negInput = {
+      ...input,
+      deterministicCounts: {
+        cash_risk_approved_ap_amount: '2000000',
+        cash_risk_low_point_amount: '-2000000',
+        cash_risk_low_point_date: '2026-12-30',
+      },
+    };
+    expect(validateVyRoutineSummary('Điểm thấp nhất 2000000 vào ngày 2026-12-30.', negInput)).toBeNull();
+  });
 });
