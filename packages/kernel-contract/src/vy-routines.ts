@@ -116,6 +116,8 @@ export const VY_ROUTINE_DOMAIN_READS = [
   'today_weekly',
   'finance_overview',
   'finance_receivables',
+  'finance_cash_risk',
+  'finance_month_close_status',
   'crm_sales_week',
   'social_summary',
   'ads_summary',

@@ -987,18 +987,18 @@ export const inboxGet = defineQuery({
     const parsedVyLyDraft = ctx.role === 'owner' || ctx.role === 'admin' ? parseVyLyDraft(row.kind, row.payload) : null;
     let vyLyDraftPreview: InboxVyLyDraftPreview | null = null;
     if (parsedVyLyDraft) {
-      const partyIds = [...new Set(parsedVyLyDraft.items.map((item) => item.partyId.toLowerCase()))];
-      const partyRows =
-        partyIds.length > 0
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.party')
-              .select(['id', 'name'])
-              .where('org_id', '=', ctx.orgId)
-              .where(sql<boolean>`id = ANY(${sql.val(partyIds)}::uuid[])`)
-              .execute()
-          : [];
-      const partyNameById = new Map(partyRows.map((p) => [p.id.toLowerCase(), p.name]));
       if (parsedVyLyDraft.draftType === 'ar_reminder_drafts') {
+        const partyIds = [...new Set(parsedVyLyDraft.items.map((item) => item.partyId.toLowerCase()))];
+        const partyRows =
+          partyIds.length > 0
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.party')
+                .select(['id', 'name'])
+                .where('org_id', '=', ctx.orgId)
+                .where(sql<boolean>`id = ANY(${sql.val(partyIds)}::uuid[])`)
+                .execute()
+            : [];
+        const partyNameById = new Map(partyRows.map((p) => [p.id.toLowerCase(), p.name]));
         vyLyDraftPreview = {
           draftType: 'ar_reminder_drafts',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
@@ -1020,7 +1020,18 @@ export const inboxGet = defineQuery({
             note: item.note,
           })),
         };
-      } else {
+      } else if (parsedVyLyDraft.draftType === 'ap_payout_batch_draft') {
+        const partyIds = [...new Set(parsedVyLyDraft.items.map((item) => item.partyId.toLowerCase()))];
+        const partyRows =
+          partyIds.length > 0
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.party')
+                .select(['id', 'name'])
+                .where('org_id', '=', ctx.orgId)
+                .where(sql<boolean>`id = ANY(${sql.val(partyIds)}::uuid[])`)
+                .execute()
+            : [];
+        const partyNameById = new Map(partyRows.map((p) => [p.id.toLowerCase(), p.name]));
         vyLyDraftPreview = {
           draftType: 'ap_payout_batch_draft',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
@@ -1038,6 +1049,62 @@ export const inboxGet = defineQuery({
             invoiceNumber: item.invoiceNumber,
             dueDate: item.dueDate,
             amount: item.amount,
+            currency: item.currency,
+          })),
+        };
+      } else if (parsedVyLyDraft.draftType === 'tax_risk_audit_brief') {
+        vyLyDraftPreview = {
+          draftType: 'tax_risk_audit_brief',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          month: parsedVyLyDraft.month,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          hasData: parsedVyLyDraft.hasData,
+          score: parsedVyLyDraft.score,
+          riskBand: parsedVyLyDraft.riskBand,
+          highCount: parsedVyLyDraft.highCount,
+          mediumCount: parsedVyLyDraft.mediumCount,
+          lowCount: parsedVyLyDraft.lowCount,
+          hardBlockers: parsedVyLyDraft.hardBlockers,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            pair: item.pair,
+            code: item.code,
+            severity: item.severity,
+            hardBlocker: item.hardBlocker,
+            count: item.count,
+            amount: item.amount,
+            explanationDraft: item.explanationDraft,
+            checklist: item.checklist,
+          })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'recurring_expense_draft_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          month: parsedVyLyDraft.month,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          missingBillCount: parsedVyLyDraft.missingBillCount,
+          priceSpikeCount: parsedVyLyDraft.priceSpikeCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            templateId: item.templateId.toLowerCase(),
+            expenseAccount: item.expenseAccount,
+            cashAccount: item.cashAccount,
+            voucherType: item.voucherType,
+            voucherDate: item.voucherDate,
+            expectedAmount: item.expectedAmount,
+            postedAmount: item.postedAmount,
+            varianceAmount: item.varianceAmount,
+            varianceStatus: item.varianceStatus,
+            generationStatus: item.generationStatus,
             currency: item.currency,
           })),
         };

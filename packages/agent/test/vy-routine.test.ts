@@ -515,4 +515,14 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(validateVyRoutineSummary('Hiện có 5 hóa đơn quá hạn cần rà soát.', input)).not.toBeNull();
     expect(validateVyRoutineSummary('Hiện có 999 hóa đơn quá hạn cần rà soát.', input)).toBeNull();
   });
+
+  it('extracts finance_cash_risk and finance_month_close_status in deterministic draft parsing', () => {
+    const parsed = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi sáng thứ Hai 8h nhờ Ly cảnh báo rủi ro dòng tiền và trạng thái chốt sổ tháng trước',
+      locale: 'vi',
+    });
+    expect(parsed.coworkers).toEqual(['gm', 'finance']);
+    expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_cash_risk');
+    expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_month_close_status');
+  });
 });

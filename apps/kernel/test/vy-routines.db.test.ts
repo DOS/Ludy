@@ -887,4 +887,37 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         .catch(() => undefined);
     }
   });
+
+  it('Wave 37-2: returns no_data band for empty entities on finance_cash_risk and finance_month_close_status (#13752)', async () => {
+    const emptyOrg = await createOrg(appRt, asUser(ownerId), `EmptyW37 ${randomUUID().slice(0, 6)}`);
+    const emptyEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [emptyOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    const cashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(cashRisk.recordsReadCount).toBe(0);
+    expect(cashRisk.counts.cash_risk_has_data).toBe(false);
+    expect(cashRisk.counts.cash_risk_band).toBe('no_data');
+    expect(cashRisk.summary).toContain('no_data');
+
+    const closeStatus = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_month_close_status', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(closeStatus.recordsReadCount).toBe(0);
+    expect(closeStatus.counts.month_close_has_data).toBe(false);
+    expect(closeStatus.counts.month_close_band).toBe('no_data');
+    expect(closeStatus.summary).toContain('no_data');
+  });
 });

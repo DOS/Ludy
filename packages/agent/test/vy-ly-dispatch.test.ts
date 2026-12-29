@@ -490,4 +490,66 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'ar-retry-0007',
     );
   });
+
+  it('classifies tax_risk_audit_brief and recurring_expense_draft_pack deterministically and gates metered explainers on kill switch', async () => {
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Nho Ly lap bao cao rui ro thue thang 2026-10',
+      }).kind,
+    ).toBe('tax_risk_audit_brief');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Nho Ly kiem tra chi phi dinh ky thang 2026-10',
+      }).kind,
+    ).toBe('recurring_expense_draft_pack');
+
+    const explainCashForecast = vi.fn(async () => 'cash note');
+    const draftTaxRiskExplanation = vi.fn(async () => 'tax note');
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) {
+        return { ...ACTIVE_READINESS, killSwitched: true };
+      }
+      return null;
+    });
+    const execute = vi.fn(async () => ({
+      kind: 'tax_risk_audit_brief',
+      status: 'empty',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'tax-killswitch-01',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(query, execute),
+        config: { baseUrl: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        explainCashForecast,
+        draftTaxRiskExplanation,
+      },
+      {
+        taskText: 'Nho Ly ra soat rui ro thue thang 2026-10',
+        idempotencyKey: 'tax-killswitch-01',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+      },
+    );
+    expect(out.status).toBe('empty');
+    expect(explainCashForecast).not.toHaveBeenCalled();
+    expect(draftTaxRiskExplanation).not.toHaveBeenCalled();
+  });
 });

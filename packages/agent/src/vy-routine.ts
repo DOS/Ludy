@@ -272,6 +272,8 @@ export const VY_ROUTINE_DRAFT_DOMAIN_READS = [
   'today_weekly',
   'finance_overview',
   'finance_receivables',
+  'finance_cash_risk',
+  'finance_month_close_status',
   'crm_sales_week',
   'social_summary',
   'ads_summary',
@@ -396,6 +398,18 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
     coworkerKey: 'finance',
     domainRead: 'finance_receivables',
     actionKind: 'review_task',
+  },
+  finance_cash_risk: {
+    stepKey: 'ly_cash_risk',
+    coworkerKey: 'finance',
+    domainRead: 'finance_cash_risk',
+    actionKind: 'none',
+  },
+  finance_month_close_status: {
+    stepKey: 'ly_month_close',
+    coworkerKey: 'finance',
+    domainRead: 'finance_month_close_status',
+    actionKind: 'none',
   },
   crm_sales_week: { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
   social_summary: { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
@@ -867,12 +881,22 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasReceivables = /\b(?:cong\s+no|phai\s+thu|hoa\s+don\s+qua\s+han|thu\s+hoi|receivables?|overdue\s+invoices?|ar\s+aging)\b/.test(
     folded,
   );
+  const hasCashRisk = /\b(?:rui\s+ro\s+dong\s+tien|can\s+tien|am\s+quy|so\s+du\s+thap\s+nhat|cash\s*risk|cash\s*shortfall|low\s*point|cash\s*forecast)\b/.test(
+    folded,
+  );
+  const hasMonthClose = /\b(?:chot\s+so|khoa\s+so|month[- ]?close|month[- ]?end\s+status|closing\s+blockers?)\b/.test(
+    folded,
+  );
   const hasFinanceOverview = /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|nhan\s+su|cash\s*flow|accounting|finance|payroll)\b/.test(
     folded,
   );
   const mentionsLy = /\bly\b/.test(foldedForCoworkerNames);
   if (hasReceivables) addStep('finance_receivables', reviewAction);
-  if (hasFinanceOverview || (mentionsLy && !hasReceivables)) addStep('finance_overview', 'none');
+  if (hasCashRisk) addStep('finance_cash_risk', 'none');
+  if (hasMonthClose) addStep('finance_month_close_status', 'none');
+  if ((hasFinanceOverview && !hasCashRisk && !hasMonthClose) || (mentionsLy && !hasReceivables && !hasCashRisk && !hasMonthClose)) {
+    addStep('finance_overview', 'none');
+  }
 
   // Dy (sales / CRM)
   const hasSales = /\b(?:dy|deal|deals|pipeline|co\s+hoi|ban\s+hang|bao\s+gia|khach\s+hang|crm|sales|lead|leads|inbox|stale)\b/.test(
@@ -1028,7 +1052,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, crm_sales_week, social_summary, ads_summary, projects_today, signals_open] and actionKind in [none, review_task].',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open] and actionKind in [none, review_task].',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',

@@ -9,6 +9,8 @@
 //     1. month_end_close_pack -> delegates to Wave 31-1 finance.close.autopilot_prepare
 //     2. ar_reminder_drafts -> tainted ludy_kernel.proposal draft (zero Email/Zalo/SMS send)
 //     3. ap_payout_batch_draft -> tainted ludy_kernel.proposal draft (zero bank transfer/ledger post)
+//     4. tax_risk_audit_brief -> delegates to finance.tax_risk_audit (zero ledger post/send)
+//     5. recurring_expense_draft_pack -> delegates to finance.recurring_expense variance (zero ledger post/transfer)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -16,7 +18,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { createPiiShield, type PiiShield } from '@ludy/agent';
+import { createPiiShield, deterministicTaxRiskExplanationFallback, type PiiShield } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
@@ -26,6 +28,7 @@ import {
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_LY_NOTE_MAX_CHARS,
   VY_LY_READINESS_QUERY,
+  VY_LY_TAX_RISK_ITEMS_MAX,
   fiscalYearOfDate,
   zApprovedCall,
   zVyLyDispatchInput,
@@ -41,6 +44,8 @@ import {
   type VyLyDraftAckPayload,
   type VyLyReadinessResult,
   type VyLyReadinessStatus,
+  type VyLyRecurringExpenseDraftItem,
+  type VyLyTaxRiskFindingBriefItem,
   zId,
 } from '@ludy/kernel-contract';
 import {
@@ -75,6 +80,8 @@ import {
 } from './ly-ops-tools.ts';
 import { invoiceKey, loadCustomers, receivableAccountPrefix } from './payment-reminders.ts';
 import { databaseToday, monthOf, periodLockedThrough } from './period-lock.ts';
+import { financeRecurringExpenseTemplatesListQuery } from './recurring-expenses.ts';
+import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { isClosed } from './year-closed.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -206,42 +213,56 @@ export function computeVyLyDispatchRequestHash(
           packVersion: input.packVersion ?? CLOSE_AUTOPILOT_PACK_VERSION,
           includeSteps: input.includeSteps ? [...input.includeSteps].sort() : null,
         }
-      : input.kind === 'ar_reminder_drafts'
+      : input.kind === 'tax_risk_audit_brief'
         ? {
             kind: input.kind,
             legalEntityId: legalEntityId.toLowerCase(),
-            stage: input.stage,
-            asOfDate: input.asOfDate ?? null,
-            maxCustomers: input.maxCustomers,
-            candidates: input.candidates
-              ? [...input.candidates]
-                  .map((c) => ({
-                    partyId: c.partyId.toLowerCase(),
-                    expectedTotal: c.expectedTotal ?? null,
-                    note: sanitizeDraftNote(c.note),
-                  }))
-                  .sort((a, b) => a.partyId.localeCompare(b.partyId))
-              : null,
+            month: input.month,
+            lang: input.lang ?? 'vi',
           }
-        : {
-            kind: input.kind,
-            legalEntityId: legalEntityId.toLowerCase(),
-            asOfDate: input.asOfDate ?? null,
-            maxItems: input.maxItems,
-            candidates: input.candidates
-              ? [...input.candidates]
-                  .map((c) => ({
-                    supplierPaymentId: c.supplierPaymentId?.toLowerCase() ?? null,
-                    purchaseDocumentId: c.purchaseDocumentId?.toLowerCase() ?? null,
-                    expectedAmount: c.expectedAmount ?? null,
-                  }))
-                  .sort((a, b) =>
-                    `${a.supplierPaymentId ?? ''}:${a.purchaseDocumentId ?? ''}`.localeCompare(
-                      `${b.supplierPaymentId ?? ''}:${b.purchaseDocumentId ?? ''}`,
-                    ),
-                  )
-              : null,
-          };
+        : input.kind === 'recurring_expense_draft_pack'
+          ? {
+              kind: input.kind,
+              legalEntityId: legalEntityId.toLowerCase(),
+              month: input.month,
+              maxTemplates: input.maxTemplates,
+            }
+          : input.kind === 'ar_reminder_drafts'
+            ? {
+                kind: input.kind,
+                legalEntityId: legalEntityId.toLowerCase(),
+                stage: input.stage,
+                asOfDate: input.asOfDate ?? null,
+                maxCustomers: input.maxCustomers,
+                candidates: input.candidates
+                  ? [...input.candidates]
+                      .map((c) => ({
+                        partyId: c.partyId.toLowerCase(),
+                        expectedTotal: c.expectedTotal ?? null,
+                        note: sanitizeDraftNote(c.note),
+                      }))
+                      .sort((a, b) => a.partyId.localeCompare(b.partyId))
+                  : null,
+              }
+            : {
+                kind: input.kind,
+                legalEntityId: legalEntityId.toLowerCase(),
+                asOfDate: input.asOfDate ?? null,
+                maxItems: input.maxItems,
+                candidates: input.candidates
+                  ? [...input.candidates]
+                      .map((c) => ({
+                        supplierPaymentId: c.supplierPaymentId?.toLowerCase() ?? null,
+                        purchaseDocumentId: c.purchaseDocumentId?.toLowerCase() ?? null,
+                        expectedAmount: c.expectedAmount ?? null,
+                      }))
+                      .sort((a, b) =>
+                        `${a.supplierPaymentId ?? ''}:${a.purchaseDocumentId ?? ''}`.localeCompare(
+                          `${b.supplierPaymentId ?? ''}:${b.purchaseDocumentId ?? ''}`,
+                        ),
+                      )
+                  : null,
+              };
   return createHash('sha256').update(canonicalJson(normalized), 'utf8').digest('hex');
 }
 
@@ -294,10 +315,16 @@ interface ExistingDraftProposalRow {
   payload: unknown;
 }
 
+type VyLyDraftProposalType =
+  | 'ar_reminder_drafts'
+  | 'ap_payout_batch_draft'
+  | 'tax_risk_audit_brief'
+  | 'recurring_expense_draft_pack';
+
 async function findExistingDraftProposal(
   ctx: CommandContext,
   legalEntityId: string,
-  draftType: 'ar_reminder_drafts' | 'ap_payout_batch_draft',
+  draftType: VyLyDraftProposalType,
   dispatchKey: string,
 ): Promise<ExistingDraftProposalRow | undefined> {
   return ctx.trx
@@ -316,7 +343,7 @@ async function findExistingDraftProposal(
 }
 
 function reuseResultFromProposal(
-  kind: 'ar_reminder_drafts' | 'ap_payout_batch_draft',
+  kind: VyLyDraftProposalType,
   legalEntityId: string,
   idempotencyKey: string,
   requestHash: string,
@@ -1260,6 +1287,381 @@ async function handleApPayoutBatchDraftDispatch(
   });
 }
 
+async function handleTaxRiskAuditBriefDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'tax_risk_audit_brief' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được bản tóm tắt rủi ro thuế',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'tax_risk_audit_brief',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'tax_risk_audit_brief',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const locale = await orgLocale(ctx);
+  const currency = locale.baseCurrency.trim().toUpperCase();
+  const effectiveDate = await databaseToday(ctx.trx);
+  const report = await financeTaxRiskAuditPeriod(ctx as unknown as QueryContext, {
+    month: input.month,
+    legalEntityId,
+  });
+
+  // Respect the #13707 no_data band: do not create a fake 100/100 or empty-org draft proposal.
+  if (report.hasData === false || report.riskBand === 'no_data') {
+    ctx.audit({
+      dispatch_kind: 'tax_risk_audit_brief',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      month: input.month,
+      status: 'empty',
+      risk_band: 'no_data',
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'tax_risk_audit_brief',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const severityOrder: Record<'high' | 'medium' | 'low', number> = { high: 0, medium: 1, low: 2 };
+  const sortedFindings = [...report.findings]
+    .sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity] || a.code.localeCompare(b.code))
+    .slice(0, VY_LY_TAX_RISK_ITEMS_MAX);
+
+  const lang = input.lang ?? 'vi';
+  const draftRegime: 'tt133' | 'tt99' = report.regime === 'tt99' ? 'tt99' : 'tt133';
+  const items: VyLyTaxRiskFindingBriefItem[] = sortedFindings.map((finding) => {
+    const safeCode = /^[a-z0-9_]{1,80}$/.test(finding.code) ? finding.code : 'tax_risk_finding';
+    const fallback = deterministicTaxRiskExplanationFallback({
+      findingCode: safeCode,
+      pair: finding.pair,
+      regime: draftRegime,
+      severity: finding.severity,
+      reopened: false,
+      directionOfChange: 'initial',
+      language: lang,
+    });
+    const absAmount = finding.amount !== null ? money(finding.amount).abs().toFixed() : null;
+    return {
+      pair: finding.pair,
+      code: safeCode,
+      severity: finding.severity,
+      hardBlocker: finding.hardBlocker,
+      count: Math.max(0, Math.trunc(finding.count)),
+      amount: absAmount,
+      explanationDraft: fallback.draft.slice(0, 1200),
+      checklist: fallback.checklist.slice(0, 4).map((line) => line.slice(0, 220)),
+    };
+  });
+
+  const totalAmount = sumDecimalStrings(
+    items.map((item) => item.amount).filter((amt): amt is string => amt !== null),
+  );
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'tax_risk_audit_brief',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    month: input.month,
+    asOfDate: effectiveDate,
+    currency,
+    hasData: true,
+    score: report.score,
+    riskBand: report.riskBand,
+    highCount: report.counts.high,
+    mediumCount: report.counts.medium,
+    lowCount: report.counts.low,
+    hardBlockers: report.counts.hardBlockers,
+    totalAmount,
+    itemCount: items.length,
+    items,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Tóm tắt rủi ro thuế ${input.month} (${report.score}/100, ${items.length} phát hiện) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'tax_risk_audit_brief',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    month: input.month,
+    proposal_id: inserted.id,
+    risk_band: report.riskBand,
+    score: report.score,
+    item_count: items.length,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly lập tóm tắt rủi ro thuế chờ duyệt (chỉ rà soát, chưa ghi sổ)');
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'tax_risk_audit_brief' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'tax_risk_audit_brief',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount: items.length,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: Math.max(0, report.findings.length - items.length),
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
+async function handleRecurringExpenseDraftPackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'recurring_expense_draft_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được gói nháp chi phí định kỳ',
+    );
+  }
+  await assertPeriodOpenForDraft(ctx, legalEntityId, `${input.month}-01`);
+
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'recurring_expense_draft_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'recurring_expense_draft_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const locale = await orgLocale(ctx);
+  const currency = locale.baseCurrency.trim().toUpperCase();
+  const effectiveDate = await databaseToday(ctx.trx);
+  const listResult = await financeRecurringExpenseTemplatesListQuery.handler(ctx as unknown as QueryContext, {
+    month: input.month,
+    legalEntityId,
+  });
+  const variance = listResult.varianceSummary;
+  const actionable = variance.items.filter(
+    (item) =>
+      (item.status === 'missing_bill' && item.generationStatus !== 'approved') ||
+      item.status === 'price_spike',
+  );
+  const selected = actionable.slice(0, input.maxTemplates);
+
+  if (selected.length === 0) {
+    ctx.audit({
+      dispatch_kind: 'recurring_expense_draft_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      month: input.month,
+      status: 'empty',
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'recurring_expense_draft_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: variance.items.length,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  // Strictly zero-PII structural projection: no template free-text label or supplier name enters the draft payload.
+  const items: VyLyRecurringExpenseDraftItem[] = selected.map((item) => ({
+    templateId: item.templateId,
+    expenseAccount: item.expenseAccount,
+    cashAccount: item.cashAccount,
+    voucherType: item.voucherType,
+    voucherDate: item.voucherDate,
+    expectedAmount: money(item.expectedAmount).toFixed(),
+    postedAmount: money(item.postedAmount).toFixed(),
+    varianceAmount: money(item.varianceAmount).toFixed(),
+    varianceStatus: item.status,
+    generationStatus: item.generationStatus,
+    currency,
+  }));
+
+  const missingBillCount = items.filter((item) => item.varianceStatus === 'missing_bill').length;
+  const priceSpikeCount = items.filter((item) => item.varianceStatus === 'price_spike').length;
+  const totalAmount = sumDecimalStrings(items.map((item) => item.expectedAmount));
+
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'recurring_expense_draft_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    month: input.month,
+    asOfDate: effectiveDate,
+    currency,
+    totalAmount,
+    itemCount: items.length,
+    missingBillCount,
+    priceSpikeCount,
+    items,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    bankTransferAllowed: false,
+    ledgerPostAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Nháp chi phí định kỳ ${input.month} (${items.length} khoản, ${totalAmount} ${currency}) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'recurring_expense_draft_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    month: input.month,
+    proposal_id: inserted.id,
+    item_count: items.length,
+    missing_bill_count: missingBillCount,
+    price_spike_count: priceSpikeCount,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly lập gói nháp chi phí định kỳ chờ duyệt (chưa ghi sổ)');
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'recurring_expense_draft_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'recurring_expense_draft_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount: items.length,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: Math.max(0, variance.items.length - items.length),
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -1315,12 +1717,19 @@ export const vyLyDispatchCommand = defineCommand({
 
     // Note: month_end_close_pack relies on Runtime.execute() idempotency for payload conflicts and
     // finance.close.autopilot_prepare for deterministic pack idempotency per (org, entity, month, version).
-    // ar_reminder_drafts and ap_payout_batch_draft enforce payload-level dispatchKey + requestHash conflict checks.
+    // ar_reminder_drafts, ap_payout_batch_draft, tax_risk_audit_brief, and recurring_expense_draft_pack
+    // enforce payload-level dispatchKey + requestHash conflict checks.
     if (input.kind === 'month_end_close_pack') {
       return handleMonthEndCloseDispatch(ctx, legalEntityId, input);
     }
     if (input.kind === 'ar_reminder_drafts') {
       return handleArReminderDraftsDispatch(ctx, legalEntityId, input, requestHash);
+    }
+    if (input.kind === 'tax_risk_audit_brief') {
+      return handleTaxRiskAuditBriefDispatch(ctx, legalEntityId, input, requestHash);
+    }
+    if (input.kind === 'recurring_expense_draft_pack') {
+      return handleRecurringExpenseDraftPackDispatch(ctx, legalEntityId, input, requestHash);
     }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
@@ -1369,7 +1778,13 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
       outboundSendsCreated: 0 as const,
       bankTransfersCreated: 0 as const,
       nextActionPath:
-        payload.draftType === 'ar_reminder_drafts' ? '/payment-reminders' : '/vendors',
+        payload.draftType === 'ar_reminder_drafts'
+          ? '/payment-reminders'
+          : payload.draftType === 'tax_risk_audit_brief'
+            ? '/accounting/risk-control'
+            : payload.draftType === 'recurring_expense_draft_pack'
+              ? '/budgets'
+              : '/vendors',
     };
   },
 });

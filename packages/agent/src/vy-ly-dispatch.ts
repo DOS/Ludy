@@ -20,6 +20,8 @@ export const VY_LY_AGENT_DISPATCH_KINDS = [
   'month_end_close_pack',
   'ar_reminder_drafts',
   'ap_payout_batch_draft',
+  'tax_risk_audit_brief',
+  'recurring_expense_draft_pack',
 ] as const;
 export const VY_LY_AGENT_READ_TOOL_NAMES = [
   'ly_finance_overview',
@@ -57,6 +59,22 @@ export type VyLyAgentDispatchInput =
       readonly legalEntityId?: string | undefined;
       readonly asOfDate?: string | undefined;
       readonly maxItems?: number | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'tax_risk_audit_brief';
+      readonly month: string;
+      readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'recurring_expense_draft_pack';
+      readonly month: string;
+      readonly legalEntityId?: string | undefined;
+      readonly maxTemplates?: number | undefined;
       readonly idempotencyKey: string;
       readonly taintedAiInput?: boolean | undefined;
     };
@@ -266,6 +284,8 @@ export function deterministicVyLyDispatchPlanFallback(
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
+  const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
+  const matchesRecurring = /(?:chi phi dinh ky|recurring expense|hoa don dinh ky|thieu hoa don dinh ky|bien dong chi phi dinh ky)/.test(text);
   const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|331)/.test(text);
   const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|131)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
@@ -280,6 +300,32 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? 'Request mentions both payables and receivables; please clarify one draft action.'
         : 'Yêu cầu nhắc đến cả phải trả và phải thu; vui lòng chọn rõ một tác vụ nháp.',
+    };
+  }
+
+  if (matchesTaxRisk && !matchesAp && !matchesArStrong) {
+    const month = extractMonthFromText(text, facts.defaultMonth);
+    return {
+      kind: 'tax_risk_audit_brief',
+      month,
+      stage: null,
+      readTools: ['ly_vat_position'],
+      rationale: isEn
+        ? `Prepare a review-only tax risk audit brief for ${month}; nothing is posted or sent.`
+        : `Lập tóm tắt rủi ro thuế tháng ${month} để rà soát; không ghi sổ hay gửi ra ngoài.`,
+    };
+  }
+
+  if (matchesRecurring && !matchesAp && !matchesArStrong) {
+    const month = extractMonthFromText(text, facts.defaultMonth);
+    return {
+      kind: 'recurring_expense_draft_pack',
+      month,
+      stage: null,
+      readTools: ['ly_expense_variance'],
+      rationale: isEn
+        ? `Prepare a recurring expense variance draft pack for ${month}; nothing is posted or transferred.`
+        : `Lập gói nháp chi phí định kỳ tháng ${month} để rà soát; chưa ghi sổ hay chuyển khoản.`,
     };
   }
 
@@ -418,7 +464,11 @@ export function validateVyLyDispatchPlanOutput(
   }
 
   const month =
-    output.kind === 'month_end_close_pack' ? (output.month ?? facts.defaultMonth) : null;
+    output.kind === 'month_end_close_pack' ||
+    output.kind === 'tax_risk_audit_brief' ||
+    output.kind === 'recurring_expense_draft_pack'
+      ? (output.month ?? facts.defaultMonth)
+      : null;
   const stage =
     output.kind === 'ar_reminder_drafts' ? (output.stage ?? 'overdue') : null;
 
@@ -569,6 +619,10 @@ export interface OrchestrateVyToLyDispatchInput {
 export interface OrchestrateVyToLyDispatchDeps extends PlanVyToLyDispatchDeps {
   readonly runtime: VyLyDispatchRuntimePort;
   readonly executeReadTool?: ((tool: VyLyAgentToolName, input: Record<string, unknown>) => Promise<unknown>) | undefined;
+  /** Optional metered cash-risk explainer reusing AI_FEATURES['finance.cash_forecast_explain']. Skipped when AI is off or kill-switched. */
+  readonly explainCashForecast?: ((input: { legalEntityId?: string | undefined; language: 'vi' | 'en' }) => Promise<string | null>) | undefined;
+  /** Optional metered tax-risk explainer reusing AI_FEATURES['finance.tax_risk_explanation_draft']. Skipped when AI is off or kill-switched. */
+  readonly draftTaxRiskExplanation?: ((input: { month: string; legalEntityId?: string | undefined; language: 'vi' | 'en' }) => Promise<string | null>) | undefined;
 }
 
 export type OrchestrateVyToLyDispatchOutcome =
@@ -595,6 +649,8 @@ export type OrchestrateVyToLyDispatchOutcome =
       readonly rationale: string;
       readonly tainted: boolean;
       readonly readResults: readonly { tool: VyLyAgentToolName; result: unknown }[];
+      readonly cashRiskNote?: string | null | undefined;
+      readonly taxRiskExplanationNote?: string | null | undefined;
       readonly result: VyLyAgentDispatchResult;
     };
 
@@ -757,6 +813,24 @@ export async function orchestrateVyToLyDispatch(
         idempotencyKey: input.idempotencyKey,
         taintedAiInput: planRes.tainted,
       };
+    } else if (planRes.plan.kind === 'tax_risk_audit_brief') {
+      dispatchInput = {
+        kind: 'tax_risk_audit_brief',
+        month: planRes.plan.month ?? input.defaultMonth,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
+    } else if (planRes.plan.kind === 'recurring_expense_draft_pack') {
+      dispatchInput = {
+        kind: 'recurring_expense_draft_pack',
+        month: planRes.plan.month ?? input.defaultMonth,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        maxTemplates: 20,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
     } else if (planRes.plan.kind === 'ar_reminder_drafts') {
       dispatchInput = {
         kind: 'ar_reminder_drafts',
@@ -783,7 +857,11 @@ export async function orchestrateVyToLyDispatch(
   if (input.runReadPrecheck && deps.executeReadTool && readToolsToRun.length > 0) {
     const allowedReadTools = new Set<string>(readiness.readTools ?? VY_LY_AGENT_READ_TOOL_NAMES);
     const targetMonth =
-      dispatchInput.kind === 'month_end_close_pack' ? dispatchInput.month : input.defaultMonth;
+      dispatchInput.kind === 'month_end_close_pack' ||
+      dispatchInput.kind === 'tax_risk_audit_brief' ||
+      dispatchInput.kind === 'recurring_expense_draft_pack'
+        ? dispatchInput.month
+        : input.defaultMonth;
     const entityField = input.legalEntityId ? { legalEntityId: input.legalEntityId } : {};
     for (const tool of readToolsToRun) {
       if (!allowedReadTools.has(tool)) continue;
@@ -797,6 +875,26 @@ export async function orchestrateVyToLyDispatch(
             : { ...entityField };
       const res = await deps.executeReadTool(tool, toolInput);
       readResults.push({ tool, result: res });
+    }
+  }
+
+  // Reuse existing metered finance.cash_forecast_explain / finance.tax_risk_explanation_draft ports
+  // strictly when Ly is active, the 4-level finance kill switch is off, and AI is enabled.
+  let cashRiskNote: string | null | undefined;
+  let taxRiskExplanationNote: string | null | undefined;
+  if (!killSwitched && deps.config) {
+    if (deps.explainCashForecast) {
+      cashRiskNote = await deps.explainCashForecast({
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        language,
+      }).catch(() => null);
+    }
+    if (deps.draftTaxRiskExplanation && dispatchInput.kind === 'tax_risk_audit_brief') {
+      taxRiskExplanationNote = await deps.draftTaxRiskExplanation({
+        month: dispatchInput.month,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        language,
+      }).catch(() => null);
     }
   }
 
@@ -814,6 +912,8 @@ export async function orchestrateVyToLyDispatch(
     rationale,
     tainted: result.tainted,
     readResults,
+    ...(cashRiskNote !== undefined ? { cashRiskNote } : {}),
+    ...(taxRiskExplanationNote !== undefined ? { taxRiskExplanationNote } : {}),
     result,
   };
 }

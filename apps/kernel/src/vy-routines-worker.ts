@@ -160,7 +160,13 @@ function formatScheduledOn(iso: string, timeZone: string): string {
 }
 
 function moduleForStep(step: VyRoutinePlanStep): string | null {
-  if (step.coworkerKey === 'finance' || step.domainRead === 'finance_overview' || step.domainRead === 'finance_receivables') {
+  if (
+    step.coworkerKey === 'finance' ||
+    step.domainRead === 'finance_overview' ||
+    step.domainRead === 'finance_receivables' ||
+    step.domainRead === 'finance_cash_risk' ||
+    step.domainRead === 'finance_month_close_status'
+  ) {
     return 'finance';
   }
   if (step.coworkerKey === 'sales' || step.domainRead === 'crm_sales_week') {

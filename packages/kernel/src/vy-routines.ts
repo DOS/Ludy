@@ -3,6 +3,7 @@
 // and bounded Mode B MCP engage-write twins (#13418, Refs #13366; docs/plan/vy-routines.md).
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { Decimal } from '@ludy/l10n-vn';
 import {
   ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_KIND,
@@ -2410,6 +2411,127 @@ async function executeRoutineDomainReadSql(
       ? sql`AND f.upload_entity_id = ANY(${restrictedIds}::uuid[])`
       : sql``;
 
+  const finEntitySql = (alias: string) =>
+    targetLe
+      ? sql`AND ${sql.ref(`${alias}.legal_entity_id`)} = ${targetLe}::uuid`
+      : restrictedIds
+        ? sql`AND ${sql.ref(`${alias}.legal_entity_id`)} = ANY(${restrictedIds}::uuid[])`
+        : sql``;
+
+  const hasEmptyEntityScope = !entityFilter.wholeOrg && targetLe === null && (restrictedIds?.length ?? 0) === 0;
+
+  const unbookedBankLinePredicate = sql`
+    NOT EXISTS (
+      SELECT 1 FROM ludy_finance.bank_feed_account bfa
+       WHERE bfa.org_id = bl.org_id
+         AND bfa.legal_entity_id = bl.legal_entity_id
+         AND bl.id = ANY (bfa.removed_line_ids)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_finance.cash_voucher cv
+      JOIN ludy_finance.journal_entry je
+        ON je.org_id = cv.org_id
+       AND je.source_id = cv.id
+       AND je.source_type = 'finance.cash_voucher'
+       AND je.reverses_entry_id IS NULL
+       AND je.superseded_by_id IS NULL
+       WHERE cv.org_id = bl.org_id
+         AND (cv.bank_line_id = bl.id OR cv.counter_bank_line_id = bl.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+         )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_finance.bank_line_voucher_link bvl
+      JOIN ludy_finance.journal_entry je
+        ON je.org_id = bvl.org_id
+       AND je.source_id = bvl.voucher_id
+       AND je.source_type = 'finance.cash_voucher'
+       AND je.reverses_entry_id IS NULL
+       AND je.superseded_by_id IS NULL
+       WHERE bvl.org_id = bl.org_id
+         AND bvl.bank_line_id = bl.id
+         AND bvl.unlinked_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+         )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher jv
+       WHERE jv.org_id = bl.org_id
+         AND jv.payout_bank_line_id = bl.id
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_finance.journal_entry je
+           JOIN ludy_finance.journal_entry r
+             ON r.org_id = je.org_id AND r.reverses_entry_id = je.id
+            WHERE je.org_id = jv.org_id
+              AND je.source_id = jv.id
+              AND je.source_type = 'finance.journal_voucher'
+              AND je.reverses_entry_id IS NULL
+         )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_kernel.proposal bp
+       WHERE bp.org_id = bl.org_id
+         AND bp.status = 'pending'
+         AND bp.command IN ('finance.voucher.record', 'finance.marketplace.payout_record')
+         AND (
+           pg_catalog.lower(bp.payload ->> 'bankLineId') = pg_catalog.lower(bl.id::text)
+           OR pg_catalog.lower(bp.payload ->> 'counterBankLineId') = pg_catalog.lower(bl.id::text)
+         )
+    )`;
+
+  const checkFinanceHasData = async (asOfLastDate: string, portalPeriodsList?: readonly string[]): Promise<boolean> => {
+    const portalPeriodSql =
+      portalPeriodsList && portalPeriodsList.length > 0
+        ? sql`AND pl.period = ANY(${[...portalPeriodsList]}::text[])`
+        : sql``;
+    const { rows } = await sql<{ has_data: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry e
+           WHERE e.org_id = ${orgId}::uuid
+             AND e.entry_date <= ${asOfLastDate}::date
+             ${finEntitySql('e')}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_finance.bank_line bl
+           WHERE bl.org_id = ${orgId}::uuid
+             AND bl.value_date <= ${asOfLastDate}::date
+             ${finEntitySql('bl')}
+             AND NOT EXISTS (
+               SELECT 1 FROM ludy_finance.bank_feed_account bfa
+                WHERE bfa.org_id = bl.org_id
+                  AND bfa.legal_entity_id = bl.legal_entity_id
+                  AND bl.id = ANY (bfa.removed_line_ids)
+             )
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document d
+           WHERE d.org_id = ${orgId}::uuid
+             AND d.invoice_date <= ${asOfLastDate}::date
+             ${finEntitySql('d')}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_finance.stock_move m
+           WHERE m.org_id = ${orgId}::uuid
+             AND m.move_date <= ${asOfLastDate}::date
+             ${finEntitySql('m')}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_finance.portal_invoice_list pl
+           WHERE pl.org_id = ${orgId}::uuid
+             AND pl.status = 'done'
+             AND pl.removed_at IS NULL
+             ${portalPeriodSql}
+             ${finEntitySql('pl')}
+        )
+      ) AS has_data`.execute(trx);
+    return rows[0]?.has_data === true;
+  };
+
   const offFilterSql =
     offList.length > 0 ? sql`AND NOT (pg_catalog.split_part(p.command, '.', 1) = ANY(${offList}::text[]))` : sql``;
 
@@ -2517,6 +2639,357 @@ async function executeRoutineDomainReadSql(
           finance_receivables_activities: fin.recentActivities,
         },
         summary: `Công nợ và chứng từ tài chính: ${fin.pendingProposals} đề xuất chờ duyệt, ${fin.recentActivities} cập nhật trong 7 ngày`,
+        privateRead: false,
+      };
+    }
+    case 'finance_cash_risk': {
+      if (offApps.has('finance')) {
+        return {
+          recordsReadCount: 0,
+          counts: { finance_app_disabled: true, cash_risk_has_data: false, cash_risk_band: 'no_data' },
+          summary: 'Ứng dụng Kế toán đang tắt; bỏ qua kiểm tra rủi ro dòng tiền',
+          privateRead: false,
+        };
+      }
+      if (hasEmptyEntityScope) {
+        return {
+          recordsReadCount: 0,
+          counts: { cash_risk_has_data: false, cash_risk_band: 'no_data' },
+          summary: 'Rủi ro dòng tiền: chưa có phạm vi pháp nhân được phân quyền (no_data)',
+          privateRead: false,
+        };
+      }
+      const { rows: clockRows } = await sql<{ today: string; month_from: string; base_currency: string }>`
+        SELECT
+          pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today,
+          pg_catalog.to_char(pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS month_from,
+          COALESCE((SELECT t.base_currency FROM ludy_kernel.tenant t WHERE t.org_id = ${orgId}::uuid), 'VND') AS base_currency`.execute(trx);
+      const today = clockRows[0]?.today ?? new Date().toISOString().slice(0, 10);
+      const monthFrom = clockRows[0]?.month_from ?? `${today.slice(0, 7)}-01`;
+      const baseCurrency = (clockRows[0]?.base_currency ?? 'VND').trim().toUpperCase();
+
+      const hasData = await checkFinanceHasData(today);
+      if (!hasData) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            cash_risk_has_data: false,
+            cash_risk_band: 'no_data',
+            cash_risk_currency: baseCurrency,
+            cash_risk_negative_cash_days: 0,
+            cash_risk_unbooked_bank_lines: 0,
+            cash_risk_approved_ap_count: 0,
+            cash_risk_booked_cash_amount: '0',
+            cash_risk_approved_ap_amount: '0',
+            cash_risk_low_point_amount: '0',
+            cash_risk_low_point_date: null,
+            cash_risk_pending_proposals: 0,
+          },
+          summary: 'Rủi ro dòng tiền: chưa có dữ liệu kế toán để đánh giá (no_data)',
+          privateRead: false,
+        };
+      }
+
+      const [cashRowsRes, apRowsRes, negCashRes, bankRes, pendingFin] = await Promise.all([
+        sql<{ legal_entity_id: string; account_code: string; net_amount: string }>`
+          SELECT
+            jl.legal_entity_id::text AS legal_entity_id,
+            jl.account_code,
+            COALESCE(pg_catalog.sum(jl.debit - jl.credit), 0)::text AS net_amount
+          FROM ludy_finance.journal_line jl
+          JOIN ludy_finance.journal_entry je
+            ON je.org_id = jl.org_id AND je.id = jl.entry_id
+          WHERE jl.org_id = ${orgId}::uuid
+            AND je.entry_date <= ${today}::date
+            AND (
+              jl.account_code LIKE '111%'
+              OR jl.account_code LIKE '112%'
+              OR jl.account_code IN ('1000', '1010', '1020')
+            )
+            ${finEntitySql('jl')}
+          GROUP BY jl.legal_entity_id, jl.account_code`.execute(trx),
+        sql<{ ap_count: string; ap_amount: string; earliest_due_date: string | null }>`
+          SELECT
+            pg_catalog.count(*)::text AS ap_count,
+            COALESCE(pg_catalog.sum(sp.amount), 0)::text AS ap_amount,
+            pg_catalog.to_char(pg_catalog.min(d.due_date), 'YYYY-MM-DD') AS earliest_due_date
+          FROM ludy_finance.supplier_payment sp
+          LEFT JOIN ludy_finance.purchase_document d
+            ON d.org_id = sp.org_id AND d.id = sp.purchase_document_id
+          WHERE sp.org_id = ${orgId}::uuid
+            AND sp.status = 'approved'
+            AND pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}
+            ${finEntitySql('sp')}`.execute(trx),
+        sql<{ neg_days: string }>`
+          WITH daily AS (
+            SELECT
+              jl.legal_entity_id,
+              je.entry_date,
+              pg_catalog.sum(jl.debit - jl.credit) AS daily_net
+            FROM ludy_finance.journal_line jl
+            JOIN ludy_finance.journal_entry je
+              ON je.org_id = jl.org_id AND je.id = jl.entry_id
+            WHERE jl.org_id = ${orgId}::uuid
+              AND je.entry_date <= ${today}::date
+              AND (jl.account_code LIKE '111%' OR jl.account_code = '1000')
+              ${finEntitySql('jl')}
+            GROUP BY jl.legal_entity_id, je.entry_date
+          ),
+          running AS (
+            SELECT
+              entry_date,
+              pg_catalog.sum(daily_net) OVER (PARTITION BY legal_entity_id ORDER BY entry_date ASC) AS cum_bal
+            FROM daily
+          )
+          SELECT pg_catalog.count(*)::text AS neg_days
+          FROM running
+          WHERE entry_date >= ${monthFrom}::date
+            AND entry_date <= ${today}::date
+            AND cum_bal < 0`.execute(trx),
+        sql<{ unbooked: string }>`
+          SELECT pg_catalog.count(*)::text AS unbooked
+          FROM ludy_finance.bank_line bl
+          WHERE bl.org_id = ${orgId}::uuid
+            AND bl.value_date >= ${monthFrom}::date
+            AND bl.value_date <= ${today}::date
+            ${finEntitySql('bl')}
+            AND ${unbookedBankLinePredicate}`.execute(trx),
+        countModuleWork('finance'),
+      ]);
+
+      let bookedCash = new Decimal(0);
+      for (const row of cashRowsRes.rows) {
+        const net = new Decimal(row.net_amount || '0');
+        const isIntl = row.account_code === '1000' || row.account_code === '1010' || row.account_code === '1020';
+        if (isIntl || net.greaterThan(0)) {
+          bookedCash = bookedCash.plus(net);
+        }
+      }
+      const approvedApCount = Number(apRowsRes.rows[0]?.ap_count ?? 0);
+      const approvedApAmount = new Decimal(apRowsRes.rows[0]?.ap_amount ?? '0');
+      const lowPointAmount = bookedCash.minus(approvedApAmount);
+      const lowPointDate = approvedApCount > 0 ? (apRowsRes.rows[0]?.earliest_due_date ?? today) : today;
+      const negativeCashDays = Number(negCashRes.rows[0]?.neg_days ?? 0);
+      const unbookedBankLines = Number(bankRes.rows[0]?.unbooked ?? 0);
+      const pendingProposals = pendingFin.pendingProposals;
+
+      const cashRiskBand: 'low_risk' | 'needs_review' | 'high_risk' =
+        lowPointAmount.isNegative() || negativeCashDays > 0
+          ? 'high_risk'
+          : unbookedBankLines > 0 || approvedApCount > 0
+            ? 'needs_review'
+            : 'low_risk';
+
+      const recordsReadCount = negativeCashDays + unbookedBankLines + approvedApCount + pendingProposals;
+      return {
+        recordsReadCount,
+        counts: {
+          cash_risk_has_data: true,
+          cash_risk_band: cashRiskBand,
+          cash_risk_currency: baseCurrency,
+          cash_risk_negative_cash_days: negativeCashDays,
+          cash_risk_unbooked_bank_lines: unbookedBankLines,
+          cash_risk_approved_ap_count: approvedApCount,
+          cash_risk_booked_cash_amount: bookedCash.toFixed(),
+          cash_risk_approved_ap_amount: approvedApAmount.toFixed(),
+          cash_risk_low_point_amount: lowPointAmount.toFixed(),
+          cash_risk_low_point_date: lowPointDate,
+          cash_risk_pending_proposals: pendingProposals,
+        },
+        summary: `Rủi ro dòng tiền (${cashRiskBand}): ${negativeCashDays} ngày quỹ âm, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${approvedApCount} khoản chi chờ giải ngân`,
+        privateRead: false,
+      };
+    }
+    case 'finance_month_close_status': {
+      if (offApps.has('finance')) {
+        return {
+          recordsReadCount: 0,
+          counts: { finance_app_disabled: true, month_close_has_data: false, month_close_band: 'no_data' },
+          summary: 'Ứng dụng Kế toán đang tắt; bỏ qua kiểm tra trạng thái chốt sổ',
+          privateRead: false,
+        };
+      }
+      const { rows: periodRows } = await sql<{
+        target_month: string;
+        month_from: string;
+        month_next: string;
+        month_last: string;
+        quarter_period: string;
+      }>`
+        WITH prev_m AS (
+          SELECT (pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '1 month')::date AS d
+        )
+        SELECT
+          pg_catalog.to_char(d, 'YYYY-MM') AS target_month,
+          pg_catalog.to_char(d, 'YYYY-MM-DD') AS month_from,
+          pg_catalog.to_char((d + interval '1 month')::date, 'YYYY-MM-DD') AS month_next,
+          pg_catalog.to_char((d + interval '1 month' - interval '1 day')::date, 'YYYY-MM-DD') AS month_last,
+          pg_catalog.to_char(d, 'YYYY') || '-Q' || pg_catalog.extract(QUARTER FROM d)::int::text AS quarter_period
+        FROM prev_m`.execute(trx);
+      const targetMonth = periodRows[0]?.target_month ?? new Date().toISOString().slice(0, 7);
+      const monthFrom = periodRows[0]?.month_from ?? `${targetMonth}-01`;
+      const monthNext = periodRows[0]?.month_next ?? `${targetMonth}-01`;
+      const monthLast = periodRows[0]?.month_last ?? monthFrom;
+      const quarterPeriod = periodRows[0]?.quarter_period ?? `${targetMonth.slice(0, 4)}-Q1`;
+
+      if (hasEmptyEntityScope) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            month_close_month: targetMonth,
+            month_close_has_data: false,
+            month_close_band: 'no_data',
+          },
+          summary: `Trạng thái chốt sổ (${targetMonth}): chưa có phạm vi pháp nhân được phân quyền (no_data)`,
+          privateRead: false,
+        };
+      }
+
+      const hasData = await checkFinanceHasData(monthLast, [targetMonth, quarterPeriod]);
+      if (!hasData) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            month_close_month: targetMonth,
+            month_close_has_data: false,
+            month_close_band: 'no_data',
+            month_close_open_items: 0,
+            month_close_pending_proposals: 0,
+            month_close_unbooked_bank_lines: 0,
+            month_close_period_locked: false,
+            month_close_vat_filed: false,
+            month_close_stock_closed: false,
+            month_close_portal_lists_count: 0,
+          },
+          summary: `Trạng thái chốt sổ (${targetMonth}): chưa có dữ liệu kế toán (no_data)`,
+          privateRead: false,
+        };
+      }
+
+      const dateRegex = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
+      const [pendingPropRes, unbookedBankRes, portalRes, stockRes, vatRes, lockRes] = await Promise.all([
+        sql<{ n: string }>`
+          SELECT pg_catalog.count(*)::text AS n
+          FROM ludy_kernel.proposal p
+          CROSS JOIN LATERAL (
+            SELECT COALESCE(
+              CASE WHEN p.payload ->> 'date' ~ ${dateRegex} THEN p.payload ->> 'date' END,
+              CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${dateRegex} THEN p.payload #>> '{invoice,issueDate}' END,
+              pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+            ) AS dated
+          ) d
+          WHERE p.org_id = ${orgId}::uuid
+            AND p.status = 'pending'
+            AND p.command LIKE 'finance.%'
+            ${proposalEntitySql}
+            AND d.dated >= ${monthFrom}
+            AND d.dated < ${monthNext}`.execute(trx),
+        sql<{ n: string }>`
+          SELECT pg_catalog.count(*)::text AS n
+          FROM ludy_finance.bank_line bl
+          WHERE bl.org_id = ${orgId}::uuid
+            AND bl.value_date >= ${monthFrom}::date
+            AND bl.value_date < ${monthNext}::date
+            ${finEntitySql('bl')}
+            AND ${unbookedBankLinePredicate}`.execute(trx),
+        sql<{ n: string }>`
+          SELECT pg_catalog.count(*)::text AS n
+          FROM ludy_finance.portal_invoice_list pl
+          WHERE pl.org_id = ${orgId}::uuid
+            AND pl.status = 'done'
+            AND pl.removed_at IS NULL
+            AND pl.period IN (${targetMonth}, ${quarterPeriod})
+            ${finEntitySql('pl')}`.execute(trx),
+        sql<{ has_open_stock: boolean; has_closed: boolean }>`
+          SELECT
+            EXISTS (
+              SELECT 1 FROM ludy_finance.stock_move m
+               WHERE m.org_id = ${orgId}::uuid
+                 AND m.move_date < ${monthNext}::date
+                 ${finEntitySql('m')}
+                 AND NOT EXISTS (
+                   SELECT 1 FROM ludy_finance.stock_period sp
+                    WHERE sp.org_id = m.org_id
+                      AND sp.legal_entity_id = m.legal_entity_id
+                      AND sp.period_month >= ${monthFrom}::date
+                 )
+            ) AS has_open_stock,
+            EXISTS (
+              SELECT 1 FROM ludy_finance.stock_period sp
+               WHERE sp.org_id = ${orgId}::uuid
+                 AND sp.period_month >= ${monthFrom}::date
+                 ${finEntitySql('sp')}
+            ) AS has_closed`.execute(trx),
+        sql<{ filed: boolean }>`
+          SELECT EXISTS (
+            SELECT 1 FROM (
+              SELECT DISTINCT ON (legal_entity_id, period) status, source
+              FROM ludy_finance.vat_return_filed v
+              WHERE v.org_id = ${orgId}::uuid
+                AND v.period IN (${targetMonth}, ${quarterPeriod})
+                ${finEntitySql('v')}
+              ORDER BY legal_entity_id, period, created_at DESC, id DESC
+            ) latest
+            WHERE latest.status = 'filed' AND latest.source IS NOT NULL
+          ) AS filed`.execute(trx),
+        sql<{ entity_count: string; locked_count: string }>`
+          SELECT
+            pg_catalog.count(*)::text AS entity_count,
+            pg_catalog.count(*) FILTER (
+              WHERE EXISTS (
+                SELECT 1 FROM ludy_finance.period_lock lk
+                 WHERE lk.org_id = le.org_id
+                   AND lk.legal_entity_id = le.id
+                   AND lk.locked_through >= ${monthLast}::date
+              )
+            )::text AS locked_count
+          FROM ludy_kernel.legal_entity le
+          WHERE le.org_id = ${orgId}::uuid
+            ${
+              targetLe
+                ? sql`AND le.id = ${targetLe}::uuid`
+                : restrictedIds
+                  ? sql`AND le.id = ANY(${restrictedIds}::uuid[])`
+                  : sql``
+            }`.execute(trx),
+      ]);
+
+      const pendingProposals = Number(pendingPropRes.rows[0]?.n ?? 0);
+      const unbookedBankLines = Number(unbookedBankRes.rows[0]?.n ?? 0);
+      const portalListsCount = Number(portalRes.rows[0]?.n ?? 0);
+      const stockNeedsClose = stockRes.rows[0]?.has_open_stock === true;
+      const stockClosed = stockRes.rows[0]?.has_closed === true;
+      const vatFiled = vatRes.rows[0]?.filed === true;
+      const entityCount = Number(lockRes.rows[0]?.entity_count ?? 0);
+      const lockedCount = Number(lockRes.rows[0]?.locked_count ?? 0);
+      const periodLocked = entityCount > 0 && lockedCount === entityCount;
+
+      const openItems =
+        (pendingProposals > 0 ? 1 : 0) +
+        (unbookedBankLines > 0 ? 1 : 0) +
+        (stockNeedsClose ? 1 : 0) +
+        (!vatFiled ? 1 : 0) +
+        (!periodLocked ? 1 : 0);
+
+      const closeBand: 'low_risk' | 'needs_review' | 'high_risk' =
+        openItems === 0 ? 'low_risk' : openItems <= 2 ? 'needs_review' : 'high_risk';
+
+      const recordsReadCount = pendingProposals + unbookedBankLines + (stockNeedsClose ? 1 : 0) + (!vatFiled ? 1 : 0) + (!periodLocked ? 1 : 0);
+      return {
+        recordsReadCount,
+        counts: {
+          month_close_month: targetMonth,
+          month_close_has_data: true,
+          month_close_band: closeBand,
+          month_close_open_items: openItems,
+          month_close_pending_proposals: pendingProposals,
+          month_close_unbooked_bank_lines: unbookedBankLines,
+          month_close_period_locked: periodLocked,
+          month_close_vat_filed: vatFiled,
+          month_close_stock_closed: stockClosed,
+          month_close_portal_lists_count: portalListsCount,
+        },
+        summary: `Trạng thái chốt sổ (${targetMonth}, ${closeBand}): ${openItems} hạng mục còn mở (${pendingProposals} đề xuất, ${unbookedBankLines} sao kê chưa hạch toán, khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'})`,
         privateRead: false,
       };
     }
