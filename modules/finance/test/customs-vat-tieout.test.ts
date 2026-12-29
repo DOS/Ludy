@@ -238,6 +238,30 @@ describe('customs-vat-tieout', () => {
     });
     expect(diffDateBooked.draftVouchers.filter((d) => d.kind === 'import_vat_payment')).toHaveLength(0);
 
+    // Reload scenario: day 1 (09-19) is already customs-tagged & posted; later session submits ONLY day 2 (09-20).
+    // Day 1's tagged debit must NEVER reduce day 2's draft via FIFO.
+    const day2Only = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt99',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ id: 'g4', receiptNo: 'GNT-4', paymentDate: '2026-09-20', amount: '5500000' })],
+      ledger: {
+        ...ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        tb33312PeriodDebit: '5000000',
+        tb33312DebitByDate: { '2026-09-19': '5000000' },
+        tb33312TaggedDebitByDate: { '2026-09-19': '5000000' },
+        tb33312UntaggedDebitByDate: {},
+        tb33312UntaggedDebit: '0',
+      },
+      hasLedgerActivity: true,
+    });
+    const day2Drafts = day2Only.draftVouchers.filter((d) => d.kind === 'import_vat_payment');
+    expect(day2Drafts).toHaveLength(1);
+    expect(day2Drafts[0]?.date).toBe('2026-09-20');
+    expect(day2Drafts[0]?.total).toBe('5500000');
+
     expect(() =>
       reconcileCustomsImportVat({
         orgId: ORG,

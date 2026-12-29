@@ -173,9 +173,13 @@ async function loadCustomsLedgerSnapshot(
       )
     GROUP BY account_group`.execute(ctx.trx);
 
-  const byDateRows = await sql<{ entry_date: string; debit: string }>`
+  const byDateRows = await sql<{ entry_date: string; tag_date: string | null; debit: string }>`
     SELECT
       e.entry_date::text AS entry_date,
+      pg_catalog.substring(
+        COALESCE(e.description, '')
+        FROM '\\[CUSTOMS:GNT1702:(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]):([0-9]{4}-[0-9]{2}-[0-9]{2})\\]'
+      ) AS tag_date,
       COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry e
@@ -193,11 +197,20 @@ async function loadCustomsLedgerSnapshot(
         FROM ludy_finance.journal_entry r
         WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
       )
-    GROUP BY e.entry_date`.execute(ctx.trx);
+    GROUP BY e.entry_date, tag_date`.execute(ctx.trx);
 
   const tb33312DebitByDate: Record<string, string> = {};
+  const tb33312TaggedDebitByDate: Record<string, string> = {};
+  const tb33312UntaggedDebitByDate: Record<string, string> = {};
+  let untaggedTotal = new Decimal(0);
   for (const r of byDateRows.rows) {
-    tb33312DebitByDate[r.entry_date] = r.debit;
+    tb33312DebitByDate[r.entry_date] = new Decimal(tb33312DebitByDate[r.entry_date] ?? '0').plus(r.debit).toFixed();
+    if (r.tag_date) {
+      tb33312TaggedDebitByDate[r.tag_date] = new Decimal(tb33312TaggedDebitByDate[r.tag_date] ?? '0').plus(r.debit).toFixed();
+    } else {
+      tb33312UntaggedDebitByDate[r.entry_date] = new Decimal(tb33312UntaggedDebitByDate[r.entry_date] ?? '0').plus(r.debit).toFixed();
+      untaggedTotal = untaggedTotal.plus(r.debit);
+    }
   }
 
   const byGroup = new Map(rows.map((r) => [r.account_group, r]));
@@ -226,6 +239,9 @@ async function loadCustomsLedgerSnapshot(
       tb3332PeriodCredit: r3332?.period_credit ?? '0',
       tb33381PeriodCredit: r33381?.period_credit ?? '0',
       tb33312DebitByDate,
+      tb33312TaggedDebitByDate,
+      tb33312UntaggedDebitByDate,
+      tb33312UntaggedDebit: untaggedTotal.isZero() ? '0' : untaggedTotal.toFixed(),
     },
     hasLedgerActivity,
   };
@@ -766,6 +782,9 @@ export const customsStageProposalCommand = defineCommand({
           matchedVatByDate,
           tb33312PeriodDebit: ledger.tb33312PeriodDebit,
           ...(ledger.tb33312DebitByDate ? { tb33312DebitByDate: ledger.tb33312DebitByDate } : {}),
+          ...(ledger.tb33312TaggedDebitByDate ? { tb33312TaggedDebitByDate: ledger.tb33312TaggedDebitByDate } : {}),
+          ...(ledger.tb33312UntaggedDebitByDate ? { tb33312UntaggedDebitByDate: ledger.tb33312UntaggedDebitByDate } : {}),
+          ...(ledger.tb33312UntaggedDebit !== undefined ? { tb33312UntaggedDebit: ledger.tb33312UntaggedDebit } : {}),
         });
         const dayDraft = allocated.find((d) => d.date === input.entryDate);
         if (dayDraft) {

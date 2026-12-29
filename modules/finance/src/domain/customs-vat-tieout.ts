@@ -35,6 +35,9 @@ export interface CustomsLedgerSnapshot {
   readonly tb3332PeriodCredit: string;
   readonly tb33381PeriodCredit: string;
   readonly tb33312DebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312TaggedDebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312UntaggedDebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312UntaggedDebit?: string | undefined;
 }
 
 export const ZERO_CUSTOMS_LEDGER_SNAPSHOT: CustomsLedgerSnapshot = {
@@ -243,14 +246,20 @@ export function collectMatchedGntVatByDate(params: {
 }
 
 /**
- * Matches posted period Dr 33312 debits to GNT 1702 receipt dates by exact date first,
- * then allocates any remaining unmatched period Dr 33312 debits FIFO across remaining
- * receipt dates so a payment booked on a different bank-statement date is never drafted twice.
+ * Matches posted period Dr 33312 debits to GNT 1702 receipt dates:
+ * - Debits tagged `[CUSTOMS:GNT1702:<period>:<date>]` offset ONLY their matching receipt date
+ *   and are never shifted FIFO onto a different date (preventing understated drafts after reload).
+ * - Untagged debits match by exact date first, then any remaining unmatched untagged period
+ *   debits are allocated FIFO across remaining receipt dates so a manual payment booked on a
+ *   different bank-statement date is never drafted twice.
  */
 export function allocateCustomsPaymentDrafts(params: {
   readonly matchedVatByDate: ReadonlyMap<string, DecimalValue>;
   readonly tb33312PeriodDebit: string;
   readonly tb33312DebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312TaggedDebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312UntaggedDebitByDate?: Readonly<Record<string, string>> | undefined;
+  readonly tb33312UntaggedDebit?: string | undefined;
 }): Array<{ date: string; amount: string }> {
   const sortedDates = [...params.matchedVatByDate.keys()].sort(cmpCodeUnits);
   if (sortedDates.length === 0) return [];
@@ -258,7 +267,24 @@ export function allocateCustomsPaymentDrafts(params: {
   const remainingByDate = new Map<string, DecimalValue>();
   let leftoverPeriodDebit = new Decimal(0);
 
-  if (params.tb33312DebitByDate) {
+  if (params.tb33312TaggedDebitByDate !== undefined || params.tb33312UntaggedDebit !== undefined) {
+    const taggedMap = params.tb33312TaggedDebitByDate ?? {};
+    const untaggedMap = params.tb33312UntaggedDebitByDate ?? {};
+    let matchedUntaggedSum = new Decimal(0);
+    for (const date of sortedDates) {
+      const dayTotal = roundVnd(params.matchedVatByDate.get(date)!);
+      const dayTagged = Decimal.max(0, new Decimal(taggedMap[date] ?? '0'));
+      const afterTagged = Decimal.max(0, dayTotal.minus(dayTagged));
+      const dayUntagged = Decimal.max(0, new Decimal(untaggedMap[date] ?? '0'));
+      const appliedUntagged = Decimal.min(afterTagged, dayUntagged);
+      remainingByDate.set(date, afterTagged.minus(appliedUntagged));
+      matchedUntaggedSum = matchedUntaggedSum.plus(appliedUntagged);
+    }
+    leftoverPeriodDebit = Decimal.max(
+      0,
+      new Decimal(params.tb33312UntaggedDebit ?? '0').minus(matchedUntaggedSum),
+    );
+  } else if (params.tb33312DebitByDate) {
     let matchedDebitTotal = new Decimal(0);
     for (const date of sortedDates) {
       const dayTotal = roundVnd(params.matchedVatByDate.get(date)!);
@@ -932,6 +958,9 @@ export function reconcileCustomsImportVat(input: {
     matchedVatByDate,
     tb33312PeriodDebit: canonical(tb33312Debit),
     ...(input.ledger.tb33312DebitByDate ? { tb33312DebitByDate: input.ledger.tb33312DebitByDate } : {}),
+    ...(input.ledger.tb33312TaggedDebitByDate ? { tb33312TaggedDebitByDate: input.ledger.tb33312TaggedDebitByDate } : {}),
+    ...(input.ledger.tb33312UntaggedDebitByDate ? { tb33312UntaggedDebitByDate: input.ledger.tb33312UntaggedDebitByDate } : {}),
+    ...(input.ledger.tb33312UntaggedDebit !== undefined ? { tb33312UntaggedDebit: input.ledger.tb33312UntaggedDebit } : {}),
   });
   const singlePaymentDate = distinctPaymentDates.length === 1 ? distinctPaymentDates[0] : undefined;
   const draftVouchers = buildCustomsDraftVouchers({

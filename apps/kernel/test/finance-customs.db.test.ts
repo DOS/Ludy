@@ -527,5 +527,59 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
       idempotencyKey: randomUUID(),
     });
     expect(malformedTagReq.status).toBe(403);
+
+    // 2027-01 reload scenario: stage and approve day 1 (5,000,000 on 2027-01-10),
+    // then submit ONLY day 2 (5,500,000 on 2027-01-20) and verify full 5,500,000 is staged.
+    const janXml = xml.replace('105008887770', '105008887774').replace('2026-09-18', '2027-01-05');
+    const janParsed = await rpc('financeCustoms/parse', token, {
+      period: '2027-01',
+      file: { filename: 'vnaccs-2027-01.xml', contentBase64: Buffer.from(janXml, 'utf8').toString('base64') },
+    });
+    expect(janParsed.status).toBe(200);
+    const janDay1 = await rpc('financeCustoms/stageProposal', token, {
+      period: '2027-01',
+      draftKind: 'import_vat_payment',
+      entryDate: '2027-01-10',
+      declarations: janParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-jan-1',
+          orgId: org.orgId,
+          legalEntityId: janParsed.body.legalEntityId,
+          period: '2027-01',
+          receiptNo: 'GNT-JAN-1',
+          paymentDate: '2027-01-10',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          amount: '5000000',
+        },
+      ],
+    });
+    expect(janDay1.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: janDay1.body.proposalId, revision: 1, acceptFailedChecks: false, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+
+    const janDay2 = await rpc('financeCustoms/stageProposal', token, {
+      period: '2027-01',
+      draftKind: 'import_vat_payment',
+      entryDate: '2027-01-20',
+      declarations: janParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-jan-2',
+          orgId: org.orgId,
+          legalEntityId: janParsed.body.legalEntityId,
+          period: '2027-01',
+          receiptNo: 'GNT-JAN-2',
+          paymentDate: '2027-01-20',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          amount: '5500000',
+        },
+      ],
+    });
+    expect(janDay2.status).toBe(200);
+    expect(janDay2.body.total).toBe('5500000');
   });
 });
