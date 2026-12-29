@@ -384,6 +384,32 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     expect(res.proposalsEnqueued).toHaveLength(0);
     expect(res.reasonCode).toBe('SIGN_CONFIDENTIAL_FLOW_BLOCKED');
 
+    // Verify 10+ confidential refusals never trip the consecutive-failures circuit breaker.
+    for (let i = 0; i < 10; i += 1) {
+      const repeat = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId: orgA,
+          flowId: flow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.completed',
+          rawPayload: { envelopeId: hrEnvA, sourceKind: 'hr_contract' },
+          triggerActorUserId: ownerA,
+        },
+      );
+      expect(repeat.reasonCode).toBe('SIGN_CONFIDENTIAL_FLOW_BLOCKED');
+    }
+    const flowAfter = await admin(async (c) => {
+      const r = await c.query<{ status: string; consecutive_fails: number; paused_reason: string | null }>(
+        'SELECT status, consecutive_fails, paused_reason FROM ludy_kernel.automation_flow WHERE org_id = $1 AND id = $2',
+        [orgA, flow.id],
+      );
+      return r.rows[0]!;
+    });
+    expect(flowAfter.status).toBe('enabled');
+    expect(flowAfter.consecutive_fails).toBe(0);
+    expect(flowAfter.paused_reason).toBeNull();
+
     await app.execute(
       'kernel.flow.archive',
       { flowId: flow.id },

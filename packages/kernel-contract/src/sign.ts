@@ -10502,7 +10502,8 @@ export const zSignFlowProposeDraftPayload = z.strictObject({
   title: z.string().trim().min(1).max(300).optional(),
   subject: z.string().trim().max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
-  renewalBrief: z.string().trim().max(600).nullable().optional(),
+  // Accept up to 2000 chars before sanitizeRenewalBrief() truncates to 600 chars on the approved payload.
+  renewalBrief: z.string().trim().max(2000).nullable().optional(),
   relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS).nullable().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   recipients: z.array(zSignFlowDraftRecipient).max(SIGN_MAX_SIGNERS).optional(),

@@ -5387,6 +5387,7 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_PROJECT_LEAK',
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
+        'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx

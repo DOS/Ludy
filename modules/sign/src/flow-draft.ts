@@ -10,6 +10,7 @@
 //   hr_contract, meeting_minutes, or private retained (retained_org_visible = false) envelopes or their files
 //   (source, document, sealed, or certificate PDFs).
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { assertAutomationActor } from '@ludy/kernel';
 import {
   SIGN_DOCX_MAX_VAR_VALUE_CHARS,
@@ -373,7 +374,8 @@ export function buildDeterministicSignFlowDraftPayload(
     recipients = facts.sourceEnvelopeRecipients.slice(0, SIGN_MAX_SIGNERS);
   } else if (facts.party && partyName) {
     const cleanEmail = cleanSingleLine(facts.party.email, 254);
-    const hasValidEmail = Boolean(cleanEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail));
+    const emailCheck = cleanEmail ? z.email().max(254).safeParse(cleanEmail.toLowerCase()) : null;
+    const validEmail = emailCheck?.success ? emailCheck.data : null;
     recipients = [
       {
         roleKey: 'r1',
@@ -381,9 +383,9 @@ export function buildDeterministicSignFlowDraftPayload(
         roleLabel: 'Bên ký',
         routingOrder: 1,
         name: partyName,
-        email: hasValidEmail ? cleanEmail!.toLowerCase() : null,
+        email: validEmail,
         phone: null,
-        deliveryMode: hasValidEmail ? 'email' : 'link',
+        deliveryMode: validEmail ? 'email' : 'link',
         requireEmailOtp: false,
       },
     ];
@@ -419,7 +421,11 @@ export function buildDeterministicSignFlowDraftPayload(
     currency,
   };
 
-  return zSignEnvelopeDraftCreateApprovedPayload.parse(built);
+  const parsed = zSignEnvelopeDraftCreateApprovedPayload.safeParse(built);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
+  }
+  return parsed.data;
 }
 
 async function assertAppEnabled(ctx: CommandContext, appKey: 'sign' | 'crm'): Promise<boolean> {
@@ -690,6 +696,22 @@ export const signFlowProposeDraft = defineCommand({
       if (envRow.source_file_id || envRow.source_storage_key) {
         await assertNonConfidentialFlowFile(ctx, envRow.source_file_id, envRow.source_storage_key);
       }
+      if (!p.templateId) {
+        const extraDocs = await ctx.trx
+          .selectFrom('ludy_sign.envelope_document')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', envRow.id)
+          .limit(2)
+          .execute();
+        if (extraDocs.length > 1) {
+          throw new DomainError(
+            'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
+            422,
+            'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped',
+          );
+        }
+      }
       sourceEnvMeta = envRow;
 
       if (!p.recipients || p.recipients.length === 0) {
@@ -793,6 +815,17 @@ export const signFlowProposeDraft = defineCommand({
           422,
           'Template does not retain a source Word (.docx) document for merge rendering',
         );
+      }
+      if (p.mergeValues) {
+        for (const varKey of Object.keys(p.mergeValues)) {
+          if (!mergeSet.has(varKey)) {
+            throw new DomainError(
+              'SIGN_INVALID_MERGE_VARIABLE',
+              422,
+              `Unknown merge variable key: ${varKey}`,
+            );
+          }
+        }
       }
 
       const tplRoles = await ctx.trx
@@ -1131,6 +1164,20 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
         relationshipKind = null;
       }
       if (!p.templateId && !fallbackSourceFileId) {
+        const extraDocs = await ctx.trx
+          .selectFrom('ludy_sign.envelope_document')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', guardRow.id)
+          .limit(2)
+          .execute();
+        if (extraDocs.length > 1) {
+          throw new DomainError(
+            'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
+            422,
+            'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped',
+          );
+        }
         fallbackSourceFileId = guardRow.source_file_id;
       }
     } else {
@@ -1227,6 +1274,21 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           422,
           'Template does not retain a source Word (.docx) document for merge rendering',
         );
+      }
+      if (mergeEntries.length > 0) {
+        const validMergeVars = new Set<string>(parseMergeVars(tpl.merge_variables_json));
+        for (const d of docs) {
+          for (const v of parseMergeVars(d.merge_variables_json)) validMergeVars.add(v);
+        }
+        for (const [varKey] of mergeEntries) {
+          if (!validMergeVars.has(varKey)) {
+            throw new DomainError(
+              'SIGN_INVALID_MERGE_VARIABLE',
+              422,
+              `Unknown merge variable key: ${varKey}`,
+            );
+          }
+        }
       }
 
       const docSpecs = docs.map((d) => {
