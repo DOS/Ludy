@@ -18,6 +18,8 @@ import {
   COWORKER_ROSTER,
   MODULE_CATALOG,
   ORG_KIND_APPS_OFF,
+  type AnalyticsAlertListView,
+  type AnalyticsAlertView,
   type AnalyticsMetricImportCsvResult,
   type AnalyticsOverviewSeriesView,
   type AnalyticsOverviewView,
@@ -507,5 +509,251 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       adSpend: '2000000',
       blendedRoas: '0',
     });
+  });
+
+  it('returns period-over-period comparison deltas and org base currency / timezone handling (#13848)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-delta-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview Delta Org ${randomUUID().slice(0, 6)}`);
+
+    // Switch org base currency to USD to verify non-VND orgs are never hardcoded to VND.
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [org.orgId]);
+      const conn = randomUUID();
+      const adAccountUsd = randomUUID();
+      const adAccountVnd = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'delta-ext-1', 'Meta USD', $3)`,
+        [org.orgId, conn, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $4, 'sandbox_ads', 'delta-act-usd', 'Meta USD', '2026-01-01', 'USD', 'UTC'),
+                ($1, $3, $4, 'sandbox_ads', 'delta-act-vnd', 'Meta VND', '2026-01-01', 'VND', 'UTC')`,
+        [org.orgId, adAccountUsd, adAccountVnd, conn],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'delta-act-usd', 'Meta USD', '2026-12-03', 'USD', '125', 500, 10, '{}'::jsonb),
+                ($1, $2, 'account', 'delta-act-usd', 'Meta USD', '2026-11-26', 'USD', '100', 400, 8, '{}'::jsonb),
+                ($1, $3, 'account', 'delta-act-vnd', 'Meta VND', '2026-12-03', 'VND', '999999', 500, 10, '{}'::jsonb)`,
+        [org.orgId, adAccountUsd, adAccountVnd],
+      );
+    });
+
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-07', timeZone: 'Invalid/Zone' },
+        { actor: asUser(owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    const series = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-07', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(series.currencyCode).toBe('USD');
+    expect(series.marketing.adSpend).toBe('125');
+    expect(series.comparison?.timeZone).toBe('UTC');
+    expect(series.comparison?.previousFrom).toBe('2026-11-24');
+    expect(series.comparison?.previousTo).toBe('2026-11-30');
+    expect(series.comparison?.marketing.adSpend).toEqual({
+      current: '125',
+      previous: '100',
+      delta: '25',
+      deltaPct: '25',
+    });
+    // Zero-baseline finance revenue returns null deltaPct (never Infinity/NaN).
+    expect(series.comparison?.finance.revenue.deltaPct).toBeNull();
+    // 7-day marketing window does not match monthly finance window, so blendedRoas delta is omitted honestly.
+    expect(series.comparison?.marketing.blendedRoas).toBeNull();
+  });
+
+  it('lists and acknowledges anomaly alerts with RBAC, tenant isolation, idempotency, safe audit, and MODULE_OFF gating (#13848)', async () => {
+    const db = createDb(pool);
+    const ownerA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-owner-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const memberA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-member-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const viewerA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-viewer-a-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const ownerB = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `alert-owner-b-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+
+    const orgA = await createOrg(rt, asUser(ownerA), `Alert Org A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB), `Alert Org B ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        [orgA.orgId, memberA, viewerA],
+      ),
+    );
+
+    const sourceA = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'ludy_internal', layer: 'rollup', name: 'Alert Source A' },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const alert1 = randomUUID();
+    const alert2 = randomUUID();
+    const alertB = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_analytics.anomaly_alert
+           (org_id, id, source_id, metric_key, metric_date, baseline_numeric, actual_numeric, delta_pct, currency_code, severity, ai_summary, acknowledged_at)
+         VALUES
+           ($1, $3, $5, 'revenue', '2026-12-20', '1000.000000', '1500.250000', '50.0250', 'VND', 'critical', 'Sensitive explanation text', NULL),
+           ($1, $4, NULL, 'orders', '2026-12-19', '10.000000', '10.000000', '0.0000', 'VND', 'info', NULL, now()),
+           ($2, $6, NULL, 'revenue', '2026-12-21', '500.000000', '200.000000', '-60.0000', 'VND', 'warning', NULL, NULL)`,
+        [orgA.orgId, orgB.orgId, alert1, alert2, sourceA.id, alertB],
+      ),
+    );
+
+    // Viewer can list Org A's alerts (filtered and ordered newest first).
+    const allA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      {},
+      { actor: asUser(viewerA), orgId: orgA.orgId },
+    );
+    expect(allA.unacknowledgedCount).toBe(1);
+    expect(allA.items.map((a) => a.id)).toEqual([alert1, alert2]);
+    expect(allA.items[0]).toMatchObject({
+      sourceId: sourceA.id,
+      metricKey: 'revenue',
+      metricDate: '2026-12-20',
+      baselineValue: '1000',
+      actualValue: '1500.25',
+      deltaPct: '50.025',
+      severity: 'critical',
+      acknowledgedAt: null,
+    });
+
+    const unackedA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true, severity: 'critical', metricKey: 'revenue', sourceId: sourceA.id },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(unackedA.items.map((a) => a.id)).toEqual([alert1]);
+
+    // Limit bound works.
+    const limitedA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { limit: 1 },
+      { actor: asUser(ownerA), orgId: orgA.orgId },
+    );
+    expect(limitedA.items).toHaveLength(1);
+    expect(limitedA.unacknowledgedCount).toBe(1);
+
+    // Viewer cannot acknowledge (403).
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(viewerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-tenant acknowledge fails with 404.
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(ownerB), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Member acknowledges alert1 cleanly.
+    const ackedFirst = await rt.execute<AnalyticsAlertView>(
+      'analytics.alert.acknowledge',
+      { alertId: alert1 },
+      { actor: asUser(memberA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ackedFirst.acknowledgedAt).not.toBeNull();
+
+    // Idempotent second acknowledge preserves original acknowledgedAt timestamp.
+    const ackedSecond = await rt.execute<AnalyticsAlertView>(
+      'analytics.alert.acknowledge',
+      { alertId: alert1 },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ackedSecond.acknowledgedAt).toBe(ackedFirst.acknowledgedAt);
+
+    // Audit detail omits ai_summary and raw numeric values.
+    const auditRow = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'analytics.alert.acknowledge'
+         ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA.orgId],
+      );
+      return rows[0];
+    });
+    expect(auditRow?.detail).toMatchObject({
+      alertId: alert1,
+      metricKey: 'revenue',
+      severity: 'critical',
+      alreadyAcknowledged: true,
+    });
+    expect(JSON.stringify(auditRow?.detail ?? {})).not.toContain('Sensitive explanation text');
+
+    const afterListA = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true },
+      { actor: asUser(ownerA), orgId: orgA.orgId },
+    );
+    expect(afterListA.items).toEqual([]);
+    expect(afterListA.unacknowledgedCount).toBe(0);
+
+    // Org B's alert remains untouched.
+    const listB = await rt.query<AnalyticsAlertListView>(
+      'analytics.alert.list',
+      { unacknowledgedOnly: true },
+      { actor: asUser(ownerB), orgId: orgB.orgId },
+    );
+    expect(listB.items.map((a) => a.id)).toEqual([alertB]);
+
+    // MODULE_OFF gate blocks both alert.list and alert.acknowledge.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'analytics', enabled: false },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.query('analytics.alert.list', {}, { actor: asUser(ownerA), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+    await expect(
+      rt.execute(
+        'analytics.alert.acknowledge',
+        { alertId: alert1 },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
   });
 });

@@ -6,10 +6,11 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   ANALYTICS_SERIES_MAX_DAYS,
-  vietnamToday,
   zAnalyticsOverviewGetInput,
   zAnalyticsOverviewSeriesInput,
   type AnalyticsDailyMetricPoint,
+  type AnalyticsKpiDelta,
+  type AnalyticsOverviewComparison,
   type AnalyticsOverviewSeriesView,
   type AnalyticsOverviewView,
 } from '@ludy/kernel-contract';
@@ -19,13 +20,102 @@ import { isValidIsoDate } from './metrics.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DEFAULT_CURRENCY = 'VND';
+const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const DEFAULT_SERIES_WINDOW_DAYS = 30;
 const MAX_ADS_ACCOUNTS_SAMPLE = 25;
 const MAX_SERIES_POINTS = ANALYTICS_SERIES_MAX_DAYS * 20;
 
+const tzFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getTzFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = tzFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    tzFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+export function resolveTimeZone(raw?: string): string {
+  const tz = (raw ?? DEFAULT_TIME_ZONE).trim();
+  if (tz.length === 0 || tz.length > 64) {
+    throw new DomainError('VALIDATION', 400, 'Invalid IANA time zone');
+  }
+  try {
+    getTzFormatter(tz);
+  } catch {
+    throw new DomainError('VALIDATION', 400, `Invalid IANA time zone: ${tz}`);
+  }
+  return tz;
+}
+
+export function dateInTimeZone(timeZone: string, atMs: number): string {
+  const parts = Object.fromEntries(getTzFormatter(timeZone).formatToParts(new Date(atMs)).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export function previousMonthKey(month: string): string {
+  const [yStr, mStr] = month.split('-');
+  const year = Number(yStr);
+  const mon = Number(mStr);
+  if (mon === 1) {
+    return `${String(year - 1).padStart(4, '0')}-12`;
+  }
+  return `${String(year).padStart(4, '0')}-${String(mon - 1).padStart(2, '0')}`;
+}
+
+export function previousPeriodRange(from: string, to: string): { from: string; to: string } {
+  const days = inclusiveDayCount(from, to);
+  const previousTo = addUtcDays(from, -1);
+  return {
+    from: addUtcDays(previousTo, -(days - 1)),
+    to: previousTo,
+  };
+}
+
+function normalizeZeroString(value: string): string {
+  return value === '-0' || /^-0\.0+$/.test(value) ? '0' : value;
+}
+
+/**
+ * Computes an exact decimal.js period-over-period delta.
+ * Returns deltaPct as null when the previous baseline is 0 (never Infinity/NaN).
+ * Uses abs(previous) for the denominator so negative baselines trend in the intuitive direction.
+ */
+export function computeKpiDelta(current: string, previous: string, decimals = 4): AnalyticsKpiDelta {
+  const now = money(current);
+  const before = money(previous);
+  const diff = now.minus(before);
+  const deltaPct = before.isZero()
+    ? null
+    : normalizeZeroString(diff.div(before.abs()).times(100).toDecimalPlaces(2).toFixed());
+  return {
+    current: normalizeZeroString(now.toDecimalPlaces(decimals).toFixed()),
+    previous: normalizeZeroString(before.toDecimalPlaces(decimals).toFixed()),
+    delta: normalizeZeroString(diff.toDecimalPlaces(decimals).toFixed()),
+    deltaPct,
+  };
+}
+
+async function loadOrgCurrency(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<string> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('base_currency')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const normalized = row?.base_currency?.trim().toUpperCase();
+  return normalized && /^[A-Z]{3}$/.test(normalized) ? normalized : DEFAULT_CURRENCY;
+}
+
 interface FinanceOverviewShape {
-  cash?: { amount?: string };
-  profit?: { amount?: string };
+  cash?: { amount?: string; previous?: string };
+  profit?: { amount?: string; previous?: string };
   months?: Array<{
     month?: string;
     revenue?: string;
@@ -39,6 +129,7 @@ interface CrmDealPageShape {
     stageKind?: string;
     amount?: string | null;
     currency?: string | null;
+    closedAt?: string | null;
   }>;
 }
 
@@ -54,11 +145,13 @@ interface AdsSpendSummaryShape {
 }
 
 interface CrossAppKpis {
+  currencyCode: string;
   sources: { total: number; active: number };
   finance: { available: boolean; revenue: string; expenses: string; profit: string; cash: string };
   crm: { available: boolean; openDealsCount: number; wonDealsCount: number; pipelineAmount: string; wonAmount: string };
   marketing: { available: boolean; adAccountsCount: number; adSpend: string; blendedRoas: string | null };
   alerts: { unacknowledgedCount: number };
+  comparison: AnalyticsOverviewComparison;
 }
 
 function monthRange(month: string): { from: string; to: string } {
@@ -116,8 +209,11 @@ async function loadCrossAppKpis(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'query'>,
   range: { from: string; to: string },
   month: string,
+  prevRange: { from: string; to: string },
+  timeZone: string,
 ): Promise<CrossAppKpis> {
-  const [sourceStats, alertStats] = await Promise.all([
+  const [orgCurrency, sourceStats, alertStats] = await Promise.all([
+    loadOrgCurrency(ctx),
     ctx.trx
       .selectFrom('ludy_analytics.data_source')
       .select([
@@ -138,7 +234,11 @@ async function loadCrossAppKpis(
     range: 'this_month',
     asOf: range.to,
   });
+  const prevMonth = previousMonthKey(month);
+  const currentMonthRange = monthRange(month);
+  const prevMonthRange = monthRange(prevMonth);
   const currentMonthFinance = financeRes?.months?.find((entry) => entry.month === month);
+  const prevMonthFinance = financeRes?.months?.find((entry) => entry.month === prevMonth);
   const finance = financeRes
     ? {
         available: true,
@@ -154,23 +254,49 @@ async function loadCrossAppKpis(
         profit: toMoney(money('0')),
         cash: toMoney(money('0')),
       };
+  const prevFinanceRevenue = toMoney(money(prevMonthFinance?.revenue ?? '0'));
+  const prevFinanceExpenses = toMoney(money(prevMonthFinance?.costs ?? '0'));
+  const prevFinanceProfit = toMoney(money(financeRes?.profit?.previous ?? prevMonthFinance?.profit ?? '0'));
+  const prevFinanceCash = toMoney(money(financeRes?.cash?.previous ?? '0'));
+  // months entries represent full calendar months; cash and profit follow finance.overview's this_month bounds as of range.to.
+  const financeFrom = currentMonthRange.from;
+  const financeTo = currentMonthRange.to;
+  const financePrevFrom = prevMonthRange.from;
+  const financePrevTo = prevMonthRange.to;
 
   const crmRes = await safeQuery<CrmDealPageShape>(ctx, 'crm.deal.list', {});
   let openDealsCount = 0;
   let wonDealsCount = 0;
+  let wonInPeriodCount = 0;
+  let wonInPrevPeriodCount = 0;
   const pipelineAmounts: string[] = [];
   const wonAmounts: string[] = [];
+  const wonInPeriodAmounts: string[] = [];
+  const wonInPrevPeriodAmounts: string[] = [];
   if (crmRes?.items) {
     for (const deal of crmRes.items) {
-      // Deal counts are currency-independent; only monetary sums filter to DEFAULT_CURRENCY (VND) so currencies are never mixed (#11193).
-      const dealCurrency = (deal.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
+      // Deal counts are currency-independent; only monetary sums filter to orgCurrency so currencies are never mixed (#11193).
+      const dealCurrency = (deal.currency ?? orgCurrency).trim().toUpperCase();
       const amount = deal.amount ?? '0';
       if (deal.stageKind === 'open') {
         openDealsCount += 1;
-        if (dealCurrency === DEFAULT_CURRENCY) pipelineAmounts.push(amount);
+        if (dealCurrency === orgCurrency) pipelineAmounts.push(amount);
       } else if (deal.stageKind === 'won') {
         wonDealsCount += 1;
-        if (dealCurrency === DEFAULT_CURRENCY) wonAmounts.push(amount);
+        if (dealCurrency === orgCurrency) wonAmounts.push(amount);
+        if (deal.closedAt) {
+          const closedMs = Date.parse(deal.closedAt);
+          if (Number.isFinite(closedMs)) {
+            const closedDate = dateInTimeZone(timeZone, closedMs);
+            if (closedDate >= range.from && closedDate <= range.to) {
+              wonInPeriodCount += 1;
+              if (dealCurrency === orgCurrency) wonInPeriodAmounts.push(amount);
+            } else if (closedDate >= prevRange.from && closedDate <= prevRange.to) {
+              wonInPrevPeriodCount += 1;
+              if (dealCurrency === orgCurrency) wonInPrevPeriodAmounts.push(amount);
+            }
+          }
+        }
       }
     }
   }
@@ -186,10 +312,11 @@ async function loadCrossAppKpis(
   const allAdAccounts = Array.isArray(adsAccountsRes) ? adsAccountsRes : [];
   const adAccounts = allAdAccounts.slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
   const adSpendParts: string[] = [];
+  const prevAdSpendParts: string[] = [];
   for (const account of adAccounts) {
-    // Overview reports totals in DEFAULT_CURRENCY (VND); skip non-VND accounts rather than mixing raw currencies.
-    const accountCurrency = (account.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
-    if (accountCurrency !== DEFAULT_CURRENCY) continue;
+    // Overview reports totals in orgCurrency; skip accounts in other currencies rather than mixing raw values.
+    const accountCurrency = (account.currency ?? orgCurrency).trim().toUpperCase();
+    if (accountCurrency !== orgCurrency) continue;
     const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
       adAccountId: account.id,
       from: range.from,
@@ -198,12 +325,31 @@ async function loadCrossAppKpis(
     if (spendRes?.total?.spend) {
       adSpendParts.push(spendRes.total.spend);
     }
+    const prevSpendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+      adAccountId: account.id,
+      from: prevRange.from,
+      to: prevRange.to,
+    });
+    if (prevSpendRes?.total?.spend) {
+      prevAdSpendParts.push(prevSpendRes.total.spend);
+    }
   }
   const adSpend = toMoney(sum(adSpendParts));
+  const prevAdSpend = toMoney(sum(prevAdSpendParts));
   const spendDecimal = money(adSpend);
+  const prevSpendDecimal = money(prevAdSpend);
   const blendedRoas = spendDecimal.gt(0)
     ? money(finance.revenue).div(spendDecimal).toDecimalPlaces(2).toFixed()
     : null;
+  const sameFinanceMarketingWindow =
+    financeFrom === range.from &&
+    financeTo === range.to &&
+    financePrevFrom === prevRange.from &&
+    financePrevTo === prevRange.to;
+  const prevBlendedRoas =
+    sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
+      ? money(prevFinanceRevenue).div(prevSpendDecimal).toDecimalPlaces(2).toFixed()
+      : null;
 
   const marketing = {
     available: adsAccountsRes !== null,
@@ -212,7 +358,44 @@ async function loadCrossAppKpis(
     blendedRoas,
   };
 
+  const comparison: AnalyticsOverviewComparison = {
+    timeZone,
+    previousFrom: prevRange.from,
+    previousTo: prevRange.to,
+    finance: {
+      available: finance.available,
+      from: financeFrom,
+      to: financeTo,
+      previousFrom: financePrevFrom,
+      previousTo: financePrevTo,
+      revenue: computeKpiDelta(finance.revenue, prevFinanceRevenue),
+      expenses: computeKpiDelta(finance.expenses, prevFinanceExpenses),
+      profit: computeKpiDelta(finance.profit, prevFinanceProfit),
+      cash: computeKpiDelta(finance.cash, prevFinanceCash),
+    },
+    marketing: {
+      available: marketing.available,
+      from: range.from,
+      to: range.to,
+      previousFrom: prevRange.from,
+      previousTo: prevRange.to,
+      adSpend: computeKpiDelta(adSpend, prevAdSpend),
+      blendedRoas:
+        blendedRoas !== null && prevBlendedRoas !== null ? computeKpiDelta(blendedRoas, prevBlendedRoas, 2) : null,
+    },
+    crm: {
+      available: crm.available,
+      from: range.from,
+      to: range.to,
+      previousFrom: prevRange.from,
+      previousTo: prevRange.to,
+      wonDealsCount: computeKpiDelta(String(wonInPeriodCount), String(wonInPrevPeriodCount), 0),
+      wonAmount: computeKpiDelta(toMoney(sum(wonInPeriodAmounts)), toMoney(sum(wonInPrevPeriodAmounts))),
+    },
+  };
+
   return {
+    currencyCode: orgCurrency,
     sources: {
       total: Number(sourceStats?.total ?? '0'),
       active: Number(sourceStats?.active ?? '0'),
@@ -223,6 +406,7 @@ async function loadCrossAppKpis(
     alerts: {
       unacknowledgedCount: Number(alertStats?.unacknowledged ?? '0'),
     },
+    comparison,
   };
 }
 
@@ -233,13 +417,15 @@ export const analyticsOverviewGet = defineCommand({
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input): Promise<AnalyticsOverviewView> => {
-    const month = input.month ?? vietnamToday(ctx.now).slice(0, 7);
+    const timeZone = resolveTimeZone(input.timeZone);
+    const month = input.month ?? dateInTimeZone(timeZone, ctx.now.getTime()).slice(0, 7);
     const range = monthRange(month);
-    const kpis = await loadCrossAppKpis(ctx, range, month);
+    const prevRange = monthRange(previousMonthKey(month));
+    const kpis = await loadCrossAppKpis(ctx, range, month, prevRange, timeZone);
 
     return {
       month,
-      currencyCode: DEFAULT_CURRENCY,
+      currencyCode: kpis.currencyCode,
       sources: kpis.sources,
       finance: kpis.finance,
       crm: kpis.crm,
@@ -249,6 +435,7 @@ export const analyticsOverviewGet = defineCommand({
         adSpend: kpis.marketing.adSpend,
       },
       alerts: kpis.alerts,
+      comparison: kpis.comparison,
     };
   },
 });
@@ -258,7 +445,8 @@ export const analyticsOverviewSeries = defineQuery({
   input: zAnalyticsOverviewSeriesInput,
   access: ALL,
   handler: async (ctx, input): Promise<AnalyticsOverviewSeriesView> => {
-    const today = vietnamToday(new Date());
+    const timeZone = resolveTimeZone(input.timeZone);
+    const today = dateInTimeZone(timeZone, Date.now());
     const to = input.to ?? (input.from && input.from > today ? input.from : today);
     const from = input.from ?? addUtcDays(to, -(DEFAULT_SERIES_WINDOW_DAYS - 1));
 
@@ -303,7 +491,8 @@ export const analyticsOverviewSeries = defineQuery({
       .orderBy('metric_key', 'asc')
       .limit(MAX_SERIES_POINTS)
       .execute();
-    const kpis = await loadCrossAppKpis(ctx, { from, to }, to.slice(0, 7));
+    const prevRange = previousPeriodRange(from, to);
+    const kpis = await loadCrossAppKpis(ctx, { from, to }, to.slice(0, 7), prevRange, timeZone);
 
     const series: AnalyticsDailyMetricPoint[] = rows.map((row) => ({
       date: row.metric_date,
@@ -318,7 +507,7 @@ export const analyticsOverviewSeries = defineQuery({
     return {
       from,
       to,
-      currencyCode: DEFAULT_CURRENCY,
+      currencyCode: kpis.currencyCode,
       sources: kpis.sources,
       finance: kpis.finance,
       crm: kpis.crm,
@@ -326,6 +515,7 @@ export const analyticsOverviewSeries = defineQuery({
       alerts: kpis.alerts,
       metricKeys,
       series,
+      comparison: kpis.comparison,
     };
   },
 });
