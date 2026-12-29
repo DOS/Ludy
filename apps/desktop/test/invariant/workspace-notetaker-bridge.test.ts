@@ -16,8 +16,8 @@ import {
   type WorkspaceNotetakerAction,
   type WorkspaceNotetakerBridge,
   type WorkspaceNotetakerState,
-} from '../src/workspace-window.ts';
-import type { DesktopConfig } from '../src/config.ts';
+} from '../../src/workspace-window.ts';
+import type { DesktopConfig } from '../../src/config.ts';
 
 type Listener = (...args: unknown[]) => unknown;
 type HandleListener = (event: unknown, ...args: unknown[]) => unknown;
@@ -198,7 +198,15 @@ describe('workspace Notetaker IPC bridge', () => {
     expect('token' in clean).toBe(false);
 
     expect(extractWorkspaceOrgSlug('https://app.ludy.vn/acme/meetings')).toBe('acme');
+    // Valid org slugs not in RESERVED_ORG_SLUGS must never be treated as system paths.
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/health/meetings')).toBe('health');
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/invite/meetings')).toBe('invite');
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/forgot-password/meetings')).toBe('forgot-password');
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/kiosk/meetings')).toBe('kiosk');
+    // Authoritative reserved system paths resolve to null.
     expect(extractWorkspaceOrgSlug('https://app.ludy.vn/login')).toBeNull();
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/mfa')).toBeNull();
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/connect')).toBeNull();
     expect(extractWorkspaceOrgSlug('https://app.ludy.vn/-/sign/abc')).toBeNull();
     expect(extractWorkspaceOrgSlug('https://app.ludy.vn/')).toBeNull();
 
