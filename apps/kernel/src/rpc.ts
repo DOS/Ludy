@@ -24308,7 +24308,8 @@ export function createRpcHandler(
               mailboxId,
               provider: input.provider,
               emailAddress: account.emailAddress,
-              displayName: account.displayName,
+              // Signing in again keeps the sender name a person may have changed since (#13645).
+              displayName: existing?.displayName ?? account.displayName,
               credential: {
                 keyId: sealed.keyId,
                 envelope: sealed.envelope.toString('base64'),
@@ -24409,6 +24410,7 @@ export function createRpcHandler(
       ),
       mailboxGet: os.mail.mailboxGet.handler(mailQuery('mail.mailbox.get')),
       mailboxDisconnect: os.mail.mailboxDisconnect.handler(mailCommand('mail.mailbox.disconnect')),
+      mailboxUpdate: os.mail.mailboxUpdate.handler(mailCommand('mail.mailbox.update')),
       mailboxSyncNow: os.mail.mailboxSyncNow.handler(mailCommand('mail.mailbox.sync_now')),
       mailboxMembers: os.mail.mailboxMembers.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {
