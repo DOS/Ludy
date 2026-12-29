@@ -84,7 +84,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
     }
   }
 
-  async function addMember(orgId: string, ownerId: string, email: string, userId: string, role: 'admin' | 'member') {
+  async function addMember(orgId: string, ownerId: string, email: string, userId: string, role: 'admin' | 'member' | 'viewer') {
     const { acceptPath } = await api.execute<{ acceptPath: string }>(
       'kernel.member.invite.create',
       { email, role },
