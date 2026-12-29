@@ -4,7 +4,7 @@
 // All channel state changes run through Runtime.execute() in their own command array (kept separate from
 // coworkerChatCommands so coworker-chat-relay.db.test.ts keeps its 3-table invariant intact).
 // Channel names are PII and never logged to audit_event; only IDs and enum codes are audited.
-import { sql, type UpdateObject } from 'kysely';
+import { sql, type RawBuilder, type UpdateObject } from 'kysely';
 import {
   COWORKER_ROSTER,
   VY_CHANNEL_NAME_MAX_LEN,
@@ -39,6 +39,7 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { suggestedWorkflowsForMime } from './coworker-chat.ts';
 import { offAppsOf, proposalOfApp } from './org-apps.ts';
 
@@ -74,8 +75,6 @@ const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const VY_CHANNEL_MAX_PER_MEMBER = 100;
 const VY_OUTPUTS_ATTACHMENT_LIMIT = 50;
 const VY_OUTPUTS_PROPOSAL_LIMIT = 50;
-const VY_CHANNEL_THREAD_SCAN_LIMIT = 200;
-const VY_CHANNEL_PROJECT_TASK_LIMIT = 200;
 
 function requireUser(ctx: Pick<CommandContext | QueryContext, 'actor'>): string {
   if (ctx.actor.type !== 'user') {
@@ -140,18 +139,27 @@ function toChannelView(
 }
 
 /**
+ * Checks deployment install, org apps_off, and billing entitlements (ADR-0053) for the projects module.
+ */
+async function isProjectsEnabled(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>,
+  offApps?: readonly string[],
+): Promise<boolean> {
+  if (!ctx.installed('projects')) return false;
+  if (ctx.appEnabled) return ctx.appEnabled('projects');
+  const off = offApps ?? (await offAppsOf(ctx.trx, ctx.orgId));
+  return !off.includes('projects');
+}
+
+/**
  * Verifies that a caller-provided scopeProjectId refers to a real project visible under the caller's RLS
  * (preventing cross-org or private-project UUID oracle / unauthorized scope attachment).
  */
 async function assertVisibleScopeProject(
-  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'installed'>,
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>,
   scopeProjectId: string,
 ): Promise<void> {
-  if (!ctx.installed('projects')) {
-    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy dự án liên kết');
-  }
-  const offApps = await offAppsOf(ctx.trx, ctx.orgId);
-  if (offApps.includes('projects')) {
+  if (!(await isProjectsEnabled(ctx))) {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy dự án liên kết');
   }
   const visible = await ctx.trx
@@ -165,18 +173,41 @@ async function assertVisibleScopeProject(
   }
 }
 
+/**
+ * Serializes active channel cap checks per (orgId, userId) so concurrent creates or unarchives
+ * can never exceed VY_CHANNEL_MAX_PER_MEMBER.
+ */
+async function lockAndAssertActiveChannelLimit(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  userId: string,
+): Promise<void> {
+  await acquireAdvisoryXactLock(
+    ctx.trx,
+    advisoryLockKey('ludy.vy_channel', ctx.orgId.toLowerCase(), userId.toLowerCase()),
+  );
+  const { rows: countRows } = await sql<{ count: string }>`
+    SELECT pg_catalog.count(*)::text AS count
+      FROM ludy_kernel.member_vy_channel
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND member_user_id = ${userId}::uuid
+       AND archived_at IS NULL`.execute(ctx.trx);
+  if (Number(countRows[0]?.count ?? 0) >= VY_CHANNEL_MAX_PER_MEMBER) {
+    throw new DomainError(
+      'CHANNEL_LIMIT_EXCEEDED',
+      422,
+      `Mỗi thành viên chỉ tạo tối đa ${VY_CHANNEL_MAX_PER_MEMBER} kênh công việc đang hoạt động`,
+    );
+  }
+}
+
 export interface ResolvedVyChannelScope {
   readonly channelId: string;
   readonly scopeProjectId: string | null;
   readonly scopeApp: VyChannelScopeApp | null;
-  readonly threadIds: ReadonlySet<string>;
-  readonly taskIds: ReadonlySet<string>;
-  readonly proposalIds: ReadonlySet<string>;
-  readonly projectTaskIds: ReadonlySet<string>;
 }
 
 /**
- * Resolves a caller-owned channel's thread, task, proposal, and verified-visible project task IDs under caller RLS.
+ * Resolves a caller-owned channel and re-verifies project visibility under caller RLS.
  * Returns null if the channel does not exist or belongs to another member (fail closed, zero leakage).
  */
 export async function resolveVyChannelScope(
@@ -194,33 +225,10 @@ export async function resolveVyChannelScope(
     .executeTakeFirst();
   if (!channel) return null;
 
-  const threadRows = await ctx.trx
-    .selectFrom('ludy_kernel.member_coworker_thread')
-    .select(['id', 'task_id', 'proposal_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('member_user_id', '=', userId)
-    .where('coworker_key', '=', 'gm')
-    .where('archived_at', 'is', null)
-    .where('channel_id', '=', channelId)
-    .orderBy('updated_at', 'desc')
-    .orderBy('id', 'desc')
-    .limit(VY_CHANNEL_THREAD_SCAN_LIMIT)
-    .execute();
-
-  const threadIds = new Set<string>();
-  const taskIds = new Set<string>();
-  const proposalIds = new Set<string>();
-  for (const row of threadRows) {
-    threadIds.add(row.id);
-    if (row.task_id) taskIds.add(row.task_id);
-    if (row.proposal_id) proposalIds.add(row.proposal_id);
-  }
-
-  // Re-verify project visibility under caller RLS on read so revoking private project membership immediately stops
-  // surfacing that project's tasks or proposals in the channel.
-  const projectTaskIds = new Set<string>();
+  // Re-verify project visibility under caller RLS and ADR-0053 entitlements on read so revoking private
+  // project membership or disabling Projects immediately stops surfacing that project's tasks or proposals.
   let verifiedProjectId: string | null = null;
-  if (channel.scope_project_id && ctx.installed('projects') && !offApps.includes('projects')) {
+  if (channel.scope_project_id && (await isProjectsEnabled(ctx, offApps))) {
     const visibleProject = await ctx.trx
       .selectFrom('ludy_projects.project')
       .select('id')
@@ -229,16 +237,6 @@ export async function resolveVyChannelScope(
       .executeTakeFirst();
     if (visibleProject) {
       verifiedProjectId = visibleProject.id;
-      const ptRows = await ctx.trx
-        .selectFrom('ludy_projects.project_task')
-        .select('task_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', visibleProject.id)
-        .limit(VY_CHANNEL_PROJECT_TASK_LIMIT)
-        .execute();
-      for (const pt of ptRows) {
-        projectTaskIds.add(pt.task_id);
-      }
     }
   }
 
@@ -246,10 +244,6 @@ export async function resolveVyChannelScope(
     channelId: channel.id,
     scopeProjectId: verifiedProjectId,
     scopeApp: channel.scope_app,
-    threadIds,
-    taskIds,
-    proposalIds,
-    projectTaskIds,
   };
 }
 
@@ -264,6 +258,141 @@ export function proposalMatchesScopeApp(
     return kind.startsWith('kernel.conversation') || command.startsWith('kernel.conversation');
   }
   return false;
+}
+
+export function proposalScopeAppSql(
+  scopeApp: VyChannelScopeApp,
+  kindExpr: RawBuilder<unknown>,
+  commandExpr: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  const prefix = `${scopeApp}.%`;
+  if (scopeApp === 'conversations') {
+    return sql<boolean>`(${kindExpr} LIKE ${prefix} OR ${commandExpr} LIKE ${prefix} OR ${kindExpr} LIKE 'kernel.conversation%' OR ${commandExpr} LIKE 'kernel.conversation%')`;
+  }
+  return sql<boolean>`(${kindExpr} LIKE ${prefix} OR ${commandExpr} LIKE ${prefix})`;
+}
+
+/**
+ * SQL predicate matching tasks that belong to a resolved Vy channel (evaluated BEFORE LIMIT via EXISTS,
+ * avoiding arbitrary row caps and org-wide limit starvation).
+ */
+export function vyChannelTaskMatchSql(
+  orgId: string,
+  userId: string,
+  scope: ResolvedVyChannelScope,
+  taskIdExpr: RawBuilder<unknown>,
+  positionModuleExpr: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  const clauses: Array<RawBuilder<boolean>> = [
+    sql<boolean>`EXISTS (
+      SELECT 1
+        FROM ludy_kernel.member_coworker_thread mct
+       WHERE mct.org_id = ${orgId}::uuid
+         AND mct.member_user_id = ${userId}::uuid
+         AND mct.coworker_key = 'gm'
+         AND mct.archived_at IS NULL
+         AND mct.channel_id = ${scope.channelId}::uuid
+         AND mct.task_id = ${taskIdExpr}
+    )`,
+  ];
+  if (scope.scopeProjectId !== null) {
+    clauses.push(sql<boolean>`EXISTS (
+      SELECT 1
+        FROM ludy_projects.project_task pt
+       WHERE pt.org_id = ${orgId}::uuid
+         AND pt.project_id = ${scope.scopeProjectId}::uuid
+         AND pt.task_id = ${taskIdExpr}
+    )`);
+  }
+  if (scope.scopeApp !== null) {
+    clauses.push(sql<boolean>`(${positionModuleExpr} = ${scope.scopeApp})`);
+  }
+  return sql<boolean>`(${sql.join(clauses, sql` OR `)})`;
+}
+
+/**
+ * SQL predicate matching proposals that belong to a resolved Vy channel (evaluated BEFORE LIMIT via EXISTS,
+ * matching direct channel threads, tasks linked to channel threads via source_task_id or task.source_ref,
+ * verified visible scopeProjectId tasks, and scopeApp prefixes).
+ */
+export function vyChannelProposalMatchSql(
+  orgId: string,
+  userId: string,
+  scope: ResolvedVyChannelScope,
+  proposalIdExpr: RawBuilder<unknown>,
+  sourceTaskIdExpr: RawBuilder<unknown>,
+  kindExpr: RawBuilder<unknown>,
+  commandExpr: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  const clauses: Array<RawBuilder<boolean>> = [
+    sql<boolean>`EXISTS (
+      SELECT 1
+        FROM ludy_kernel.member_coworker_thread mct
+       WHERE mct.org_id = ${orgId}::uuid
+         AND mct.member_user_id = ${userId}::uuid
+         AND mct.coworker_key = 'gm'
+         AND mct.archived_at IS NULL
+         AND mct.channel_id = ${scope.channelId}::uuid
+         AND (
+           mct.proposal_id = ${proposalIdExpr}
+           OR (
+             mct.task_id IS NOT NULL
+             AND (
+               ${sourceTaskIdExpr} = mct.task_id
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_kernel.task lt
+                  WHERE lt.org_id = ${orgId}::uuid
+                    AND lt.id = mct.task_id
+                    AND lt.source_ref->>'type' = 'kernel.proposal'
+                    AND lt.source_ref->>'id' = (${proposalIdExpr})::text
+               )
+             )
+           )
+         )
+    )`,
+  ];
+  if (scope.scopeProjectId !== null) {
+    clauses.push(sql<boolean>`(
+      ${sourceTaskIdExpr} IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_projects.project_task pt
+         WHERE pt.org_id = ${orgId}::uuid
+           AND pt.project_id = ${scope.scopeProjectId}::uuid
+           AND pt.task_id = ${sourceTaskIdExpr}
+      )
+    )`);
+  }
+  if (scope.scopeApp !== null) {
+    clauses.push(proposalScopeAppSql(scope.scopeApp, kindExpr, commandExpr));
+  }
+  return sql<boolean>`(${sql.join(clauses, sql` OR `)})`;
+}
+
+function vyThreadProposalMatchSql(
+  orgId: string,
+  scopedThread: { proposal_id: string | null; task_id: string | null },
+  proposalIdExpr: RawBuilder<unknown>,
+  sourceTaskIdExpr: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  if (scopedThread.proposal_id !== null) {
+    return sql<boolean>`(${proposalIdExpr} = ${scopedThread.proposal_id}::uuid)`;
+  }
+  if (scopedThread.task_id !== null) {
+    return sql<boolean>`(
+      ${sourceTaskIdExpr} = ${scopedThread.task_id}::uuid
+      OR EXISTS (
+        SELECT 1
+          FROM ludy_kernel.task lt
+         WHERE lt.org_id = ${orgId}::uuid
+           AND lt.id = ${scopedThread.task_id}::uuid
+           AND lt.source_ref->>'type' = 'kernel.proposal'
+           AND lt.source_ref->>'id' = (${proposalIdExpr})::text
+      )
+    )`;
+  }
+  return sql<boolean>`false`;
 }
 
 function coworkerKeyForProposalKind(kind: string): CoworkerKey {
@@ -348,19 +477,7 @@ export const vyChannelCreate = defineCommand({
       await assertVisibleScopeProject(ctx, scopeProjectId);
     }
 
-    const { rows: countRows } = await sql<{ count: string }>`
-      SELECT pg_catalog.count(*)::text AS count
-        FROM ludy_kernel.member_vy_channel
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND member_user_id = ${userId}::uuid
-         AND archived_at IS NULL`.execute(ctx.trx);
-    if (Number(countRows[0]?.count ?? 0) >= VY_CHANNEL_MAX_PER_MEMBER) {
-      throw new DomainError(
-        'CHANNEL_LIMIT_EXCEEDED',
-        422,
-        `Mỗi thành viên chỉ tạo tối đa ${VY_CHANNEL_MAX_PER_MEMBER} kênh công việc đang hoạt động`,
-      );
-    }
+    await lockAndAssertActiveChannelLimit(ctx, userId);
 
     const row = await ctx.trx
       .insertInto('ludy_kernel.member_vy_channel')
@@ -415,6 +532,28 @@ export const vyChannelUpdate = defineCommand({
     const sanitizedName = input.name !== undefined ? sanitizeVyChannelName(input.name) : undefined;
     if (input.scopeProjectId !== undefined && input.scopeProjectId !== null) {
       await assertVisibleScopeProject(ctx, input.scopeProjectId);
+    }
+
+    if (input.archived === false) {
+      // Lock per (orgId, userId) before checking current archived state & cap so unarchive cannot bypass the 100-channel cap.
+      await acquireAdvisoryXactLock(
+        ctx.trx,
+        advisoryLockKey('ludy.vy_channel', ctx.orgId.toLowerCase(), userId.toLowerCase()),
+      );
+      const current = await ctx.trx
+        .selectFrom('ludy_kernel.member_vy_channel')
+        .select(['id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('member_user_id', '=', userId)
+        .where('id', '=', input.channelId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!current) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh công việc này');
+      }
+      if (current.archived_at !== null) {
+        await lockAndAssertActiveChannelLimit(ctx, userId);
+      }
     }
 
     const setValues: UpdateObject<Database, 'ludy_kernel.member_vy_channel'> = {
@@ -649,12 +788,14 @@ export const vyOutputsList = defineQuery({
 
     const items: VyOutputItem[] = [];
     for (const row of attachmentRows) {
+      const safeTitle = plainLine(row.filename, 300) || 'Tệp đính kèm';
+      const safeContentType = plainLine(row.content_type, 128) || null;
       items.push({
         id: `attachment:${row.id}`,
         kind: 'attachment',
-        title: row.filename,
-        subtitle: row.content_type,
-        contentType: row.content_type,
+        title: safeTitle,
+        subtitle: safeContentType,
+        contentType: safeContentType,
         sizeBytes: Number(row.size_bytes),
         status: row.attached_message_id ? 'attached' : 'pending',
         extractionStatus: row.extraction_status,
@@ -672,7 +813,8 @@ export const vyOutputsList = defineQuery({
       });
     }
 
-    // 2. Caller-visible proposal drafts & outputs (respecting proposal RLS, le_scope, offApps, and AI-off non-AI documents).
+    // 2. Caller-visible proposal drafts & outputs pushed down BEFORE LIMIT (respecting proposal RLS,
+    //    source_task_id private_project_scope, offApps, and strict scopedThread / channelScope filtering).
     let proposalQuery = ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .select([
@@ -685,7 +827,6 @@ export const vyOutputsList = defineQuery({
         'requested_by_agent',
         'requested_by_run',
         'mcp_coworker',
-        'tainted',
         'created_at',
         'decided_at',
       ])
@@ -707,20 +848,44 @@ export const vyOutputsList = defineQuery({
           eb('status', 'in', ['pending', 'approved']),
           sql<boolean>`COALESCE(decided_at, created_at) >= pg_catalog.now() - interval '30 days'`,
         ]),
-      )
-      .orderBy(sql`COALESCE(decided_at, created_at) DESC`)
-      .orderBy('id', 'desc')
-      .limit(VY_OUTPUTS_PROPOSAL_LIMIT);
+      );
 
     if (offApps.length > 0) {
       proposalQuery = proposalQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
     }
-    const proposalRows = await proposalQuery.execute();
+    if (scopedThread) {
+      proposalQuery = proposalQuery.where(
+        vyThreadProposalMatchSql(
+          ctx.orgId,
+          scopedThread,
+          sql.ref('ludy_kernel.proposal.id'),
+          sql.ref('ludy_kernel.proposal.source_task_id'),
+        ),
+      );
+    } else if (channelScope) {
+      proposalQuery = proposalQuery.where(
+        vyChannelProposalMatchSql(
+          ctx.orgId,
+          userId,
+          channelScope,
+          sql.ref('ludy_kernel.proposal.id'),
+          sql.ref('ludy_kernel.proposal.source_task_id'),
+          sql.ref('ludy_kernel.proposal.kind'),
+          sql.ref('ludy_kernel.proposal.command'),
+        ),
+      );
+    }
+
+    const proposalRows = await proposalQuery
+      .orderBy(sql`COALESCE(decided_at, created_at) DESC`)
+      .orderBy('id', 'desc')
+      .limit(VY_OUTPUTS_PROPOSAL_LIMIT)
+      .execute();
 
     // Resolve caller's own thread links for visible proposals (batch query, zero N+1).
     const proposalIds = proposalRows.map((p) => p.id);
     const threadLinkByProposalId = new Map<string, { threadId: string; channelId: string | null }>();
-    if (proposalIds.length > 0) {
+    if (!scopedThread && proposalIds.length > 0) {
       const { rows: propThreads } = await sql<{ id: string; proposal_id: string; channel_id: string | null }>`
         SELECT DISTINCT ON (proposal_id) id, proposal_id, channel_id
           FROM ludy_kernel.member_coworker_thread
@@ -736,68 +901,26 @@ export const vyOutputsList = defineQuery({
       }
     }
 
-    // If scoped to a thread or channel with linked taskIds, check if any linked task's source_ref points to a visible proposal.
-    const linkedTaskProposalIds = new Set<string>();
-    const relevantTaskIds = scopedThread?.task_id
-      ? [scopedThread.task_id]
-      : channelScope
-        ? [...channelScope.taskIds]
-        : [];
-    if (relevantTaskIds.length > 0) {
-      const { rows: taskProposalRows } = await sql<{ proposal_id: string }>`
-        SELECT source_ref->>'id' AS proposal_id
-          FROM ludy_kernel.task
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND id = ANY(${relevantTaskIds}::uuid[])
-           AND source_ref->>'type' = 'kernel.proposal'
-           AND source_ref->>'id' IS NOT NULL`.execute(ctx.trx);
-      for (const r of taskProposalRows) {
-        linkedTaskProposalIds.add(r.proposal_id);
-      }
-    }
-
     for (const row of proposalRows) {
       const threadLink = threadLinkByProposalId.get(row.id) ?? null;
-
-      if (scopedThread) {
-        const matchesThread =
-          scopedThread.proposal_id === row.id ||
-          (scopedThread.task_id !== null && row.source_task_id === scopedThread.task_id) ||
-          linkedTaskProposalIds.has(row.id);
-        if (!matchesThread) continue;
-      } else if (channelScope) {
-        const matchesChannelThread =
-          channelScope.proposalIds.has(row.id) ||
-          (row.source_task_id !== null && channelScope.taskIds.has(row.source_task_id)) ||
-          linkedTaskProposalIds.has(row.id) ||
-          threadLink?.channelId === channelScope.channelId;
-        const matchesScopeProject =
-          channelScope.scopeProjectId !== null &&
-          row.source_task_id !== null &&
-          channelScope.projectTaskIds.has(row.source_task_id);
-        const matchesScopeApp =
-          channelScope.scopeApp !== null &&
-          proposalMatchesScopeApp(row.kind, row.command, channelScope.scopeApp);
-        if (!matchesChannelThread && !matchesScopeProject && !matchesScopeApp) {
-          continue;
-        }
-      }
-
       const coworkerKey = coworkerKeyForProposalKind(row.kind);
+      // Authorship comes strictly from actual AI agent/run/coworker attribution, never from `tainted`
+      // (external non-AI sources such as partner API proposals can also be marked tainted).
       const aiGenerated = Boolean(
         row.requested_by_agent !== null ||
           row.requested_by_run !== null ||
-          row.mcp_coworker !== null ||
-          row.tainted,
+          row.mcp_coworker !== null,
       );
       const createdAt = toIso(row.created_at);
       const updatedAt = toIso(row.decided_at ?? row.created_at);
+      const safeTitle = plainLine(row.title, 300) || 'Đề xuất';
+      const safeKind = plainLine(row.kind, 80) || null;
 
       items.push({
         id: `proposal:${row.id}`,
         kind: 'proposal_draft',
-        title: row.title,
-        subtitle: row.kind,
+        title: safeTitle,
+        subtitle: safeKind,
         contentType: null,
         sizeBytes: null,
         status: row.status,
@@ -806,7 +929,7 @@ export const vyOutputsList = defineQuery({
         threadId: scopedThread?.id ?? threadLink?.threadId ?? null,
         channelId: scopedThread?.channel_id ?? threadLink?.channelId ?? channelScope?.channelId ?? null,
         proposalId: row.id,
-        proposalKind: row.kind,
+        proposalKind: safeKind,
         coworkerKey,
         coworkerName: COWORKER_ROSTER[coworkerKey],
         deepLink: `/inbox/${encodeURIComponent(row.id)}`,

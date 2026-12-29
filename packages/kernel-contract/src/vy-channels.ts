@@ -27,7 +27,17 @@ export const zVyChannelScopeApp = z.enum(VY_CHANNEL_SCOPE_APPS);
 
 export const zVyChannelView = z.object({
   id: zId,
-  name: z.string().min(1).max(VY_CHANNEL_NAME_MAX_LEN),
+  name: z
+    .string()
+    .min(1)
+    .max(VY_CHANNEL_NAME_MAX_LEN * 2)
+    .refine(
+      (v) => {
+        const len = [...v.trim()].length;
+        return len >= 1 && len <= VY_CHANNEL_NAME_MAX_LEN;
+      },
+      `channel name must be 1 to ${VY_CHANNEL_NAME_MAX_LEN} Unicode characters`,
+    ),
   scopeProjectId: zId.nullable(),
   scopeApp: zVyChannelScopeApp.nullable(),
   archivedAt: z.string().nullable(),

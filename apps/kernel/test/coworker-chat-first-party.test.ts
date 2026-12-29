@@ -67,6 +67,7 @@ const SAMPLE_THREAD: CoworkerThreadView = {
   pinnedAt: null,
   taskId: null,
   proposalId: null,
+  channelId: null,
   createdAt: '2026-12-28T00:00:00Z',
   updatedAt: '2026-12-28T00:00:00Z',
 };

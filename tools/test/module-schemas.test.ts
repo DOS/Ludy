@@ -189,7 +189,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   },
   'packages/kernel/src/vy-channels.ts': {
     modules: ['projects'],
-    why: "Vy Workspace v2 Slice 4 (#13588) checks ctx.installed('projects') and !offApps.includes('projects') before reading ludy_projects.project and ludy_projects.project_task under caller RLS to validate scopeProjectId and resolve channel-scoped project tasks/proposals, failing closed when projects is uninstalled or disabled",
+    why: "Vy Workspace v2 Slice 4 (#13588) checks ctx.installed('projects') and ctx.appEnabled('projects') (with offAppsOf fallback) before reading ludy_projects.project and ludy_projects.project_task under caller RLS to validate scopeProjectId and resolve channel-scoped project tasks/proposals, failing closed when projects is uninstalled, unentitled, or disabled",
   },
   'packages/kernel/src/vy-routines.ts': {
     modules: ['projects'],

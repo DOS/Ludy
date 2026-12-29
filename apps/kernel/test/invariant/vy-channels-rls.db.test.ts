@@ -43,6 +43,7 @@ import type {
   VyOutputsListResult,
 } from '@ludy/kernel-contract';
 import { Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { enterUser } from './fixtures/context-token.ts';
@@ -198,12 +199,12 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
 
     const appDb = createDb(appPool);
     appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...projectsQueries],
     });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...projectsCommands, orgPurgeCommand({ store: noBlobs })],
-      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands, orgPurgeCommand({ store: noBlobs })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...projectsQueries],
     });
 
     const mkUser = (email: string) =>

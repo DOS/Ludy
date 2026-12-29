@@ -1788,6 +1788,7 @@ export const coworkerThreadUpdate = defineCommand({
   handler: async (ctx, input): Promise<CoworkerThreadView> => {
     const userId = requireUser(ctx);
     if (input.channelId !== undefined && input.channelId !== null) {
+      await requireVyUse(ctx);
       const ownedChannel = await ctx.trx
         .selectFrom('ludy_kernel.member_vy_channel')
         .select(['id', 'archived_at'])

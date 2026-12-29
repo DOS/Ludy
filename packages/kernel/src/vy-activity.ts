@@ -45,7 +45,12 @@ import type {
 import { DomainError, defineQuery, type CommandContext, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { proposalOfApp } from './org-apps.ts';
-import { proposalMatchesScopeApp, resolveVyChannelScope, type ResolvedVyChannelScope } from './vy-channels.ts';
+import {
+  resolveVyChannelScope,
+  vyChannelProposalMatchSql,
+  vyChannelTaskMatchSql,
+  type ResolvedVyChannelScope,
+} from './vy-channels.ts';
 
 export const VY_ACTIVITY_SUMMARY_MAX = 300;
 export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
@@ -629,6 +634,10 @@ export const vyActivityList = defineQuery({
     };
 
     // 2. Read open tasks and recently completed tasks (last 7 days) under separate caps so completed history never starves active tasks.
+    // When channelId is active, apply the channel scope predicate in SQL BEFORE LIMIT so outside tasks never starve channel tasks.
+    const taskChannelFilterSql = channelScope
+      ? sql`AND ${vyChannelTaskMatchSql(ctx.orgId, userId, channelScope, sql.ref('t.id'), sql.ref('p.module'))}`
+      : sql``;
     const { rows: taskRows } = await sql<{
       id: string;
       title: string;
@@ -671,6 +680,7 @@ export const vyActivityList = defineQuery({
           ) ls ON true
          WHERE t.org_id = ${ctx.orgId}::uuid
            AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+           ${taskChannelFilterSql}
          ORDER BY COALESCE(t.updated_at, t.created_at) DESC, t.id DESC
          LIMIT ${ACTIVITY_TASK_LIMIT}
       )
@@ -693,39 +703,55 @@ export const vyActivityList = defineQuery({
          WHERE t.org_id = ${ctx.orgId}::uuid
            AND t.status IN ('done', 'cancelled')
            AND COALESCE(t.done_at, t.updated_at, t.created_at) >= pg_catalog.now() - interval '7 days'
+           ${taskChannelFilterSql}
          ORDER BY COALESCE(t.done_at, t.updated_at, t.created_at) DESC, t.id DESC
          LIMIT ${ACTIVITY_COMPLETED_TASK_LIMIT}
       )`.execute(ctx.trx);
 
     // 3. Read pending proposals via kernel.inbox.list (enforcing proposal RLS + decimal amounts) and recent decided proposals.
-    let pendingProposals: InboxItem[] = [];
+    // When channelId is active, filter pending proposals via SQL EXISTS BEFORE slicing to ACTIVITY_PROPOSAL_LIMIT.
+    let rawPendingProposals: InboxItem[] = [];
     try {
       const listed = await queryOk<InboxItem[]>(ctx, 'kernel.inbox.list', { status: 'pending' });
-      pendingProposals = (listed ?? []).slice(0, ACTIVITY_PROPOSAL_LIMIT);
+      rawPendingProposals = listed ?? [];
     } catch {
-      pendingProposals = [];
+      rawPendingProposals = [];
     }
 
-    // Batch-read payload currency hints for pending proposals so non-VND invoices/vouchers display accurate currency.
+    // Batch-read payload currency hints (and channel match predicate when channelId is active) in ONE query.
     const pendingCurrencyById = new Map<string, string>();
-    if (pendingProposals.length > 0) {
-      const pendingIds = pendingProposals.map((p) => p.id);
+    const channelMatchedPendingIds = new Set<string>();
+    if (rawPendingProposals.length > 0) {
+      const pendingIds = rawPendingProposals.map((p) => p.id);
+      const pendingMatchExpr = channelScope
+        ? vyChannelProposalMatchSql(
+            ctx.orgId,
+            userId,
+            channelScope,
+            sql.ref('prop.id'),
+            sql.ref('prop.source_task_id'),
+            sql.ref('prop.kind'),
+            sql.ref('prop.command'),
+          )
+        : sql<boolean>`true`;
       const { rows: currencyRows } = await sql<{
         id: string;
         kind: string;
         payload_currency: string | null;
         has_converted_foreign: boolean;
+        matches_channel: boolean;
       }>`
-        SELECT id,
-               kind,
+        SELECT prop.id,
+               prop.kind,
                CASE
-                 WHEN kind = 'finance.purchase' THEN payload->'invoice'->>'currency'
-                 ELSE payload->>'currency'
+                 WHEN prop.kind = 'finance.purchase' THEN prop.payload->'invoice'->>'currency'
+                 ELSE prop.payload->>'currency'
                END AS payload_currency,
-               (kind = 'finance.purchase' AND payload->'invoice'->'foreign' IS NOT NULL) AS has_converted_foreign
-          FROM ludy_kernel.proposal
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND id = ANY(${pendingIds}::uuid[])`.execute(ctx.trx);
+               (prop.kind = 'finance.purchase' AND prop.payload->'invoice'->'foreign' IS NOT NULL) AS has_converted_foreign,
+               ${pendingMatchExpr} AS matches_channel
+          FROM ludy_kernel.proposal prop
+         WHERE prop.org_id = ${ctx.orgId}::uuid
+           AND prop.id = ANY(${pendingIds}::uuid[])`.execute(ctx.trx);
       for (const cr of currencyRows) {
         if (cr.kind === 'finance.purchase') {
           pendingCurrencyById.set(
@@ -735,8 +761,16 @@ export const vyActivityList = defineQuery({
         } else {
           pendingCurrencyById.set(cr.id, normalizeBookCurrency(cr.payload_currency ?? orgBookCurrency));
         }
+        if (cr.matches_channel) {
+          channelMatchedPendingIds.add(cr.id);
+        }
       }
     }
+    const pendingProposals: InboxItem[] = (
+      channelScope
+        ? rawPendingProposals.filter((p) => channelMatchedPendingIds.has(p.id))
+        : rawPendingProposals
+    ).slice(0, ACTIVITY_PROPOSAL_LIMIT);
 
     let decidedQuery = ctx.trx
       .selectFrom('ludy_kernel.proposal')
@@ -749,6 +783,19 @@ export const vyActivityList = defineQuery({
       .limit(ACTIVITY_DECIDED_PROPOSAL_LIMIT);
     if (offApps.length > 0) {
       decidedQuery = decidedQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
+    }
+    if (channelScope) {
+      decidedQuery = decidedQuery.where(
+        vyChannelProposalMatchSql(
+          ctx.orgId,
+          userId,
+          channelScope,
+          sql.ref('ludy_kernel.proposal.id'),
+          sql.ref('ludy_kernel.proposal.source_task_id'),
+          sql.ref('ludy_kernel.proposal.kind'),
+          sql.ref('ludy_kernel.proposal.command'),
+        ),
+      );
     }
     const decidedProposals = await decidedQuery.execute();
 
@@ -834,28 +881,9 @@ export const vyActivityList = defineQuery({
 
     const coveredProposalIds = new Set<string>();
     const items: VyActivityItem[] = [];
-    const taskModuleById = new Map<string, string | null>();
-    const proposalMetaById = new Map<string, { kind: string; command: string; sourceTaskId: string | null }>();
     const todayAppByItemId = new Map<string, string>();
-    for (const p of pendingProposals) {
-      proposalMetaById.set(p.id, { kind: p.kind, command: p.kind, sourceTaskId: null });
-    }
-    for (const p of decidedProposals) {
-      proposalMetaById.set(p.id, { kind: p.kind, command: p.command, sourceTaskId: p.source_task_id });
-    }
-    if (channelScope && pendingProposals.length > 0) {
-      const { rows: pendingMetaRows } = await sql<{ id: string; kind: string; command: string; source_task_id: string | null }>`
-        SELECT id, kind, command, source_task_id
-          FROM ludy_kernel.proposal
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND id = ANY(${pendingProposals.map((p) => p.id)}::uuid[])`.execute(ctx.trx);
-      for (const pm of pendingMetaRows) {
-        proposalMetaById.set(pm.id, { kind: pm.kind, command: pm.command, sourceTaskId: pm.source_task_id });
-      }
-    }
 
     for (const row of taskRows) {
-      taskModuleById.set(row.id, row.position_module);
       const rawProposalRefId = parseTaskProposalRef(row.source_ref);
       const linkedPendingProposal = rawProposalRefId ? pendingProposalById.get(rawProposalRefId) ?? null : null;
       const verifiedProposalId =
@@ -1127,34 +1155,20 @@ export const vyActivityList = defineQuery({
       }
     }
 
+    // Tasks, pending proposals, and decided proposals are already filtered by channelScope in SQL BEFORE LIMIT;
+    // here we filter external_mcp_action, routine_run (by linked task in taskRows), today_signal, and hr_watch.
+    const matchedTaskIds = new Set(taskRows.map((r) => r.id));
     const scopedItems = channelScope
       ? items.filter((item) => {
-          if (item.linkedThreadId && channelScope.threadIds.has(item.linkedThreadId)) return true;
-          if (item.taskId && channelScope.taskIds.has(item.taskId)) return true;
-          if (item.proposalId && channelScope.proposalIds.has(item.proposalId)) return true;
-          if (channelScope.scopeProjectId !== null) {
-            if (item.taskId && channelScope.projectTaskIds.has(item.taskId)) return true;
-            if (item.proposalId) {
-              const pMeta = proposalMetaById.get(item.proposalId);
-              if (pMeta?.sourceTaskId && channelScope.projectTaskIds.has(pMeta.sourceTaskId)) return true;
-            }
+          if (item.subjectType === 'task' || item.subjectType === 'proposal') return true;
+          if (item.subjectType === 'routine_run') {
+            return item.taskId !== null && item.taskId !== undefined && matchedTaskIds.has(item.taskId);
           }
-          if (channelScope.scopeApp !== null) {
-            const scopeApp = channelScope.scopeApp;
-            if (item.subjectType === 'today_signal') {
-              return todayAppByItemId.get(item.id) === scopeApp;
-            }
-            if (item.subjectType === 'hr_watch') {
-              return scopeApp === 'hr';
-            }
-            if (item.proposalId) {
-              const pMeta = proposalMetaById.get(item.proposalId);
-              if (pMeta && proposalMatchesScopeApp(pMeta.kind, pMeta.command, scopeApp)) return true;
-            }
-            if (item.taskId) {
-              const taskMod = taskModuleById.get(item.taskId);
-              if (taskMod === scopeApp) return true;
-            }
+          if (item.subjectType === 'today_signal') {
+            return channelScope.scopeApp !== null && todayAppByItemId.get(item.id) === channelScope.scopeApp;
+          }
+          if (item.subjectType === 'hr_watch') {
+            return channelScope.scopeApp === 'hr';
           }
           return false;
         })

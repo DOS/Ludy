@@ -301,22 +301,22 @@ suite('Vy Workspace v2 Slice 4 channels, activity channelId filter, and Outputs/
       { actor: asUser(peerId), orgId, idempotencyKey: randomUUID() },
     );
 
-    // Seed two proposals: one non-AI human finance proposal (tainted=false) and one CRM proposal.
+    // Seed two proposals: one non-AI tainted finance proposal (tainted=true, no AI actor) and one AI-authored CRM proposal.
     let finProposalId = '';
     let crmProposalId = '';
     await admin(async (c) => {
       finProposalId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted)
-           VALUES ($1, 'finance.purchase', 'finance.purchase.post', 'Hóa đơn đầu vào ABC', '{}', ARRAY[$2::uuid], '[]', false)
+           VALUES ($1, 'finance.purchase', 'finance.purchase.post', 'Hóa đơn đầu vào ABC', '{}', ARRAY[$2::uuid], '[]', true)
            RETURNING id`,
           [orgId, ownerId],
         )
       ).rows[0]!.id;
       crmProposalId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted)
-           VALUES ($1, 'crm.quote', 'crm.quote.send', 'Báo giá khách hàng XYZ', '{}', ARRAY[$2::uuid], '[]', true)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, mcp_coworker)
+           VALUES ($1, 'crm.quote', 'crm.quote.send', 'Báo giá khách hàng XYZ', '{}', ARRAY[$2::uuid], '[]', true, 'sales')
            RETURNING id`,
           [orgId, ownerId],
         )
