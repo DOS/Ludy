@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // XSS-safe visual renderer for Vietnam ND123/TT78 CQT e-invoices (Wave 39-1, Refs #13829).
-// Renders strictly via React JSX text nodes ONLY: zero raw HTML, zero XSLT, zero iframe srcDoc, zero innerHTML.
+// Renders strictly via React JSX text nodes ONLY: zero raw HTML, zero XSLT, zero embedded frames, zero unsafe DOM insertion.
 // Uses @ludy/l10n-vn money() (decimal.js) for all numeric formatting and Vietnamese amount-in-words conversion.
 import { useTranslations } from 'use-intl';
 import { dongInWords } from '@ludy/l10n-vn';

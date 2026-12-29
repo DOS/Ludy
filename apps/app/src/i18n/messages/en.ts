@@ -78260,7 +78260,7 @@ export const en = {
       pdfExample: 'Use crisp PDFs or straight photos with all four corners visible (for example: grab-receipt-2026-11.pdf). Ludy creates proposals for your review.',
       bankLabel: 'Bank statements',
       bankInfoLabel: 'Example bank statement file',
-      bankExample: 'Export monthly .xlsx, .csv, or .pdf statements from online banking (for example: VCB_2026_11.xlsx) and preview rows before importing.',
+      bankExample: 'Export monthly .xlsx, .csv, or .pdf statements from online banking (for example: sao-ke-vcb-2026-11.xlsx) and preview rows before importing.',
       portalLabel: 'Tax portal lists',
       portalInfoLabel: 'Example tax portal list file',
       portalExample: 'Excel lists of purchase or sales invoices downloaded from hoadondientu.gdt.gov.vn to catch any missing invoices.',

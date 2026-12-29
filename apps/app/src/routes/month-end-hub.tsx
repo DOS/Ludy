@@ -1606,9 +1606,10 @@ export function CrossAuditPanel({
                                     // Anchor finalFocus on the persistent table row trigger, not the unmounting drawer button.
                                     const persistentTrigger = pairDetailTriggerRefs.current[activeDetailPair.key] ?? null;
                                     setDetailPairKey(null);
-                                    if (isDecree441FindingCode(finding.code)) {
+                                    const findingCode = finding.code;
+                                    if (isDecree441FindingCode(findingCode)) {
                                       setTimeout(() => {
-                                        handleOpenDecree441Checklist(decree441Key, finding.code, persistentTrigger);
+                                        handleOpenDecree441Checklist(decree441Key, findingCode, persistentTrigger);
                                       }, 0);
                                     }
                                   }}

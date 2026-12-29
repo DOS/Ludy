@@ -309,7 +309,8 @@ export function XmlPreviewDrawer({
                       total,
                     }}
                     fallbackTaxAuthorityCode={taxAuthorityCode || undefined}
-                    signatureVerified={extractedPreview?.signatureVerified ?? null}
+                    // Client-parsed raw XML fields are never cryptographically bound here; only surface server-reported failure.
+                    signatureVerified={extractedPreview?.signatureVerified === false ? false : null}
                   />
                 ) : (
                   <>

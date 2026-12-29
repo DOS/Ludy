@@ -429,6 +429,37 @@ describe('Wave 39-1 CQT visual renderer XML metadata & XSS safety (#13829)', () 
     });
   });
 
+  it('ignores unsigned outer envelope NBan nodes and rejects ambiguous multi-HDon envelopes', () => {
+    const spoofedEnvelope = `
+      <Envelope>
+        <NBan>
+          <Ten>Attacker Co</Ten>
+          <STKNHang>9999999999999</STKNHang>
+          <TNHang>Attacker Bank</TNHang>
+        </NBan>
+        <HDon>
+          <DLHDon>
+            <TTChung><KHMSHDon>1</KHMSHDon><KHHDon>C26TAA</KHHDon><SHDon>0000322</SHDon></TTChung>
+            <NDHDon>
+              <NBan>
+                <Ten>Real Seller</Ten>
+                <STKNHang>0011001234567</STKNHang>
+                <TNHang>Vietcombank</TNHang>
+              </NBan>
+            </NDHDon>
+          </DLHDon>
+        </HDon>
+      </Envelope>
+    `;
+    const parsed = parseEInvoiceXmlPreview(spoofedEnvelope);
+    expect(parsed?.seller.name).toBe('Real Seller');
+    expect(parsed?.seller.bankAccount).toBe('0011001234567');
+    expect(parsed?.seller.bankName).toBe('Vietcombank');
+
+    const multiInvoice = `<Envelope><HDon><DLHDon><TTChung><SHDon>1</SHDon></TTChung></DLHDon></HDon><HDon><DLHDon><TTChung><SHDon>2</SHDon></TTChung></DLHDon></HDon></Envelope>`;
+    expect(parseEInvoiceXmlPreview(multiInvoice)).toBeNull();
+  });
+
   it('keeps CqtEInvoiceVisualRenderer free of dangerous HTML/XSLT APIs and uses SPDX header', () => {
     expect(RENDERER_SOURCE.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
     expect(RENDERER_SOURCE).not.toMatch(/dangerouslySetInnerHTML/);
@@ -437,5 +468,6 @@ describe('Wave 39-1 CQT visual renderer XML metadata & XSS safety (#13829)', () 
     expect(RENDERER_SOURCE).not.toMatch(/innerHTML/);
     expect(RENDERER_SOURCE).not.toContain('\u2014');
     expect(DRAWER_SOURCE).toContain('CqtEInvoiceVisualRenderer');
+    expect(DRAWER_SOURCE).toContain('signatureVerified={extractedPreview?.signatureVerified === false ? false : null}');
   });
 });

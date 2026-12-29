@@ -78293,7 +78293,7 @@ export const vi = {
       pdfExample: 'Dùng hóa đơn PDF rõ nét hoặc ảnh chụp thẳng, đủ góc (ví dụ: hoa-don-grab-11-2026.pdf). Hệ thống sẽ tạo đề xuất chờ bạn duyệt.',
       bankLabel: 'Sao kê ngân hàng',
       bankInfoLabel: 'Ví dụ tệp sao kê ngân hàng',
-      bankExample: 'Xuất file .xlsx, .csv hoặc .pdf sao kê cả tháng từ Internet Banking (ví dụ: VCB_2026_11.xlsx) rồi kiểm tra lại trước khi nhập.',
+      bankExample: 'Xuất file .xlsx, .csv hoặc .pdf sao kê cả tháng từ Internet Banking (ví dụ: sao-ke-vcb-2026-11.xlsx) rồi kiểm tra lại trước khi nhập.',
       portalLabel: 'Bảng kê Cổng thuế',
       portalInfoLabel: 'Ví dụ bảng kê Cổng thuế',
       portalExample: 'Tệp Excel danh sách hóa đơn mua vào hoặc bán ra tải từ hoadondientu.gdt.gov.vn để đối chiếu tránh sót hóa đơn.',
