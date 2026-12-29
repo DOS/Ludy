@@ -262,9 +262,8 @@ export function VyTasksRail({
         className,
       )}
     >
-      {/* Streamlined single-border header: view switch, subtle quick-create, airy filter pills */}
-      <div className="space-y-2 border-b border-border/60 px-3 pt-2.5 pb-2">
-        <div className="flex items-center justify-between gap-2">
+      {/* Streamlined single-border header aligned to 48px desktop rail bar */}
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:h-12">
           {onPanelTabChange ? (
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <h2 className="sr-only">{t('title')}</h2>
@@ -340,7 +339,7 @@ export function VyTasksRail({
         </div>
 
         {!(onPanelTabChange && panelTab === 'outputs' && outputsContent) ? (
-          <>
+          <div className="shrink-0 space-y-2 border-b border-border/60 px-3 py-2">
             {activeChannelName ? (
               <div
                 data-testid="vy-rail-channel-banner"
@@ -466,9 +465,8 @@ export function VyTasksRail({
                 );
               })}
             </div>
-          </>
+          </div>
         ) : null}
-      </div>
 
       {onPanelTabChange && panelTab === 'outputs' && outputsContent ? (
         outputsContent

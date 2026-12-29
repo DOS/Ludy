@@ -1425,6 +1425,12 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'Vy composer ready on Finance screen');
     expect(findByTestId(container, 'vy-drawer-finance-prompts')).toBeDefined();
     expect(findByTestId(container, 'coworker-chat-switcher')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-new-thread')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-disclaimer')).toBeUndefined();
+    const embeddedMessages = findByTestId(container, 'coworker-chat-messages')!;
+    expect(embeddedMessages.className).not.toContain('rounded-xl');
+    expect(embeddedMessages.className).not.toContain('border-border');
+    expect(embeddedMessages.className).not.toContain('max-h-80');
 
     const apArChip = findByTestId(container, 'vy-finance-prompt-apAr')!;
     const cashflowChip = findByTestId(container, 'vy-finance-prompt-cashflow30d')!;
@@ -1448,6 +1454,8 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
         viMessages.coworkerChat.financePrompts.cashflow30d.prompt,
       'Cashflow chip replaced previous chip prompt in Vy composer',
     );
+    // Live ready chat never jumps layout with offline navigation chips when typing.
+    expect(findAll(container, (n) => (n.attrs.get('data-testid') ?? '').startsWith('vy-drawer-chip-'))).toHaveLength(0);
   });
 
   it('unlocks live DOS Claw Vy chat in CoworkerChatPanel and VyDrawer when relayEnabled is true even if aiMeter.aiOn is false (#11002)', async () => {
@@ -1604,6 +1612,9 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     );
     expect(requestedUrls.some((u) => u.startsWith('POST ') && u.endsWith(`/threads/${THREAD_GM_ID}/messages`))).toBe(true);
     expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('DOS Claw san sang');
+    expect(findByTestId(container, 'vy-drawer-finance-prompts')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-new-thread')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-disclaimer')).toBeUndefined();
   });
 
   it('refetches recent turns on remount after sending a message despite 24h persisted gcTime (#13280)', async () => {

@@ -247,8 +247,8 @@ export function MailThreadReader({
       className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
     >
       {thread ? (
-        <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <header className="shrink-0 bg-card text-card-foreground">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5 lg:h-12 lg:flex-nowrap lg:py-0">
           <div className="flex min-w-0 items-center gap-2">
             {onBack && (
               <Button
@@ -361,7 +361,7 @@ export function MailThreadReader({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {thread.hasInvoiceCandidate && <Badge variant="secondary">Có hóa đơn</Badge>}
             {aiEnabled && thread.aiCategory && (
@@ -490,7 +490,7 @@ export function MailThreadReader({
             )}
           </div>
         </div>
-        {threadLinksSlot}
+        {threadLinksSlot ? <div className="border-b border-border/60 px-4 py-1.5">{threadLinksSlot}</div> : null}
       </header>
       ) : onBack ? (
         <div className="px-4 pt-4 lg:hidden">

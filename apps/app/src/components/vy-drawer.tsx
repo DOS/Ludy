@@ -8,7 +8,9 @@ import { useTranslations } from 'use-intl';
 import { type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { appOfPath } from '../lib/apps.ts';
 import type { Role } from '../lib/members.ts';
@@ -19,11 +21,9 @@ import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
-import { TodayBrief } from './today-brief.tsx';
 import { queueRows } from '../lib/today.ts';
 import { todayItemPath } from './today-list.tsx';
 import { todayCoworkerKey, sortTodayItems, todayCurrency } from '@ludy/kernel-contract';
-import { TodayMailSetting } from './today-mail-setting.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { Badge } from '@ludy/ui/components/badge';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -138,6 +138,14 @@ export function VyDrawerBody({
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const effectiveStatus = chatIsReady && status === 'aiOff' ? 'ready' : status;
+  const financeStarterPrompts =
+    isFinanceScreen && status !== 'noPermission'
+      ? FINANCE_QUICK_PROMPT_KEYS.map((key) => ({
+          id: key,
+          label: tChat(`financePrompts.${key}.label`),
+          prompt: tChat(`financePrompts.${key}.prompt`),
+        }))
+      : undefined;
 
   useEffect(() => {
     if (!prompt) {
@@ -211,8 +219,8 @@ export function VyDrawerBody({
   });
 
   return (
-    <div data-slot="vy-drawer-body" className="flex h-full flex-col">
-      <div className="flex-none px-5 pt-4 pb-2 border-b border-border">
+    <div data-slot="vy-drawer-body" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-border/70 px-4 py-1.5">
         <div //@ts-expect-error custom HTML attribute
           focusgroup="tablist nomemory" role="tablist" aria-label="Vy Workspace" className="flex gap-2">
           <Button
@@ -228,7 +236,7 @@ export function VyDrawerBody({
           >
             {t('feedTab')}
             {activeTab === 'feed' && (
-              <span className="absolute inset-x-2 -bottom-[9px] border-b-2 border-primary" />
+              <span className="absolute inset-x-2 -bottom-[7px] border-b-2 border-primary" />
             )}
           </Button>
           <Button
@@ -244,67 +252,42 @@ export function VyDrawerBody({
           >
             {t('tasksTab')}
             {activeTab === 'tasks' && (
-              <span className="absolute inset-x-2 -bottom-[9px] border-b-2 border-primary" />
+              <span className="absolute inset-x-2 -bottom-[7px] border-b-2 border-primary" />
             )}
           </Button>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        <div role="tabpanel" id="vy-drawer-tabpanel-feed" aria-labelledby="vy-drawer-tab-feed" tabIndex={0} hidden={activeTab !== 'feed' ? true : undefined} className="space-y-4 outline-none">
-            <TodayBrief slug={slug} items={sortedItems} name={gmName} />
-            
-            <TodayMailSetting />
-
-            {isFinanceScreen && status !== 'noPermission' && (
-              <section
-                className="space-y-1.5"
-                aria-label={tChat('financePromptsHeading')}
-                data-testid="vy-drawer-finance-prompts"
-              >
-                <h3 className="text-xs font-medium text-subtle-foreground">{tChat('financePromptsHeading')}</h3>
-                <div className="flex flex-wrap gap-1.5">
-                  {FINANCE_QUICK_PROMPT_KEYS.map((key) => {
-                    const promptText = tChat(`financePrompts.${key}.prompt`);
-                    const active = effectivePrompt === promptText;
-                    return (
-                      <Button
-                        key={key}
-                        type="button"
-                        size="xs"
-                        variant={active ? 'secondary' : 'outline'}
-                        aria-pressed={active}
-                        onClick={() => { setSelectedQuickPrompt(promptText); setDraftText(promptText); }}
-                        data-testid={`vy-finance-prompt-${key}`}
-                        className={cn('max-md:min-w-11', PHONE_TARGET)}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          role="tabpanel"
+          id="vy-drawer-tabpanel-feed"
+          aria-labelledby="vy-drawer-tab-feed"
+          tabIndex={0}
+          hidden={activeTab !== 'feed' ? true : undefined}
+          className={cn('outline-none', activeTab === 'feed' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden')}
+        >
+            {!chatIsReady && matchedTargets.length > 0 && (
+              <div className="shrink-0 max-h-40 overflow-y-auto px-4 pt-3">
+                <ProposalSurface proposed={false} className="space-y-2 p-3">
+                  <p className="text-sm font-medium text-foreground">{draftText}</p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {matchedTargets.map((chip) => (
+                      <Link
+                        key={chip.id}
+                        to={chip.to}
+                        params={{ slug }}
+                        {...(chip.search ? { search: chip.search as never } : {})}
+                        onClick={onClose}
+                        data-testid={`vy-drawer-chip-${chip.id}`}
+                        className={cn(buttonVariants({ variant: 'outline', size: 'xs' }), PHONE_TARGET)}
                       >
-                        {tChat(`financePrompts.${key}.label`)}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {matchedTargets.length > 0 && (
-               <ProposalSurface proposed={false} className="space-y-2 p-3">
-                 <p className="text-sm font-medium text-foreground">{draftText}</p>
-                 <div className="flex flex-wrap gap-1.5 pt-1">
-                   {matchedTargets.map((chip) => (
-                     <Link
-                       key={chip.id}
-                       to={chip.to}
-                       params={{ slug }}
-                       {...(chip.search ? { search: chip.search as never } : {})}
-                       onClick={onClose}
-                       data-testid={`vy-drawer-chip-${chip.id}`}
-                       className={cn(buttonVariants({ variant: 'outline', size: 'xs' }), PHONE_TARGET)}
-                     >
-                       {tv(chip.id)}
-                     </Link>
-                   ))}
-                 </div>
-               </ProposalSurface>
+                        {tv(chip.id)}
+                      </Link>
+                    ))}
+                  </div>
+                </ProposalSurface>
+              </div>
             )}
 
             {orgId && (
@@ -322,6 +305,16 @@ export function VyDrawerBody({
                 onClose={onClose}
                 embedded
                 hideComposer
+                hideThreadBar
+                starterPrompts={financeStarterPrompts}
+                starterPromptsAriaLabel={tChat('financePromptsHeading')}
+                starterPromptsTestId="vy-drawer-finance-prompts"
+                starterPromptTestIdPrefix="vy-finance-prompt-"
+                onSelectStarterPrompt={(promptText) => {
+                  setSelectedQuickPrompt(promptText);
+                  setDraftText(promptText);
+                  composerRef.current?.focus();
+                }}
                 onReadyChange={setChatIsReady}
                 onStreamingChange={setChatIsStreaming}
                 onAttachmentsStateChange={setAttachmentsState}
@@ -332,7 +325,14 @@ export function VyDrawerBody({
             )}
           </div>
 
-        <div role="tabpanel" id="vy-drawer-tabpanel-tasks" aria-labelledby="vy-drawer-tab-tasks" tabIndex={0} hidden={activeTab !== 'tasks' ? true : undefined} className="space-y-4 outline-none">
+        <div
+          role="tabpanel"
+          id="vy-drawer-tabpanel-tasks"
+          aria-labelledby="vy-drawer-tab-tasks"
+          tabIndex={0}
+          hidden={activeTab !== 'tasks' ? true : undefined}
+          className={cn('space-y-4 overflow-y-auto p-4 outline-none', activeTab === 'tasks' ? 'min-h-0 flex-1' : 'hidden')}
+        >
           <div className="flex flex-wrap gap-2">
             <Button size="xs" variant={taskFilter === 'all' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('all')}>{t('filterAll')}</Button>
             <Button size="xs" variant={taskFilter === 'proposal' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('proposal')}>{t('filterProposal')}</Button>
@@ -382,7 +382,7 @@ export function VyDrawerBody({
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-border bg-card p-4">
+      <div className="shrink-0 border-t border-border/70 bg-card px-4 py-3">
         <VyChatComposer
           inputId="vy-drawer-composer"
           textareaRef={composerRef}
@@ -549,20 +549,42 @@ export function VyDrawer({
       >
         {showContent ? (
           <div data-slot="vy-drawer-panel" className="flex h-full w-[380px] flex-col bg-card xl:w-[420px]">
-            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+            <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 md:h-12">
               <h2 className="sr-only">{t('title', { name: gmName })}</h2>
               <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={closeDocked}
-                aria-label={tc('close')}
-                data-testid="vy-drawer-close"
-                className="min-h-11 min-w-11 shrink-0"
-              >
-                <NavIcon name="close" className="size-4" aria-hidden="true" />
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Link
+                        to="/$slug/vy"
+                        params={{ slug }}
+                        onClick={closeDocked}
+                        aria-label={t('openFullPage')}
+                        data-testid="vy-drawer-open-full"
+                        className={cn(
+                          buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+                          'min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground md:min-h-8 md:min-w-8',
+                        )}
+                      />
+                    }
+                  >
+                    <ProjectIcon name="externalLink" className="size-4" aria-hidden="true" />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('openFullPage')}</TooltipContent>
+                </Tooltip>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={closeDocked}
+                  aria-label={tc('close')}
+                  data-testid="vy-drawer-close"
+                  className="min-h-11 min-w-11 shrink-0 md:min-h-8 md:min-w-8"
+                >
+                  <NavIcon name="close" className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
             </div>
             <VyDrawerBody
               orgId={orgId}
@@ -589,9 +611,22 @@ export function VyDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="vy-drawer" data-mode="sheet">
-        <SheetHeader className="py-3">
+        <SheetHeader className="flex min-h-12 shrink-0 flex-row items-center justify-between gap-2 border-b border-border/70 px-4 py-1 pr-14">
           <SheetTitle className="sr-only">{t('title', { name: gmName })}</SheetTitle>
-          <CoworkerAttribution coworker="gm" name={gmName} showRole />
+          <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
+          <Link
+            to="/$slug/vy"
+            params={{ slug }}
+            onClick={close}
+            aria-label={t('openFullPage')}
+            data-testid="vy-drawer-open-full"
+            className={cn(
+              buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+              'min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <ProjectIcon name="externalLink" className="size-4" aria-hidden="true" />
+          </Link>
         </SheetHeader>
         <VyDrawerBody
           orgId={orgId}

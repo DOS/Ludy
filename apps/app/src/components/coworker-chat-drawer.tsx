@@ -255,6 +255,14 @@ export interface CoworkerChatPanelProps {
   embedded?: boolean | undefined;
   layout?: 'drawer' | 'workspace' | undefined;
   starterPrompts?: readonly CoworkerChatStarterPrompt[] | undefined;
+  /** Optional handler invoked when clicking a starter prompt chip (defaults to submitting the prompt). */
+  onSelectStarterPrompt?: ((prompt: string) => void) | undefined;
+  /** Optional accessible label for the starter prompt group in embedded empty state. */
+  starterPromptsAriaLabel?: string | undefined;
+  /** Optional test ID override for the starter prompt container. */
+  starterPromptsTestId?: string | undefined;
+  /** Optional test ID prefix override for individual starter prompt buttons. */
+  starterPromptTestIdPrefix?: string | undefined;
   /** Optional controlled active channel ID to scope thread listing and newly created threads (#13588). */
   channelId?: string | null | undefined;
   /** Optional controlled active thread ID (pass null for a fresh draft, omit for uncontrolled mode). */
@@ -302,6 +310,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   embedded = false,
   layout = 'drawer',
   starterPrompts,
+  onSelectStarterPrompt,
+  starterPromptsAriaLabel,
+  starterPromptsTestId,
+  starterPromptTestIdPrefix,
   hideComposer = false,
   channelId = null,
   activeThreadId: controlledActiveThreadId,
@@ -2133,6 +2145,42 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           </div>
         ) : null}
       </div>
+    ) : embedded && starterPrompts && starterPrompts.length > 0 ? (
+      <div
+        className="flex h-full min-h-36 flex-col items-center justify-center gap-3 px-2 py-6 text-center"
+        data-testid="coworker-chat-empty"
+      >
+        <p className="max-w-xs text-xs text-muted-foreground">
+          {t('emptyHistory', { name: selectedName })}
+        </p>
+        <div
+          role="group"
+          aria-label={starterPromptsAriaLabel}
+          data-testid={starterPromptsTestId ?? 'vy-workspace-starter-prompts'}
+          className="flex max-w-xs flex-wrap items-center justify-center gap-1.5"
+        >
+          {starterPrompts.map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                if (onSelectStarterPrompt) {
+                  onSelectStarterPrompt(item.prompt);
+                } else {
+                  void submitMessage(item.prompt);
+                }
+              }}
+              disabled={isStreaming || createThreadMutation.isPending}
+              data-testid={`${starterPromptTestIdPrefix ?? 'vy-starter-prompt-'}${item.id}`}
+              className={cn('max-md:min-w-11', PHONE_TARGET)}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
+      </div>
     ) : (
       <p className="text-xs text-muted-foreground" data-testid="coworker-chat-empty">
         {t('emptyHistory', { name: selectedName })}
@@ -2273,7 +2321,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       data-coworker={VY_COWORKER_KEY}
       data-chat-status={status}
       data-layout={layout}
-      className={cn(isWorkspace ? 'flex h-full min-h-0 flex-1 flex-col' : 'space-y-3')}
+      className={cn(isWorkspace || embedded ? 'flex h-full min-h-0 flex-1 flex-col' : 'space-y-3')}
     >
       {/* Vy attribution when rendered standalone (embedded VyDrawer renders attribution in its header) */}
       {!embedded && (
@@ -2289,7 +2337,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       {/* Calm non-blocking unavailable state */}
       {blockedMessage ? (
-        <div className={cn(isWorkspace && 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6')}>
+        <div className={cn(isWorkspace ? 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6' : embedded && 'px-4 py-3')}>
           <ProposalSurface
             proposed={false}
             className="space-y-2 p-3"
@@ -2310,14 +2358,17 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       ) : null}
 
       {coworkersQuery.isError && !blockedMessage ? (
-        <div className={cn(isWorkspace && 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6')} data-testid="coworker-chat-load-error">
+        <div
+          className={cn(isWorkspace ? 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6' : embedded && 'px-4 py-3')}
+          data-testid="coworker-chat-load-error"
+        >
           <ErrorText>{errorMessage(coworkersQuery.error)}</ErrorText>
         </div>
       ) : null}
 
       {status === 'loading' && !coworkersQuery.isError && canQueryCoworkers ? (
         <div
-          className={cn('space-y-2', isWorkspace && 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6')}
+          className={cn('space-y-2', isWorkspace ? 'mx-auto w-full max-w-3xl px-4 py-4 md:px-6' : embedded && 'px-4 py-3')}
           data-testid="coworker-chat-loading"
         >
           <Skeleton className="h-9 w-full" />
@@ -2327,7 +2378,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       {/* Thread controls and interactive chat area when ready */}
       {status === 'ready' && coworkersQuery.data?.enabled === true && (
-        <div className={cn(isWorkspace ? 'flex min-h-0 flex-1 flex-col' : 'space-y-3')}>
+        <div className={cn(isWorkspace || embedded ? 'flex min-h-0 flex-1 flex-col' : 'space-y-3')}>
           {!hideThreadBar ? (
             isWorkspace ? (
               <div
@@ -2452,7 +2503,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               'overflow-y-auto',
               isWorkspace
                 ? 'app-shell-scroll min-h-0 flex-1 px-4 py-4 md:px-6'
-                : 'max-h-80 space-y-2.5 rounded-xl border border-border bg-muted/20 p-3',
+                : embedded
+                  ? 'app-shell-scroll min-h-0 flex-1 space-y-3 px-4 py-3'
+                  : 'max-h-80 space-y-2.5 rounded-xl border border-border bg-muted/20 p-3',
             )}
           >
             {isWorkspace ? (
@@ -2474,8 +2527,20 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             )}
           </div>
 
-          <div className={cn(isWorkspace ? 'shrink-0 px-4 pt-1.5 pb-2 md:px-6 md:pb-3' : 'space-y-2')}>
-            <div className={cn(isWorkspace ? 'mx-auto w-full max-w-3xl space-y-1.5' : 'space-y-2')}>
+          <div
+            className={cn(
+              isWorkspace
+                ? 'shrink-0 px-4 pt-1.5 pb-2 md:px-6 md:pb-3'
+                : embedded
+                  ? 'shrink-0 px-4 pb-2 empty:hidden'
+                  : 'space-y-2',
+            )}
+          >
+            <div
+              className={cn(
+                isWorkspace ? 'mx-auto w-full max-w-3xl space-y-1.5' : embedded ? 'space-y-2 empty:hidden' : 'space-y-2',
+              )}
+            >
               {interruptedNotice && (
                 <p className="text-xs text-muted-foreground" data-testid="coworker-chat-interrupted">
                   {t('interruptedNotice')}
@@ -2568,28 +2633,30 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 />
               )}
 
-              {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
-              <p
-                data-testid="coworker-chat-disclaimer"
-                className={cn(
-                  'text-xs text-muted-foreground',
-                  isWorkspace ? 'shrink-0 text-center leading-tight' : 'leading-relaxed',
-                )}
-              >
-                <span>{t('disclaimer')}</span>{' '}
-                <Link
-                  to="/$slug/inbox"
-                  params={{ slug }}
-                  onClick={onClose}
-                  data-testid="coworker-chat-inbox-link"
+              {/* ADR-0018 compact AI disclaimer & human approval Inbox link (omitted inside embedded VyDrawer to keep the stream clutter-free) */}
+              {!embedded && (
+                <p
+                  data-testid="coworker-chat-disclaimer"
                   className={cn(
-                    'inline-flex items-center whitespace-nowrap font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
-                    PHONE_TARGET,
+                    'text-xs text-muted-foreground',
+                    isWorkspace ? 'shrink-0 text-center leading-tight' : 'leading-relaxed',
                   )}
                 >
-                  {t('openApprovalInbox')}
-                </Link>
-              </p>
+                  <span>{t('disclaimer')}</span>{' '}
+                  <Link
+                    to="/$slug/inbox"
+                    params={{ slug }}
+                    onClick={onClose}
+                    data-testid="coworker-chat-inbox-link"
+                    className={cn(
+                      'inline-flex items-center whitespace-nowrap font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
+                      PHONE_TARGET,
+                    )}
+                  >
+                    {t('openApprovalInbox')}
+                  </Link>
+                </p>
+              )}
             </div>
           </div>
         </div>

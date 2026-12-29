@@ -61,7 +61,7 @@ export function MailFolderRail({
         className,
       )}
     >
-      <div className="p-3">
+      <div className="flex min-h-12 shrink-0 items-center border-b border-border/70 px-3 py-1.5 lg:h-12 lg:py-0">
         <Button
           type="button"
           variant="default"

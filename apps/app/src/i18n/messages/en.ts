@@ -574,6 +574,7 @@ export const en = {
     vyDrawer: {
       trigger: 'Ask {name}',
       title: 'AI Coworker {name}',
+      openFullPage: 'Open full page',
       aiOff: 'AI is off on this server. Approvals, tasks, and core workflows continue working normally.',
       noPermission: 'Your role does not have permission to work with {name}. The shortcuts below still work normally.',
       budgetStop: '{name} has exhausted this month\'s AI budget. Core processes still run normally.',

@@ -397,7 +397,7 @@ function VyLeftSidebarContent({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Top sidebar header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5">
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:h-12">
         <span className="truncate text-sm font-semibold text-foreground">
           {t('title')}
         </span>
