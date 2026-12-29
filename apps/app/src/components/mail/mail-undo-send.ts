@@ -62,6 +62,7 @@ export interface FailedUndoSendRecord<TMeta = unknown> {
   mailboxId: string;
   subject: string;
   errorMessage: string;
+  cancelled?: boolean | undefined;
   meta: TMeta;
 }
 

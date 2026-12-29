@@ -329,6 +329,7 @@ export function MailPage() {
   const removedAttachmentsByTokenRef = useRef<Map<number, Set<string>>>(new Map());
   const activeSendOriginSessionRef = useRef<number | null>(null);
   const inFlightSendSessionsRef = useRef<Set<number>>(new Set());
+  const inFlightSendDraftIdsRef = useRef<Set<string>>(new Set());
   const parkedSendsRef = useRef<Map<number, { mailboxId: string; token: number; chainToken: number }>>(new Map());
   const prevSearchThreadRef = useRef<string | undefined>(search.thread);
   const prevActiveThreadIdRef = useRef<string | null>(null);
@@ -2465,6 +2466,12 @@ export function MailPage() {
 
   const executeQueuedSend = useCallback(
     async (queued: QueuedUndoSend) => {
+      const trackedDraftIds = new Set<string>();
+      const initialDraftId = mergeQueuedDraftWithLatest(queued).draftId;
+      if (initialDraftId) {
+        trackedDraftIds.add(initialDraftId);
+        inFlightSendDraftIdsRef.current.add(initialDraftId);
+      }
       inFlightSendSessionsRef.current.add(queued.sessionId);
       sendInFlightRef.current = true;
       try {
@@ -2478,6 +2485,8 @@ export function MailPage() {
           return;
         }
         const saved = await persistQueuedDraftSnapshot(queued, true);
+        trackedDraftIds.add(saved.message.id);
+        inFlightSendDraftIdsRef.current.add(saved.message.id);
         await client.mail.messageSend({
           messageId: saved.message.id,
           expectedDraftVersion: saved.draftVersion,
@@ -2496,6 +2505,9 @@ export function MailPage() {
         const conflict = extractDraftConflict(err, msg);
         restoreOrParkFailedSend(queued, msg, conflict);
       } finally {
+        for (const id of trackedDraftIds) {
+          inFlightSendDraftIdsRef.current.delete(id);
+        }
         inFlightSendSessionsRef.current.delete(queued.sessionId);
         if (activeSendOriginSessionRef.current === queued.sessionId) {
           activeSendOriginSessionRef.current = null;
@@ -2503,7 +2515,7 @@ export function MailPage() {
         sendInFlightRef.current = inFlightSendSessionsRef.current.size > 0;
       }
     },
-    [invalidateMailQueries, persistQueuedDraftSnapshot, restoreOrParkFailedSend, t],
+    [invalidateMailQueries, mergeQueuedDraftWithLatest, persistQueuedDraftSnapshot, restoreOrParkFailedSend, t],
   );
 
   const scheduleUndoSend = useCallback(
@@ -2624,6 +2636,7 @@ export function MailPage() {
                 mailboxId: entry.originMailboxId,
                 subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
                 errorMessage: t('undoSendCancelled'),
+                cancelled: true,
                 meta: {
                   draft: mergedDraft,
                   replyContext: entry.originReplyContext,
@@ -2942,12 +2955,16 @@ export function MailPage() {
       {failedUndoSends.filter((item) => item.mailboxId === activeMailboxId).map((item) => (
         <Alert
           key={item.id}
-          variant="destructive"
+          variant={item.cancelled ? 'default' : 'destructive'}
           className="rounded-none border-x-0 border-t-0"
           data-testid={`mail-failed-undo-send-${item.id}`}
         >
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{t('undoSendFailedBanner', { subject: item.subject, reason: item.errorMessage })}</span>
+            <span>
+              {item.cancelled
+                ? `${item.errorMessage} (${item.subject})`
+                : t('undoSendFailedBanner', { subject: item.subject, reason: item.errorMessage })}
+            </span>
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
@@ -3309,6 +3326,7 @@ export function MailPage() {
             setComposerConflict(null);
           }}
           onEditDraft={(messageId) => {
+            if (inFlightSendDraftIdsRef.current.has(messageId)) return;
             const pendingCtrl = undoSendControllerRef.current;
             if (
               pendingCtrl &&
@@ -3332,6 +3350,7 @@ export function MailPage() {
             );
           }}
           onDiscardDraft={(messageId) => {
+            if (inFlightSendDraftIdsRef.current.has(messageId)) return;
             const saved = threadDetailQuery.data?.messages.find((m) => m.id === messageId && m.status === 'draft');
             if (!saved) return;
             const pendingCtrl = undoSendControllerRef.current;
@@ -3339,6 +3358,10 @@ export function MailPage() {
               const pendingMerged = mergeQueuedDraftWithLatest(pendingCtrl.entry.payload);
               if (pendingMerged.draftId === messageId) {
                 pendingCtrl.cancel();
+                if (latestDraftRef.current?.draftId === messageId) {
+                  setPendingDiscard({ kind: 'composer', sessionId: composerSessionIdRef.current });
+                  return;
+                }
                 setPendingDiscard({
                   kind: 'saved',
                   messageId,
