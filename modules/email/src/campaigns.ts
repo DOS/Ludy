@@ -2794,8 +2794,13 @@ export const emailCampaignTestSend = defineCommand({
            WHERE m.org_id = ${ctx.orgId}::uuid
              AND m.stream = 'marketing'
              AND m.to_hash = ANY(${uniqueHashes}::text[])
-             AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-             AND m.created_at >= ${dayAgo}
+             AND (
+               m.status IN ('queued', 'sending')
+               OR (
+                 m.status IN ('sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+                 AND COALESCE(m.sent_at, m.created_at) >= ${dayAgo}
+               )
+             )
            GROUP BY m.to_hash`.execute(ctx.trx);
         for (const r of freqRows) recent24hCounts.set(r.to_hash, Number(r.cnt));
       }

@@ -572,6 +572,34 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     expect(freqCapRes.skippedCount).toBe(1);
     expect(freqCapRes.mailedEmails).toEqual([]);
 
+    // Canonical 24h cap counts old created_at rows when sent_at is recent (delayed queue delivery).
+    await admin(
+      `UPDATE ludy_kernel.mail_message
+          SET status = 'sent',
+              created_at = now() - interval '48 hours',
+              sent_at = now() - interval '1 hour'
+        WHERE org_id = $1::uuid
+          AND source = 'email.campaign_test_external'
+          AND to_address = 'qa-ext@example.test'`,
+      [owner.orgId],
+    );
+    const delayedFreqCapRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['qa-ext@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(delayedFreqCapRes.queuedCount).toBe(0);
+    expect(delayedFreqCapRes.skippedCount).toBe(1);
+    expect(delayedFreqCapRes.mailedEmails).toEqual([]);
+    await admin(
+      `UPDATE ludy_kernel.mail_message
+          SET created_at = now()
+        WHERE org_id = $1::uuid
+          AND source = 'email.campaign_test_external'
+          AND to_address = 'qa-ext@example.test'`,
+      [owner.orgId],
+    );
+
     // Enforce paused marketing guard on external test sends.
     const savedPause = await admin<{ guard_paused_at: Date | null }>(
       'SELECT guard_paused_at FROM ludy_email.marketing_setting WHERE org_id = $1::uuid',
