@@ -321,7 +321,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Trình bày các bước hội nhập.',
       'Cần bổ sung bước từ mốc hội nhập.',
       'Năm nay cần ưu tiên đào tạo.',
+      'Cần ghi rõ tên các mục đào tạo.',
+      'Cần theo dõi tỷ lệ các bước đào tạo.',
       'Đã hoàn thành thay đổi quy trình đào tạo.',
+      'Da hoan thanh thay doi quy trinh dao tao.',
     ];
     for (const note of ordinaryViPhrases) {
       const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
@@ -358,6 +361,11 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Đã hoàn thành một bước.',
       'Còn mười lăm bước quá hạn.',
       '\uFF53\u00E1\uFF55 bước quá hạn.',
+      'Cần bổ sung đào tạo trước ngày ba mươi.',
+      'Complete training before day thirty.',
+      'Overdue steps: five.',
+      'Không có bước nào quá hạn.',
+      'All steps are complete.',
     ];
     for (const note of refusedNumericNotes) {
       const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
@@ -402,6 +410,8 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Hệ thống đã hoàn thành bước đào tạo.',
       'Em đa\u0303 hoa\u0300n tha\u0300nh bổ sung đào tạo.',
       '\uFF45\uFF4D đã hoàn thành bổ sung đào tạo.',
+      'He thong da them buoc dao tao.',
+      'Em da hoan thanh buoc dao tao.',
       'a'.repeat(450),
     ];
     for (const note of refusedClaims) {

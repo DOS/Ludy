@@ -188,17 +188,39 @@ const MILESTONE_LABEL_VI: Record<HrJourneyMilestoneFact, string> = {
 // Self-attributed or on-behalf completion claims are blocked while neutral phrases like "đã hoàn thành thay đổi" remain allowed.
 const FORBIDDEN_AUTO_MUTATE_RE =
   /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}thành)|(?:tôi|mình|em|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}thành|đã\s{1,4}hoàn\s{1,4}thành\s{1,4}(?:giúp(?:\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng))?|thay\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng|cho)))(?![\p{L}\p{N}])/iu;
+const FORBIDDEN_AUTO_MUTATE_FOLDED_RE =
+  /(?<![\p{L}\p{N}])(?:tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|hoan\s{1,4}thanh|xoa|danh\s{1,4}dau)|da\s{1,4}tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|hoan\s{1,4}thanh|xoa)|da\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|xoa|danh\s{1,4}dau\s{1,4}hoan\s{1,4}thanh)|(?:toi|minh|em|ly|ai|he\s{1,4}thong)\s{1,4}da\s{1,4}hoan\s{1,4}thanh|da\s{1,4}hoan\s{1,4}thanh\s{1,4}(?:giup(?:\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung))?|thay\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung|cho)))(?![\p{L}\p{N}])/iu;
+
+// Reject zero/all status claims in the AI note that could contradict the server-computed deterministic counts.
+const FORBIDDEN_STATUS_CLAIM_RE =
+  /(?<![\p{L}\p{N}])(?:(?:chưa|không|chẳng)\s+có\s+(?:[\p{L}-]+\s+){0,2}(?:quá\s+hạn|trễ\s+hạn|thiếu)|(?:tất\s+cả|toàn\s+bộ|mọi)\s+(?:[\p{L}-]+\s+){0,2}(?:đã\s+)?(?:hoàn\s+thành|hoàn\s+tất|xong|đủ)|no\s+(?:[\p{L}-]+\s+){0,2}(?:overdue|late|missing)|(?:all|every)\s+(?:[\p{L}-]+\s+){0,2}(?:are\s+)?(?:complete|completed|done|finished|present)|nothing\s+(?:is\s+)?(?:overdue|missing))(?![\p{L}\p{N}])/iu;
+const FORBIDDEN_STATUS_CLAIM_FOLDED_RE =
+  /(?<![\p{L}\p{N}])(?:(?:chua|khong|chang)\s+co\s+(?:[\p{L}-]+\s+){0,2}(?:qua\s+han|tre\s+han|thieu)|(?:tat\s+ca|toan\s+bo|moi)\s+(?:[\p{L}-]+\s+){0,2}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong|du))(?![\p{L}\p{N}])/iu;
 
 // AI commentary is strictly qualitative (zero numbers); the server always prepends deterministic counts.
 const ANY_NUMBER_RE = /\p{N}/u;
 
-// Reject unambiguous spelled-out counts before journey count nouns.
-// Diacritic-sensitive Vietnamese words run on NFC text so "làm việc", "từ mốc", "công ty", "tổ chức", "trình bày", and "ngân hàng" stay allowed;
-// common non-numeric idioms ("một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới") are excluded.
-const SPELLED_COUNT_NOUN_NFC_RE =
-  /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|(?<!đầu\s)(?<!vật\s)tư(?!\s+vấn(?![\p{L}\p{N}]))|năm(?!\s+(?:nay|đầu|mới)(?![\p{L}\p{N}]))|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|trễ\s+hạn|buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|tre\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
-const SPELLED_COUNT_NOUN_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:mot(?!\s+so(?![\p{L}\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|trieu|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|tre\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+// Reject unambiguous spelled-out counts before or after journey count nouns and day/milestone labels.
+// English and unaccented Vietnamese words run on unfolded NFKC text so "tên" never folds to English "ten"
+// and "làm việc", "từ mốc", "công ty", "tổ chức", "trình bày", "ngân hàng", "tỷ lệ", "một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới" stay allowed.
+const VI_NUM_NFC =
+  '(?:một(?!\\s+số(?![\\p{L}\\p{N}]))|mốt|hai|ba|bốn|(?<!đầu\\s)(?<!vật\\s)tư(?!\\s+vấn(?![\\p{L}\\p{N}]))|năm(?!\\s+(?:nay|đầu|mới)(?![\\p{L}\\p{N}]))|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|(?:tỷ|tỉ)(?!\\s+lệ(?![\\p{L}\\p{N}])))';
+const VI_NUM_ASCII = '(?:mot(?!\\s+so(?![\\p{L}\\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|trieu)';
+const EN_NUM =
+  '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)';
+const COUNT_NOUNS_ALL =
+  '(?:bước|mục|nhóm|mốc|việc|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|moc|viec|de\\s+xuat|qua\\s+han|tre\\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)';
+const LABEL_BEFORE_NUM =
+  '(?:ngày|mốc|ngay|moc|day|milestone|bước|mục|nhóm|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|de\\s+xuat|qua\\s+han|tre\\s+han|steps?|items?|tasks?|categor(?:y|ies)|proposals?|overdue)';
+
+const SPELLED_COUNT_NOUN_NFC_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${VI_NUM_NFC}|${VI_NUM_ASCII}|${EN_NUM})(?:-[\\p{L}]+)?(?:(?:\\s+|-)[\\p{L}-]+){0,2}(?:\\s+|-)${COUNT_NOUNS_ALL}(?![\\p{L}\\p{N}])`,
+  'iu',
+);
+const SPELLED_LABEL_BEFORE_NUM_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])${LABEL_BEFORE_NUM}(?:\\s*[:=]\\s*|\\s+)(?:${VI_NUM_NFC}|${VI_NUM_ASCII}|${EN_NUM})(?![\\p{L}\\p{N}])`,
+  'iu',
+);
 
 function foldVi(text: string): string {
   return safeNormalize(text, 'NFD')
@@ -357,10 +379,14 @@ function verifyQualitativeNote(
   if (hasAutonomousActionDirective(cleaned)) return null;
   // NFKC composes canonical Vietnamese diacritics and folds fullwidth/mathematical compatibility forms.
   const cleanedNfkc = safeNormalize(cleaned, 'NFKC');
+  const cleanedFolded = foldVi(cleanedNfkc);
   if (FORBIDDEN_AUTO_MUTATE_RE.test(cleanedNfkc)) return null;
+  if (FORBIDDEN_AUTO_MUTATE_FOLDED_RE.test(cleanedFolded)) return null;
+  if (FORBIDDEN_STATUS_CLAIM_RE.test(cleanedNfkc)) return null;
+  if (FORBIDDEN_STATUS_CLAIM_FOLDED_RE.test(cleanedFolded)) return null;
   if (ANY_NUMBER_RE.test(cleanedNfkc)) return null;
   if (SPELLED_COUNT_NOUN_NFC_RE.test(cleanedNfkc)) return null;
-  if (SPELLED_COUNT_NOUN_FOLDED_RE.test(foldVi(cleanedNfkc))) return null;
+  if (SPELLED_LABEL_BEFORE_NUM_RE.test(cleanedNfkc)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
   return cleaned;
 }
