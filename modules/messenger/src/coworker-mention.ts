@@ -340,6 +340,20 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
   return 1;
 }
 
+function isLeadingInstruction(text: string): boolean {
+  if (detectR2R3ActionIntent(text) !== null) return true;
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  if (!READ_OR_DRAFT_ONLY_RE.test(norm)) return false;
+  // Require an object beyond the bare verb so "Tóm tắt @Vy @Ly các giao dịch..." stays merged.
+  return !isTrivialTrailingText(norm.replace(READ_OR_DRAFT_ONLY_RE, '').trim());
+}
+
+function isIndependentTrailingAction(text: string): boolean {
+  if (detectR2R3ActionIntent(text) !== null) return true;
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  return READ_OR_DRAFT_ONLY_RE.test(norm);
+}
+
 /**
  * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
  * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
@@ -361,21 +375,35 @@ export function extractCoworkerSegment(
   }
 
   const segments: string[] = [];
+  let otherGroupClaimed = false;
+  let trivialLocalFallback: string | null = null;
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
     const firstSpan = allSpans[groupStartIdx]!;
     const leadingText = groupStartIdx === 0 ? cleanSegmentText(nfc.slice(0, firstSpan.start)) : '';
     const hasLeading = !isTrivialTrailingText(leadingText);
+    const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
-      // Do not merge across ';' or newline when the leading group already has an instruction before its mentions.
-      if (hasLeading && /[;\n]/.test(gap)) {
+      // Do not merge across ';' or newline when the leading group already has an action instruction.
+      if (leadingIsAction && /[;\n]/.test(gap)) {
         break;
       }
       if (isConnectorOnlyGap(cleanSegmentText(gap))) {
+        // When both the leading instruction and the text after the next mention are independent actions,
+        // stop the group so e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá" does not bleed.
+        if (leadingIsAction) {
+          const nextAfter = allSpans[groupEndIdx + 2];
+          const nextTrailing = cleanSegmentText(
+            nfc.slice(allSpans[groupEndIdx + 1]!.end, nextAfter ? nextAfter.start : nfc.length),
+          );
+          if (isIndependentTrailingAction(nextTrailing)) {
+            break;
+          }
+        }
         groupEndIdx += 1;
         groupKeys.add(allSpans[groupEndIdx]!.key);
         continue;
@@ -406,7 +434,11 @@ export function extractCoworkerSegment(
         segments.push(leadingText);
       } else if (hasTrailing) {
         segments.push(trailingText);
+      } else if (trailingText.length > 0 && trivialLocalFallback === null) {
+        trivialLocalFallback = trailingText;
       }
+    } else if (hasLeading || hasTrailing) {
+      otherGroupClaimed = true;
     }
 
     groupStartIdx = groupEndIdx + 1;
@@ -416,6 +448,11 @@ export function extractCoworkerSegment(
     // Preserve clause boundaries between separate mention groups so a leading read-only clause
     // cannot mask a later R2/R3 imperative in detectR2R3ActionIntent().
     return segments.join('; ').trim();
+  }
+
+  // Keep a bare coworker's own punctuation/particle tail instead of inheriting another group's instruction.
+  if (trivialLocalFallback !== null && otherGroupClaimed) {
+    return trivialLocalFallback;
   }
 
   // Fallback when no non-trivial clause matched any mention group for this coworker.

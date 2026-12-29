@@ -265,7 +265,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       });
     }
 
-    for (const sep of ['; ', '\n']) {
+    for (const sep of ['; ', '\n', ', ', ' và ']) {
       const leadingThenOtherMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy gửi báo giá`;
       expect(extractCoworkerSegment(leadingThenOtherMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
       expect(extractCoworkerSegment(leadingThenOtherMsg, 'sales')).toBe('gửi báo giá');
@@ -310,5 +310,27 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const codeMsg = '@Vy xem đoạn code:\n```python\ndef f():\n    return 1\n```\n@Dy gửi báo giá';
     expect(extractCoworkerSegment(codeMsg, 'gm')).toContain('    return 1');
     expect(extractCoworkerSegment(codeMsg, 'sales')).toBe('gửi báo giá');
+
+    // Trailing punctuation-only or particle-only bare mentions do not inherit another coworker's R3 action.
+    const bareDotMsg = '@Ly chuyển khoản 5 triệu cho @Dy.';
+    expect(extractCoworkerSegment(bareDotMsg, 'sales')).toBe('.');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareDotMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareDotMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const bareParticleMsg = '@Ly chuyển khoản 5 triệu; @Vy nhé';
+    expect(extractCoworkerSegment(bareParticleMsg, 'gm')).toBe('nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareParticleMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareParticleMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Greeting followed by mentions on separate lines keeps the shared instruction for every coworker.
+    const greetingMultilineMsg = 'Chào team\n@Vy\n@Ly\ntóm tắt doanh thu';
+    expect(extractCoworkerSegment(greetingMultilineMsg, 'gm')).toBe('Chào team; tóm tắt doanh thu');
+    expect(extractCoworkerSegment(greetingMultilineMsg, 'finance')).toBe('Chào team; tóm tắt doanh thu');
   });
 });
