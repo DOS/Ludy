@@ -6,8 +6,8 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_PRIORITIES,
   normalizeTodoRecurrence,
@@ -16,6 +16,7 @@ import {
   type TodoListSummary,
   type TodoPriority,
   type TodoRecurrence,
+  type TodoReminder,
   type TodoStep,
   type TodoSummary,
 } from '@ludy/kernel-contract';
@@ -31,7 +32,19 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
-import { browserTimeZone, handOverDescription, todoRecurrenceEqual } from '../lib/my-work.ts';
+import {
+  TODO_REMINDER_MODES,
+  TODO_REMINDER_PRESET_MINUTES,
+  computeReminderPreset,
+  effectiveTodoTimeZone,
+  formatInstantInTimeZone,
+  handOverDescription,
+  initialTodoReminderState,
+  projectInstantToLocal,
+  resolveTodoReminder,
+  todoRecurrenceEqual,
+  type TodoReminderMode,
+} from '../lib/my-work.ts';
 import { isOptimisticTodoId, isTodoOptimisticDirty, subscribeTodoOptimisticState } from '../lib/my-work-optimistic.ts';
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
@@ -232,7 +245,8 @@ export function TodoDetailEditor({
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('myWork');
   const common = useTranslations('common');
-  const f = useFormat();
+  const rawLocale = useLocale();
+  const locale = rawLocale === 'en' ? 'en' : 'vi';
   const [title, setTitle] = useState(todo.title);
   const [details, setDetails] = useState(todo.details);
   const [steps, setSteps] = useState<TodoStep[]>(todo.checklist);
@@ -245,8 +259,18 @@ export function TodoDetailEditor({
   const [dueTime, setDueTime] = useState(todo.dueTime ?? '');
   const [deadlineDate, setDeadlineDate] = useState(todo.deadlineDate ?? '');
   const [recurrence, setRecurrence] = useState<TodoRecurrence | null>(todo.recurrence);
-  const [remind, setRemind] = useState(todo.remindAt !== null || todo.dueOn === null);
-  const [remindTouched, setRemindTouched] = useState(false);
+  const initialReminder = useMemo(() => initialTodoReminderState(todo), [todo]);
+  const [remindMode, setRemindMode] = useState<TodoReminderMode>(initialReminder.mode);
+  // Null until the user edits custom date/time or picks a preset, so switching activeTimeZone via dueOn re-projects todo.remindAt cleanly.
+  const [remindCustomEdited, setRemindCustomEdited] = useState<{ date: string; time: string; presetIso: string | null } | null>(null);
+  const [remindDateInvalid, setRemindDateInvalid] = useState(false);
+  const [remindTimeInvalid, setRemindTimeInvalid] = useState(false);
+  const [remindSubmitAttempted, setRemindSubmitAttempted] = useState(false);
+  const remindSectionRef = useRef<HTMLDivElement>(null);
+  const remindRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const remindLabelId = useId();
+  const remindErrorId = useId();
+  const remindZoneId = useId();
   const titleRef = useRef<HTMLInputElement>(null);
   useEffect(() => titleRef.current?.focus(), []);
 
@@ -258,6 +282,99 @@ export function TodoDetailEditor({
       .map((tag) => tag.trim().replace(/^#+/, ''))
       .join(','),
   );
+  const activeTimeZone = effectiveTodoTimeZone(todo.timeZone, dueOn, todo.dueOn);
+  const projectedInitialCustom =
+    initialReminder.mode === 'custom' ? projectInstantToLocal(todo.remindAt, activeTimeZone) : { date: '', time: '' };
+  const remindCustomDate = remindCustomEdited !== null ? remindCustomEdited.date : projectedInitialCustom.date;
+  const remindCustomTime = remindCustomEdited !== null ? remindCustomEdited.time : projectedInitialCustom.time;
+  const remindPresetIso = remindCustomEdited?.presetIso ?? null;
+  const remindRawInvalid = remindMode === 'custom' && (remindDateInvalid || remindTimeInvalid);
+  const reminderDirty =
+    remindMode !== initialReminder.mode ||
+    (remindMode === 'custom' && (remindCustomEdited !== null || remindRawInvalid));
+  const reminderDraft = {
+    mode: remindMode,
+    customDate: remindCustomDate,
+    customTime: remindCustomTime,
+    presetIso: remindPresetIso,
+  };
+  const reminderCheck = resolveTodoReminder(reminderDraft, activeTimeZone, reminderDirty, new Date(), remindRawInvalid);
+  const showLivePastError =
+    remindMode === 'custom' &&
+    reminderDirty &&
+    !remindRawInvalid &&
+    remindCustomDate.trim() !== '' &&
+    remindCustomTime.trim() !== '' &&
+    !reminderCheck.ok &&
+    reminderCheck.error === 'past';
+  const visibleReminderError =
+    !reminderCheck.ok && (remindSubmitAttempted || showLivePastError) ? reminderCheck.error : null;
+  const reminderPresets = useMemo(
+    () =>
+      dueOn && dueTime
+        ? TODO_REMINDER_PRESET_MINUTES.map((minutes) => ({
+            minutes,
+            preset: computeReminderPreset(dueOn, dueTime, activeTimeZone, minutes),
+          })).filter(
+            (
+              entry,
+            ): entry is {
+              minutes: (typeof TODO_REMINDER_PRESET_MINUTES)[number];
+              preset: NonNullable<ReturnType<typeof computeReminderPreset>>;
+            } => entry.preset !== null,
+          )
+        : [],
+    [dueOn, dueTime, activeTimeZone],
+  );
+  const reminderPresetNowMs = Date.now();
+  const reminderModeLabel = (mode: TodoReminderMode) =>
+    mode === 'off' ? t('remindModeOff') : mode === 'auto' ? t('remindModeAuto') : t('remindModeCustom');
+  const reminderErrorMessage =
+    visibleReminderError === 'missing'
+      ? t('remindErrorMissing')
+      : visibleReminderError === 'invalid'
+        ? t('remindErrorInvalid')
+        : visibleReminderError === 'past'
+          ? t('remindErrorPast')
+          : null;
+  const remindDateHasError =
+    visibleReminderError === 'past' ||
+    (visibleReminderError === 'missing' && remindCustomDate.trim() === '') ||
+    (visibleReminderError === 'invalid' && remindDateInvalid);
+  const remindTimeHasError =
+    visibleReminderError === 'past' ||
+    (visibleReminderError === 'missing' && remindCustomTime.trim() === '') ||
+    (visibleReminderError === 'invalid' && remindTimeInvalid);
+  const selectRemindMode = (nextMode: TodoReminderMode) => {
+    setRemindMode(nextMode);
+    setRemindSubmitAttempted(false);
+    if (nextMode !== 'custom') {
+      setRemindDateInvalid(false);
+      setRemindTimeInvalid(false);
+    }
+  };
+  const onRemindRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % TODO_REMINDER_MODES.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp')
+      nextIndex = (index - 1 + TODO_REMINDER_MODES.length) % TODO_REMINDER_MODES.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = TODO_REMINDER_MODES.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextMode = TODO_REMINDER_MODES[nextIndex]!;
+    selectRemindMode(nextMode);
+    remindRadioRefs.current[nextIndex]?.focus();
+  };
+  const focusReminderErrorField = (error: 'missing' | 'invalid' | 'past') => {
+    const container = remindSectionRef.current;
+    if (!container) return;
+    const focusTimeFirst =
+      (error === 'missing' && remindCustomDate.trim() !== '' && remindCustomTime.trim() === '') ||
+      (error === 'invalid' && !remindDateInvalid && remindTimeInvalid);
+    const selector = focusTimeFirst ? '[data-testid="todo-remind-custom-time"]' : '[data-testid="todo-remind-custom-date"]';
+    container.querySelector<HTMLInputElement>(selector)?.focus();
+  };
   const dirty =
     title !== todo.title ||
     details !== todo.details ||
@@ -270,7 +387,7 @@ export function TodoDetailEditor({
     dueTime !== (todo.dueTime ?? '') ||
     deadlineDate !== (todo.deadlineDate ?? '') ||
     !todoRecurrenceEqual(recurrence, todo.recurrence) ||
-    remind !== (todo.remindAt !== null || todo.dueOn === null) ||
+    reminderDirty ||
     newStep.trim() !== '';
 
   const save = useMutation({
@@ -286,8 +403,7 @@ export function TodoDetailEditor({
       dueTime: string;
       deadlineDate: string;
       recurrence: TodoRecurrence | null;
-      remind: boolean;
-      remindTouched: boolean;
+      reminder: TodoReminder | undefined;
     }) =>
       client.notes.todos.update({
         todoId: todo.id,
@@ -302,8 +418,8 @@ export function TodoDetailEditor({
         dueOn: v.dueOn || null,
         dueTime: v.dueOn && v.dueTime ? v.dueTime : null,
         deadlineDate: v.deadlineDate || null,
-        timeZone: v.dueOn && v.dueOn !== todo.dueOn ? browserTimeZone() : todo.timeZone,
-        ...(v.remindTouched ? { reminder: v.remind ? ('auto' as const) : ('off' as const) } : {}),
+        timeZone: effectiveTodoTimeZone(todo.timeZone, v.dueOn, todo.dueOn),
+        ...(v.reminder !== undefined ? { reminder: v.reminder } : {}),
         ...(todoRecurrenceEqual(v.recurrence, todo.recurrence) ? {} : { recurrence: v.recurrence ? normalizeTodoRecurrence(v.recurrence) : null }),
       }),
     onSuccess: () => {
@@ -375,23 +491,27 @@ export function TodoDetailEditor({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (optimisticPending || save.isPending) return;
-    if (title.trim()) {
-      save.mutate({
-        title,
-        details,
-        steps,
-        priority,
-        tags: parsedTags,
-        listId: listId || null,
-        sectionId: sectionId || null,
-        dueOn,
-        dueTime,
-        deadlineDate,
-        recurrence,
-        remind,
-        remindTouched,
-      });
+    if (!title.trim()) return;
+    const resolvedReminder = resolveTodoReminder(reminderDraft, activeTimeZone, reminderDirty, new Date(), remindRawInvalid);
+    if (!resolvedReminder.ok) {
+      setRemindSubmitAttempted(true);
+      focusReminderErrorField(resolvedReminder.error);
+      return;
     }
+    save.mutate({
+      title,
+      details,
+      steps,
+      priority,
+      tags: parsedTags,
+      listId: listId || null,
+      sectionId: sectionId || null,
+      dueOn,
+      dueTime,
+      deadlineDate,
+      recurrence,
+      reminder: resolvedReminder.reminder,
+    });
   };
 
   const hasTimeblock = todo.dueTime !== null && todo.durationMinutes !== null;
@@ -703,27 +823,173 @@ export function TodoDetailEditor({
             )}
           </div>
 
-          <div className="space-y-2.5 border-t border-border/60 pt-3">
-            <label className="flex items-start gap-2 text-xs">
-              <Checkbox
-                checked={remind && (dueOn !== '' || todo.remindAt !== null)}
-                disabled={!dueOn && todo.remindAt === null}
-                onCheckedChange={(checked) => {
-                  setRemind(checked === true);
-                  setRemindTouched(true);
-                }}
-                className="mt-0.5"
-                data-testid="todo-remind"
-              />
-              <span>
-                <span className="block font-medium text-foreground">{t('fieldRemind')}</span>
-                <span className="block text-subtle-foreground">
-                  {todo.remindAt && Date.parse(todo.remindAt) > Date.now() && remind && !remindTouched && dueOn === (todo.dueOn ?? '') && dueTime === (todo.dueTime ?? '')
-                    ? t('remindAt', { time: f.dateTime(todo.remindAt) })
+          <div ref={remindSectionRef} className="space-y-2.5 border-t border-border/60 pt-3" data-testid="todo-remind">
+            <span id={remindLabelId} className="block text-xs font-medium text-foreground">
+              {t('fieldRemind')}
+            </span>
+            <div
+              role="radiogroup"
+              aria-labelledby={remindLabelId}
+              className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/40 p-1"
+            >
+              {TODO_REMINDER_MODES.map((mode, index) => {
+                const selected = remindMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    ref={(el) => {
+                      remindRadioRefs.current[index] = el;
+                    }}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
+                    data-testid={`todo-remind-mode-${mode}`}
+                    onClick={() => selectRemindMode(mode)}
+                    onKeyDown={(e) => onRemindRadioKeyDown(e, index)}
+                    className={cn(
+                      'inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8',
+                      selected
+                        ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
+                        : 'text-subtle-foreground hover:text-foreground',
+                    )}
+                  >
+                    {reminderModeLabel(mode)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {remindMode === 'off' && (
+              <p className="text-xs text-subtle-foreground" data-testid="todo-remind-off-hint">
+                {t('remindOffHint')}
+              </p>
+            )}
+
+            {remindMode === 'auto' && (
+              <p className="text-xs text-subtle-foreground" data-testid="todo-remind-auto-hint">
+                {todo.remindAt &&
+                Date.parse(todo.remindAt) > reminderPresetNowMs &&
+                !reminderDirty &&
+                dueOn === (todo.dueOn ?? '') &&
+                dueTime === (todo.dueTime ?? '')
+                  ? t('remindAt', { time: formatInstantInTimeZone(todo.remindAt, activeTimeZone, locale) })
+                  : dueOn === ''
+                    ? t('remindAutoNoDueHint')
                     : t('remindHint')}
-                </span>
-              </span>
-            </label>
+              </p>
+            )}
+
+            {remindMode === 'custom' && (
+              <div className="space-y-2.5" data-testid="todo-remind-custom-fields">
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="block text-xs">
+                    <span className="text-subtle-foreground">{t('remindCustomDateLabel')}</span>
+                    <DateInput
+                      value={remindCustomDate}
+                      onChange={(nextDate) => {
+                        setRemindCustomEdited({ date: nextDate, time: remindCustomTime, presetIso: null });
+                        setRemindSubmitAttempted(false);
+                      }}
+                      keepInvalidOnBlur
+                      onInvalidChange={setRemindDateInvalid}
+                      className="mt-1"
+                      inputClassName="max-md:min-h-11"
+                      aria-label={t('remindCustomDateLabel')}
+                      aria-invalid={remindDateHasError ? true : undefined}
+                      aria-describedby={reminderErrorMessage !== null ? `${remindZoneId} ${remindErrorId}` : remindZoneId}
+                      data-testid="todo-remind-custom-date"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="text-subtle-foreground">{t('remindCustomTimeLabel')}</span>
+                    <TimeInput
+                      value={remindCustomTime}
+                      onChange={(nextTime) => {
+                        setRemindCustomEdited({ date: remindCustomDate, time: nextTime, presetIso: null });
+                        setRemindSubmitAttempted(false);
+                      }}
+                      keepInvalidOnBlur
+                      onInvalidChange={setRemindTimeInvalid}
+                      className="mt-1"
+                      inputClassName="max-md:min-h-11"
+                      aria-label={t('remindCustomTimeLabel')}
+                      aria-invalid={remindTimeHasError ? true : undefined}
+                      aria-describedby={reminderErrorMessage !== null ? `${remindZoneId} ${remindErrorId}` : remindZoneId}
+                      data-testid="todo-remind-custom-time"
+                    />
+                  </label>
+                </div>
+
+                {reminderPresets.length > 0 && (
+                  <div className="space-y-1.5" data-testid="todo-remind-presets">
+                    <span className="block text-xs text-subtle-foreground">{t('remindPresetsLabel')}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {reminderPresets.map(({ minutes, preset }) => {
+                        const isPast = Date.parse(preset.iso) <= reminderPresetNowMs;
+                        const isActive =
+                          (remindPresetIso !== null && remindPresetIso === preset.iso) ||
+                          (remindPresetIso === null && remindCustomDate === preset.date && remindCustomTime === preset.time);
+                        const presetLabel =
+                          minutes === 15
+                            ? t('remindPreset15m')
+                            : minutes === 30
+                              ? t('remindPreset30m')
+                              : t('remindPreset1h');
+                        return (
+                          <button
+                            key={minutes}
+                            type="button"
+                            disabled={isPast}
+                            aria-pressed={isActive}
+                            title={isPast ? t('remindPresetPastTitle') : undefined}
+                            data-testid={`todo-remind-preset-${minutes}`}
+                            onClick={() => {
+                              setRemindCustomEdited({ date: preset.date, time: preset.time, presetIso: preset.iso });
+                              setRemindDateInvalid(false);
+                              setRemindTimeInvalid(false);
+                              setRemindSubmitAttempted(false);
+                            }}
+                            className={cn(
+                              'inline-flex min-h-11 items-center rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7',
+                              isActive
+                                ? 'border-primary bg-primary/10 text-foreground'
+                                : 'border-border bg-background text-subtle-foreground hover:bg-muted hover:text-foreground',
+                            )}
+                          >
+                            {presetLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <p id={remindZoneId} className="text-xs text-subtle-foreground" data-testid="todo-remind-timezone">
+                  {t('remindCustomZone', { zone: activeTimeZone })}
+                </p>
+
+                {reminderErrorMessage !== null && (
+                  <p
+                    id={remindErrorId}
+                    role="alert"
+                    className="text-xs font-medium text-destructive"
+                    data-testid="todo-remind-error"
+                  >
+                    {reminderErrorMessage}
+                  </p>
+                )}
+
+                {reminderErrorMessage === null &&
+                  todo.remindAt &&
+                  Date.parse(todo.remindAt) > reminderPresetNowMs &&
+                  !reminderDirty && (
+                    <p className="text-xs text-subtle-foreground" data-testid="todo-remind-current">
+                      {t('remindAt', { time: formatInstantInTimeZone(todo.remindAt, activeTimeZone, locale) })}
+                    </p>
+                  )}
+              </div>
+            )}
           </div>
 
           <div className="border-t border-border/60 pt-3">
