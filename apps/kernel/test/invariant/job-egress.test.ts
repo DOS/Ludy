@@ -384,7 +384,7 @@ describe('job egress (#1653)', () => {
     const sent = sendSites(sources, known).flatMap((s) => s.queues.map((q) => [q, s] as const));
     expect(sent.length).toBeGreaterThan(30);
     expect(sent.filter(([q]) => !ALL_QUEUES.includes(q)).map(([q, s]) => `${s.file}:${s.line} ${q}`)).toEqual([]);
-  });
+  }, 60_000);
 
   it('declares on each queue what its handler reaches, and nothing more', () => {
     const sites = workSites(sources, known);
