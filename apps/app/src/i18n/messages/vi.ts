@@ -1271,6 +1271,7 @@ export const vi = {
       templateEnabled: 'Đã thêm và bật luồng từ mẫu có sẵn.',
       templateDraft: 'Đã thêm mẫu dưới dạng bản nháp. Kiểm tra rồi bật trong Luồng của tôi.',
       templateNeedsTarget: 'Đã lưu bản nháp vì còn thiếu kênh, dự án hoặc giai đoạn cơ hội. Điền phần còn thiếu, lưu lại rồi bật luồng.',
+      templateFlowUnavailable: 'Luồng đã cài từ mẫu này không còn hoạt động. Danh sách mẫu đã được cập nhật lại.',
     },
   },
   externalMcp: {

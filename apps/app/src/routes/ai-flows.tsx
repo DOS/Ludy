@@ -78,15 +78,39 @@ export function AiFlowsPage() {
   const dryRunSeqRef = useRef(0);
 
   const [togglingFlowId, setTogglingFlowId] = useState<string | null>(null);
-  const [installingKey, setInstallingKey] = useState<string | null>(null);
+  const [installingAction, setInstallingAction] = useState<{ key: string; mode: 'install' | 'customize' } | null>(null);
   const installingRef = useRef(false);
+  const [loadingCustomizeKey, setLoadingCustomizeKey] = useState<string | null>(null);
+  const customizingRef = useRef<string | null>(null);
+  const customizeSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   // One idempotency key per install request, kept until it succeeds, so a retry after a lost answer cannot add the template twice.
   const installKeysRef = useRef(new Map<string, string>());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      customizeSeqRef.current += 1;
+      customizingRef.current = null;
+    };
+  }, []);
 
   // The server decides which apps a template still needs, so its answer is stale once the org's apps change.
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: orpc.flows.templatesList.key() });
   }, [modulesVersion]);
+
+  function cancelPendingCustomize() {
+    customizeSeqRef.current += 1;
+    customizingRef.current = null;
+    setLoadingCustomizeKey(null);
+  }
+
+  function handleTabChange(next: 'flows' | 'templates') {
+    cancelPendingCustomize();
+    setTab(next);
+  }
 
   const invalidateFlows = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.flows.list.key() });
@@ -149,20 +173,64 @@ export function AiFlowsPage() {
     }
   }
 
+  async function handleCustomizeInstalled(template: FlowTemplateView) {
+    // Already added: edit that flow, never a second copy of it.
+    const existing = (flowsQuery.data ?? []).find((flow) => template.installedFlowIds.includes(flow.id));
+    if (existing) {
+      setTab('flows');
+      openEditBuilder(existing);
+      return;
+    }
+    if (customizingRef.current !== null) return;
+    const seq = ++customizeSeqRef.current;
+    customizingRef.current = template.templateKey;
+    setLoadingCustomizeKey(template.templateKey);
+    try {
+      let resolved: FlowView | null = null;
+      for (const flowId of template.installedFlowIds) {
+        const fetched = await client.flows.get({ flowId });
+        if (!mountedRef.current || customizeSeqRef.current !== seq) return;
+        if (fetched.status !== 'archived') {
+          resolved = fetched;
+          break;
+        }
+      }
+      if (!mountedRef.current || customizeSeqRef.current !== seq) return;
+      if (!resolved) {
+        toast(t('toast.templateFlowUnavailable'), 'error');
+        await invalidateFlows().catch(() => undefined);
+        return;
+      }
+      setTab('flows');
+      openEditBuilder(resolved);
+    } catch (err) {
+      if (!mountedRef.current || customizeSeqRef.current !== seq) return;
+      toast(errorMessage(err), 'error');
+      // The installed list may be stale if the flow was removed or archived elsewhere: refresh both lists.
+      await invalidateFlows().catch(() => undefined);
+    } finally {
+      if (customizeSeqRef.current === seq) {
+        customizingRef.current = null;
+        if (mountedRef.current) setLoadingCustomizeKey(null);
+      }
+    }
+  }
+
   async function handleInstallTemplate(template: FlowTemplateView, customize: boolean) {
     if (installingRef.current) return;
     if (customize && template.installedFlowIds.length > 0) {
-      // Already added: edit that flow, never a second copy of it.
-      const existing = (flowsQuery.data ?? []).find((flow) => template.installedFlowIds.includes(flow.id));
-      setTab('flows');
-      if (existing) openEditBuilder(existing);
+      await handleCustomizeInstalled(template);
       return;
     }
+    if (customizingRef.current !== null) return;
+    const installNavSeq = customizeSeqRef.current;
     installingRef.current = true;
-    setInstallingKey(template.templateKey);
+    setInstallingAction({ key: template.templateKey, mode: customize ? 'customize' : 'install' });
+    const installLocale: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
     const request = {
       templateKey: template.templateKey,
-      name: (locale === 'en' ? template.titleEn : template.titleVi).slice(0, 120),
+      name: (installLocale === 'en' ? template.titleEn : template.titleVi).slice(0, 120),
+      locale: installLocale,
       enable: !customize && template.readyForOrg,
     };
     const requestKey = JSON.stringify(request);
@@ -177,29 +245,39 @@ export function AiFlowsPage() {
         (cached: FlowTemplateView[] | undefined) =>
           cached?.map((row) =>
             row.templateKey === template.templateKey
-              ? { ...row, installedFlowIds: [...row.installedFlowIds, flow.id] }
+              ? {
+                  ...row,
+                  installedFlowIds: row.installedFlowIds.includes(flow.id)
+                    ? row.installedFlowIds
+                    : [...row.installedFlowIds, flow.id],
+                }
               : row,
           ),
       );
-      setTab('flows');
-      if (flow.status === 'enabled') {
-        toast(t('toast.templateEnabled'));
-      } else if (request.enable) {
-        // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
-        toast(t('toast.templateNeedsTarget'));
-        openEditBuilder(flow);
-      } else {
-        toast(t('toast.templateDraft'));
-        if (customize) openEditBuilder(flow);
+      if (mountedRef.current) {
+        const navUnchanged = customizeSeqRef.current === installNavSeq;
+        if (navUnchanged) setTab('flows');
+        if (flow.status === 'enabled') {
+          toast(t('toast.templateEnabled'));
+        } else if (request.enable) {
+          // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
+          toast(t('toast.templateNeedsTarget'));
+          if (navUnchanged) openEditBuilder(flow);
+        } else {
+          toast(t('toast.templateDraft'));
+          if (customize && navUnchanged) openEditBuilder(flow);
+        }
       }
-      await invalidateFlows();
+      await invalidateFlows().catch(() => undefined);
     } catch (err) {
-      toast(errorMessage(err), 'error');
+      if (mountedRef.current) {
+        toast(errorMessage(err), 'error');
+      }
       // The answer may be lost and not the install: read again what is there.
       await invalidateFlows().catch(() => undefined);
     } finally {
       installingRef.current = false;
-      setInstallingKey(null);
+      if (mountedRef.current) setInstallingAction(null);
     }
   }
 
@@ -249,6 +327,7 @@ export function AiFlowsPage() {
   );
 
   function openCreateBuilder() {
+    cancelPendingCustomize();
     createMutation.reset();
     updateMutation.reset();
     setBuilderInitial(buildEmptyInitialState());
@@ -256,6 +335,7 @@ export function AiFlowsPage() {
   }
 
   function openEditBuilder(flow: FlowView) {
+    cancelPendingCustomize();
     createMutation.reset();
     updateMutation.reset();
     setBuilderInitial(buildInitialStateFromFlow(flow));
@@ -327,7 +407,7 @@ export function AiFlowsPage() {
           isFetching={flowsQuery.isFetching}
         />
       ) : (
-        <Tabs value={tab} onValueChange={(next) => setTab(next as 'flows' | 'templates')} className="gap-4">
+        <Tabs value={tab} onValueChange={(next) => handleTabChange(next as 'flows' | 'templates')} className="gap-4">
           <div className="-mb-1 overflow-x-auto pb-1">
             <TabsList variant="line" className="w-max min-w-full justify-start border-b">
               <TabsTrigger
@@ -369,10 +449,13 @@ export function AiFlowsPage() {
               <FlowTemplatesGallery
                 templates={templatesQuery.data}
                 isAdmin={isAdmin}
-                installingKey={installingKey}
+                installingKey={installingAction?.mode === 'install' ? installingAction.key : null}
+                customizingKey={
+                  loadingCustomizeKey ?? (installingAction?.mode === 'customize' ? installingAction.key : null)
+                }
                 onInstall={(template) => void handleInstallTemplate(template, false)}
                 onCustomize={(template) => void handleInstallTemplate(template, true)}
-                onShowInstalled={() => setTab('flows')}
+                onShowInstalled={() => handleTabChange('flows')}
               />
             ) : templatesQuery.error ? (
               <LoadError

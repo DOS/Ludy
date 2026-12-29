@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   templatesError: null as Error | null,
   install: null as unknown as (input: Record<string, unknown>) => Promise<unknown>,
   installCalls: [] as Array<Record<string, unknown>>,
+  getFlow: null as unknown as (input: { flowId: string }) => Promise<unknown>,
+  getCalls: [] as Array<{ flowId: string }>,
   toasts: [] as Array<{ message: string; tone: string }>,
   flows: [] as unknown[],
 }));
@@ -56,6 +58,10 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: {
       flows: {
+        get: (input: { flowId: string }) => {
+          state.getCalls.push(input);
+          return state.getFlow(input);
+        },
         installTemplate: (input: Record<string, unknown>) => {
           state.installCalls.push(input);
           return state.install(input);
@@ -75,7 +81,12 @@ vi.mock('../src/lib/toast.ts', () => ({
 vi.mock('../src/components/ui.tsx', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/components/ui.tsx')>()),
   PageCanvas: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
-  PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  PageHeader: ({ title, actions }: { title: string; actions?: ReactNode }) => (
+    <div>
+      <h1>{title}</h1>
+      {actions}
+    </div>
+  ),
 }));
 vi.mock('../src/components/entity-switcher.tsx', () => ({ useLegalEntity: () => ({ entities: [], settled: true }) }));
 vi.mock('../src/components/confirm-dialog.tsx', () => ({ ConfirmDialog: () => null }));
@@ -147,7 +158,7 @@ const template = (over: Partial<FlowTemplateView> = {}): FlowTemplateView => ({
   ...over,
 });
 
-const flow = (status: 'enabled' | 'draft') => ({
+const flow = (status: 'enabled' | 'draft' | 'archived') => ({
   id: FLOW_ID,
   name: 'Hóa đơn quá hạn',
   description: null,
@@ -169,9 +180,11 @@ describe('one-click template install (#13613)', () => {
     state.templates = [template()];
     state.templatesError = null;
     state.installCalls = [];
+    state.getCalls = [];
     state.toasts = [];
     state.flows = [];
     state.install = () => Promise.resolve(flow('enabled'));
+    state.getFlow = () => Promise.resolve(flow('enabled'));
   });
 
   afterEach(async () => {
@@ -201,7 +214,7 @@ describe('one-click template install (#13613)', () => {
     await settle();
   }
 
-  async function openTemplates(): Promise<FakeDomNode> {
+  async function openTemplates(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
     const body = dom.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -210,7 +223,7 @@ describe('one-click template install (#13613)', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={state.queryClient}>
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
             <AiFlowsPage />
           </IntlProvider>
         </QueryClientProvider>,
@@ -221,15 +234,35 @@ describe('one-click template install (#13613)', () => {
   }
 
   it('installs and enables a ready template, then shows My flows', async () => {
-    const container = await openTemplates();
+    const container = await openTemplates('vi');
     await click(await waitFor(container, `template-install-btn-${KEY}`));
 
     expect(state.installCalls).toEqual([
-      { templateKey: KEY, name: 'Hóa đơn quá hạn', enable: true, idempotencyKey: expect.any(String) },
+      { templateKey: KEY, name: 'Hóa đơn quá hạn', locale: 'vi', enable: true, idempotencyKey: expect.any(String) },
     ]);
     expect(state.toasts).toEqual([{ message: toasts.templateEnabled, tone: 'success' }]);
     expect(byId(container, 'my-flows')).not.toBeNull();
     expect(byId(container, 'builder')).toBeNull();
+  });
+
+  it('forwards the active English locale to flows.installTemplate (#13615)', async () => {
+    const container = await openTemplates('en');
+    await click(await waitFor(container, `template-install-btn-${KEY}`));
+
+    expect(state.installCalls).toEqual([
+      { templateKey: KEY, name: 'Overdue invoice', locale: 'en', enable: true, idempotencyKey: expect.any(String) },
+    ]);
+  });
+
+  it('forwards the active English locale when customizing a new template (#13615)', async () => {
+    state.install = () => Promise.resolve(flow('draft'));
+    const container = await openTemplates('en');
+    await click(await waitFor(container, `template-customize-btn-${KEY}`));
+
+    expect(state.installCalls).toEqual([
+      { templateKey: KEY, name: 'Overdue invoice', locale: 'en', enable: false, idempotencyKey: expect.any(String) },
+    ]);
+    expect(byId(container, 'builder')?.getAttribute('data-flow')).toBe(FLOW_ID);
   });
 
   it('opens the draft in the builder when the server found no target for a step', async () => {
@@ -268,7 +301,156 @@ describe('one-click template install (#13613)', () => {
     const container = await openTemplates();
     await click(await waitFor(container, `template-customize-btn-${KEY}`));
     expect(state.installCalls).toEqual([]);
+    expect(state.getCalls).toEqual([]);
     expect(byId(container, 'builder')?.getAttribute('data-flow')).toBe(FLOW_ID);
+  });
+
+  it('fetches via flows.get and opens the builder when Customize targets a flow outside the cached list (#13615)', async () => {
+    let resolveGet: (value: unknown) => void = () => undefined;
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => new Promise((resolve) => (resolveGet = resolve));
+
+    const container = await openTemplates();
+    const customizeBtn = await waitFor(container, `template-customize-btn-${KEY}`);
+    await act(async () => {
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    // Deduplicated to a single flows.get call, stays on Templates tab with loading indicator until resolved.
+    expect(state.installCalls).toEqual([]);
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+    expect(byId(container, 'flow-templates-gallery')).not.toBeNull();
+    expect(byId(container, 'builder')).toBeNull();
+    expect(byId(container, `template-customize-btn-${KEY}`)?.getAttribute('aria-busy')).toBe('true');
+
+    await act(async () => resolveGet(flow('enabled')));
+    await settle();
+
+    expect(byId(container, 'my-flows')).not.toBeNull();
+    const builder = byId(container, 'builder');
+    expect(builder?.getAttribute('data-mode')).toBe('edit');
+    expect(builder?.getAttribute('data-flow')).toBe(FLOW_ID);
+  });
+
+  it('shows an error toast and stays on Templates when flows.get fallback fails (#13615)', async () => {
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => Promise.reject(new Error('Flow not found'));
+
+    const container = await openTemplates();
+    await click(await waitFor(container, `template-customize-btn-${KEY}`));
+
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+    expect(state.toasts).toEqual([{ message: 'Flow not found', tone: 'error' }]);
+    expect(byId(container, 'flow-templates-gallery')).not.toBeNull();
+    expect(byId(container, 'builder')).toBeNull();
+    expect(byId(container, `template-customize-btn-${KEY}`)?.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('shows unavailable toast and does not open builder if flows.get returns an archived flow (#13615)', async () => {
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => Promise.resolve(flow('archived'));
+
+    const container = await openTemplates();
+    await click(await waitFor(container, `template-customize-btn-${KEY}`));
+
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+    expect(state.toasts).toEqual([{ message: toasts.templateFlowUnavailable, tone: 'error' }]);
+    expect(byId(container, 'flow-templates-gallery')).not.toBeNull();
+    expect(byId(container, 'builder')).toBeNull();
+  });
+
+  it('ignores a stale flows.get resolution after switching tabs (#13615)', async () => {
+    let resolveGet: (value: unknown) => void = () => undefined;
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => new Promise((resolve) => (resolveGet = resolve));
+
+    const container = await openTemplates();
+    const customizeBtn = await waitFor(container, `template-customize-btn-${KEY}`);
+    await act(async () => {
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+
+    // Switch away to My flows before flows.get resolves.
+    await click(await waitFor(container, 'flows-tab-my-flows'));
+    expect(byId(container, 'my-flows')).not.toBeNull();
+
+    await act(async () => resolveGet(flow('enabled')));
+    await settle();
+
+    expect(byId(container, 'builder')).toBeNull();
+    expect(state.toasts).toEqual([]);
+  });
+
+  it('ignores a stale flows.get rejection after switching tabs (#13615)', async () => {
+    let rejectGet: (error: Error) => void = () => undefined;
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => new Promise((_resolve, reject) => (rejectGet = reject));
+
+    const container = await openTemplates();
+    const customizeBtn = await waitFor(container, `template-customize-btn-${KEY}`);
+    await act(async () => {
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+
+    // Switch away to My flows before flows.get rejects.
+    await click(await waitFor(container, 'flows-tab-my-flows'));
+    await act(async () => rejectGet(new Error('network reset')));
+    await settle();
+
+    expect(byId(container, 'builder')).toBeNull();
+    expect(state.toasts).toEqual([]);
+  });
+
+  it('ignores a stale flows.get rejection after unmount (#13615)', async () => {
+    let rejectGet: (error: Error) => void = () => undefined;
+    state.templates = [template({ installedFlowIds: [FLOW_ID] })];
+    state.flows = [];
+    state.getFlow = () => new Promise((_resolve, reject) => (rejectGet = reject));
+
+    const container = await openTemplates();
+    const customizeBtn = await waitFor(container, `template-customize-btn-${KEY}`);
+    await act(async () => {
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.getCalls).toEqual([{ flowId: FLOW_ID }]);
+
+    // Unmount before flows.get rejects: no post-unmount state updates or toasts.
+    await dom.teardownScopedDom();
+    rejectGet(new Error('network reset'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(state.toasts).toEqual([]);
+  });
+
+  it('does not clobber Create builder if opened while installTemplate is pending (#13615)', async () => {
+    let resolveInstall: (value: unknown) => void = () => undefined;
+    state.install = () => new Promise((resolve) => (resolveInstall = resolve));
+
+    const container = await openTemplates();
+    const customizeBtn = await waitFor(container, `template-customize-btn-${KEY}`);
+    await act(async () => {
+      customizeBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.installCalls).toHaveLength(1);
+
+    // User opens the Create builder while the template draft install is still in flight.
+    await click(await waitFor(container, 'flows-create-btn'));
+    expect(byId(container, 'builder')?.getAttribute('data-mode')).toBe('create');
+
+    await act(async () => resolveInstall(flow('draft')));
+    await settle();
+
+    // Builder stays in create mode without being overwritten, while the toast confirms the draft was saved.
+    expect(byId(container, 'builder')?.getAttribute('data-mode')).toBe('create');
+    expect(state.toasts).toEqual([{ message: toasts.templateDraft, tone: 'success' }]);
   });
 
   it('marks a template as added before the server list is read again', async () => {

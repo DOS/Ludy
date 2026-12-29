@@ -17,6 +17,7 @@ export function FlowTemplatesGallery({
   templates,
   isAdmin,
   installingKey,
+  customizingKey = null,
   onInstall,
   onCustomize,
   onShowInstalled,
@@ -24,6 +25,7 @@ export function FlowTemplatesGallery({
   templates: readonly FlowTemplateView[];
   isAdmin: boolean;
   installingKey: string | null;
+  customizingKey?: string | null;
   onInstall: (template: FlowTemplateView) => void;
   onCustomize: (template: FlowTemplateView) => void;
   onShowInstalled: () => void;
@@ -63,6 +65,7 @@ export function FlowTemplatesGallery({
           const titleId = `flow-template-title-${template.templateKey}`;
           const missing = new Set(template.missingModules);
           const installed = template.installedFlowIds.length > 0;
+          const busy = installingKey !== null || customizingKey !== null;
 
           return (
             <Card
@@ -128,7 +131,7 @@ export function FlowTemplatesGallery({
                       size="sm"
                       className="min-h-11 md:min-h-8"
                       loading={installingKey === template.templateKey}
-                      disabled={installingKey !== null}
+                      disabled={busy}
                       aria-describedby={titleId}
                       data-testid={`template-install-btn-${template.templateKey}`}
                       onClick={() => onInstall(template)}
@@ -141,7 +144,8 @@ export function FlowTemplatesGallery({
                     variant="outline"
                     size="sm"
                     className="min-h-11 md:min-h-8"
-                    disabled={installingKey !== null}
+                    loading={customizingKey === template.templateKey}
+                    disabled={busy}
                     aria-describedby={titleId}
                     data-testid={`template-customize-btn-${template.templateKey}`}
                     onClick={() => onCustomize(template)}

@@ -1733,7 +1733,7 @@ export function FlowBuilderSheet({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="min-h-11 text-destructive hover:text-destructive md:min-h-8"
+                          className="min-h-11 max-md:min-w-11 text-destructive hover:text-destructive md:min-h-8"
                           aria-label={t('builder.removeConditionAria')}
                           onClick={() => removeConditionRow(idx)}
                         >
@@ -1829,7 +1829,7 @@ export function FlowBuilderSheet({
                           type="button"
                           variant="ghost"
                           size="xs"
-                          className="text-destructive hover:text-destructive max-md:min-h-11"
+                          className="text-destructive hover:text-destructive max-md:min-h-11 max-md:min-w-11"
                           disabled={steps.length <= 1}
                           aria-label={t('builder.removeStepAria')}
                           onClick={() => removeStep(idx)}

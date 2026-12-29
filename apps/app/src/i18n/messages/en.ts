@@ -1241,6 +1241,7 @@ export const en = {
       templateEnabled: 'Flow added from the template and enabled.',
       templateDraft: 'Template added as a draft. Review it, then enable it in My flows.',
       templateNeedsTarget: 'Saved as a draft because a channel, project or deal stage is missing. Fill it in, save, then enable the flow.',
+      templateFlowUnavailable: 'The flow installed from this template is no longer active. The template list has been refreshed.',
     },
   },
   externalMcp: {
