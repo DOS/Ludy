@@ -1400,7 +1400,10 @@ async function prepareFlowSignDraftProposal(
         dealCurrency = deal.currency;
       }
     }
-    const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
+    const allowSourceEnvCrmFallback =
+      parsed.data.sourceKind === undefined && !rawQuoteId && !rawOrderId;
+    const effectiveQuoteId =
+      rawQuoteId ?? (allowSourceEnvCrmFallback && sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
     if (effectiveQuoteId) {
       const q = await ctx.trx
         .selectFrom('ludy_crm.quote')
@@ -1418,7 +1421,8 @@ async function prepareFlowSignDraftProposal(
         throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
       }
     }
-    const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
+    const effectiveOrderId =
+      rawOrderId ?? (allowSourceEnvCrmFallback && sourceEnvKind === 'crm_order' ? sourceEnvId : null);
     if (effectiveOrderId) {
       const so = await ctx.trx
         .selectFrom('ludy_crm.sales_order')

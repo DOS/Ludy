@@ -11,6 +11,7 @@ import {
 import {
   assertAllowedFlowSourceKind,
   buildDeterministicSignFlowDraftPayload,
+  buildUnambiguousSignerEmailMap,
   sanitizeRenewalBrief,
 } from '../src/flow-draft.ts';
 
@@ -372,5 +373,159 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
       },
     });
     expect(emptyMerge.mergeValues).toBeUndefined();
+  });
+
+  it('keeps recipients empty for zero-role templates even when CRM party/deal context is present (#13727)', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        dealId: '01900000-0000-7000-8000-000000000020',
+      },
+      templateTitle: 'Mẫu chưa cấu hình vai trò',
+      templateRoles: [],
+      party: {
+        id: '01900000-0000-7000-8000-000000000030',
+        name: 'Công ty Sao Mai',
+        taxCode: '0312345678',
+        address: null,
+        email: 'hopdong@saomai.example.test',
+        phone: null,
+      },
+      dealAmount: '48000000',
+      dealCurrency: 'VND',
+    });
+    expect(built.recipients).toEqual([]);
+    expect(built.partyId).toBe('01900000-0000-7000-8000-000000000030');
+    expect(built.contractValue).toBe('48000000');
+  });
+
+  it('skips cc recipients and ambiguous duplicate emails when indexing signer emails (#13727)', () => {
+    const map = buildUnambiguousSignerEmailMap([
+      {
+        roleKey: 'r1',
+        signerRole: 'signer',
+        roleLabel: 'Giám đốc',
+        routingOrder: 1,
+        name: 'Owner',
+        email: ' Boss@Example.Test ',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+      {
+        roleKey: 'cc1',
+        signerRole: 'cc',
+        roleLabel: 'CC',
+        routingOrder: 2,
+        name: 'Owner CC',
+        email: 'boss@example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+      {
+        roleKey: 'r2',
+        signerRole: 'signer',
+        roleLabel: 'Đại diện 1',
+        routingOrder: 3,
+        name: 'Rep 1',
+        email: 'shared@example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+      {
+        roleKey: 'r3',
+        signerRole: 'approver',
+        roleLabel: 'Đại diện 2',
+        routingOrder: 4,
+        name: 'Rep 2',
+        email: 'SHARED@example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+      {
+        roleKey: 'cc2',
+        signerRole: 'cc',
+        roleLabel: 'CC Only',
+        routingOrder: 5,
+        name: 'Observer',
+        email: 'observer@example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+    ]);
+    expect(map.get('boss@example.test')?.roleKey).toBe('r1');
+    expect(map.has('shared@example.test')).toBe(false);
+    expect(map.has('observer@example.test')).toBe(false);
+  });
+
+  it('ignores inferred quote price when sourceKind is explicitly non-quote (#13727)', () => {
+    const standalone = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        sourceKind: 'standalone',
+      },
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: false,
+    });
+    expect(standalone.sourceKind).toBe('standalone');
+    expect(standalone.contractValue).toBeNull();
+    expect(standalone.currency).toBeNull();
+
+    const order = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        sourceKind: 'crm_order',
+        salesOrderId: '01900000-0000-7000-8000-000000000080',
+      },
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: true,
+    });
+    expect(order.sourceKind).toBe('crm_order');
+    expect(order.contractValue).toBeNull();
+    expect(order.currency).toBeNull();
+
+    const inferredOrder = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        salesOrderId: '01900000-0000-7000-8000-000000000080',
+      },
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: false,
+    });
+    expect(inferredOrder.sourceKind).toBe('crm_order');
+    expect(inferredOrder.contractValue).toBeNull();
+    expect(inferredOrder.currency).toBeNull();
+
+    // Omitting sourceKind/quoteId/salesOrderId still allows fallback quote price when dealAmount is absent.
+    const inferred = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+      },
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: false,
+    });
+    expect(inferred.sourceKind).toBe('standalone');
+    expect(inferred.contractValue).toBe('50000000');
+    expect(inferred.currency).toBe('VND');
   });
 });
