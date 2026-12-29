@@ -198,7 +198,7 @@ export function toThreadSummaryView(row: {
 
 const INLINE_PICTURE_TYPES: ReadonlySet<string> = new Set(MAIL_INLINE_PICTURE_TYPES);
 // The same rule in SQL, for a query that names ludy_mail.message_attachment "a".
-const listedAsFile = sql<boolean>`NOT (a.is_inline AND pg_catalog.lower(a.content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])}))`;
+const listedAsFile = sql<boolean>`NOT (a.is_inline AND a.content_id IS NOT NULL AND pg_catalog.lower(a.content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])}))`;
 
 export function toAttachmentView(row: {
   id: string;
@@ -224,7 +224,7 @@ export function toAttachmentView(row: {
     sizeBytes: Number(row.size_bytes),
     sha256: row.sha256,
     storageKey: row.storage_key,
-    isInline: row.is_inline && INLINE_PICTURE_TYPES.has(row.content_type.toLowerCase()),
+    isInline: row.is_inline && row.content_id !== null && INLINE_PICTURE_TYPES.has(row.content_type.toLowerCase()),
     contentId: row.content_id,
     invoiceCandidate: row.invoice_candidate,
     financeFileId: row.finance_file_id ?? null,
