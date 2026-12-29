@@ -85185,6 +85185,7 @@ export const vi = {
     attachmentsBackToInbox: 'Quay lại hộp thư',
     attachmentsUploadTooLarge: 'Tệp vượt quá giới hạn tải lên trực tiếp 700 KB.',
     attachmentsUploadError: 'Không thể đính kèm tệp lúc này.',
+    attachmentsDismissToSendHint: 'Đóng thông báo này để gửi thư không kèm các tệp chưa đính kèm được.',
     attachmentsUploaded: 'Đã đính kèm tệp {filename}.',
     attachmentsDownloaded: 'Đã tải xuống tệp {filename}.',
     attachmentsDownloadError: 'Không thể tải xuống tệp đính kèm.',

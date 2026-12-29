@@ -85179,6 +85179,7 @@ export const en = {
     attachmentsBackToInbox: 'Back to inbox',
     attachmentsUploadTooLarge: 'Attachment exceeds the 700 KB direct upload limit.',
     attachmentsUploadError: 'Unable to attach file right now.',
+    attachmentsDismissToSendHint: 'Dismiss this notice to send without the unattached files.',
     attachmentsUploaded: 'Attached {filename}.',
     attachmentsDownloaded: 'Downloaded {filename}.',
     attachmentsDownloadError: 'Unable to download attachment.',

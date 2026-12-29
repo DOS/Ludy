@@ -3,7 +3,7 @@
 // for the Ludy Mail composer (Refs #13883).
 // Outbound composed mail sends `text/plain` only, so these helpers never emit raw Markdown
 // syntax such as **bold**, *italic*, or [label](url).
-import { isValidEmailAddress } from './mail-utils.ts';
+import { isValidEmailAddress, sanitizeAttachmentFilename } from './mail-utils.ts';
 
 export type MailLinkValidationError =
   | 'empty'
@@ -286,4 +286,61 @@ export function partitionDroppedFilesBySize<T extends { size: number }>(
     }
   }
   return { accepted, oversized };
+}
+
+export interface SessionAttachmentFailure {
+  fileKey: string;
+  filename: string;
+  reason: string;
+}
+
+export interface SessionAttachmentFailureState {
+  sessionId: number;
+  failures: readonly SessionAttachmentFailure[];
+}
+
+/**
+ * Records a rejected/failed/skipped attachment for a composer session, keyed by sanitized filename
+ * so consecutive drops accumulate without overwriting earlier errors and retries replace cleanly.
+ */
+export function addSessionAttachmentFailure(
+  state: SessionAttachmentFailureState | null,
+  sessionId: number,
+  filename: string,
+  reason: string,
+): SessionAttachmentFailureState {
+  const safeName = sanitizeAttachmentFilename(filename);
+  const fileKey = safeName.toLowerCase();
+  const base = state && state.sessionId === sessionId ? state.failures : [];
+  const next = base.filter((entry) => entry.fileKey !== fileKey);
+  next.push({ fileKey, filename: safeName, reason });
+  return { sessionId, failures: next };
+}
+
+/**
+ * Clears a previously failed attachment entry once that same file uploads successfully.
+ */
+export function clearSessionAttachmentFailure(
+  state: SessionAttachmentFailureState | null,
+  sessionId: number,
+  filename: string,
+): SessionAttachmentFailureState | null {
+  if (!state || state.sessionId !== sessionId) return null;
+  const fileKey = sanitizeAttachmentFilename(filename).toLowerCase();
+  const next = state.failures.filter((entry) => entry.fileKey !== fileKey);
+  return next.length === 0 ? null : { sessionId, failures: next };
+}
+
+/**
+ * Builds the actionable banner text listing every unresolved failed/skipped file in the session
+ * plus an explicit instruction telling the user how to proceed without them.
+ */
+export function formatSessionAttachmentFailureSummary(
+  state: SessionAttachmentFailureState | null,
+  sessionId: number,
+  dismissHint: string,
+): string | null {
+  if (!state || state.sessionId !== sessionId || state.failures.length === 0) return null;
+  const parts = state.failures.map((entry) => `${entry.reason} (${entry.filename})`);
+  return `${parts.join(' ')} ${dismissHint}`.trim();
 }

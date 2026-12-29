@@ -4,9 +4,12 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  addSessionAttachmentFailure,
   applyPlainTextList,
+  clearSessionAttachmentFailure,
   computeMinimalTextDiff,
   extractDroppedFiles,
+  formatSessionAttachmentFailureSummary,
   hasDraggedFiles,
   insertPlainTextLink,
   partitionDroppedFilesBySize,
@@ -252,6 +255,39 @@ describe('mail-composer-format helpers (#13883)', () => {
       accepted: [smallFile],
       oversized: [largeFile],
     });
+  });
+
+  it('tracks per-file session attachment failures across drops, conflicts, retries, and session switches', () => {
+    const hint = 'Dismiss this notice to send without the unattached files.';
+
+    // Consecutive failing drops accumulate without overwriting earlier filenames.
+    let state = addSessionAttachmentFailure(null, 1, 'a.pdf', 'Conflict');
+    state = addSessionAttachmentFailure(state, 1, 'b.pdf', 'Skipped');
+    state = addSessionAttachmentFailure(state, 1, 'c.pdf', 'Skipped');
+    const conflictSummary = formatSessionAttachmentFailureSummary(state, 1, hint);
+    expect(conflictSummary).toContain('a.pdf');
+    expect(conflictSummary).toContain('b.pdf');
+    expect(conflictSummary).toContain('c.pdf');
+    expect(conflictSummary).toContain(hint);
+
+    // Oversized file in a second drop stays alongside prior failures.
+    state = addSessionAttachmentFailure(state, 1, 'huge.pdf', 'Too large');
+    expect(state.failures.map((f) => f.filename)).toEqual(['a.pdf', 'b.pdf', 'c.pdf', 'huge.pdf']);
+
+    // Retrying and succeeding on failed files clears them individually; clearing the last unblocks Send.
+    let cleared = clearSessionAttachmentFailure(state, 1, 'a.pdf');
+    cleared = clearSessionAttachmentFailure(cleared, 1, 'b.pdf');
+    cleared = clearSessionAttachmentFailure(cleared, 1, 'c.pdf');
+    expect(formatSessionAttachmentFailureSummary(cleared, 1, hint)).toContain('huge.pdf');
+    cleared = clearSessionAttachmentFailure(cleared, 1, 'huge.pdf');
+    expect(cleared).toBeNull();
+    expect(formatSessionAttachmentFailureSummary(cleared, 1, hint)).toBeNull();
+
+    // Switching composer sessions ignores stale failures from prior sessions.
+    const oldSessionState = addSessionAttachmentFailure(null, 1, 'old.pdf', 'Network error');
+    expect(formatSessionAttachmentFailureSummary(oldSessionState, 2, hint)).toBeNull();
+    const newSessionState = addSessionAttachmentFailure(oldSessionState, 2, 'new.pdf', 'Network error');
+    expect(newSessionState.failures.map((f) => f.filename)).toEqual(['new.pdf']);
   });
 });
 
@@ -513,6 +549,7 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
     const enMail = (catalog('en') as { ludyMail: Record<string, string> }).ludyMail;
     const viMail = (catalog('vi') as { ludyMail: Record<string, string> }).ludyMail;
     const keys = [
+      'attachmentsDismissToSendHint',
       'composerFormatToolbarLabel',
       'composerBulletListLabel',
       'composerBulletListAria',

@@ -6,15 +6,20 @@ export {
   type MailComposerProps,
 } from './mail-composer.tsx';
 export {
+  addSessionAttachmentFailure,
   applyPlainTextList,
+  clearSessionAttachmentFailure,
   computeMinimalTextDiff,
   extractDroppedFiles,
+  formatSessionAttachmentFailureSummary,
   hasDraggedFiles,
   insertPlainTextLink,
   partitionDroppedFilesBySize,
   validateMailLinkUrl,
   type MailLinkValidationError,
   type MailLinkValidationResult,
+  type SessionAttachmentFailure,
+  type SessionAttachmentFailureState,
   type TextEditResult,
 } from './mail-composer-format.ts';
 export { MailFolderRail, type MailFolderRailProps } from './mail-folder-rail.tsx';
