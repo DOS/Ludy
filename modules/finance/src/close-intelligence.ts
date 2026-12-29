@@ -421,31 +421,57 @@ interface MonthlyVatTurnoverRow {
   output: string;
 }
 
-// Per-month grouped version of ledgerVatTurnover() (vat-ledger-tie.ts):
-// avoids settlement offset (Dr 3331 / Cr 133), VAT payment (Dr 3331 / Cr 112), and import VAT (33312) distortion.
+// Per-month gross VAT turnover grouped by YYYY-MM:
+// - VN regimes mirror ledgerVatTurnover() (vat-ledger-tie.ts), avoiding settlement offset (Dr 3331 / Cr 133),
+//   VAT payment (Dr 3331 / Cr 112), and import VAT (33312) distortion.
+// - International regimes sum gross input debits and gross output credits across the mapped tax accounts
+//   so tax payments (e.g. Dr 2200 / Cr Bank) never appear as negative output VAT or fabricated carry-forward credit.
 async function readMonthlyVatTurnover(
   ctx: QueryContext,
   entity: string,
   periods: readonly string[],
+  map: CloseIntelAccountMap,
+  isVn: boolean,
 ): Promise<Map<string, { input: string; output: string }>> {
   const uniquePeriods = [...new Set(periods)].sort();
   if (uniquePeriods.length === 0) return new Map();
   const dateRangeCond = periodRangesSql(sql.ref('e.entry_date'), uniquePeriods);
-  const { rows } = await sql<MonthlyVatTurnoverRow>`
-    SELECT
-      pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS period,
-      COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.debit - l.credit ELSE l.debit END) FILTER (WHERE l.account_code LIKE '133%'), 0)::text AS input,
-      COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.credit - l.debit ELSE l.credit END) FILTER (WHERE l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'), 0)::text AS output
-    FROM ludy_finance.journal_line l
-    JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
-    WHERE l.org_id = ${ctx.orgId}::uuid
-      AND l.legal_entity_id = ${entity}::uuid
-      AND ${dateRangeCond}
-      AND (l.account_code LIKE '133%' OR l.account_code LIKE '3331%')
-      AND e.reverses_entry_id IS NULL
-      AND ${latestRevision('e')}
-      AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
-    GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')`.execute(ctx.trx);
+  const { rows } = isVn
+    ? await sql<MonthlyVatTurnoverRow>`
+        SELECT
+          pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS period,
+          COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.debit - l.credit ELSE l.debit END) FILTER (WHERE l.account_code LIKE '133%'), 0)::text AS input,
+          COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.credit - l.debit ELSE l.credit END) FILTER (WHERE l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'), 0)::text AS output
+        FROM ludy_finance.journal_line l
+        JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.legal_entity_id = ${entity}::uuid
+          AND ${dateRangeCond}
+          AND (l.account_code LIKE '133%' OR l.account_code LIKE '3331%')
+          AND e.reverses_entry_id IS NULL
+          AND ${latestRevision('e')}
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
+        GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')`.execute(ctx.trx)
+    : await (() => {
+        const col = sql.ref('l.account_code');
+        const inCond = anyPrefixSql(col, map.vatInput);
+        const outCond = anyPrefixSql(col, map.vatOutput);
+        return sql<MonthlyVatTurnoverRow>`
+          SELECT
+            pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS period,
+            COALESCE(pg_catalog.sum(l.debit) FILTER (WHERE ${inCond}), 0)::text AS input,
+            COALESCE(pg_catalog.sum(l.credit) FILTER (WHERE ${outCond}), 0)::text AS output
+          FROM ludy_finance.journal_line l
+          JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.legal_entity_id = ${entity}::uuid
+            AND ${dateRangeCond}
+            AND (${inCond} OR ${outCond})
+            AND e.reverses_entry_id IS NULL
+            AND ${latestRevision('e')}
+            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
+          GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')`.execute(ctx.trx);
+      })();
 
   const out = new Map<string, { input: string; output: string }>();
   for (const r of rows) {
@@ -745,7 +771,7 @@ export async function computeCashflowTaxTrends(
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
     readMonthlyClosingBalances(ctx, entity, windowPeriods, map),
-    isVn ? readMonthlyVatTurnover(ctx, entity, windowPeriods) : Promise.resolve(null),
+    readMonthlyVatTurnover(ctx, entity, windowPeriods, map, isVn),
     isVn
       ? Promise.all(windowPeriods.map((p) => loadVatReport(ctx, p, entity)))
       : Promise.resolve(null),
@@ -795,8 +821,8 @@ export async function computeCashflowTaxTrends(
     const vt = monthlyVatTurnover?.get(period);
     const hasEntries = mov !== undefined && Number(mov.entry_count) > 0;
     const hasBank = cf !== undefined && (money(cf.cash_in).greaterThan(0) || money(cf.cash_out).greaterThan(0));
-    const vatIn = hasEntries ? canonical(money(monthlyVatTurnover ? (vt?.input ?? '0') : mov.vat_input)) : null;
-    const vatOut = hasEntries ? canonical(money(monthlyVatTurnover ? (vt?.output ?? '0') : mov.vat_output)) : null;
+    const vatIn = hasEntries ? canonical(money(vt?.input ?? '0')) : null;
+    const vatOut = hasEntries ? canonical(money(vt?.output ?? '0')) : null;
     const hasVat =
       hasEntries &&
       ((vatIn !== null && !money(vatIn).isZero()) || (vatOut !== null && !money(vatOut).isZero()));
@@ -879,10 +905,13 @@ export async function computeCloseSummaryDraft(
   const currMov = movements.get(input.period);
   const hasEntries = Number(closing.entry_count) > 0;
   const hasPeriodMovements = currMov !== undefined && Number(currMov.entry_count) > 0;
+  const effectiveCarriedIn = vatReport.filed ? vatReport.filed.carriedIn : vatReport.carryForward.amount;
+  const effectiveDeductible = vatReport.filed ? vatReport.filed.deductible : vatReport.paymentChecks.suggested25;
   const hasVatActivity =
     vatReport.output.documents.length > 0 ||
     vatReport.input.documents.length > 0 ||
-    money(vatReport.carryForward.amount).greaterThan(0);
+    money(effectiveCarriedIn).greaterThan(0) ||
+    vatReport.filed !== null;
   const hasData = hasEntries || hasVatActivity || audit.hasData === true;
 
   const revenueTotal = hasPeriodMovements
@@ -904,14 +933,14 @@ export async function computeCloseSummaryDraft(
   const hasReturnBothSides =
     hasVatActivity && vatReport.output.available && vatReport.input.available;
   const outVat = money(vatReport.output.totals.vat);
-  const deductible = money(vatReport.paymentChecks.suggested25);
-  const carriedIn = money(vatReport.carryForward.amount);
+  const deductible = money(effectiveDeductible);
+  const carriedIn = money(effectiveCarriedIn);
   const vatPayable = hasData
     ? computeVatPayable({
         outputVat: vatReport.output.totals.vat,
         inputVat: vatReport.input.totals.vat,
-        carriedIn: vatReport.carryForward.amount,
-        deductible: vatReport.paymentChecks.suggested25,
+        carriedIn: effectiveCarriedIn,
+        deductible: effectiveDeductible,
         ledger3331Balance: closing.vat_output_closing,
         ledger133Balance: closing.vat_input_closing,
         hasReturnActivity: hasReturnBothSides,
@@ -919,7 +948,8 @@ export async function computeCloseSummaryDraft(
     : null;
   const netVatWithDeductible = outVat.minus(deductible).minus(carriedIn);
   const netVatLedger = money(closing.vat_output_closing).minus(money(closing.vat_input_closing));
-  // Derive payable and credit from the SAME net so both are never positive simultaneously.
+  // Derive payable and credit from the SAME net (matching VatPayableStrip: filed [22]/[25] take precedence)
+  // so both are never positive simultaneously.
   const vatCreditCarriedForward = hasReturnBothSides
     ? canonical(netVatWithDeductible.lessThan(0) ? netVatWithDeductible.abs() : money('0'))
     : hasData
