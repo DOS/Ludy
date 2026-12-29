@@ -5,7 +5,6 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   plainLine,
-  plainText,
   zMailMailboxConnectInput,
   zMailMailboxConnectSharedInput,
   zMailMailboxDisconnectInput,
@@ -55,6 +54,11 @@ const DEFAULT_SANDBOX_FOLDERS: ReadonlyArray<{ providerFolderId: string; name: s
 ];
 
 const isoOf = (value: Date | string): string => (value instanceof Date ? value.toISOString() : new Date(value).toISOString());
+
+/** Keeps the signature as typed (indentation, Markdown line breaks, joined emoji), without control characters PostgreSQL or a mail header would refuse. */
+function cleanSignature(value: string): string {
+  return value.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '');
+}
 
 function requireHumanUser(ctx: Pick<CommandContext | QueryContext, 'actor' | 'role'>): { userId: string; orgRole: MemberRole } {
   if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined || !ctx.role) {
@@ -502,7 +506,7 @@ export const mailMailboxUpdate = defineCommand({
           ? { display_name: plainLine(input.displayName, 200) || locked.email_address }
           : {}),
         ...(input.signatureMarkdown !== undefined
-          ? { signature_markdown: plainText(input.signatureMarkdown, 4000).text }
+          ? { signature_markdown: cleanSignature(input.signatureMarkdown) }
           : {}),
         ...(input.autoAiTriageEnabled !== undefined ? { auto_ai_triage_enabled: input.autoAiTriageEnabled } : {}),
         updated_at: ctx.now,

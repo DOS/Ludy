@@ -285,6 +285,8 @@ export function MailSettingsDialog({
   const [signatureMarkdown, setSignatureMarkdown] = useState('');
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const editingIdRef = useRef(editingId);
+  editingIdRef.current = editingId;
   const [savedId, setSavedId] = useState<string | null>(null);
   const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const [oauthRedirectError, setOauthRedirectError] = useState<string | null>(null);
@@ -373,9 +375,11 @@ export function MailSettingsDialog({
 
   // Closing the form puts the keyboard back on the button that opened it.
   const closePreferences = (mailboxId: string, saved: boolean) => {
-    setEditingId(null);
     setSavedId(saved ? mailboxId : null);
     if (saved) onStatusAnnouncement?.(t('prefsSaved'));
+    // The person may have opened another mailbox's form while this one was saving: leave that one alone.
+    if (editingIdRef.current !== mailboxId) return;
+    setEditingId(null);
     editButtonRefs.current.get(mailboxId)?.focus();
   };
 
