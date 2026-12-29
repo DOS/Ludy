@@ -1458,7 +1458,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   to="/$slug/inbox"
                   params={{ slug }}
                   data-testid="risk-control-cta-inbox"
-                  className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 >
                   {t('sections.crossAudit.onboarding.inbox')}
                 </Link>
@@ -1467,7 +1467,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   params={{ slug }}
                   search={{ month }}
                   data-testid="risk-control-cta-bank"
-                  className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 >
                   {t('sections.crossAudit.onboarding.bank')}
                 </Link>
@@ -1476,7 +1476,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   params={{ slug }}
                   search={{ period: month }}
                   data-testid="risk-control-cta-portal-invoices"
-                  className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 >
                   {t('sections.crossAudit.onboarding.portalInvoices')}
                 </Link>

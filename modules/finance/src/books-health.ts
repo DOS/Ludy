@@ -19,7 +19,7 @@ import { orgLocale } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { accountFor } from './domain/account-map.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
-import { monthBounds, monthOver, portalPeriods } from './domain/month-close.ts';
+import { monthBounds, monthOver } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financeMonthClose } from './month-close.ts';
 import { databaseToday } from './period-lock.ts';
@@ -377,14 +377,16 @@ export const financeBooksHealthSummary = defineQuery({
       ? await readGlobalSharedPeriodReads(ctx, legalEntityId, currentMonth)
       : await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
 
-    // Run independent reads in parallel: VN tax risk blockers, month-close checklist, doc requests, and activity EXISTS check.
+    // Run independent reads in parallel: VN tax risk blockers, month-close checklist, doc requests, and activity EXISTS check (Global only; VN reuses audit.hasData).
     const today = vietnamToday();
-    const [taxRiskBlockers, monthClose, docReqResult, hasDbActivity] = await Promise.all([
+    let auditHasData: boolean | undefined;
+    const [taxRiskBlockers, monthClose, docReqResult, globalHasDbActivity] = await Promise.all([
       isGlobal
         ? Promise.resolve(0)
-        : financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared).then((audit) =>
-            countTaxRiskBlockers(audit.findings),
-          ),
+        : financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared).then((audit) => {
+            auditHasData = audit.hasData;
+            return countTaxRiskBlockers(audit.findings);
+          }),
       financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared),
       sql<{ received_pending_review: string; overdue_count: string }>`
         SELECT
@@ -408,11 +410,14 @@ export const financeBooksHealthSummary = defineQuery({
               AND r.due_date < ${today}::date
           ), 0)::text AS overdue_count
       `.execute(ctx.trx),
-      hasEntityAccountingActivity(ctx, legalEntityId, shared.bounds, {
-        includePortalLists: !isGlobal,
-        portalPeriodFilter: isGlobal ? undefined : portalPeriods(shared.bounds.month, shared.filingPeriod),
-      }),
+      isGlobal
+        ? hasEntityAccountingActivity(ctx, legalEntityId, shared.bounds, {
+            includePortalLists: false,
+            portalPeriodFilter: undefined,
+          })
+        : Promise.resolve(false),
     ]);
+    const hasDbActivity = isGlobal ? globalHasDbActivity : (auditHasData ?? false);
 
     let pendingProposals = 0;
     let unmatchedBankLines = 0;
