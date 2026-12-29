@@ -53,11 +53,14 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await signInNewUser(page, newEmail('ludy-mail'));
   const slug = await createOrg(page, 'Công ty Ludy Mail');
 
-  // 1. Open /$slug/mail and verify zero-setup empty state + 1-click AppRail pin.
+  // 1. Open /$slug/mail and verify zero-setup empty state + 1-click AppRail visibility toggle (pinned by default as standalone app #13691).
   await page.goto(`/${slug}/mail`);
   await expect(page.getByTestId('mail-empty-onboarding')).toBeVisible({ timeout: 20_000 });
   const emptyPinBtn = page.getByTestId('mail-empty-pin-rail-btn');
   await expect(emptyPinBtn).toBeVisible();
+  await expect(emptyPinBtn).toHaveAttribute('aria-pressed', 'true');
+  await emptyPinBtn.click();
+  await expect(emptyPinBtn).toHaveAttribute('aria-pressed', 'false');
   await emptyPinBtn.click();
   await expect(emptyPinBtn).toHaveAttribute('aria-pressed', 'true');
 

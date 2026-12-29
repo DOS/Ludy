@@ -277,26 +277,41 @@ describe('app-rail-prefs', () => {
     expect(html).toBe('<div data-order="work,finance" data-custom="false"></div>');
   });
 
-  it('migrates legacy teamwork order and hidden entries in place once and preserves legacy pinned promoted apps (#13691)', () => {
+  it('migrates legacy teamwork order immediately and holds hidden expansion until orgId-scoped legacy pins are passed (#13691)', () => {
     store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'teamwork', 'crm']));
     store.set('ludy-app-rail-hidden:acme', JSON.stringify(['hr', 'teamwork']));
-    store.set('ludy-app-rail-pins-v1:userfp1234:acme', JSON.stringify({ version: 1, items: ['/$slug/mail', '/$slug/notes'] }));
+    // Real pin keys end in orgId (not slug 'acme').
+    store.set('ludy-app-rail-pins-v1:userfp1234:org-uuid-1234', JSON.stringify({ version: 1, items: ['/$slug/mail', '/$slug/notes'] }));
 
+    // Reading order before orgId pin scope is known expands order immediately,
+    // holds hidden teamwork expansion, and does NOT write the v2 marker yet.
     expect(readAppRailOrder('acme')).toEqual(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes', 'crm']);
-    // mail and notes were pinned under acme, so they remain visible when expanding hidden teamwork.
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes', 'crm']));
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['hr', 'teamwork']));
+    expect(store.has(appRailV2MigratedStorageKey('acme')!)).toBe(false);
+
+    // Once the verified { orgId, userId } scope supplies legacyPinnedPaths, hidden expands
+    // while keeping mail and notes visible, and writes the v2 marker.
+    expect(migrateAppRailPrefsV2('acme', { legacyPinnedPaths: ['/$slug/mail', '/$slug/notes'] })).toBe(true);
     expect(readAppRailHidden('acme')).toEqual(['hr', 'calendar', 'meetings', 'work']);
     expect(store.get(appRailV2MigratedStorageKey('acme')!)).toBe('1');
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes', 'crm']));
     expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['hr', 'calendar', 'meetings', 'work']));
 
     // Marker prevents re-running migration if a subsequent write injects unknown strings.
     store.set('ludy-app-rail-order:acme', JSON.stringify(['crm', 'teamwork']));
-    expect(migrateAppRailPrefsV2('acme')).toBe(false);
+    expect(migrateAppRailPrefsV2('acme', { legacyPinnedPaths: [] })).toBe(false);
     expect(readAppRailOrder('acme')).toEqual(['crm']);
 
     // Explicit reset clears the v2 marker for cleanup on logout / user switch.
     resetAppRailV2Migrated('acme');
     expect(store.has(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`)).toBe(false);
+  });
+
+  it('sets v2 marker immediately on read when hidden has no legacy teamwork entry (#13691)', () => {
+    store.set('ludy-app-rail-order:beta', JSON.stringify(['finance', 'teamwork']));
+    store.set('ludy-app-rail-hidden:beta', JSON.stringify(['hr']));
+    expect(readAppRailOrder('beta')).toEqual(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes']);
+    expect(store.get(appRailV2MigratedStorageKey('beta')!)).toBe('1');
   });
 
   it('fails closed on null/empty orgKey during v2 migration (#13691)', () => {

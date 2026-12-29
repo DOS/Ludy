@@ -387,16 +387,20 @@ function expandLegacyAppList(
 /**
  * One-time, non-destructive migration expanding legacy `'teamwork'` in per-org `order` and
  * `hidden` localStorage entries into the five standalone collaboration apps (`mail`, `calendar`,
- * `meetings`, `work`, `notes`) in place (#13691). Preserves visibility for any promoted app that
- * had a matching legacy sub-app pin under the same encoded org key.
- * Safe to call synchronously during `readAppRailOrder` / `readAppRailHidden` because it never
- * notifies subscribers.
+ * `meetings`, `work`, `notes`) in place (#13691).
+ *
+ * `app-rail-prefs` is keyed by org slug while `app-rail-pins` is keyed by org ID, so when
+ * `rawHidden` contains `'teamwork'` and the caller has not yet provided `legacyPinnedPaths`
+ * from the verified `{ orgId, userId }` scope, this function still expands `order` immediately
+ * (so reordering never drops `'teamwork'`) but holds both `hidden` expansion and the migration
+ * marker until the real pin scope is passed.
  */
 export function migrateAppRailPrefsV2(
   orgKey: string | null | undefined,
   options?: {
     storage?: AppRailOrderStorageLike | null;
     legacyPinnedPaths?: readonly string[];
+    notify?: boolean;
   },
 ): boolean {
   const markerKey = appRailV2MigratedStorageKey(orgKey);
@@ -420,7 +424,8 @@ export function migrateAppRailPrefsV2(
   const encodedOrg = encodeURIComponent(trimmedOrg);
   const rawOrder = readRawStringArray(store, orderKey);
   const rawHidden = readRawStringArray(store, hiddenKey);
-  let migrated = false;
+  let migratedOrder = false;
+  let migratedHidden = false;
 
   if (rawOrder && rawOrder.includes(LEGACY_TEAMWORK_APP_ID)) {
     const expandedOrder = expandLegacyAppList(rawOrder);
@@ -435,7 +440,7 @@ export function migrateAppRailPrefsV2(
           memoryOrderByKey.set(orderKey, Object.freeze(expandedOrder));
         }
       }
-      migrated = true;
+      migratedOrder = true;
     } catch {
       if (useBrowserStore) {
         orderWriteFailedKeys.add(orderKey);
@@ -444,9 +449,12 @@ export function migrateAppRailPrefsV2(
     }
   }
 
-  if (rawHidden && rawHidden.includes(LEGACY_TEAMWORK_APP_ID)) {
+  const hasLegacyHiddenTeamwork = Boolean(rawHidden && rawHidden.includes(LEGACY_TEAMWORK_APP_ID));
+  const waitingForOrgScopedPins = hasLegacyHiddenTeamwork && options?.legacyPinnedPaths === undefined;
+
+  if (hasLegacyHiddenTeamwork && !waitingForOrgScopedPins) {
     const pinnedPromoted = readLegacyPinnedPromotedApps(store, encodedOrg, options?.legacyPinnedPaths);
-    const expandedHidden = expandLegacyAppList(rawHidden, pinnedPromoted);
+    const expandedHidden = expandLegacyAppList(rawHidden!, pinnedPromoted);
     try {
       if (expandedHidden.length === 0) {
         store.removeItem(hiddenKey);
@@ -462,7 +470,7 @@ export function migrateAppRailPrefsV2(
           memoryHiddenByKey.set(hiddenKey, Object.freeze(expandedHidden));
         }
       }
-      migrated = true;
+      migratedHidden = true;
     } catch {
       if (useBrowserStore) {
         hiddenWriteFailedKeys.add(hiddenKey);
@@ -471,13 +479,20 @@ export function migrateAppRailPrefsV2(
     }
   }
 
-  if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
-  try {
-    store.setItem(markerKey, '1');
-  } catch {
-    // Keep marker in memory for this session if storage writes are blocked.
+  if (!waitingForOrgScopedPins) {
+    if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
+    try {
+      store.setItem(markerKey, '1');
+    } catch {
+      // Keep marker in memory for this session if storage writes are blocked.
+    }
   }
-  return migrated;
+
+  if (useBrowserStore && options?.notify) {
+    if (migratedOrder) notifyOrderKeyListeners(orderKey);
+    if (migratedHidden) notifyHiddenKeyListeners(hiddenKey);
+  }
+  return migratedOrder || migratedHidden;
 }
 
 /**

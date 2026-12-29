@@ -39,7 +39,7 @@ import {
   type NavMessage,
   type SettingsNavItem,
 } from '../lib/apps.ts';
-import { isCanonicalPinnablePath } from '../lib/app-rail-pins.ts';
+import { isCanonicalPinnablePath, isPromotedStandalonePinPath } from '../lib/app-rail-pins.ts';
 import { installedItems } from '../lib/modules.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -540,7 +540,7 @@ export function ShellNav({
         { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
       ];
       const itemDisplayLabel = t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label);
-      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to);
+      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to) && !isPromotedStandalonePinPath(item.to);
       const buildRootLink = (onContextMenu?: (event: ReactMouseEvent<HTMLAnchorElement>) => void) => (
         <Link
           to={item.to}

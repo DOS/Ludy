@@ -55,6 +55,7 @@ import {
 import { CalendarSidebar } from '../components/calendar/calendar-sidebar.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { keepOf } from '../lib/calendar-oauth.ts';
@@ -148,11 +149,13 @@ export function CalendarPage() {
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const entity = useChosenEntity();
-  const { pinnedPaths, togglePin } = useAppRailPinControl();
-  const isPinned = pinnedPaths.has(CALENDAR_NAV_PATH);
+  const { unpinItem } = useAppRailPinControl();
 
   const userId = meQuery.data?.userId;
   const activeOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const railOrgKey = activeOrg ? slug : null;
+  const { hiddenSet: railHiddenSet, toggle: toggleRailHidden } = useAppRailHidden(railOrgKey);
+  const isPinned = !railHiddenSet.has('calendar');
   const orgId = activeOrg?.orgId;
   const role = activeOrg?.role;
   const canConnectCalendar = role !== 'viewer';
@@ -507,9 +510,10 @@ export function CalendarPage() {
   };
 
   const handleTogglePin = () => {
-    if (!togglePin) return;
+    if (!railOrgKey) return;
     const willPin = !isPinned;
-    togglePin(CALENDAR_NAV_PATH);
+    toggleRailHidden('calendar');
+    if (!willPin) unpinItem?.(CALENDAR_NAV_PATH);
     toast(willPin ? t('pinnedToast') : t('unpinnedToast'));
   };
 
@@ -698,7 +702,7 @@ export function CalendarPage() {
             </SegmentedControlItem>
           </SegmentedControl>
 
-          {togglePin && (
+          {railOrgKey && (
             <Tooltip>
               <TooltipTrigger
                 render={

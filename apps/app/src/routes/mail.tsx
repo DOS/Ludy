@@ -83,6 +83,7 @@ import type {
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import {
@@ -139,8 +140,7 @@ export function MailPage() {
   const t = useTranslations('ludyMail');
   const locale = useLocale();
   const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
-  const { pinnedPaths, togglePin } = useAppRailPinControl();
-  const isPinned = pinnedPaths.has(MAIL_NAV_PATH);
+  const { unpinItem } = useAppRailPinControl();
   const deploymentAiOn = getConfig().aiEnabled === true;
   const aiAvailability = useAiAvailability('mail', { enabled: deploymentAiOn });
   const aiEnabled = deploymentAiOn && aiAvailability.status !== 'off';
@@ -248,6 +248,15 @@ export function MailPage() {
   });
 
   const activeOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const railOrgKey = activeOrg ? slug : null;
+  const { hiddenSet: railHiddenSet, toggle: toggleRailHidden } = useAppRailHidden(railOrgKey);
+  const isPinned = !railHiddenSet.has('mail');
+  const handleToggleRailPin = () => {
+    if (!railOrgKey) return;
+    const willPin = !isPinned;
+    toggleRailHidden('mail');
+    if (!willPin) unpinItem?.(MAIL_NAV_PATH);
+  };
   const orgRole = orgQuery.data?.role ?? activeOrg?.role ?? 'member';
   const canManageShared = orgRole === 'owner' || orgRole === 'admin';
   const canConnect = orgRole !== 'viewer';
@@ -1843,14 +1852,14 @@ export function MailPage() {
               </div>
             )}
 
-            {togglePin && (
+            {railOrgKey && (
               <div className="border-t border-border pt-3">
                 <Button
                   type="button"
                   size="sm"
                   variant={isPinned ? 'secondary' : 'ghost'}
                   aria-pressed={isPinned}
-                  onClick={() => togglePin(MAIL_NAV_PATH)}
+                  onClick={handleToggleRailPin}
                   data-testid="mail-empty-pin-rail-btn"
                   className="max-md:min-h-11"
                 >
@@ -2010,7 +2019,7 @@ export function MailPage() {
           }}
           attachmentsViewActive={attachmentsViewActive}
           isPinned={isPinned}
-          onTogglePin={togglePin ? () => togglePin(MAIL_NAV_PATH) : undefined}
+          onTogglePin={railOrgKey ? handleToggleRailPin : undefined}
           onSelectMailbox={(mailboxId) => {
             // The composer closes when the mailbox changes (see the layout effect above).
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });

@@ -10,7 +10,6 @@ import {
   ShellNav,
   type SidebarEngageData,
   type SidebarMyWorkData,
-  type SidebarNotesData,
   type SidebarProjectItem,
   type SidebarSignData,
 } from '../components/app-nav.tsx';
@@ -42,9 +41,11 @@ import {
   clearAppRailPins,
   createAppRailPinSyncController,
   promotedPinPathsForApp,
+  readAppRailPins,
   resolvePinnedNavItems,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
+import { migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
 import { AppRailPinProvider } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -367,27 +368,6 @@ export function OrgLayout() {
         : undefined,
     [notesOn, sidebarTodoListsQuery.data?.inboxCount, sidebarTodoListsQuery.data?.lists],
   );
-  const sidebarNotesQuery = useQuery({
-    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
-    enabled: notesOn && Boolean(org) && (screenApp === 'notes' || menuOpen),
-    staleTime: 30_000,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-  });
-  const sidebarNotes: SidebarNotesData | undefined = useMemo(
-    () =>
-      notesOn
-        ? {
-            allCount: sidebarNotesQuery.data?.allCount,
-            notebooks: (sidebarNotesQuery.data?.notebooks ?? []).slice(0, 20).map((notebook) => ({
-              id: notebook.id,
-              name: notebook.name,
-              stackName: notebook.stackName,
-              noteCount: notebook.noteCount,
-            })),
-          }
-        : undefined,
-    [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
-  );
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
     enabled: socialOn && Boolean(org) && screenApp === 'crm',
@@ -540,6 +520,28 @@ export function OrgLayout() {
     if (hydratedAt !== null && navPrefsQuery.dataUpdatedAt === hydratedAt) return;
     pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
   }, [activeQueryClient, pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
+  useEffect(() => {
+    if (!verifiedRailOrgKey || !pinScope) return;
+    if (getCurrentOrg() !== slug) return;
+    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
+    const hasLiveNavPrefs =
+      navPrefsQuery.isSuccess &&
+      !navPrefsQuery.isPlaceholderData &&
+      (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
+    if (!hasLiveNavPrefs && !navPrefsQuery.isError) return;
+    const legacyPaths = hasLiveNavPrefs ? navPrefsQuery.data.pinnedPaths : readAppRailPins(pinScope);
+    migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
+  }, [
+    activeQueryClient,
+    verifiedRailOrgKey,
+    pinScope,
+    slug,
+    navPrefsQuery.isSuccess,
+    navPrefsQuery.isError,
+    navPrefsQuery.isPlaceholderData,
+    navPrefsQuery.data,
+    navPrefsQuery.dataUpdatedAt,
+  ]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey) return;
     const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
@@ -1109,7 +1111,6 @@ export function OrgLayout() {
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread, messenger: messengerUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
-      sidebarNotes={sidebarNotes}
       sidebarEngage={sidebarEngage}
       sidebarSign={sidebarSign}
       notesEnabled={notesOn}
