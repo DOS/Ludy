@@ -172,6 +172,8 @@ interface NotesMeetingsHubProps {
   notebooks?: readonly NotebookSummary[] | undefined;
   defaultNotebookId?: string | null | undefined;
   onOpenNote: (noteId: string, opts?: { visibility?: NoteVisibility; notebookId?: string | null }) => void;
+  creationDisabled?: boolean | undefined;
+  onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   onTranscriptNoteCreated?: ((result: NoteTranscriptDialogCreatedResult) => void) | undefined;
 }
 
@@ -183,6 +185,8 @@ export function NotesMeetingsHub({
   notebooks = [],
   defaultNotebookId = null,
   onOpenNote,
+  creationDisabled = false,
+  onCreatingChange,
   onTranscriptNoteCreated,
 }: NotesMeetingsHubProps) {
   const t = useTranslations('notes.meetingsHub');
@@ -218,6 +222,9 @@ export function NotesMeetingsHub({
   const mountedRef = useRef(true);
   const activeSlugRef = useRef(normalizedSlug);
   const lastSlugRef = useRef(normalizedSlug);
+  const onCreatingChangeRef = useRef(onCreatingChange);
+  onCreatingChangeRef.current = onCreatingChange;
+  const wasHubCreatingRef = useRef<string | null>(null);
   const saveLockRef = useRef(false);
   const saveRequestIdRef = useRef(0);
   const prepLockRef = useRef(false);
@@ -284,6 +291,7 @@ export function NotesMeetingsHub({
     isSameOrgContext(originSlug, activeSlugRef) && getCacheEpoch(queryClient) === originEpoch;
 
   const saveSummary = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ meeting, originSlug, originEpoch, requestId }: SaveSummaryVars) => {
       const visibility: NoteVisibility = meeting.visibility === 'org' ? 'org' : 'private';
       const selectedNb = resolvedDefaultNotebookId
@@ -352,6 +360,7 @@ export function NotesMeetingsHub({
   });
 
   const createPrepNote = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ event, originSlug, originEpoch, requestId }: CreatePrepNoteVars) => {
       const cleanEventTitle = sanitizeHubDisplayText(event.title);
       const existing =
@@ -437,6 +446,18 @@ export function NotesMeetingsHub({
     prepResetRef.current = createPrepNote.reset;
   }, [createPrepNote.reset]);
 
+  const isHubCreating = savingMeetingId !== null || creatingEventId !== null;
+
+  useEffect(() => {
+    const nextSlug = isHubCreating ? normalizedSlug : null;
+    if (wasHubCreatingRef.current !== nextSlug) {
+      const prevSlug = wasHubCreatingRef.current;
+      wasHubCreatingRef.current = nextSlug;
+      if (prevSlug) onCreatingChangeRef.current?.(false, prevSlug);
+      if (nextSlug) onCreatingChangeRef.current?.(true, nextSlug);
+    }
+  }, [isHubCreating, normalizedSlug]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -445,6 +466,11 @@ export function NotesMeetingsHub({
       saveLockRef.current = false;
       prepRequestIdRef.current += 1;
       prepLockRef.current = false;
+      if (wasHubCreatingRef.current) {
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
+      }
     };
   }, []);
 
@@ -482,7 +508,7 @@ export function NotesMeetingsHub({
   const isCreatingAny = creatingEventId !== null;
 
   const handleSaveSummary = (meeting: MeetingListItem) => {
-    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || saveLockRef.current || isSavingAny) {
+    if (creationDisabled || !orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || saveLockRef.current || isSavingAny) {
       return;
     }
     saveLockRef.current = true;
@@ -491,11 +517,21 @@ export function NotesMeetingsHub({
     const originEpoch = getCacheEpoch(queryClient);
     setSaveError(null);
     setSavingMeetingId(meeting.id);
+    if (wasHubCreatingRef.current !== originSlug) {
+      if (wasHubCreatingRef.current) onCreatingChangeRef.current?.(false, wasHubCreatingRef.current);
+      wasHubCreatingRef.current = originSlug;
+      onCreatingChangeRef.current?.(true, originSlug);
+    }
     try {
       saveSummary.mutate({ meeting, originSlug, originEpoch, requestId });
     } catch (err) {
       if (saveRequestIdRef.current === requestId) {
         saveLockRef.current = false;
+      }
+      if (!saveLockRef.current && !prepLockRef.current && wasHubCreatingRef.current) {
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
       }
       if (
         mountedRef.current &&
@@ -509,7 +545,7 @@ export function NotesMeetingsHub({
   };
 
   const handleCreatePrepNote = (event: AgendaEvent) => {
-    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
+    if (creationDisabled || !orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
       return;
     }
     prepLockRef.current = true;
@@ -518,11 +554,21 @@ export function NotesMeetingsHub({
     const originEpoch = getCacheEpoch(queryClient);
     setPrepError(null);
     setCreatingEventId(event.id);
+    if (wasHubCreatingRef.current !== originSlug) {
+      if (wasHubCreatingRef.current) onCreatingChangeRef.current?.(false, wasHubCreatingRef.current);
+      wasHubCreatingRef.current = originSlug;
+      onCreatingChangeRef.current?.(true, originSlug);
+    }
     try {
       createPrepNote.mutate({ event, originSlug, originEpoch, requestId });
     } catch (err) {
       if (prepRequestIdRef.current === requestId) {
         prepLockRef.current = false;
+      }
+      if (!saveLockRef.current && !prepLockRef.current && wasHubCreatingRef.current) {
+        const prevSlug = wasHubCreatingRef.current;
+        wasHubCreatingRef.current = null;
+        onCreatingChangeRef.current?.(false, prevSlug);
       }
       if (
         mountedRef.current &&
@@ -684,7 +730,7 @@ export function NotesMeetingsHub({
                         size="xs"
                         variant="outline"
                         loading={isSaving}
-                        disabled={isSavingAny}
+                        disabled={creationDisabled || isSavingAny}
                         onClick={() => handleSaveSummary(meeting)}
                         data-testid={`notes-hub-save-meeting-${meeting.id}`}
                         className="shrink-0 max-md:min-h-11"
@@ -762,7 +808,7 @@ export function NotesMeetingsHub({
                         size="xs"
                         variant={existing ? 'secondary' : 'outline'}
                         loading={isCreating}
-                        disabled={isCreatingAny}
+                        disabled={creationDisabled || isCreatingAny}
                         onClick={() => handleCreatePrepNote(ev)}
                         data-testid={`notes-hub-prep-event-${ev.id}`}
                         className="shrink-0 gap-1 max-md:min-h-11"
