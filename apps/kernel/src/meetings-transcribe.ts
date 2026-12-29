@@ -261,7 +261,7 @@ async function chainPostCallSummary(
   let started: { runId: string; resultId: string; agentId: string };
   try {
     // Bind the chained meetings.summary run to the exact source transcript result row (#13488):
-    // start_daily acquires FOR SHARE on ludy_meetings.meeting (serializing with redact, personal_erase, and delete)
+    // start_daily acquires FOR SHARE on the meeting row (serializing with redact, personal_erase, and delete)
     // and verifies the bound source transcript result still exists, is ready, and has not expired before inserting the run.
     started = await deps.runtime.execute<{ runId: string; resultId: string; agentId: string }>(
       'kernel.member_vy.run.start_daily',
