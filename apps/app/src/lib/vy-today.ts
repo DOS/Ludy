@@ -106,7 +106,7 @@ function channelUnansweredTitleKey(provider: string): string {
   return `conversations.channelUnanswered.${key}`;
 }
 
-function isTimestampedTodayTitleKey(titleKey: string | undefined): boolean {
+function isTimestampedTodayTitleKey(titleKey: string | null | undefined): boolean {
   return titleKey?.startsWith('conversations.') === true || titleKey?.startsWith('wake.') === true;
 }
 

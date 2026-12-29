@@ -596,10 +596,7 @@ export function VyTasksRail({
                                     item.lifecycleStatus === 'working' && 'motion-safe:animate-pulse',
                                   )}
                                 />
-                                <span
-                                  title={item.title}
-                                  className="min-w-0 flex-1 truncate text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary"
-                                >
+                                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground transition-colors motion-reduce:transition-none group-hover:text-primary">
                                   {item.title}
                                 </span>
                                 {item.count !== undefined && item.count > 1 && (
@@ -615,7 +612,6 @@ export function VyTasksRail({
                               {line2 ? (
                                 <p
                                   data-testid="vy-rail-item-meta"
-                                  title={line2}
                                   className="truncate pl-3.5 text-xs text-muted-foreground tabular-nums"
                                 >
                                   {line2}
