@@ -101,7 +101,14 @@ describe('Meetings home Today helpers', () => {
       [
         item({ id: 'later', startsAt: '2026-12-29T08:00:00.000Z', endsAt: '2026-12-29T09:00:00.000Z' }),
         item({ id: 'running', startsAt: '2026-12-29T01:30:00.000Z', endsAt: '2026-12-29T02:30:00.000Z' }),
-        item({ id: 'outside', source: 'external_agenda', layer: 'meetings', meta: { invitees: 2 }, startsAt: '2026-12-29T02:10:00.000Z' }),
+        item({
+          id: 'outside',
+          source: 'external_agenda',
+          layer: 'meetings',
+          meta: { invitees: 2 },
+          startsAt: '2026-12-29T02:10:00.000Z',
+          joinUrl: 'https://meet.google.com/xyz-abcd-efg',
+        }),
         item({ id: 'booking', meta: { kind: 'booking' }, joinUrl: null }),
         item({ id: 'over', startsAt: '2026-12-29T01:00:00.000Z', endsAt: '2026-12-29T02:00:00.000Z' }),
         item({ id: 'declined', myRsvpStatus: 'declined' }),

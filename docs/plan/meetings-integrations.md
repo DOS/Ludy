@@ -419,6 +419,8 @@ One person can schedule, start, or join a meeting immediately with default setti
 - **Bookings.** Only the customer bookings the member hosts show, with a link to the booking screen. The `crm_bookings` layer is not read, because it gives an owner or admin the bookings of the whole org.
 - **Empty state.** It offers to schedule a meeting or to record AI Minutes. No model runs anywhere on this screen, so it is the same with AI off, and nothing is sent out.
 
+### 12.7 Steps
+
 | # | Step | Scope | Acceptance | Files | Milestone, priority | Protected |
 |---|---|---|---|---|---|---|
 | MH1 (#13369) | Meetings Hub Slice 1: spec, provider creation adapters, calendar `join_url` sync, AI Minutes auto-attach | Plan extension; Google Meet, Zoom, Teams and Sandbox creation/update/cancel adapters; Microsoft Calendar `isOnlineMeeting` write-back; `meetings.hub.schedule`, `meetings.hub.startInstant`, `meetings.hub.joinByLink`; generalized `calendar_event.join_url` settlement; `auto_attach_minutes` linkage | Providers create/update/cancel with strict allowlists and zero token leaks; manual-link and Ludy invite fallback work with zero OAuth; calendar write-back settles `calendar_event.join_url`; `joinByLink` rejects unsafe schemes and links to meeting/calendar event; AI off works 100%; no outbound invite sent automatically (A2) | `docs/plan/meetings-integrations.md`, `packages/channel/**`, `packages/kernel-contract/**`, `packages/kernel/**`, `modules/meetings/**`, `apps/kernel/**`, a `ludy_meetings` migration, tests and invariants | M3, P1 | Yes (migration, invariant) |
