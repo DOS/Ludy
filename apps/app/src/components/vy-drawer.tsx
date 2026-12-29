@@ -127,7 +127,14 @@ export function VyDrawerBody({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const chatPanelRef = useRef<import('./coworker-chat-drawer.tsx').CoworkerChatPanelHandle>(null);
   const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatPanelLoadState, setChatPanelLoadState] = useState<{ orgId: string | undefined; loading: boolean } | null>(null);
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
+  const handleChatLoadingChange = useCallback(
+    (loading: boolean) => {
+      if (open) setChatPanelLoadState({ orgId, loading });
+    },
+    [orgId, open],
+  );
   const [attachmentsState, setAttachmentsState] = useState<VyAttachmentBridgeState>(EMPTY_VY_ATTACHMENT_BRIDGE_STATE);
   const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
@@ -138,6 +145,11 @@ export function VyDrawerBody({
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const effectiveStatus = chatIsReady && status === 'aiOff' ? 'ready' : status;
+  const chatPanelLoading = chatPanelLoadState?.orgId === orgId ? chatPanelLoadState.loading : null;
+  const isChatLoading =
+    Boolean(orgId) &&
+    open &&
+    (chatPanelLoading === true || (chatPanelLoading === null && status === 'ready' && !chatIsReady));
   const financeStarterPrompts =
     isFinanceScreen && status !== 'noPermission'
       ? FINANCE_QUICK_PROMPT_KEYS.map((key) => ({
@@ -265,9 +277,14 @@ export function VyDrawerBody({
           aria-labelledby="vy-drawer-tab-feed"
           tabIndex={0}
           hidden={activeTab !== 'feed' ? true : undefined}
-          className={cn('outline-none', activeTab === 'feed' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden')}
+          className={cn(
+            'outline-none',
+            activeTab === 'feed'
+              ? cn('flex min-h-0 flex-1 flex-col', chatIsReady ? 'overflow-hidden' : 'overflow-y-auto')
+              : 'hidden',
+          )}
         >
-            {!chatIsReady && financeStarterPrompts && financeStarterPrompts.length > 0 && (
+            {!chatIsReady && !isChatLoading && financeStarterPrompts && financeStarterPrompts.length > 0 && (
               <section
                 className="shrink-0 space-y-1.5 px-4 pt-3"
                 aria-label={tChat('financePromptsHeading')}
@@ -349,6 +366,7 @@ export function VyDrawerBody({
                   composerRef.current?.focus();
                 }}
                 onReadyChange={setChatIsReady}
+                onLoadingChange={handleChatLoadingChange}
                 onStreamingChange={setChatIsStreaming}
                 onAttachmentsStateChange={setAttachmentsState}
                 onSubmitFailed={(failedText) => setDraftText((prev) => (prev === '' ? failedText : prev))}
