@@ -19,6 +19,7 @@ export interface ActiveMentionRange {
 }
 
 const MENTION_BOUNDARY_RE = /[\p{L}\p{N}._-]/u;
+const MENTION_TRAILING_BOUNDARY_RE = /[\p{L}\p{N}_]/u;
 const MENTION_QUERY_MAX = 40;
 
 /** Lowercases and strips Vietnamese diacritics (including đ/Đ) for forgiving @mention filtering. */
@@ -127,7 +128,8 @@ function hasMentionBoundary(text: string, start: number, end: number): boolean {
   const prev = start > 0 ? (text[start - 1] ?? '') : '';
   const next = end < text.length ? (text[end] ?? '') : '';
   if (prev && MENTION_BOUNDARY_RE.test(prev)) return false;
-  if (next && MENTION_BOUNDARY_RE.test(next)) return false;
+  // Allow sentence punctuation (e.g. "@Anh Lê.") right after a mention token.
+  if (next && MENTION_TRAILING_BOUNDARY_RE.test(next)) return false;
   return true;
 }
 

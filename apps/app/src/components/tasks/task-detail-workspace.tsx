@@ -635,13 +635,17 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
         idempotencyKey: commentKey,
       });
       setBody('');
-      setPendingFiles([]);
       setActiveMention(null);
       setActiveMentionIndex(0);
       selectedMentionsRef.current.clear();
       setCommentKey(crypto.randomUUID());
-      if (filesSnapshot.length > 0 && result?.commentId) {
-        await uploadFilesForComment(result.commentId, filesSnapshot);
+      if (filesSnapshot.length > 0) {
+        if (result?.commentId) {
+          setPendingFiles([]);
+          await uploadFilesForComment(result.commentId, filesSnapshot);
+        } else {
+          setAttachError(new Error(t('commentComposer.uploadRetryButton')));
+        }
       }
     } catch {
       // Mutation error is surfaced via comment.error.
@@ -801,6 +805,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
           ref={textareaRef}
           rows={2}
           maxLength={10000}
+          role="combobox"
           placeholder={t('commentPlaceholder')}
           aria-label={t('commentPlaceholder')}
           aria-expanded={mentionMenuOpen}
@@ -1718,15 +1723,16 @@ export function TaskDetailWorkspace({
     if (!hasProjects) return members;
     // Fail closed while board visibility is still loading so private-project non-members are never flashed.
     if (!boardData) return EMPTY_MEMBERS;
-    if (boardData.project.visibility !== 'private' || !Array.isArray(boardData.members)) {
-      return members;
+    if (boardData.project.visibility === 'private') {
+      if (!Array.isArray(boardData.members)) return EMPTY_MEMBERS;
+      const allowedIds = new Set(
+        boardData.members
+          .filter((m) => m.onProject || m.role === 'owner' || m.role === 'admin' || m.userId === boardData.project.ownerUserId)
+          .map((m) => m.userId),
+      );
+      return members.filter((m) => allowedIds.has(m.userId));
     }
-    const allowedIds = new Set(
-      boardData.members
-        .filter((m) => m.onProject || m.role === 'owner' || m.role === 'admin' || m.userId === boardData.project.ownerUserId)
-        .map((m) => m.userId),
-    );
-    return members.filter((m) => allowedIds.has(m.userId));
+    return members;
   }, [hasProjects, boardData, members]);
   const taskChecklist = task.checklist ?? EMPTY_CHECKLIST;
 

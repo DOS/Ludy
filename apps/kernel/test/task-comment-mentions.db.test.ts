@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// PostgreSQL 17 integration tests for task comment @mentions, notifications, and comment-linked attachments (#13813):
-// - Same-org member @mention persists mentioned_user_ids, returns it in kernel.task.get, and dispatches
-//   kernel.task_comment_mention notifications with zero body/title PII copied into detail (self never notified).
-// - Cross-org user IDs and private-project non-members are rejected with TASK_COMMENT_INVALID_MENTION (422).
-// - Dispatch-time re-verification skips a member removed from a private project before the worker runs.
-// - Multipart commentId links ludy_projects.task_attachment.comment_id and rejects cross-org/cross-task/bad UUIDs
-//   while rolling back uploaded blobs.
+// PostgreSQL 17 product-flow tests for task comment @mentions, notifications, and comment-linked attachments (#13813).
+// Authorization, cross-org, private-project, and FK invariants live in test/invariant/task-comment-mentions.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -166,23 +161,18 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
     await root.end();
   });
 
-  it('persists mentions, notifies org/private-project members without PII, rejects cross-org/non-members, and links comment attachments', async () => {
+  it('persists mentions, notifies org members without PII, and links author comment attachments', async () => {
     const ownerA = await person('owner-a');
     const memberInProj = await person('member-in');
-    const memberOutProj = await person('member-out');
-    const ownerB = await person('owner-b');
 
     const { orgId: orgA } = await createOrg(rt, asUser(ownerA.id), `TaskCm A ${randomUUID().slice(0, 6)}`);
-    const { orgId: orgB } = await createOrg(rt, asUser(ownerB.id), `TaskCm B ${randomUUID().slice(0, 6)}`);
-    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [
       orgA,
       memberInProj.id,
-      memberOutProj.id,
     ]);
     const [slugRowA] = await rows<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [orgA]);
     const slugA = slugRowA!.slug;
 
-    // Org-wide project
     const { projectId: orgProjId } = await rt.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'Org Project', visibility: 'org' },
@@ -193,39 +183,8 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
       { projectId: orgProjId, title: 'Task A', assigneePositionId: null },
       { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
     );
-    const { taskId: otherTaskId } = await rt.execute<{ taskId: string }>(
-      'projects.task.create',
-      { projectId: orgProjId, title: 'Task Other', assigneePositionId: null },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
     const boardA = await rt.query<ProjectBoard>('projects.board', { projectId: orgProjId }, { actor: asUser(ownerA.id), orgId: orgA });
     const ptAId = boardA.tasks.find((t) => t.id === taskAId)!.projectTaskId!;
-
-    // Org B task/comment for cross-org rejection tests
-    const { projectId: projBId } = await rt.execute<{ projectId: string }>(
-      'projects.project.create',
-      { name: 'Org B Project', visibility: 'org' },
-      { actor: asUser(ownerB.id), orgId: orgB, idempotencyKey: randomUUID() },
-    );
-    const { taskId: taskBId } = await rt.execute<{ taskId: string }>(
-      'projects.task.create',
-      { projectId: projBId, title: 'Task B', assigneePositionId: null },
-      { actor: asUser(ownerB.id), orgId: orgB, idempotencyKey: randomUUID() },
-    );
-    const { commentId: commentBId } = await rt.execute<{ commentId: string }>(
-      'kernel.task.comment',
-      { id: taskBId, body: 'B comment' },
-      { actor: asUser(ownerB.id), orgId: orgB, idempotencyKey: randomUUID() },
-    );
-
-    // Cross-org mention MUST be rejected
-    await expect(
-      rt.execute(
-        'kernel.task.comment',
-        { id: taskAId, body: 'Trying cross-org @ownerB', mentionedUserIds: [ownerB.id] },
-        { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-      ),
-    ).rejects.toMatchObject({ code: 'TASK_COMMENT_INVALID_MENTION', status: 422 });
 
     // Valid mention (includes self + memberInProj, deduplicated)
     const secretText = 'Mat khau tuyet mat khong duoc vao notification';
@@ -236,11 +195,6 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
         body: `@memberIn ${secretText}`,
         mentionedUserIds: [ownerA.id, memberInProj.id, memberInProj.id],
       },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    const { commentId: otherCommentId } = await rt.execute<{ commentId: string }>(
-      'kernel.task.comment',
-      { id: otherTaskId, body: 'Other task comment' },
       { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
     );
 
@@ -275,54 +229,7 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
       },
     ]);
 
-    // Private project checks: non-member rejected; member allowed; revoked before dispatch gets no notification
-    const { projectId: privProjId } = await rt.execute<{ projectId: string }>(
-      'projects.project.create',
-      { name: 'Private Project', visibility: 'private' },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    await rt.execute(
-      'projects.member.add',
-      { projectId: privProjId, userId: memberInProj.id },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    const { taskId: privTaskId } = await rt.execute<{ taskId: string }>(
-      'projects.task.create',
-      { projectId: privProjId, title: 'Private Task', assigneePositionId: null },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-
-    await expect(
-      rt.execute(
-        'kernel.task.comment',
-        { id: privTaskId, body: 'Leak to outsider', mentionedUserIds: [memberOutProj.id] },
-        { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-      ),
-    ).rejects.toMatchObject({ code: 'TASK_COMMENT_INVALID_MENTION', status: 422 });
-
-    const { commentId: privCommentId } = await rt.execute<{ commentId: string }>(
-      'kernel.task.comment',
-      { id: privTaskId, body: 'Ping @memberIn', mentionedUserIds: [memberInProj.id] },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    await rt.execute(
-      'projects.member.remove',
-      { projectId: privProjId, userId: memberInProj.id },
-      { actor: asUser(ownerA.id), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    const privEvents = await rows<{ id: string }>(
-      "SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.task.comment_mentioned' AND payload ->> 'commentId' = $2",
-      [orgA, privCommentId],
-    );
-    expect(privEvents).toHaveLength(1);
-    const sentAfterRevoke = await worker.execute<{ sent: number }>(
-      'kernel.notification.dispatch',
-      { eventId: privEvents[0]!.id },
-      { actor: SYSTEM, orgId: orgA },
-    );
-    expect(sentAfterRevoke.sent).toBe(0);
-
-    // HTTP comment attachment link: author succeeds and persists commentId
+    // Author uploads comment-linked attachment and list returns commentId
     const okUpload = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, commentId, png(), 'shot.png');
     expect(okUpload.status).toBe(201);
     expect(okUpload.body?.attachment?.commentId).toBe(commentId);
@@ -333,36 +240,5 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
       { actor: asUser(memberInProj.id), orgId: orgA },
     );
     expect(listed.attachments.find((a) => a.id === okUpload.body?.attachment?.id)?.commentId).toBe(commentId);
-
-    // Another non-admin member MUST NOT attach to someone else's comment (403 + blob rollback)
-    const blobsBefore = store.blobs.size;
-    const otherMemberAtt = await uploadWithComment(slugA, memberInProj, orgProjId, ptAId, commentId, png(), 'spoof.png');
-    expect(otherMemberAtt.status).toBe(403);
-    expect(otherMemberAtt.body?.code).toBe('FORBIDDEN');
-
-    // Cross-org, cross-task, and invalid UUID commentId MUST fail and roll back blobs
-    const crossOrg = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, commentBId, png(), 'cross-org.png');
-    expect(crossOrg.status).toBe(404);
-    expect(crossOrg.body?.code).toBe('TASK_COMMENT_NOT_FOUND');
-
-    const crossTask = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, otherCommentId, png(), 'cross-task.png');
-    expect(crossTask.status).toBe(404);
-    expect(crossTask.body?.code).toBe('TASK_COMMENT_NOT_FOUND');
-
-    const badUuid = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, 'not-a-uuid', png(), 'bad.png');
-    expect(badUuid.status).toBe(400);
-    expect(badUuid.body?.code).toBe('INVALID');
-
-    expect(store.blobs.size).toBe(blobsBefore);
-
-    // Verify task_attachment_comment_fk uses ON DELETE SET NULL (comment_id) so org_purge can delete task_comment first.
-    const [fkRow] = await rows<{ confdeltype: string; def: string }>(
-      `SELECT confdeltype, pg_catalog.pg_get_constraintdef(oid) AS def
-         FROM pg_catalog.pg_constraint
-        WHERE conname = 'task_attachment_comment_fk'
-          AND conrelid = 'ludy_projects.task_attachment'::regclass`,
-    );
-    expect(fkRow?.confdeltype).toBe('n');
-    expect(fkRow?.def).toContain('ON DELETE SET NULL (comment_id)');
   });
 });

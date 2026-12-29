@@ -240,6 +240,7 @@ describe('task-comment-mentions helpers (#13813)', () => {
       ['u-5', 'Anh'],
     ]);
     expect(pruneMentionedUserIds('Gửi @Anh Lê xem nhé', selected)).toEqual(['u-2']);
+    expect(pruneMentionedUserIds('Gửi @Anh Lê. Xem nhé', selected)).toEqual(['u-2']);
     expect(pruneMentionedUserIds('Gửi @Anh xem nhé', selected)).toEqual(['u-5']);
     expect(resolveMentionDisplayNames(['u-1', 'u-99'], MEMBERS)).toEqual(['Đức Nguyễn']);
   });
@@ -337,6 +338,7 @@ describe('TaskCommentComposer SSR, i18n parity, and mounted DOM (#13813)', () =>
     expect(html).toContain('bao-cao.pdf');
     expect(html).toContain('data-testid="task-comment-mention-trigger"');
     expect(html).toContain('data-testid="task-comment-attach-button"');
+    expect(html).toContain('role="combobox"');
     expect(html).toContain('min-h-11');
   });
 
