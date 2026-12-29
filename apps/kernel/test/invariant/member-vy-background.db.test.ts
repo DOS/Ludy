@@ -444,6 +444,8 @@ const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "ludy_meetings.meeting_reader",
   "ludy_meetings.meeting_result",
   "ludy_meetings.morning_brief_lines",
+  // #13619 (ADR-0049 Slice 3, Step 0): 36h short-lived post-meeting summary preview read at mail-render time.
+  "ludy_meetings.summary_mail_preview",
 ]);
 const BRIEFING_ALLOWED_LOOKUP_COLUMNS = new Set(["org_id", "user_id", "id", "display_name", "name"]);
 const BRIEFING_FORBIDDEN_TABLES = new Set([
