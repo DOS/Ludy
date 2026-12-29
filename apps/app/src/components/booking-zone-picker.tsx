@@ -3,7 +3,6 @@
 // VPN or books for someone elsewhere picks another from a searchable list. A zone is named by place and offset, never its IANA name.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ChevronDownIcon } from 'lucide-react';
 import { Input } from '@ludy/ui/components/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { cn } from '@ludy/ui/lib/utils';
@@ -43,7 +42,18 @@ export function BookingZonePicker({
           <span id={`${id}-value`} className="truncate">
             {zoneLabel(zone, t('zonePicker.vietnam'), now)}
           </span>
-          <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="size-4 shrink-0 text-muted-foreground"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
         </PopoverTrigger>
         <PopoverContent align="start" className="p-2" aria-labelledby={`${id}-label`}>
           <ZoneList
