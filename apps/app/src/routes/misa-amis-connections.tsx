@@ -136,7 +136,17 @@ function ConnectionItem({ connection, entities, canManage, pushOffered }: { conn
 }
 
 // Connect: the entity (when the org has several without a connection) and the access code. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ entities, namesEntity, products }: { entities: readonly LegalEntity[]; namesEntity: boolean; products: readonly MisaAmisProduct[] }) {
+function ConnectForm({
+  entities,
+  namesEntity,
+  products,
+  onDirtyChange,
+}: {
+  entities: readonly LegalEntity[];
+  namesEntity: boolean;
+  products: readonly MisaAmisProduct[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('misaAmisConnections');
   const tp = useTranslations('connectorProbe');
   // The product is chosen only where the deployment offers both; with one, it is that one. A legal entity is on one product, never both (the server enforces it).
@@ -156,13 +166,19 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setAccessCode('');
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(accessCode.trim() !== '');
+  }, [accessCode]);
   const connect = useMutation({
     ...orpc.misaAmis.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -292,6 +308,7 @@ export function MisaAmisConnectionsCard({
   const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
   const canManage = role === 'owner' || role === 'admin';
   const status = useQuery(orpc.misaAmis.status.queryOptions());
   const connections = useQuery(orpc.misaAmis.connections.list.queryOptions());
@@ -326,7 +343,7 @@ export function MisaAmisConnectionsCard({
           ))}
         </ul>
       )}
-      {canManage && offered && free.length > 0 && <ConnectForm key={`${products.join('+')}:${free.map((e) => e.id).join(',')}`} entities={free} namesEntity={(entities.data ?? []).length > 1} products={products} />}
+      {canManage && offered && free.length > 0 && <ConnectForm key={`${products.join('+')}:${free.map((e) => e.id).join(',')}`} entities={free} namesEntity={(entities.data ?? []).length > 1} products={products} onDirtyChange={setFormDirty} />}
     </>
   );
 
@@ -368,18 +385,27 @@ export function MisaAmisConnectionsCard({
       />
       <IntegrationConfigDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={() => {
+          setFormDirty(false);
+          setDrawerOpen(false);
+        }}
         title={cardTitle}
         description={cardIntro}
         statusLabel={
-          failure
-            ? tDrawer('loadErrorStatus')
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+          loading
+            ? undefined
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
         statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
         size="xl"
         testId="misa-config-drawer"
       >

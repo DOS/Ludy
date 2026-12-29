@@ -78224,6 +78224,8 @@ export const en = {
         other: 'Other file',
       },
       cqtVisualTitle: 'VAT INVOICE',
+      cqtSalesInvoiceTitle: 'SALES INVOICE',
+      cqtGenericInvoiceTitle: 'ELECTRONIC INVOICE',
       cqtVisualSubtitle: '(Safe visual rendering of the electronic invoice)',
       cqtTemplateLabel: 'Template no.',
       cqtSymbolLabel: 'Series',

@@ -78257,6 +78257,8 @@ export const vi = {
         other: 'Tệp khác',
       },
       cqtVisualTitle: 'HÓA ĐƠN GIÁ TRỊ GIA TĂNG',
+      cqtSalesInvoiceTitle: 'HÓA ĐƠN BÁN HÀNG',
+      cqtGenericInvoiceTitle: 'HÓA ĐƠN ĐIỆN TỬ',
       cqtVisualSubtitle: '(Bản thể hiện an toàn của hóa đơn điện tử)',
       cqtTemplateLabel: 'Mẫu số',
       cqtSymbolLabel: 'Ký hiệu',

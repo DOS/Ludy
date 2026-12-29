@@ -30,7 +30,9 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
     await form.getByRole('button', { name: 'Lưu' }).click();
     await expect(page.getByRole('definition').getByText(SELLER_TAX_CODE, { exact: true })).toBeVisible();
     await openSettingsTab(page, 'connections');
-    const card = page.getByLabel('Hóa đơn điện tử: nhà cung cấp của bạn');
+    await page.getByTestId('einvoice-open-drawer').click();
+    const card = page.getByTestId('einvoice-config-drawer');
+    await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Kết nối', exact: true }).click();
     await expect(card.getByText('Nhà cung cấp hóa đơn thử nghiệm', { exact: true })).toBeVisible();
     await card.getByRole('button', { name: 'Kiểm tra kết nối' }).click();

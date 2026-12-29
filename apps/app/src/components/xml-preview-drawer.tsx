@@ -286,7 +286,28 @@ export function XmlPreviewDrawer({
               {hasStructured ? (
                 parsedXml ? (
                   <CqtEInvoiceVisualRenderer
-                    preview={parsedXml}
+                    preview={{
+                      ...parsedXml,
+                      series,
+                      number,
+                      issueDate,
+                      currency: previewCurrency,
+                      seller: {
+                        ...parsedXml.seller,
+                        name: sellerName,
+                        taxCode: sellerTax,
+                        address: sellerAddr,
+                      },
+                      buyer: {
+                        ...parsedXml.buyer,
+                        name: buyerName,
+                        taxCode: buyerTax,
+                        address: buyerAddr,
+                      },
+                      subtotal,
+                      vatAmount,
+                      total,
+                    }}
                     fallbackTaxAuthorityCode={taxAuthorityCode || undefined}
                     signatureVerified={extractedPreview?.signatureVerified ?? null}
                   />

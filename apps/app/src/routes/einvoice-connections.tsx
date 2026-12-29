@@ -145,7 +145,15 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
 
 // Connect: the provider (when the deployment offers more than one), the entity it issues for (when the org has several), the seller's tax code (only when the entity
 // has none), and the fields the provider names. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProviderInfo[]; entities: readonly LegalEntity[] }) {
+function ConnectForm({
+  providers,
+  entities,
+  onDirtyChange,
+}: {
+  providers: readonly EInvoiceProviderInfo[];
+  entities: readonly LegalEntity[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('einvoiceConnections');
   const tp = useTranslations('connectorProbe');
   const [providerId, setProviderId] = useState(providers[0]?.id ?? '');
@@ -166,14 +174,21 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setFields({});
       setTaxCode('');
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  const isDirty = taxCode.trim() !== '' || Object.values(fields).some((v) => v.trim() !== '');
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
   const connect = useMutation({
     ...orpc.einvoice.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -330,6 +345,7 @@ export function EInvoiceConnectionsCard({
   const t = useTranslations('einvoiceConnections');
   const tDrawer = useTranslations('integrationsHub.drawer');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
   const connections = useQuery(orpc.einvoice.connections.list.queryOptions());
@@ -364,7 +380,7 @@ export function EInvoiceConnectionsCard({
           </ul>
         </div>
       )}
-      {canManage && <ConnectForm providers={offered} entities={entities.data ?? []} />}
+      {canManage && <ConnectForm providers={offered} entities={entities.data ?? []} onDirtyChange={setFormDirty} />}
     </>
   );
 
@@ -404,18 +420,27 @@ export function EInvoiceConnectionsCard({
       />
       <IntegrationConfigDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={() => {
+          setFormDirty(false);
+          setDrawerOpen(false);
+        }}
         title={t('title')}
         description={t('intro')}
         statusLabel={
-          failure
-            ? tDrawer('loadErrorStatus')
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+          loading
+            ? undefined
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
         statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
         testId="einvoice-config-drawer"
       >
         {body}

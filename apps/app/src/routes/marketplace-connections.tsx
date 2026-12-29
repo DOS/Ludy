@@ -84,7 +84,21 @@ export function DisconnectControls({
   );
 }
 
-function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: { connection: MarketplaceConnection; adapters: readonly MarketplaceAdapterInfo[]; entities: readonly LegalEntity[]; canManage: boolean; orgSlug: string }) {
+function ConnectionItem({
+  connection,
+  adapters,
+  entities,
+  canManage,
+  orgSlug,
+  onOneTimeSecretChange,
+}: {
+  connection: MarketplaceConnection;
+  adapters: readonly MarketplaceAdapterInfo[];
+  entities: readonly LegalEntity[];
+  canManage: boolean;
+  orgSlug: string;
+  onOneTimeSecretChange?: (connectionId: string, visible: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
@@ -227,7 +241,12 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
           connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
-      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && (
+        <MarketplacePushHook
+          connection={connection}
+          onOneTimeSecretVisibleChange={(visible) => onOneTimeSecretChange?.(connection.id, visible)}
+        />
+      )}
       {/* Ludy's own partner app (#5491): Ludy receives the marketplace's notifications at the app's one address when this deployment can (the providers list says it pushes), else the orders are read on the schedule, said in plain words. */}
       {live &&
         connection.partnerApp === true &&
@@ -269,7 +288,17 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
 
 // Connect: the adapter (when the deployment offers more than one), the platform (an adapter serves), the entity it imports for (when the org has several) and the fields the adapter
 // names. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ adapters, platforms, entities }: { adapters: readonly MarketplaceAdapterInfo[]; platforms: readonly MarketplacePlatformInfo[]; entities: readonly LegalEntity[] }) {
+function ConnectForm({
+  adapters,
+  platforms,
+  entities,
+  onDirtyChange,
+}: {
+  adapters: readonly MarketplaceAdapterInfo[];
+  platforms: readonly MarketplacePlatformInfo[];
+  entities: readonly LegalEntity[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const tp = useTranslations('connectorProbe');
   const [adapterId, setAdapterId] = useState(adapters[0]?.id ?? '');
@@ -296,13 +325,20 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setFields({});
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  const isDirty = Object.values(fields).some((v) => v.trim() !== '');
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
   const connect = useMutation({
     ...orpc.marketplace.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -462,6 +498,18 @@ export function MarketplaceConnectionsCard({
   const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
+  const [visibleHookIds, setVisibleHookIds] = useState<ReadonlySet<string>>(() => new Set());
+  const handleHookVisibleChange = (connectionId: string, visible: boolean) => {
+    setVisibleHookIds((prev) => {
+      const has = prev.has(connectionId);
+      if (has === visible) return prev;
+      const next = new Set(prev);
+      if (visible) next.add(connectionId);
+      else next.delete(connectionId);
+      return next;
+    });
+  };
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.marketplace.providers.queryOptions());
   const connections = useQuery(orpc.marketplace.connections.list.queryOptions());
@@ -498,11 +546,19 @@ export function MarketplaceConnectionsCard({
       ) : (
         <ul className="mt-3 divide-y">
           {list.map((c) => (
-            <ConnectionItem key={c.id} connection={c} adapters={adapters} entities={entities.data ?? []} canManage={canManage} orgSlug={orgSlug} />
+            <ConnectionItem
+              key={c.id}
+              connection={c}
+              adapters={adapters}
+              entities={entities.data ?? []}
+              canManage={canManage}
+              orgSlug={orgSlug}
+              onOneTimeSecretChange={handleHookVisibleChange}
+            />
           ))}
         </ul>
       )}
-      {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} />}
+      {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} onDirtyChange={setFormDirty} />}
     </>
   );
 
@@ -544,18 +600,28 @@ export function MarketplaceConnectionsCard({
       />
       <IntegrationConfigDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={() => {
+          setFormDirty(false);
+          setVisibleHookIds(new Set());
+          setDrawerOpen(false);
+        }}
         title={t('title')}
         description={t('intro')}
         statusLabel={
-          failure
-            ? tDrawer('loadErrorStatus')
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+          loading
+            ? undefined
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
         statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty || visibleHookIds.size > 0}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
         size="lg"
         testId="marketplace-config-drawer"
       >

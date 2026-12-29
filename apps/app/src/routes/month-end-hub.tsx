@@ -1084,6 +1084,7 @@ export function CrossAuditPanel({
   const baseId = useId();
   const decree441DrawerId = `month-end-decree441-drawer-${baseId}`;
   const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pairDetailTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
   const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
   const [detailPairKey, setDetailPairKey] = useState<TaxRiskPairKeyContract | null>(null);
@@ -1376,6 +1377,7 @@ export function CrossAuditPanel({
                     variant="ghost"
                     size="sm"
                     className="min-h-11"
+                    ref={(el) => { pairDetailTriggerRefs.current[pair.key] = el; }}
                     aria-label={t('openDetailAria', { pair: pairName })}
                     onClick={() => setDetailPairKey(pair.key)}
                     data-testid={`pair-detail-btn-${pair.key}`}
@@ -1594,12 +1596,13 @@ export function CrossAuditPanel({
                                   size="sm"
                                   aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
                                   className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
-                                  onClick={(event) => {
-                                    const btn = event.currentTarget;
+                                  onClick={() => {
+                                    // Anchor finalFocus on the persistent table row trigger, not the unmounting drawer button.
+                                    const persistentTrigger = pairDetailTriggerRefs.current[activeDetailPair.key] ?? null;
                                     setDetailPairKey(null);
                                     if (isDecree441FindingCode(finding.code)) {
                                       setTimeout(() => {
-                                        handleOpenDecree441Checklist(decree441Key, finding.code, btn);
+                                        handleOpenDecree441Checklist(decree441Key, finding.code, persistentTrigger);
                                       }, 0);
                                     }
                                   }}

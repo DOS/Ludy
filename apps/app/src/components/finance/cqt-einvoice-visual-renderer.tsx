@@ -3,7 +3,7 @@
 // Renders strictly via React JSX text nodes ONLY: zero raw HTML, zero XSLT, zero iframe srcDoc, zero innerHTML.
 // Uses @ludy/l10n-vn money() (decimal.js) for all numeric formatting and Vietnamese amount-in-words conversion.
 import { useTranslations } from 'use-intl';
-import { money } from '@ludy/l10n-vn';
+import { dongInWords } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CodeText, MoneyText } from '../ui.tsx';
@@ -12,73 +12,12 @@ import type { EInvoiceXmlPreview } from '../../lib/einvoice-xml-preview.ts';
 
 const DECIMAL_RE = /^-?\d+(\.\d+)?$/;
 
-const VND_UNITS = ['', 'nghìn', 'triệu', 'tỷ', 'nghìn tỷ', 'triệu tỷ', 'tỷ tỷ'] as const;
-const VND_DIGITS = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'] as const;
-
-function readThreeDigitGroup(groupStr: string, isFirstGroup: boolean): string {
-  const padded = groupStr.padStart(3, '0');
-  const h = Number.parseInt(padded.charAt(0), 10);
-  const t = Number.parseInt(padded.charAt(1), 10);
-  const u = Number.parseInt(padded.charAt(2), 10);
-  if (h === 0 && t === 0 && u === 0) return '';
-
-  const parts: string[] = [];
-  if (h !== 0 || !isFirstGroup) {
-    parts.push(VND_DIGITS[h] ?? 'không', 'trăm');
-  }
-
-  if (t > 1) {
-    parts.push(VND_DIGITS[t] ?? 'không', 'mươi');
-    if (u === 1) parts.push('mốt');
-    else if (u === 4) parts.push('tư');
-    else if (u === 5) parts.push('lăm');
-    else if (u !== 0) parts.push(VND_DIGITS[u] ?? '');
-  } else if (t === 1) {
-    parts.push('mười');
-    if (u === 5) parts.push('lăm');
-    else if (u !== 0) parts.push(VND_DIGITS[u] ?? '');
-  } else if (u !== 0) {
-    if (h !== 0 || !isFirstGroup) parts.push('lẻ');
-    parts.push(VND_DIGITS[u] ?? '');
-  }
-
-  return parts.join(' ');
-}
-
 /**
- * Converts a VND decimal string into readable Vietnamese words using decimal.js rounding.
- * Safe against non-numeric strings (returns empty string when unparseable).
+ * Formats a non-negative whole VND decimal string into Vietnamese words via the shared @ludy/l10n-vn `dongInWords`.
+ * Refuses negative, fractional, or oversized inputs by returning empty string (never rounds or guesses).
  */
 export function formatVndInVietnameseWords(rawAmount: string): string {
-  const trimmed = rawAmount.trim();
-  if (!trimmed || !DECIMAL_RE.test(trimmed)) return '';
-
-  const dec = money(trimmed);
-  const negative = dec.isNegative();
-  const rounded = dec.abs().toDecimalPlaces(0);
-  if (rounded.isZero()) return 'Không đồng';
-
-  let remaining = rounded.toFixed(0);
-  if (remaining.length > VND_UNITS.length * 3) return '';
-
-  const words: string[] = [];
-  let groupIndex = 0;
-  while (remaining.length > 0) {
-    const group = remaining.slice(-3);
-    remaining = remaining.slice(0, -3);
-    const read = readThreeDigitGroup(group, remaining.length === 0);
-    if (read) {
-      const unit = VND_UNITS[groupIndex] ?? '';
-      if (unit) words.unshift(unit);
-      words.unshift(read);
-    }
-    groupIndex += 1;
-  }
-
-  const joined = words.join(' ').trim();
-  if (!joined) return 'Không đồng';
-  const sentence = `${negative ? 'Âm ' : ''}${joined} đồng chẵn`;
-  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+  return dongInWords(rawAmount) ?? '';
 }
 
 function safeMoneyText(raw: string, formatMoney: (v: string, c?: string) => string, currency: string): string {
@@ -115,10 +54,17 @@ export function CqtEInvoiceVisualRenderer({
   const formCode = preview.formCode?.trim() || '';
   const symbol = preview.symbol?.trim() || '';
   const seriesDisplay = [formCode, symbol].filter(Boolean).join('') || preview.series || '-';
+  const headingTitle =
+    preview.invoiceTitle?.trim() ||
+    (formCode === '1'
+      ? t('cqtVisualTitle')
+      : formCode === '2' || formCode === '7'
+        ? t('cqtSalesInvoiceTitle')
+        : t('cqtGenericInvoiceTitle'));
 
   return (
     <article
-      aria-label={t('cqtVisualTitle')}
+      aria-label={headingTitle}
       data-testid="cqt-einvoice-visual-sheet"
       className="mx-auto w-full min-w-0 rounded-lg border border-border bg-card p-4 text-sm text-foreground shadow-sm sm:p-6"
     >
@@ -126,7 +72,7 @@ export function CqtEInvoiceVisualRenderer({
       <header className="flex flex-col gap-3 border-b-2 border-border pb-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-1">
           <h3 className="text-base font-bold tracking-tight text-foreground sm:text-lg">
-            {t('cqtVisualTitle')}
+            {headingTitle}
           </h3>
           <p className="text-xs italic text-muted-foreground">{t('cqtVisualSubtitle')}</p>
           {preview.issueDate ? (

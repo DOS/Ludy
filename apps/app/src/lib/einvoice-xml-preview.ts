@@ -46,6 +46,7 @@ export interface EInvoiceXmlRelatedInvoice {
 
 export interface EInvoiceXmlPreview {
   series: string;
+  invoiceTitle?: string;
   formCode?: string;
   symbol?: string;
   number: string;
@@ -204,6 +205,7 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
 
   if (!ttChung && !nBan && !nMua && lineNodes.length === 0) return null;
 
+  const invoiceTitle = textOf(ttChung, 'THDon');
   const formCode = textOf(ttChung, 'KHMSHDon');
   const symbol = textOf(ttChung, 'KHHDon');
   const series = `${formCode}${symbol}`;
@@ -250,6 +252,7 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
 
   return {
     series,
+    ...(invoiceTitle ? { invoiceTitle } : {}),
     ...(formCode ? { formCode } : {}),
     ...(symbol ? { symbol } : {}),
     number,

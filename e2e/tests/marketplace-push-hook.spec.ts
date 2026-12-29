@@ -20,7 +20,10 @@ test('the push address card stays hidden when the deployment lacks a push-capabl
   await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'connections');
 
-  const marketplaceCard = page.getByRole('group', { name: 'Sàn thương mại điện tử: lấy đơn từ tài khoản người bán' });
+  const marketplaceSummary = page.getByTestId('marketplace-summary-card');
+  await expect(marketplaceSummary).toBeVisible();
+  await marketplaceSummary.getByTestId('marketplace-open-drawer').click();
+  const marketplaceCard = page.getByTestId('marketplace-config-drawer');
   await expect(marketplaceCard).toBeVisible();
   await marketplaceCard.getByRole('button', { name: 'Kết nối', exact: true }).click();
   await expect(marketplaceCard.getByTestId('marketplace-connection')).toContainText('Sàn thử nghiệm (shopee)');
@@ -139,7 +142,11 @@ test('creating a push address moves focus to the read-only field, Close returns 
   await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'connections');
 
-  const marketplaceCard = page.getByRole('group', { name: 'Sàn thương mại điện tử: lấy đơn từ tài khoản người bán' });
+  const marketplaceSummary = page.getByTestId('marketplace-summary-card');
+  await expect(marketplaceSummary).toBeVisible();
+  await marketplaceSummary.getByTestId('marketplace-open-drawer').click();
+  const marketplaceCard = page.getByTestId('marketplace-config-drawer');
+  await expect(marketplaceCard).toBeVisible();
   const pushCard = marketplaceCard.getByRole('region', { name: 'Nhận thông báo đẩy từ sàn' });
 
   await test.step('the owner opens the push address card before any address exists', async () => {

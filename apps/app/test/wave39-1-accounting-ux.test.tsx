@@ -80,11 +80,39 @@ describe('Wave 39-1 IntegrationSummaryCard & IntegrationConfigDrawer (#13829)', 
 });
 
 describe('Wave 39-1 CqtEInvoiceVisualRenderer (#13829)', () => {
-  it('formats VND amounts in Vietnamese words using decimal.js rounding', () => {
-    expect(formatVndInVietnameseWords('0')).toBe('Không đồng');
+  it('formats VND amounts via shared dongInWords (no rounding of decimals or duplicate tỷ)', () => {
+    expect(formatVndInVietnameseWords('0')).toBe('Không đồng chẵn');
     expect(formatVndInVietnameseWords('1500000')).toBe('Một triệu năm trăm nghìn đồng chẵn');
-    expect(formatVndInVietnameseWords('9720000.4')).toBe('Chín triệu bảy trăm hai mươi nghìn đồng chẵn');
+    expect(formatVndInVietnameseWords('1234000000000')).toBe('Một nghìn hai trăm ba mươi bốn tỷ đồng chẵn');
+    expect(formatVndInVietnameseWords('9720000.4')).toBe('');
+    expect(formatVndInVietnameseWords('-1000')).toBe('');
     expect(formatVndInVietnameseWords('not-a-number')).toBe('');
+  });
+
+  it('uses THDon or formCode-mapped title so Template 2 sales invoices are not labelled VAT invoices', () => {
+    const basePreview: EInvoiceXmlPreview = {
+      series: '2C26TAA',
+      formCode: '2',
+      symbol: 'C26TAA',
+      number: '0000012',
+      issueDate: '2026-12-20',
+      currency: 'VND',
+      seller: { name: 'Hộ kinh doanh A', taxCode: '0101234564', address: 'Hà Nội' },
+      buyer: { name: 'Khách hàng B', taxCode: '', address: '' },
+      lines: [],
+      subtotal: '500000',
+      vatAmount: '0',
+      total: '500000',
+    };
+    const template2Html = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <OrgCurrencyProvider currency="VND">
+          <CqtEInvoiceVisualRenderer preview={basePreview} />
+        </OrgCurrencyProvider>
+      </IntlProvider>,
+    );
+    expect(template2Html).toContain('HÓA ĐƠN BÁN HÀNG');
+    expect(template2Html).not.toContain('HÓA ĐƠN GIÁ TRỊ GIA TĂNG');
   });
 
   it('renders CQT invoice fields, discounts, VAT breakdown, and signature safely via JSX text nodes', () => {

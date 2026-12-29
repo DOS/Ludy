@@ -67,7 +67,13 @@ export function PushHookAddressBox({
   );
 }
 
-export function MarketplacePushHook({ connection }: { connection: MarketplaceConnection }) {
+export function MarketplacePushHook({
+  connection,
+  onOneTimeSecretVisibleChange,
+}: {
+  connection: MarketplaceConnection;
+  onOneTimeSecretVisibleChange?: (visible: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections.pushHook');
   const f = useFormat();
   const [view, dispatch] = useReducer(hookReduce, hookViewStart);
@@ -78,9 +84,13 @@ export function MarketplacePushHook({ connection }: { connection: MarketplaceCon
   const returnFocus = useRef(false);
   const status = useQuery(orpc.marketplace.connections.pushHook.queryOptions({ input: { id: connection.id } }));
   const make = useMutation(pushHookMutationOptions());
+  const onOneTimeSecretRef = useRef(onOneTimeSecretVisibleChange);
+  onOneTimeSecretRef.current = onOneTimeSecretVisibleChange;
   useEffect(() => {
     if (view.address !== null) inputRef.current?.focus();
+    onOneTimeSecretRef.current?.(view.address !== null);
   }, [view.address]);
+  useEffect(() => () => onOneTimeSecretRef.current?.(false), []);
   useEffect(() => {
     if (view.confirming) confirmRef.current?.focus();
   }, [view.confirming]);
