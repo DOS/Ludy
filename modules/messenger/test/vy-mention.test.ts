@@ -1186,5 +1186,46 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Sequencing phrases without 'thì'/comma keep the mentioned coworker's own action with that coworker.
+    for (const seq of [
+      '@Ly tóm tắt doanh thu; sau khi xong @Dy gửi báo giá cho khách',
+      '@Ly tóm tắt doanh thu; Khi xong @Dy gửi báo giá',
+      '@Ly tóm tắt doanh thu; after that @Dy send quote',
+      '@Ly tóm tắt doanh thu; nhưng @Dy gửi báo giá',
+    ]) {
+      expect(extractCoworkerSegment(seq, 'finance')).toBe('tóm tắt doanh thu');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seq, 'finance'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seq, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Completed marker directly before a mention routes non-R2/R3 verbs too.
+    const condDraftContractMsg = '@Ly chuyển khoản 5 triệu\nSau khi khách duyệt, @Dy soạn hợp đồng';
+    expect(extractCoworkerSegment(condDraftContractMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(condDraftContractMsg, 'sales')).toBe('Sau khi khách duyệt; soạn hợp đồng');
+
+    const condCallCustomerMsg = '@Ly chuyển khoản 5 triệu\nNếu khách đồng ý thì @Dy gọi cho khách';
+    expect(extractCoworkerSegment(condCallCustomerMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(condCallCustomerMsg, 'sales')).toBe('Nếu khách đồng ý thì; gọi cho khách');
+
+    const leadingCondCreateVoucherMsg = 'Nếu @Vy duyệt thì @Ly tạo phiếu chi';
+    expect(extractCoworkerSegment(leadingCondCreateVoucherMsg, 'finance')).toBe(
+      'Nếu @Vy duyệt thì; tạo phiếu chi',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingCondCreateVoucherMsg, 'gm'))).toBeNull();
+
+    // Unclaimed payment line followed by a condition line keeps both for the acting coworker below it.
+    const unclaimedPaymentCondMsg = 'Chuyển khoản 5 triệu cho ABC\nnếu @Vy duyệt\n@Ly';
+    expect(extractCoworkerSegment(unclaimedPaymentCondMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; nếu @Vy duyệt',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unclaimedPaymentCondMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unclaimedPaymentCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

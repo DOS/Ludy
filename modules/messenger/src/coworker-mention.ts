@@ -322,6 +322,8 @@ const ENDS_WITH_REFERENCE_RE =
   /\b(?:roi bao|bao cho|gui cho|bao lai|nhan|gui|nhac|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
+const EXPLICIT_RESTRICTION_RE =
+  /^(?:(?:nhung|but)\s+)?(?:chi sau khi|chi khi|tru khi|voi dieu kien|only after|only if|unless|provided)\b/;
 const RAW_CONDITIONAL_EXCLUDE_RE = /^(?:nêu|những)(?!\p{L})/iu;
 const COND_MARKER_RE = /(?<!\p{L})(?:thì|thi|then)(?!\p{L})|,/iu;
 
@@ -774,7 +776,11 @@ export function extractCoworkerSegment(
       // (so "nhưng chỉ sau khi gửi báo giá @Dy" stays attached as a restriction on the preceding payment).
       const hasCondOwnedAction =
         hasCompletedCondMarker && condAfterMarker.length > 0 && isTrailingSplitAction(condAfterMarker);
-      const currentOwnsCondAction = hasCompletedCondMarker && isIndependentActionClause(gTrailing);
+      // When the marker sits directly before the mention (condAfterMarker empty), accept any non-trivial trailing
+      // text (e.g. "Sau khi khách duyệt, @Dy soạn hợp đồng" or "Nếu khách đồng ý thì @Dy gọi cho khách").
+      const currentOwnsCondAction =
+        hasCompletedCondMarker &&
+        (condAfterMarker.length === 0 ? gHasTrailing : isTrailingSplitAction(gTrailing));
       if (
         gStart === 0 &&
         gHasUnclaimedLeading &&
@@ -803,10 +809,12 @@ export function extractCoworkerSegment(
             const prefixBeforeTarget = nfc.slice(clause.start, clauseSpans[targetStart]!.start);
             const prefixParts = prefixBeforeTarget.split(COND_MARKER_RE);
             const prefixAfterMarker = prefixParts.slice(1).join(' ').trim();
-            if (
+            const targetOwnsAction =
               prefixParts.length > 1 &&
-              (isIndependentActionClause(tTrailing) || isIndependentActionClause(prefixAfterMarker))
-            ) {
+              ((prefixAfterMarker.length === 0 && !isTrivialTrailingText(tTrailing)) ||
+                isTrailingSplitAction(tTrailing) ||
+                isIndependentActionClause(prefixAfterMarker));
+            if (targetOwnsAction) {
               foundDeferredAction = true;
               break;
             }
@@ -829,13 +837,35 @@ export function extractCoworkerSegment(
             continue;
           }
         }
-        if (lastActiveKeys.size > 0) {
+        const normCondLeading = stripDiacritics(gLeading).toLowerCase();
+        const isExplicitRestriction = EXPLICIT_RESTRICTION_RE.test(normCondLeading);
+        const hasLaterMention = gNext !== undefined || spanIdx < allSpans.length;
+        if (lastActiveKeys.size > 0 && (isExplicitRestriction || !isTrailingSplitAction(gTrailing))) {
           // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
           // (including two-approver conditions like "...\nnhưng chỉ sau khi @Vy duyệt và @Dy xác nhận" and read
-          // verification steps like "...\nnhưng chỉ sau khi @Vy kiểm tra số dư").
+          // verification steps like "...\nnhưng chỉ sau khi @Vy kiểm tra số dư"), while leaving sequencing phrases
+          // with an independent action (e.g. "; sau khi xong @Dy gửi báo giá") with the mentioned coworker.
           const wholeClause = cleanSegmentText(nfc.slice(clause.start, clause.end));
           addFor(lastActiveKeys, wholeClause);
           resolvePendingMentionsOnClaim(null);
+          for (const sp of clauseSpans) {
+            if (!droppedBareMentions.has(sp.key)) {
+              droppedBareMentions.set(sp.key, '');
+            }
+          }
+          lastLeadingOnlyText = null;
+          prevHasTrailing = false;
+          break;
+        }
+        if (
+          lastActiveKeys.size === 0 &&
+          pendingText.length > 0 &&
+          hasLaterMention &&
+          (isExplicitRestriction || !isTrailingSplitAction(gTrailing))
+        ) {
+          // Keep an unclaimed payment line's condition (e.g. "Chuyển khoản 5 triệu\nnếu @Vy duyệt\n@Ly")
+          // attached to pendingText instead of giving the payment to the referenced approver.
+          pendingText.push(cleanSegmentText(nfc.slice(clause.start, clause.end)));
           for (const sp of clauseSpans) {
             if (!droppedBareMentions.has(sp.key)) {
               droppedBareMentions.set(sp.key, '');
