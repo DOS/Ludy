@@ -101,6 +101,17 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
   return parts.join('\n').slice(0, SUMMARY_MAX_CHARS);
 }
 
+function exactDecimalDisplayForms(raw: string): string[] {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!match) return [raw];
+  const intPart = match[1]!;
+  const fracPart = match[2] ?? '';
+  const groupedEn = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const groupedVi = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (!fracPart) return [raw, groupedEn, groupedVi];
+  return [raw, `${groupedEn}.${fracPart}`, `${groupedVi},${fracPart}`];
+}
+
 function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string> {
   const allowed = new Set<string>();
   const blockedMagnitudes = new Set<string>();
@@ -122,11 +133,8 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
         blockedMagnitudes.add(String(Number(tok)));
       }
     }
-    const numeric = Number(absStr);
-    if (Number.isFinite(numeric)) {
-      blockedMagnitudes.add(String(numeric));
-      blockedMagnitudes.add(new Intl.NumberFormat('vi-VN').format(numeric));
-      blockedMagnitudes.add(new Intl.NumberFormat('en-US').format(numeric));
+    for (const form of exactDecimalDisplayForms(absStr)) {
+      blockedMagnitudes.add(form);
     }
   };
   addFromString(input.scheduledOn);
@@ -146,14 +154,14 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
         recordBlockedMagnitude(value.slice(1));
         continue;
       }
-      addFromString(value);
+      // Preserve exact decimal precision without converting money strings through JS Number/Intl.
       if (/^\d+(?:\.\d+)?$/.test(value)) {
-        const numeric = Number(value);
-        if (Number.isFinite(numeric)) {
-          allowed.add(new Intl.NumberFormat('vi-VN').format(numeric));
-          allowed.add(new Intl.NumberFormat('en-US').format(numeric));
+        for (const form of exactDecimalDisplayForms(value)) {
+          allowed.add(form);
         }
+        continue;
       }
+      addFromString(value);
     }
   }
   for (const step of input.steps) {

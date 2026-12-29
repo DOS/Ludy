@@ -3081,6 +3081,15 @@ async function executeRoutineDomainReadSql(
                  ${finEntitySql('sp')}
             ) AS has_closed`.execute(trx),
         sql<{ filed_count: string }>`
+          WITH entity_regimes AS (
+            SELECT DISTINCT ON (b.legal_entity_id)
+              b.legal_entity_id,
+              b.regime
+            FROM ludy_finance.legal_entity_books b
+            WHERE b.org_id = ${orgId}::uuid
+              AND b.effective_from <= ${monthLast}::date
+            ORDER BY b.legal_entity_id, b.effective_from DESC
+          )
           SELECT pg_catalog.count(DISTINCT latest.legal_entity_id)::text AS filed_count
           FROM (
             SELECT DISTINCT ON (v.legal_entity_id, v.period)
@@ -3093,8 +3102,11 @@ async function executeRoutineDomainReadSql(
               ${finEntitySql('v')}
             ORDER BY v.legal_entity_id, v.period, v.created_at DESC, v.id DESC
           ) latest
+          LEFT JOIN entity_regimes er
+            ON er.legal_entity_id = latest.legal_entity_id
           WHERE latest.status = 'filed'
             AND latest.source IS NOT NULL
+            AND NOT (COALESCE(er.regime, 'tt133') = ANY(${[...INTERNATIONAL_ACCOUNTING_REGIMES]}::text[]))
             AND (
               EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${orgId}::uuid AND e.legal_entity_id = latest.legal_entity_id AND e.entry_date <= ${monthLast}::date)
               OR EXISTS (SELECT 1 FROM ludy_finance.bank_line bl WHERE bl.org_id = ${orgId}::uuid AND bl.legal_entity_id = latest.legal_entity_id AND bl.value_date <= ${monthLast}::date)
@@ -3102,7 +3114,16 @@ async function executeRoutineDomainReadSql(
               OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${orgId}::uuid AND m.legal_entity_id = latest.legal_entity_id AND m.move_date <= ${monthLast}::date)
               OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${orgId}::uuid AND pl.legal_entity_id = latest.legal_entity_id AND pl.status = 'done' AND pl.removed_at IS NULL AND pl.period IN (${targetMonth}, ${quarterPeriod}))
             )`.execute(trx),
-        sql<{ entity_count: string; locked_count: string }>`
+        sql<{ entity_count: string; locked_count: string; vat_entity_count: string }>`
+          WITH entity_regimes AS (
+            SELECT DISTINCT ON (b.legal_entity_id)
+              b.legal_entity_id,
+              b.regime
+            FROM ludy_finance.legal_entity_books b
+            WHERE b.org_id = ${orgId}::uuid
+              AND b.effective_from <= ${monthLast}::date
+            ORDER BY b.legal_entity_id, b.effective_from DESC
+          )
           SELECT
             pg_catalog.count(*)::text AS entity_count,
             pg_catalog.count(*) FILTER (
@@ -3112,8 +3133,13 @@ async function executeRoutineDomainReadSql(
                    AND lk.legal_entity_id = le.id
                    AND lk.locked_through >= ${monthLast}::date
               )
-            )::text AS locked_count
+            )::text AS locked_count,
+            pg_catalog.count(*) FILTER (
+              WHERE NOT (COALESCE(er.regime, 'tt133') = ANY(${[...INTERNATIONAL_ACCOUNTING_REGIMES]}::text[]))
+            )::text AS vat_entity_count
           FROM ludy_kernel.legal_entity le
+          LEFT JOIN entity_regimes er
+            ON er.legal_entity_id = le.id
           WHERE le.org_id = ${orgId}::uuid
             ${
               targetLe
@@ -3137,8 +3163,10 @@ async function executeRoutineDomainReadSql(
       const stockNeedsClose = stockRes.rows[0]?.has_open_stock === true;
       const stockClosed = stockRes.rows[0]?.has_closed === true && !stockNeedsClose;
       const entityCount = Number(lockRes.rows[0]?.entity_count ?? 0);
+      const vatEntityCount = Number(lockRes.rows[0]?.vat_entity_count ?? 0);
       const filedCount = Number(vatRes.rows[0]?.filed_count ?? 0);
-      const vatFiled: boolean | null = vatApplicable ? entityCount > 0 && filedCount === entityCount : null;
+      const vatFiled: boolean | null =
+        vatApplicable && vatEntityCount > 0 ? filedCount === vatEntityCount : null;
       const lockedCount = Number(lockRes.rows[0]?.locked_count ?? 0);
       const periodLocked = entityCount > 0 && lockedCount === entityCount;
 
@@ -3155,6 +3183,10 @@ async function executeRoutineDomainReadSql(
       const closeBand: 'needs_review' | 'high_risk' = openItems > 2 ? 'high_risk' : 'needs_review';
 
       const recordsReadCount = pendingProposals + unbookedBankLines + (stockNeedsClose ? 1 : 0) + (vatFiled === false ? 1 : 0) + (!periodLocked ? 1 : 0);
+      const closeSummary =
+        openItems === 0
+          ? `Kiểm tra nhanh chốt sổ (${targetMonth}, cần rà đủ trên màn hình Chốt sổ): 5 nhóm lõi không có mục mở (khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'}), còn 6 nhóm chi tiết chưa kiểm tại đây.`
+          : `Trạng thái chốt sổ (${targetMonth}, ${closeBand}): ${openItems} nhóm lõi đang mở trong 5 nhóm đã kiểm (${pendingProposals} đề xuất, ${unbookedBankLines} sao kê chưa hạch toán, khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'}). Vui lòng kiểm tra đầy đủ tại màn hình Chốt sổ cuối tháng.`;
       return {
         recordsReadCount,
         counts: {
@@ -3170,7 +3202,7 @@ async function executeRoutineDomainReadSql(
           month_close_stock_closed: stockClosed,
           month_close_portal_lists_count: portalListsCount,
         },
-        summary: `Trạng thái chốt sổ (${targetMonth}, ${closeBand}): ${openItems} nhóm lõi đang mở trong 5 nhóm đã kiểm (${pendingProposals} đề xuất, ${unbookedBankLines} sao kê chưa hạch toán, khóa sổ: ${periodLocked ? 'đã khóa' : 'chưa khóa'}). Vui lòng kiểm tra đầy đủ tại màn hình Chốt sổ cuối tháng.`,
+        summary: closeSummary,
         privateRead: false,
       };
     }

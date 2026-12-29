@@ -536,7 +536,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     const out = await orchestrateVyToLyDispatch(
       {
         runtime: makeRuntimePort(query, execute),
-        config: { baseUrl: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
         explainCashForecast,
         draftTaxRiskExplanation,
       },
@@ -581,7 +581,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     const preparedOut = await orchestrateVyToLyDispatch(
       {
         runtime: makeRuntimePort(activeTaxQuery, preparedTaxExec),
-        config: { baseUrl: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
         generator: async () => ({
           output: {
             kind: 'tax_risk_audit_brief',

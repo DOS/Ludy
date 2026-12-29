@@ -424,6 +424,9 @@ export async function executeVyRoutineRunModeA(
           haltedByPolicy = { errorCode: 'MODULE_KILL_SWITCH', summary: msg };
           break;
         }
+        // Force deterministic summary when any module kill switch fires so killed-module metrics
+        // (such as finance_cash_risk balances) never reach the AI synthesis prompt.
+        aiBlockedByGate = true;
         // Deterministic count fallback without coworker AI.
         const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache).catch(
           (): VyRoutineDomainReadResult => ({

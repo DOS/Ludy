@@ -1518,8 +1518,8 @@ async function handleRecurringExpenseDraftPackDispatch(
     month: input.month,
     legalEntityId,
   });
-  const variance = listResult.varianceSummary;
-  const actionable = variance.items.filter(
+  const varianceItems = listResult.varianceSummary?.items ?? [];
+  const actionable = varianceItems.filter(
     (item) =>
       (item.status === 'missing_bill' && item.generationStatus !== 'approved') ||
       item.status === 'price_spike',
@@ -1549,7 +1549,7 @@ async function handleRecurringExpenseDraftPackDispatch(
       totalAmount: '0',
       createdProposalIds: [],
       reusedProposalIds: [],
-      skippedCount: variance.items.length,
+      skippedCount: varianceItems.length,
       failedCount: 0,
       postedEntriesCreated: 0,
       outboundSendsCreated: 0,
@@ -1651,7 +1651,7 @@ async function handleRecurringExpenseDraftPackDispatch(
     totalAmount,
     createdProposalIds: [inserted.id],
     reusedProposalIds: [],
-    skippedCount: Math.max(0, variance.items.length - items.length),
+    skippedCount: Math.max(0, varianceItems.length - items.length),
     failedCount: 0,
     postedEntriesCreated: 0,
     outboundSendsCreated: 0,
