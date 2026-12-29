@@ -168,7 +168,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_mail.folder': 'shared mailbox folders export through ludy_kernel.mail_shared_folder_export_rows() (mail.shared_folder); private mailbox folders stay out (#13414)',
   'ludy_mail.thread': 'shared mailbox threads export through ludy_kernel.mail_shared_thread_export_rows() (mail.shared_thread); private mailbox threads stay out (#13414)',
   'ludy_mail.thread_folder': 'shared mailbox thread-folder mappings export through ludy_kernel.mail_shared_thread_folder_export_rows() (mail.shared_thread_folder); private mailbox mappings stay out (#13414)',
-  'ludy_mail.message': 'shared mailbox messages (excluding author_only drafts) export through ludy_kernel.mail_shared_message_export_rows() (mail.shared_message); private mailbox messages and private drafts stay out (#13414)',
+  'ludy_mail.message': 'shared mailbox messages (excluding author_only drafts) export through ludy_kernel.mail_shared_message_export_rows_v2() (mail.shared_message); private mailbox messages and private drafts stay out (#13414, #13785)',
   'ludy_mail.message_attachment': 'shared mailbox attachment metadata (excluding author_only draft attachments and raw blobs) exports through ludy_kernel.mail_shared_attachment_export_rows() (mail.shared_attachment); private mailbox attachments stay out (#13414)',
   'ludy_mail.thread_link': 'shared mailbox thread links export through ludy_kernel.mail_shared_thread_link_export_rows() (mail.shared_thread_link); private mailbox links stay out (#13414)',
   // Runtime machinery, caches and logs.

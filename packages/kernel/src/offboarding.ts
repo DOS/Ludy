@@ -498,7 +498,7 @@ export const EXPORT_TABLES = {
   'mail.shared_folder': { from: 'ludy_kernel.mail_shared_folder_export_rows()', omit: [] },
   'mail.shared_thread': { from: 'ludy_kernel.mail_shared_thread_export_rows()', omit: [] },
   'mail.shared_thread_folder': { from: 'ludy_kernel.mail_shared_thread_folder_export_rows()', omit: [] },
-  'mail.shared_message': { from: 'ludy_kernel.mail_shared_message_export_rows()', omit: [] },
+  'mail.shared_message': { from: 'ludy_kernel.mail_shared_message_export_rows_v2()', omit: [] },
   'mail.shared_attachment': { from: 'ludy_kernel.mail_shared_attachment_export_rows()', omit: [] },
   'mail.shared_thread_link': { from: 'ludy_kernel.mail_shared_thread_link_export_rows()', omit: [] },
   'mail.private_count': { from: 'ludy_kernel.mail_private_counts()', omit: [] },

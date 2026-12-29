@@ -9955,6 +9955,7 @@ export interface MailMessageTable {
   send_attempt: Generated<number>;
   provider_uid: string | null;
   pii_erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reply_to_addresses: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_mail.thread_folder */

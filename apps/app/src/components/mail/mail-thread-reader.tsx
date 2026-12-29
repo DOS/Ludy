@@ -26,6 +26,7 @@ import {
 import { MailMessageFrame } from './mail-message-frame.tsx';
 import {
   MAIL_AI_CATEGORY_LABELS,
+  differentReplyTo,
   formatMailAddress,
   formatMailTimestamp,
 } from './mail-utils.ts';
@@ -45,6 +46,8 @@ import type {
 
 export interface MailThreadReaderProps {
   thread: MailThreadDetailView | null;
+  /** The open mailbox's own address, which an answer never goes to. */
+  mailboxEmail?: string | undefined;
   aiEnabled?: boolean | undefined;
   aiSummaryDetail?: MailAiSummaryDetail | null | undefined;
   aiSummaryLoading?: boolean | undefined;
@@ -104,6 +107,7 @@ export interface MailThreadReaderProps {
 
 export function MailThreadReader({
   thread,
+  mailboxEmail = '',
   aiEnabled = false,
   aiSummaryDetail = null,
   aiSummaryLoading = false,
@@ -755,9 +759,12 @@ export function MailThreadReader({
         )}
 
         <div className="space-y-3" data-testid="mail-messages-stack">
-          {thread.messages.map((message) => {
+          {(() => {
+            const replyTargetId = thread.messages.findLast((m) => m.status !== 'draft')?.id ?? null;
+            return thread.messages.map((message) => {
             const expanded = isMessageExpanded(message.id);
             const attachmentCount = message.attachments.filter((att) => !att.isInline).length;
+            const replyTo = differentReplyTo(message, mailboxEmail);
 
             return (
               <article
@@ -793,6 +800,15 @@ export function MailThreadReader({
                         <span>Đến: {message.to.map(formatMailAddress).join(', ') || '(trống)'}</span>
                         {message.cc.length > 0 && (
                           <span>Cc: {message.cc.map(formatMailAddress).join(', ')}</span>
+                        )}
+                        {replyTo.length > 0 && (
+                          <span
+                            className="min-w-0 font-medium break-words text-foreground"
+                            data-testid={`mail-message-reply-to-${message.id}`}
+                          >
+                            {message.id === replyTargetId ? 'Trả lời sẽ gửi đến: ' : 'Reply-To: '}
+                            {replyTo.map(formatMailAddress).join(', ')}
+                          </span>
                         )}
                       </div>
                     )}
@@ -859,7 +875,8 @@ export function MailThreadReader({
                 )}
               </article>
             );
-          })}
+            });
+          })()}
         </div>
           </>
         )}

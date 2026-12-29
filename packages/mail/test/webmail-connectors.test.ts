@@ -12,11 +12,49 @@ import {
   buildOutboundRfc822,
   buildUidSequenceChunks,
   createPkcePair,
+  decodeImapFolderName,
   extractBareEmail,
   extractEmailListWithTruncation,
   mailCredentialBinding,
   sanitizeRfcMessageId,
 } from '../src/index.ts';
+
+const createMockImapSocket = (handler: (line: string, emit: (data: string) => void) => void) => {
+  const ee = new EventEmitter();
+  const commands: string[] = [];
+  let pending = '';
+  let greeted = false;
+  const emit = (data: string) => {
+    queueMicrotask(() => {
+      ee.emit('data', Buffer.from(data, 'utf8'));
+    });
+  };
+  // Emit greeting only once LineSocketReader attaches its 'data' listener (avoid losing it across await connectFn).
+  ee.on('newListener', (event: string | symbol) => {
+    if (event === 'data' && !greeted) {
+      greeted = true;
+      emit('* OK mock IMAP ready\r\n');
+    }
+  });
+  const sock = Object.assign(ee, {
+    write(chunk: string): boolean {
+      pending += chunk;
+      for (;;) {
+        const idx = pending.indexOf('\r\n');
+        if (idx === -1) break;
+        const line = pending.slice(0, idx);
+        pending = pending.slice(idx + 2);
+        commands.push(line);
+        handler(line, emit);
+      }
+      return true;
+    },
+    destroy(): void {
+      ee.emit('close');
+    },
+  });
+  return { socket: sock as unknown as tls.TLSSocket, commands };
+};
 
 describe('@ludy/mail webmail connectors', () => {
   it('generates S256 PKCE pairs and binds CredentialBroker AAD to orgId, provider, and mailboxId', () => {
@@ -335,43 +373,6 @@ describe('@ludy/mail webmail connectors', () => {
   });
 
   it('bounds IMAP UID SEARCH across >13k-UID folders without overflowing the 65,536-byte line buffer and enforces maxRawBytes (#13572)', async () => {
-    const createMockImapSocket = (handler: (line: string, emit: (data: string) => void) => void) => {
-      const ee = new EventEmitter();
-      const commands: string[] = [];
-      let pending = '';
-      let greeted = false;
-      const emit = (data: string) => {
-        queueMicrotask(() => {
-          ee.emit('data', Buffer.from(data, 'utf8'));
-        });
-      };
-      // Emit greeting only once LineSocketReader attaches its 'data' listener (avoid losing it across await connectFn).
-      ee.on('newListener', (event: string | symbol) => {
-        if (event === 'data' && !greeted) {
-          greeted = true;
-          emit('* OK mock IMAP ready\r\n');
-        }
-      });
-      const sock = Object.assign(ee, {
-        write(chunk: string): boolean {
-          pending += chunk;
-          for (;;) {
-            const idx = pending.indexOf('\r\n');
-            if (idx === -1) break;
-            const line = pending.slice(0, idx);
-            pending = pending.slice(idx + 2);
-            commands.push(line);
-            handler(line, emit);
-          }
-          return true;
-        },
-        destroy(): void {
-          ee.emit('close');
-        },
-      });
-      return { socket: sock as unknown as tls.TLSSocket, commands };
-    };
-
     // Case 1: 15,000-message folder with EXISTS + UIDNEXT -> uses immutable UID ranges (UID 1:4000 .. UID 12001:15000).
     const TOTAL_UIDS = 15_000;
     const sampleBody = 'From: a@example.com\r\nTo: b@example.com\r\nSubject: Big Folder\r\n\r\nHello';
@@ -1266,5 +1267,161 @@ describe('@ludy/mail webmail connectors', () => {
     await expect(
       outlook502.sendMime({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
     ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 502 } });
+  });
+
+  // One folder listing against a fake IMAP server.
+  const listImapFolders = async (opts: {
+    capability?: string;
+    plain?: string[];
+    extended?: string[] | 'refuse';
+  }) => {
+    const { socket, commands } = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const answer = (rows: string[]) => emit(`${rows.map((row) => `* LIST ${row}\r\n`).join('')}${tag} OK LIST completed\r\n`);
+      if (cmd === 'CAPABILITY') {
+        emit(`* CAPABILITY ${opts.capability ?? 'IMAP4rev1'}\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (cmd === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (cmd === 'LIST' && rest.includes('RETURN')) {
+        if (opts.extended === 'refuse' || !opts.extended) emit(`${tag} BAD unknown LIST option\r\n`);
+        else answer(opts.extended);
+      } else if (cmd === 'LIST') {
+        answer(opts.plain ?? []);
+      }
+    });
+    const connector = new LudyMailImapSmtpConnector({ connectFn: (async () => socket) as never, timeoutMs: 2000 });
+    const folders = await connector.verifyAndListFolders(
+      { imapHost: 'imap.example.com', imapPort: 993, smtpHost: 'smtp.example.com', smtpPort: 587 },
+      { kind: 'imap_smtp', username: 'u@example.com', password: 'pw' },
+    );
+    return { folders, commands };
+  };
+  const kindsOf = (folders: Array<{ providerFolderId: string; kind: string }>) =>
+    Object.fromEntries(folders.map((folder) => [folder.providerFolderId, folder.kind]));
+
+  it('decodes IMAP folder names from modified UTF-7 and leaves unusable names unchanged (#13790)', () => {
+    expect(decodeImapFolderName('INBOX.Sent')).toBe('INBOX.Sent');
+    expect(decodeImapFolderName('Th&AbA- r&AOE-c')).toBe('Thư rác');
+    expect(decodeImapFolderName('R&-D')).toBe('R&D');
+    // Odd byte count, an encoded line break, an encoded bidirectional override and a lone surrogate.
+    for (const name of ['A&B-C', 'x&AAo-y', 'x&IC4-y', 'x&2AA-y']) expect(decodeImapFolderName(name)).toBe(name);
+  });
+
+  it('recognises system folders kept under INBOX, whatever the separator, and leaves nested ones custom (#13790)', async () => {
+    const { folders, commands } = await listImapFolders({
+      plain: [
+        '(\\HasChildren) "." INBOX',
+        '(\\HasNoChildren) "." INBOX.Drafts',
+        '(\\HasNoChildren) "." INBOX.Junk',
+        '(\\HasNoChildren) "." "INBOX.Sent"',
+        '(\\HasNoChildren) "." INBOX.Trash',
+        '(\\HasNoChildren) "." INBOX.Archive',
+        '(\\HasNoChildren) "." INBOX.Projects.Sent',
+        '(\\Noselect) "." INBOX.Spam',
+      ],
+    });
+    expect(folders.map((folder) => [folder.providerFolderId, folder.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['INBOX.Sent', 'sent'],
+      ['INBOX.Drafts', 'drafts'],
+      ['INBOX.Archive', 'archive'],
+      ['INBOX.Junk', 'spam'],
+      ['INBOX.Trash', 'trash'],
+      ['INBOX.Projects.Sent', 'custom'],
+    ]);
+    // The server did not advertise SPECIAL-USE, so the extended form is never sent.
+    expect(commands.filter((line) => line.includes(' LIST '))).toEqual(['A004 LIST "" "*"']);
+
+    const slash = await listImapFolders({ plain: ['() "/" INBOX/Sent', '() "/" Projects/Sent', '() NIL INBOX.Sent'] });
+    expect(kindsOf(slash.folders)).toEqual({ 'INBOX/Sent': 'sent', 'Projects/Sent': 'custom', 'INBOX.Sent': 'custom' });
+  });
+
+  it('recognises common English and Vietnamese folder names and keeps the server name for commands (#13790)', async () => {
+    const { folders } = await listImapFolders({
+      plain: [
+        '() "/" "Sent Messages"',
+        '() "/" "Deleted Messages"',
+        '() "/" "Junk E-mail"',
+        '() "/" "Kh&AOE-ch h&AOA-ng"',
+      ],
+    });
+    expect(folders.map((folder) => [folder.providerFolderId, folder.name, folder.kind])).toEqual([
+      ['Sent Messages', 'Sent Messages', 'sent'],
+      ['Junk E-mail', 'Junk E-mail', 'spam'],
+      ['Deleted Messages', 'Deleted Messages', 'trash'],
+      ['Kh&AOE-ch h&AOA-ng', 'Khách hàng', 'custom'],
+    ]);
+
+    const vietnamese = await listImapFolders({
+      plain: ['() "/" "Th&AbA- &AREA4w- g&Hu0-i"', '() "/" "Th&AbA- r&AOE-c"', '() "/" "Th&APk-ng r&AOE-c"'],
+    });
+    expect(vietnamese.folders.map((folder) => [folder.name, folder.kind])).toEqual([
+      ['Thư đã gửi', 'sent'],
+      ['Thư rác', 'spam'],
+      ['Thùng rác', 'trash'],
+    ]);
+  });
+
+  it('asks for special-use flags when advertised and falls back to the plain list when refused (#13790)', async () => {
+    const capability = 'IMAP4rev1 LIST-EXTENDED SPECIAL-USE';
+    const flagged = await listImapFolders({ capability, extended: ['() "/" INBOX', '(\\Sent) "/" "Postausgang"'] });
+    expect(kindsOf(flagged.folders)).toEqual({ INBOX: 'inbox', Postausgang: 'sent' });
+    expect(flagged.commands.filter((line) => line.includes(' LIST '))).toEqual(['A003 LIST "" "*" RETURN (SPECIAL-USE)']);
+
+    const refused = await listImapFolders({ capability, extended: 'refuse', plain: ['() "/" INBOX', '() "/" Sent'] });
+    expect(kindsOf(refused.folders)).toEqual({ INBOX: 'inbox', Sent: 'sent' });
+
+    // CREATE-SPECIAL-USE alone does not allow RETURN (SPECIAL-USE).
+    const createOnly = await listImapFolders({ capability: 'IMAP4rev1 CREATE-SPECIAL-USE', plain: ['() "/" INBOX'] });
+    expect(createOnly.commands.some((line) => line.includes('RETURN'))).toBe(false);
+  });
+
+  it('puts the flagged folder of a kind first and sorts duplicates after every other kind (#13790)', async () => {
+    const { folders } = await listImapFolders({
+      plain: [
+        '() "/" INBOX',
+        '() "/" "Sent Items"',
+        '(\\Sent) "/" Sent',
+        '() "/" "Sent Messages"',
+        '() "/" Archive',
+        '() "/" Junk',
+        '() "/" Spam',
+        '() "/" Trash',
+        '() "/" Work',
+      ],
+    });
+    expect(folders.map((folder) => [folder.providerFolderId, folder.kind, folder.sortOrder])).toEqual([
+      ['INBOX', 'inbox', 10],
+      ['Sent', 'sent', 20],
+      ['Archive', 'archive', 40],
+      ['Junk', 'spam', 50],
+      ['Trash', 'trash', 60],
+      ['Sent Items', 'sent', 62],
+      ['Spam', 'spam', 65],
+      ['Sent Messages', 'sent', 72],
+      ['Work', 'custom', 100],
+    ]);
+  });
+
+  it('keeps the usual folder of each kind ahead of one a mail program added (#13790)', async () => {
+    const names = ['INBOX', 'Archive', 'Deleted Items', 'Deleted Messages', 'Junk', 'Sent', 'Sent Messages', 'Trash'];
+    const { folders } = await listImapFolders({ plain: names.map((name) => `() "/" "${name}"`) });
+    // The sync worker reads the first six.
+    expect(folders.slice(0, 6).map((folder) => folder.providerFolderId)).toEqual([
+      'INBOX',
+      'Sent',
+      'Archive',
+      'Junk',
+      'Deleted Items',
+      'Trash',
+    ]);
+
+    const nested = await listImapFolders({ plain: ['() "." "INBOX.Deleted Messages"', '() "." INBOX.Trash'] });
+    expect(nested.folders.map((folder) => folder.providerFolderId)).toEqual(['INBOX.Trash', 'INBOX.Deleted Messages']);
+  });
+
+  it('skips a malformed LIST answer without heavy backtracking (#13790)', async () => {
+    const { folders } = await listImapFolders({ plain: [`() "/" "${'\\'.repeat(60_001)}`, '() "\\\\" "INBOX\\\\Sent"'] });
+    expect(kindsOf(folders)).toEqual({ 'INBOX\\Sent': 'sent' });
   });
 });
