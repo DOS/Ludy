@@ -516,6 +516,8 @@ export function extractCoworkerSegment(
   };
 
   let pendingMentions = new Set<MessengerCoworkerKey>();
+  const pendingLocalText = new Map<MessengerCoworkerKey, string>();
+  const droppedBareMentions = new Map<MessengerCoworkerKey, string>();
   let pendingText: string[] = [];
   let lastActiveKeys = new Set<MessengerCoworkerKey>();
   let spanIdx = 0;
@@ -537,6 +539,7 @@ export function extractCoworkerSegment(
           addFor(pendingMentions, text);
           lastActiveKeys = new Set(pendingMentions);
           pendingMentions = new Set();
+          pendingLocalText.clear();
         } else if (lastActiveKeys.size > 0) {
           addFor(lastActiveKeys, text);
         } else {
@@ -552,11 +555,16 @@ export function extractCoworkerSegment(
 
     let gStart = 0;
     let prevHasTrailing = false;
+    let deferredTrailing: string | null = null;
     while (gStart < clauseSpans.length) {
       const gFirst = clauseSpans[gStart]!;
       const gPrev = gStart > 0 ? clauseSpans[gStart - 1] : undefined;
-      const gLeading = cleanSegmentText(nfc.slice(gPrev ? gPrev.end : clause.start, gFirst.start));
+      const gLeadingRaw = nfc.slice(gPrev ? gPrev.end : clause.start, gFirst.start);
+      const gLeading = deferredTrailing ?? cleanSegmentText(gLeadingRaw);
+      const hadDeferredTrailing = deferredTrailing !== null;
+      deferredTrailing = null;
       const gHasUnclaimedLeading =
+        hadDeferredTrailing ||
         (gStart === 0 && clauseHasLeading) ||
         (gStart > 0 && !prevHasTrailing && !isTrivialTrailingText(gLeading));
 
@@ -575,9 +583,32 @@ export function extractCoworkerSegment(
       const gLast = groupSpans[groupSpans.length - 1]!;
       const gNext = clauseSpans[gEnd + 1];
       const gTrailingRaw = nfc.slice(gLast.end, gNext ? gNext.start : clause.end);
-      const gTrailing = cleanSegmentText(gTrailingRaw);
-      const gHasTrailing = !isTrivialTrailingText(gTrailing);
+      let gTrailing = cleanSegmentText(gTrailingRaw);
+      let gHasTrailing = !isTrivialTrailingText(gTrailing);
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
+
+      // For suffix-style instructions separated by '.' or ',' (e.g. "Tóm tắt doanh thu @Vy. Chuyển khoản 5 triệu @Ly"),
+      // if this group already has leading text and the next group has no trailing text of its own, bind the
+      // intervening clause to the next group instead of bleeding it into this one.
+      if (gHasUnclaimedLeading && gHasTrailing && gNext && /^\s*[.,]/.test(gTrailingRaw)) {
+        let nextEnd = gEnd + 1;
+        while (nextEnd + 1 < clauseSpans.length) {
+          const nextGap = nfc.slice(clauseSpans[nextEnd]!.end, clauseSpans[nextEnd + 1]!.start);
+          if (isConnectorOnlySegment(cleanSegmentText(nextGap))) {
+            nextEnd += 1;
+            continue;
+          }
+          break;
+        }
+        const nextLast = clauseSpans[nextEnd]!;
+        const nextAfter = clauseSpans[nextEnd + 1];
+        const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clause.end));
+        if (isTrivialTrailingText(nextTrailing)) {
+          deferredTrailing = gTrailing.replace(/^[.,\s]+/, '').trim();
+          gTrailing = '';
+          gHasTrailing = false;
+        }
+      }
 
       const splitIdx =
         gStart === 0 &&
@@ -604,13 +635,22 @@ export function extractCoworkerSegment(
         addFor(laterKeys, gTrailing);
         lastActiveKeys = laterKeys;
         pendingMentions = new Set();
+        pendingLocalText.clear();
       } else if (gHasUnclaimedLeading || gHasTrailing) {
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
         if (gStart === 0 && pendingMentions.size > 0) {
           for (const k of pendingMentions) targetKeys.add(k);
+        } else if (pendingMentions.size > 0) {
+          // Record dropped bare mentions so they return their own local text rather than falling back to the whole message.
+          for (const k of pendingMentions) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
+            }
+          }
         }
         // Clear pending mentions once any group claims text so an earlier bare mention cannot steal continuation lines.
         pendingMentions = new Set();
+        pendingLocalText.clear();
         const consumedPending: string[] = [];
         if (gStart === 0 && pendingText.length > 0) {
           consumedPending.push(...pendingText);
@@ -638,16 +678,22 @@ export function extractCoworkerSegment(
         addFor(groupKeys, joinCoworkerSegments(pendingText));
         lastActiveKeys = groupKeys;
         pendingMentions = new Set();
+        pendingLocalText.clear();
         pendingText = [];
       } else if (gStart > 0 && prevHasTrailing) {
         // Bare mention inside an already-claimed clause (e.g. "@Dy gửi báo giá cho @Vy; @Ly chuyển khoản 5 triệu"):
-        // bind it to this clause's preceding text rather than leaking it into the next clause via pendingMentions.
+        // bind it to this clause's preceding text without taking over lastActiveKeys from the previous group.
         if (!isTrivialTrailingText(gLeading)) {
           addFor(groupKeys, gLeading);
-          lastActiveKeys = groupKeys;
         }
       } else {
-        for (const k of groupKeys) pendingMentions.add(k);
+        const localSnippet = [gLeading, gTrailing].filter((s) => s.length > 0).join(' ');
+        for (const k of groupKeys) {
+          pendingMentions.add(k);
+          if (!pendingLocalText.has(k)) {
+            pendingLocalText.set(k, localSnippet);
+          }
+        }
       }
 
       prevHasTrailing = gHasTrailing;
@@ -660,6 +706,10 @@ export function extractCoworkerSegment(
     // Preserve clause boundaries between separate mention groups so downstream R2/R3 intent
     // classification cannot let a leading read-only clause mask a later imperative.
     return joinCoworkerSegments(targetSegments);
+  }
+
+  if (droppedBareMentions.has(coworkerKey)) {
+    return droppedBareMentions.get(coworkerKey) ?? '';
   }
 
   // No clause matched any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.

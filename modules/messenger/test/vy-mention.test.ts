@@ -476,9 +476,45 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
 
-    // An earlier bare mention in the same clause must not steal continuation lines from the group that claimed text.
+    // An earlier bare mention in the same clause must not steal continuation lines or inherit another coworker's R3 action.
     const bareBeforeActiveMsg = '@Vy. @Dy gửi báo giá\ncho khách ABC';
     expect(extractCoworkerSegment(bareBeforeActiveMsg, 'sales')).toBe('gửi báo giá; cho khách ABC');
+    expect(extractCoworkerSegment(bareBeforeActiveMsg, 'gm')).toBe('.');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareBeforeActiveMsg, 'gm'))).toBeNull();
+
+    const droppedBareThenR3Msg = 'Cảm ơn @Vy. @Ly chuyển khoản 5 triệu cho ABC';
+    expect(extractCoworkerSegment(droppedBareThenR3Msg, 'gm')).toBe('Cảm ơn .');
+    expect(extractCoworkerSegment(droppedBareThenR3Msg, 'finance')).toBe('chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(droppedBareThenR3Msg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(droppedBareThenR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const bareThenTwoClausesMsg = '@Vy. @Dy gửi báo giá; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(bareThenTwoClausesMsg, 'gm')).toBe('.');
+    expect(extractCoworkerSegment(bareThenTwoClausesMsg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(bareThenTwoClausesMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareThenTwoClausesMsg, 'gm'))).toBeNull();
+
+    // A trailing bare reference does not steal continuation lines from the coworker doing the work.
+    const trailingRefWithContinuationMsg = '@Dy gửi báo giá cho @Vy\nkèm chiết khấu 5%';
+    expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'sales')).toBe(
+      'gửi báo giá cho; kèm chiết khấu 5%',
+    );
+    expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm')).toBe('gửi báo giá cho');
+
+    // Suffix-style instructions separated by '.' or ',' bind to the following mention group instead of bleeding back.
+    for (const sep of ['. ', ', ']) {
+      const suffixSepMsg = `Tóm tắt doanh thu @Vy${sep}Chuyển khoản 5 triệu cho ABC @Ly`;
+      expect(extractCoworkerSegment(suffixSepMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(suffixSepMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixSepMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixSepMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
 
     // No separator between adjacent mentions with a comma after the last mention keeps both clauses shared.
     const sharedWithFollowupMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly, kiểm tra lại số dư trước nhé';
