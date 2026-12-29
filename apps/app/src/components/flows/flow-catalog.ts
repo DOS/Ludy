@@ -384,6 +384,25 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.isMultiDocument', kind: 'boolean' },
     ],
   },
+  'sign.installment.due': {
+    event: 'sign.installment.due',
+    triggerType: 'schedule',
+    module: 'sign',
+    confidential: true,
+    fields: [
+      { key: 'installment.id', kind: 'string' },
+      { key: 'installment.seq', kind: 'number' },
+      { key: 'installment.amount', kind: 'decimal' },
+      { key: 'installment.currency', kind: 'string' },
+      { key: 'installment.dueDate', kind: 'string' },
+      { key: 'installment.daysUntilDue', kind: 'number' },
+      { key: 'installment.overdueDays', kind: 'number' },
+      { key: 'installment.bucket', kind: 'string' },
+      { key: 'envelope.id', kind: 'string' },
+      { key: 'envelope.sourceKind', kind: 'string' },
+      { key: 'envelope.confidential', kind: 'boolean' },
+    ],
+  },
   'finance.invoice.overdue': {
     event: 'finance.invoice.overdue',
     triggerType: 'schedule',
@@ -707,6 +726,7 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'projects.task.created',
   'kernel.conversation.inbound_recorded',
   'sign.obligation.renewal_due',
+  'sign.installment.due',
 ]);
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';
