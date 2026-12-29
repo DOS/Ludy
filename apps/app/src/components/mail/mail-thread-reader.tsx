@@ -89,6 +89,8 @@ export interface MailThreadReaderProps {
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  /** Opens a new draft with the content of an email that failed to send. */
+  onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   /** Why no thread is shown, when the address names one: still loading, or it cannot be opened. */
@@ -142,6 +144,7 @@ export function MailThreadReader({
   onCloseComposer,
   onResendAmbiguous,
   onEditDraft,
+  onReopenFailed,
   onMessageExpand,
   overrideContent,
   pendingThreadState,
@@ -221,8 +224,17 @@ export function MailThreadReader({
     Boolean(thread) &&
     aiEnabled &&
     Boolean(summaryText || (thread?.aiActionItems && thread.aiActionItems.length > 0));
+  const canReopenFailed = canSend && Boolean(onReopenFailed);
   const ambiguousOrFailedMessages =
     thread?.messages.filter((msg) => msg.status === 'ambiguous' || msg.status === 'failed') ?? [];
+
+  // A failed email stays in the conversation after it is sent again, so warn before it is sent twice.
+  const hasLaterOutbound = (messageId: string) => {
+    const messages = thread?.messages ?? [];
+    return messages
+      .slice(messages.findIndex((msg) => msg.id === messageId) + 1)
+      .some((msg) => msg.direction === 'outbound' && ['queued', 'sending', 'sent'].includes(msg.status));
+  };
 
   const isMessageExpanded = (messageId: string) => {
     if (messageId in expandedMap) return Boolean(expandedMap[messageId]);
@@ -528,8 +540,28 @@ export function MailThreadReader({
               <span>
                 {msg.status === 'ambiguous'
                   ? 'Kết nối bị gián đoạn trong lúc gửi. Hệ thống không tự động gửi lại để tránh gửi trùng; hãy kiểm tra thư mục Đã gửi trước khi thao tác lại.'
-                  : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}. Bạn có thể mở bản nháp và gửi lại.`}
+                  : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}.${canReopenFailed ? ' Bấm Soạn lại để mở lại nội dung, sửa rồi gửi.' : ''}`}
               </span>
+              {msg.status === 'failed' && hasLaterOutbound(msg.id) && (
+                <span data-testid={`mail-failed-later-sent-${msg.id}`}>
+                  Sau thư này đã có thư khác được gửi trong hội thoại. Hãy kiểm tra trước khi gửi lại.
+                </span>
+              )}
+              {msg.status === 'failed' && canReopenFailed && (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={Boolean(composerDraft)}
+                    onClick={() => onReopenFailed?.(msg.id)}
+                    data-testid={`mail-reopen-failed-${msg.id}`}
+                    className="max-md:min-h-11"
+                  >
+                    Soạn lại
+                  </Button>
+                </div>
+              )}
               {msg.status === 'ambiguous' && canSend && onResendAmbiguous && (
                 <div>
                   <Button

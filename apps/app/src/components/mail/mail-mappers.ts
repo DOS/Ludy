@@ -547,6 +547,20 @@ export function resolveServerDraftMode(
   return draft.ccAddresses.length > 0 ? 'reply_all' : 'reply';
 }
 
+/**
+ * A new draft with the content of an email that failed to send. The failed message itself is final on the server, so the
+ * draft starts without an id. Its text already holds the signature it was sent with.
+ */
+export function mapFailedMessageToComposer(msg: ContractMailMessageView, resetNonce: number): MailComposerDraft {
+  return {
+    ...mapServerDraftToComposer(msg, resolveServerDraftMode(msg), null, resetNonce),
+    draftId: null,
+    draftVersion: 1,
+    draftContentHash: '',
+    visibility: 'author_only',
+  };
+}
+
 export function appendSignatureToBody(
   bodyText: string,
   signatureId: string | null,

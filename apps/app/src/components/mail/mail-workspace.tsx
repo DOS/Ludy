@@ -127,6 +127,7 @@ export interface MailWorkspaceProps {
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
@@ -321,6 +322,7 @@ export function MailWorkspace({
   onComposerFieldChange,
   onResendAmbiguous,
   onEditDraft,
+  onReopenFailed,
   onMessageExpand,
   readerOverrideSlot,
   className,
@@ -1076,6 +1078,14 @@ export function MailWorkspace({
           onCloseComposer={handleCloseComposer}
           onResendAmbiguous={onResendAmbiguous}
           onEditDraft={onEditDraft}
+          onReopenFailed={
+            onReopenFailed
+              ? (messageId) => {
+                  onReopenFailed(messageId);
+                  setAnnouncement('Đã mở lại email gửi lỗi trong khung soạn thư. Email chưa được gửi.');
+                }
+              : undefined
+          }
           onMessageExpand={onMessageExpand}
           overrideContent={readerOverrideSlot}
           pendingThreadState={pendingThreadState}

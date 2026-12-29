@@ -11,6 +11,7 @@ import {
   MAIL_RPC_ATTACHMENT_MAX_BYTES,
   type MailAttachmentFinderItem,
   type MailMailboxView,
+  type MailMessageView as ContractMailMessageView,
   type MailThreadCursor,
   type MailThreadSummaryView as ContractMailThreadSummaryView,
 } from '@ludy/kernel-contract';
@@ -47,6 +48,7 @@ import {
   mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
+  mapFailedMessageToComposer,
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
@@ -1090,7 +1092,8 @@ export function MailPage() {
             ? (effectiveDraft.threadId ??
                 capturedReply?.threadId ??
                 (sameSession ? activeThreadId : activeThreadAtEnqueue))
-            : null;
+            : // Set before the first save only when a failed new email is written again: keep it in its conversation.
+              (effectiveDraft.threadId ?? null);
         const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
           mode: effectiveDraft.mode,
           draftId: effectiveDraft.draftId,
@@ -1746,6 +1749,31 @@ export function MailPage() {
     (threadDetailQuery.data !== undefined && threadDetailQuery.data.thread.mailboxId !== activeMailboxId);
   const pendingThreadState = !search.thread ? undefined : threadUnavailable ? 'unavailable' : 'loading';
 
+  // Starts a composer session from a stored message, keeping the reply headers it was written with.
+  const openMessageInComposer = (
+    source: ContractMailMessageView,
+    toDraft: (resetNonce: number) => MailComposerDraft,
+  ) => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    pendingAutosaveSessionAfterUploadRef.current = null;
+    composerSessionIdRef.current += 1;
+    const next = toDraft(composerSessionIdRef.current);
+    composerReplyContextRef.current =
+      next.mode === 'new'
+        ? null
+        : {
+            threadId: source.threadId,
+            inReplyTo: source.inReplyTo ?? undefined,
+            referencesIds: source.referencesIds.length > 0 ? source.referencesIds : undefined,
+          };
+    setComposerConflict(null);
+    setComposerDraft(next);
+    latestDraftRef.current = next;
+  };
+
   const openSettings = (tab: MailSettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -2096,30 +2124,22 @@ export function MailPage() {
               (m) => m.id === messageId && m.status === 'draft',
             );
             if (!serverDraft) return;
-            if (autosaveTimerRef.current) {
-              clearTimeout(autosaveTimerRef.current);
-              autosaveTimerRef.current = null;
-            }
-            pendingAutosaveSessionAfterUploadRef.current = null;
-            composerSessionIdRef.current += 1;
-            const next = mapServerDraftToComposer(
-              serverDraft,
-              resolveServerDraftMode(serverDraft),
-              serverDraft.tainted ? null : (signatures[0]?.id ?? null),
-              composerSessionIdRef.current,
+            openMessageInComposer(serverDraft, (resetNonce) =>
+              mapServerDraftToComposer(
+                serverDraft,
+                resolveServerDraftMode(serverDraft),
+                serverDraft.tainted ? null : (signatures[0]?.id ?? null),
+                resetNonce,
+              ),
             );
-            composerReplyContextRef.current =
-              next.mode === 'new'
-                ? null
-                : {
-                    threadId: serverDraft.threadId,
-                    inReplyTo: serverDraft.inReplyTo ?? undefined,
-                    referencesIds:
-                      serverDraft.referencesIds.length > 0 ? serverDraft.referencesIds : undefined,
-                  };
-            setComposerConflict(null);
-            setComposerDraft(next);
-            latestDraftRef.current = next;
+          }}
+          onReopenFailed={(messageId) => {
+            const failed = threadDetailQuery.data?.messages.find(
+              (m) => m.id === messageId && m.status === 'failed',
+            );
+            // An open composer is never replaced: the button is off while one is open.
+            if (!failed || latestDraftRef.current) return;
+            openMessageInComposer(failed, (resetNonce) => mapFailedMessageToComposer(failed, resetNonce));
           }}
           onComposerFieldChange={handleComposerFieldChange}
           onSaveDraft={(draft) => {
