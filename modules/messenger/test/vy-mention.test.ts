@@ -1699,5 +1699,43 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Three-mention chain with an unlisted verb ("rà soát") MUST NOT retroactively defer an earlier R3 transfer.
+    const threeMentionUnlistedMsg =
+      'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC @Dy rà soát hợp đồng @Vy tóm tắt doanh thu';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(threeMentionUnlistedMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(threeMentionUnlistedMsg, 'sales').classificationText),
+    ).toBeNull();
+
+    // Clock time with day and unaccented deadline tails still defer suffix transfers accurately.
+    for (const suffixDeadlineMsg of [
+      'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly trước 17h hôm nay',
+      'Tom tat doanh thu @Vy; chuyen khoan 5 trieu @Ly hom nay',
+    ]) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(suffixDeadlineMsg, 'gm').classificationText)).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(suffixDeadlineMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Follow-up referring back to a completed payment ("làm tương tự") MUST retain the lead for R3 gating.
+    const repeatPaymentMsg = 'Anh vừa thanh toán hóa đơn 123. @Ly và @Dy làm tương tự với hóa đơn 124';
+    for (const key of ['finance', 'sales'] as const) {
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(repeatPaymentMsg, key).classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
   });
 });

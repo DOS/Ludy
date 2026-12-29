@@ -429,7 +429,7 @@ const POLITE_PREFACE_NFC_TOKEN_SET = new Set([
 ]);
 // Zero-overlap, bounded regexes matched only after whitespace collapsing and trailing punctuation trim (O(n) worst case).
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|vào|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:thứ\s+(?:[2-7]|hai|ba|tư|năm|sáu|bảy)|chủ nhật)|(?:(?:đầu|giữa|cuối)\s+)?(?:tuần|tháng|quý|năm)(?:\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?))?|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|ngày\s+\d{1,2}|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}$/iu;
+  /^(?:(?:trong|vào lúc|vao luc|vào|vao|trước|truoc|sau)\s+)?(?:ngay|gấp|gap|sớm|som|luôn|luon|hôm nay|hom nay|ngày mai|ngay mai|chiều nay|chieu nay|sáng nay|sang nay|tối nay|toi nay|(?:(?:thứ|thu)\s+(?:[2-7]|hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay)|chủ nhật|chu nhat)|(?:(?:đầu|dau|giữa|giua|cuối|cuoi)\s+)?(?:tuần|tuan|tháng|thang|quý|quy|năm|nam)(?:\s+(?:này|nay|trước|truoc|sau|\d{1,4}(?:[/-]\d{2,4})?))?|\d{1,2}(?::\d{2}|h\d{0,2}| (?:giờ|gio))(?:\s+(?:sáng|sang|trưa|trua|chiều|chieu|tối|toi)(?:\s+(?:nay|mai))?)?(?:\s+(?:hôm nay|hom nay|ngày mai|ngay mai|(?:ngày|ngay)\s+\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?))?|(?:(?:ngày|ngay)\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|(?:ngày|ngay)\s+\d{1,2}|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|k|m))?)(?:\s+(?:nhé|nhe|nha|ạ|a|với|voi|em|anh|chị|bạn|ban|giúp|giup|please|pls)){0,4}$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -442,7 +442,9 @@ const SEPARATE_TASK_LEAD_NFC_RE =
   /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|lien he|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|đăng ký|dang ky|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
 const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L})/iu;
 const QUALIFIER_LEAD_NFC_RE =
-  /^(?:cho|của|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|trước khi|tính đến|tính tới|tính từ|đợi|chờ|vào|đến|tới|kèm|vì|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
+  /^(?:cho|của|cua|từ|tu|qua|theo|bằng|bang|tại|tai|trên|tren|với|voi|nội dung|noi dung|mã|ma|số|hóa đơn|hoa don|hd|để|de|nhưng|nhung|chỉ|trừ khi|tru khi|nếu|neu|khi|sau khi|trước khi|truoc khi|tính đến|tinh den|tính tới|tinh toi|tính từ|tinh tu|đợi|doi|chờ|vào|vao|đến|den|tới|toi|kèm|kem|vì|vi|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
+const REFERS_BACK_TO_ACTION_NFC_RE =
+  /(?<!\p{L})(?:tương tự|tuong tu|như trên|nhu tren|như vậy|nhu vay|y hệt|giống vậy|tiếp|nốt|phần còn lại|phan con lai|same|likewise|ditto|as above|remaining)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
   /^(?:nếu|khi|if|when)(?!\p{L})[^.!?\n]{1,200}(?<!\p{L})(?:thì|thi|then)(?!\p{L})/iu;
 const CHO_PERSON_VERB_NFC_RE =
@@ -889,8 +891,18 @@ export function extractCoworkerSegmentInfo(
       if (!nextAfter) break;
       const rawDirectAfter = nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length);
       const directHasNoBreak = !/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(rawDirectAfter);
+      const isBareCcOrNotify = /^(?:cc|bcc|fyi|nhắc|nhac|báo|bao|tag)(?!\p{L})[.!?\s]*$/iu.test(
+        normalizeTailForMatch(nextTrailing),
+      );
       prevLinkEndedWithBreak = rawBetweenEndsWithBreak;
-      prevLinkBlockedByTask = directHasNoBreak && isSeparateTaskTail(nextTrailing);
+      // Fail closed on unknown non-qualifier tails so an unlisted verb (e.g. "rà soát hợp đồng")
+      // never lets a third mention retroactively defer an earlier R3 transfer.
+      prevLinkBlockedByTask =
+        directHasNoBreak &&
+        nextHasOwnTask &&
+        !isContinuationTail(nextTrailing) &&
+        !(betweenIsAction && isKnownQualifierTail(nextTrailing)) &&
+        !isBareCcOrNotify;
       curEnd = nextEnd;
       curIsAction = betweenIsAction;
     }
@@ -1010,7 +1022,8 @@ export function extractCoworkerSegmentInfo(
         const semiRank = actionIntentRank(detectR2R3ActionIntent(semiJoined));
         const chosen = isSplitReadVerbObject || spaceRank > semiRank ? spaceJoined : semiJoined;
         segments.push(chosen);
-        const omitForClassification = leadingIsCompletedContext;
+        const omitForClassification =
+          leadingIsCompletedContext && !REFERS_BACK_TO_ACTION_NFC_RE.test(trailingText);
         // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
         // (e.g. "các giao dịch chuyển khoản"); otherwise pick whichever join has the higher risk rank
         // (ties go to '; ') so a split money verb like "Chuyển @Ly khoản 5 triệu ... rồi gửi email" stays R3.
