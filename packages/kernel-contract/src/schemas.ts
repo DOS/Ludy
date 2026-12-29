@@ -1896,7 +1896,13 @@ export const zParty = z.object({
 });
 export type Party = z.infer<typeof zParty>;
 
-const zPartyName = z.object({ id: zId, name: z.string(), taxCode: z.string().nullable() });
+const zPartyName = z.object({ id: zId, kind: z.enum(['organization', 'person']), name: z.string(), taxCode: z.string().nullable() });
+// Optional server-side filters applied before the 50-pair cap (#13855); omitting all keeps existing org-wide vendor behavior.
+export const zDuplicateHintsInput = z.object({
+  partyId: zId.optional(),
+  sameKindOnly: z.boolean().optional(),
+  kind: z.enum(['organization', 'person']).optional(),
+});
 // Two parties that look like one (#887), and why: one enterprise's tax codes, the same phone, or names alike. keep is
 // the one to keep (the one with a tax code, else the older).
 export const zDuplicateHint = z.object({ keep: zPartyName, duplicate: zPartyName, reasons: z.array(z.enum(['tax_code', 'phone', 'name'])) });

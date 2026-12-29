@@ -39,6 +39,7 @@ import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline
 import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
 import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
+import { CrmMergePartySection, CrmPartyDuplicateHints, CrmPartyDuplicatesList } from '../components/crm-party-duplicates.tsx';
 import {
   PartyDetailWorkspace,
   isPartyDetailTab,
@@ -47,6 +48,7 @@ import {
 import { Empty, LoadError, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const CONTACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -152,8 +154,10 @@ export function ContactDetailPage() {
   }
 
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canManageParty = orgMatchesSlug && canManage;
   const stages = useQuery({ ...orpc.crm.pipeline.stages.queryOptions({ input: {} }), enabled: canEdit });
 
   const contactQuery = useQuery({
@@ -267,6 +271,16 @@ export function ContactDetailPage() {
 
   const trimmedWebsite = contact.website?.trim() ?? '';
   const safeWebsite = trimmedWebsite !== '' && isSafePartyWebsiteUrl(trimmedWebsite);
+  const handlePartyMerged = (merged: { partyId: string; keepId: string }) => {
+    toast(t('mergeSuccess'), 'success');
+    if (merged.partyId !== contact.id || merged.keepId === contact.id) return;
+    void navigate({
+      to: '/$slug/contacts/$contactId',
+      params: { slug, contactId: merged.keepId },
+      search: tab === 'all' ? {} : { tab },
+      replace: true,
+    }).catch(() => {});
+  };
   const subtitleParts = [
     contact.kind === 'person' ? contact.jobTitle : null,
     contact.kind === 'person' ? contact.company?.name : null,
@@ -398,6 +412,15 @@ export function ContactDetailPage() {
         </div>
       </header>
 
+      {canEdit && (
+        <CrmPartyDuplicateHints
+          partyId={contact.id}
+          canManage={canManageParty}
+          enabled={orgMatchesSlug}
+          onMerged={handlePartyMerged}
+        />
+      )}
+
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-testid="contact-detail-columns">
         {/* Left structured column (360px on lg+): properties, hygiene, lifecycle, company/people, profile suggestions, attention */}
         <aside className="w-full space-y-4 lg:w-[360px] lg:shrink-0" data-testid="contact-detail-sidebar">
@@ -420,7 +443,12 @@ export function ContactDetailPage() {
             </div>
 
             {editing ? (
-              <EditParty party={contact} ns="contacts" kind={contact.kind} onDone={() => setEditing(false)} />
+              <>
+                <EditParty party={contact} ns="contacts" kind={contact.kind} onDone={() => setEditing(false)} />
+                {canManageParty && (
+                  <CrmMergePartySection contact={contact} enabled={orgMatchesSlug} onMerged={handlePartyMerged} />
+                )}
+              </>
             ) : (
               <dl className="space-y-2.5 text-sm" data-testid="contact-properties-list">
                 <div className="grid grid-cols-[minmax(0,110px)_1fr] gap-2">
@@ -517,6 +545,15 @@ export function ContactDetailPage() {
                   </dd>
                 </div>
               </dl>
+            )}
+
+            {!editing && (
+              <CrmPartyDuplicatesList
+                partyId={contact.id}
+                partyName={contact.name}
+                canManage={canManageParty}
+                enabled={orgMatchesSlug}
+              />
             )}
 
             {!editing && hygieneData && (

@@ -47,6 +47,8 @@ import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from '../compon
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
+import { useFinanceInstalled } from '../components/crm-party-duplicates.tsx';
+import { DuplicateHints } from '../components/party-edit.tsx';
 import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -77,6 +79,7 @@ import {
   type Tri,
 } from '../lib/contact-filter.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 const SCOPE = 'crm.party';
@@ -144,7 +147,11 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const t = useTranslations('contacts');
   const common = useTranslations('common');
   const org = useQuery(orpc.org.get.queryOptions());
+  const financeInstalled = useFinanceInstalled();
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canManage = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
+  const canMergeInCrm = canManage && financeInstalled;
   const canManageConnectors = org.data?.role === 'owner' || org.data?.role === 'admin';
   // The screen's filter and sort: what the bar shows, and what a picked view sets. The server answers for the filter below.
   const [bar, setBar] = useState<ContactFilterState>(EMPTY_CONTACT_FILTER);
@@ -594,6 +601,25 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           )}
         </TabsContent>
         <TabsContent value="list" keepMounted>
+          {canEdit && (
+            <DuplicateHints
+              canManage={canMergeInCrm}
+              enabled={orgMatchesSlug}
+              ns="contacts"
+              kind={kind}
+              sameKindOnly
+              testId="contact-duplicate-merge"
+              onMerged={({ partyId }) => {
+                toast(t('mergeSuccess'), 'success');
+                setSelectedIds((prev) => {
+                  if (!prev.has(partyId)) return prev;
+                  const next = new Set(prev);
+                  next.delete(partyId);
+                  return next;
+                });
+              }}
+            />
+          )}
           <FilterBar
             variant="embedded"
             className="mb-4 rounded-xl border border-border"

@@ -8,14 +8,13 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
 import { SupplierPayablePanel } from '../components/supplier-payable-panel.tsx';
 import { SupplierPaymentsPanel } from '../components/supplier-payments-panel.tsx';
-import { EditParty, MergeParty, PartyDuplicates, refreshParties } from '../components/party-edit.tsx';
+import { DuplicateHints, EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts, type ChartAccount } from '../lib/accounts.ts';
@@ -76,58 +75,6 @@ function DefaultAccount({
       </NativeSelect>
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </>
-  );
-}
-
-// Pairs of vendors that look like one (same enterprise tax code, same phone, or names alike), strongest first, each
-// with "Gộp" for owners and admins.
-function DuplicateHints({ canManage, enabled }: { canManage: boolean; enabled: boolean }) {
-  const t = useTranslations('vendors');
-  const hints = useQuery({
-    ...orpc.parties.duplicateHints.queryOptions({ input: {} }),
-    enabled,
-  });
-  const mark = useMutation(orpc.parties.markDuplicate.mutationOptions({ onSuccess: refreshParties }));
-  if (!enabled || !hints.data || hints.data.length === 0) return null;
-  const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
-  return (
-    <section aria-label={t('hintsTitle')} className="accounting-panel-reveal mb-4 rounded-xl border bg-card p-4">
-      <h2 className="text-sm font-medium text-foreground">{t('hintsTitle')}</h2>
-      <p className="mb-2 text-xs text-subtle-foreground">{t('hintsIntro')}</p>
-      <ul className="flex flex-col gap-2 text-sm">
-        {hints.data.map((h) => (
-          <li key={`${h.keep.id}-${h.duplicate.id}`} className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-foreground">
-              {t('hint', { duplicate: label(h.duplicate), keep: label(h.keep) })}
-              <span className="ml-2 text-xs text-subtle-foreground">{h.reasons.map((r) => t(`reasons.${r}`)).join(', ')}</span>
-            </span>
-            {canManage && (
-              <ConfirmDialog
-                disabled={mark.isPending}
-                title={t('mergeConfirmTitle')}
-                description={t('mergeConfirmDescription', { duplicate: label(h.duplicate), keep: label(h.keep) })}
-                confirm={t('mergeConfirmAction')}
-                render={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                    loading={mark.isPending && mark.variables?.partyId === h.duplicate.id}
-                    disabled={mark.isPending}
-                    data-testid="vendor-duplicate-merge"
-                  />
-                }
-                onConfirm={() => mark.mutate({ partyId: h.duplicate.id, keepId: h.keep.id })}
-              >
-                {t('mergeHint', { keep: h.keep.name })}
-              </ConfirmDialog>
-            )}
-          </li>
-        ))}
-      </ul>
-      {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
-    </section>
   );
 }
 
