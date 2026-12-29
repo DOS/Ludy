@@ -7930,10 +7930,20 @@ export const conversationAvailability = defineQuery({
 });
 
 // Home's "Hôm nay cần bạn" (#2383): the conversations that wait for this member, read by the member's own rule (a thread they may not read, because of a
-// channel limit or a missing direct-message permission, is not here): New and unassigned, or assigned to them, with the customer's message last. One
-// item that counts them and the oldest few, each with the end of the platform's reply window when there is one. No text and no name: the items carry
-// the channel's provider code and an id, and `href` is a path inside the org (Home puts the org in front). A viewer cannot answer, so reads none.
-const TODAY_CONVERSATIONS = 5;
+// channel limit or a missing direct-message permission, is not here): New and unassigned, or assigned to them, with the customer's message last. Grouped
+// by channel provider (#13663) so the user never sees repeated generic rows for the same channel and todayCount() stays exact. No text and no name: the
+// items carry the channel's provider code and count (plus the earliest reply window when present), and `href` is a path inside the org. A viewer reads none.
+const TODAY_CHANNEL_GROUPS = 20;
+const TODAY_CHANNEL_KEYS = new Set([
+  'facebook_page',
+  'instagram',
+  'zalo_oa',
+  'telegram',
+  'whatsapp',
+  'tiktok_shop',
+  'web_chat',
+  'email',
+]);
 export const conversationToday = defineQuery({
   name: 'kernel.conversation.today',
   input: z.strictObject({}),
@@ -7943,22 +7953,53 @@ export const conversationToday = defineQuery({
     if (!me || ctx.role === 'viewer') return [];
     const waiting = sql`FROM ludy_kernel.conversation c JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
       WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND c.kind <> 'lead' AND (c.assignee_user_id IS NULL OR c.assignee_user_id = ${me}::uuid)`;
-    const { rows: total } = await sql<{ n: string }>`SELECT count(*)::text AS n ${waiting}`.execute(ctx.trx);
-    const count = Number(total[0]?.n ?? 0);
-    if (count === 0) return [];
-    const { rows } = await sql<{ id: string; provider: string; reply_window_until: Date | null }>`
-      SELECT c.id, ch.provider, c.reply_window_until ${waiting} ORDER BY c.last_inbound_at ASC NULLS LAST, c.id LIMIT ${TODAY_CONVERSATIONS}`.execute(ctx.trx);
-    const items: TodayItem[] = [{ kind: 'message', app: 'conversations', id: 'unanswered', title: { key: 'conversations.unanswered', params: { count } }, count, href: '/social/inbox?status=new' }];
-    for (const r of rows) {
-      items.push({
+    const { rows } = await sql<{
+      provider: string;
+      n: string;
+      single_conversation_id: string | null;
+      single_channel_id: string | null;
+      earliest_reply_window: Date | null;
+    }>`
+      SELECT
+        ch.provider,
+        count(*)::text AS n,
+        CASE WHEN count(*) = 1 THEN min(c.id::text) ELSE NULL END AS single_conversation_id,
+        CASE WHEN count(DISTINCT c.channel_connection_id) = 1 THEN min(c.channel_connection_id::text) ELSE NULL END AS single_channel_id,
+        min(c.reply_window_until) FILTER (WHERE c.reply_window_until > now()) AS earliest_reply_window
+      ${waiting}
+      GROUP BY ch.provider
+      ORDER BY count(*) DESC, ch.provider ASC
+      LIMIT ${TODAY_CHANNEL_GROUPS}`.execute(ctx.trx);
+    if (rows.length === 0) return [];
+    const items: TodayItem[] = rows.map((r) => {
+      const count = Number(r.n);
+      const href = r.single_conversation_id
+        ? `/social/inbox?c=${r.single_conversation_id}`
+        : r.single_channel_id
+          ? `/social/inbox?status=new&channel=${r.single_channel_id}`
+          : '/social/inbox?status=new';
+      if (count === 1 && r.single_conversation_id) {
+        return {
+          kind: 'message',
+          app: 'conversations',
+          id: `channel:${r.provider}`,
+          title: { key: 'conversations.oneUnanswered', params: { provider: r.provider } },
+          count: 1,
+          ...(r.earliest_reply_window ? { dueAt: r.earliest_reply_window.toISOString() } : {}),
+          href,
+        };
+      }
+      const channelKey = TODAY_CHANNEL_KEYS.has(r.provider) ? r.provider : 'other';
+      return {
         kind: 'message',
         app: 'conversations',
-        id: `conversation:${r.id}`,
-        title: { key: 'conversations.oneUnanswered', params: { provider: r.provider } },
-        ...(r.reply_window_until ? { dueAt: r.reply_window_until.toISOString() } : {}),
-        href: `/social/inbox?c=${r.id}`,
-      });
-    }
+        id: `channel:${r.provider}`,
+        title: { key: `conversations.channelUnanswered.${channelKey}`, params: { count } },
+        count,
+        ...(r.earliest_reply_window ? { dueAt: r.earliest_reply_window.toISOString() } : {}),
+        href,
+      };
+    });
     return zTodayItems.parse(items);
   },
 });

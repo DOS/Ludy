@@ -1419,6 +1419,17 @@ export const en = {
       conversations: {
         unanswered: '{count, plural, one {# customer message is} other {# customer messages are}} waiting for a reply',
         oneUnanswered: '{provider, select, facebook_page {A customer on Facebook is} instagram {A customer on Instagram is} zalo_oa {A customer on Zalo is} telegram {A customer on Telegram is} whatsapp {A customer on WhatsApp is} tiktok_shop {A customer on TikTok Shop is} web_chat {A visitor on Website chat is} other {A customer is}} waiting for a reply',
+        channelUnanswered: {
+          facebook_page: '{count, plural, one {# customer on Facebook is} other {# customers on Facebook are}} waiting for a reply',
+          instagram: '{count, plural, one {# customer on Instagram is} other {# customers on Instagram are}} waiting for a reply',
+          zalo_oa: '{count, plural, one {# customer on Zalo is} other {# customers on Zalo are}} waiting for a reply',
+          telegram: '{count, plural, one {# customer on Telegram is} other {# customers on Telegram are}} waiting for a reply',
+          whatsapp: '{count, plural, one {# customer on WhatsApp is} other {# customers on WhatsApp are}} waiting for a reply',
+          tiktok_shop: '{count, plural, one {# customer on TikTok Shop is} other {# customers on TikTok Shop are}} waiting for a reply',
+          web_chat: '{count, plural, one {# visitor on Website chat is} other {# visitors on Website chat are}} waiting for a reply',
+          email: '{count, plural, one {# customer via email is} other {# customers via email are}} waiting for a reply',
+          other: '{count, plural, one {# customer is} other {# customers are}} waiting for a reply',
+        },
       },
       projects: {
         taskOverdue: 'A project task for you is overdue',

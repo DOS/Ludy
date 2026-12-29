@@ -1449,6 +1449,17 @@ export const vi = {
       conversations: {
         unanswered: '{count, plural, other {# tin nhắn của khách}} đang chờ bạn trả lời',
         oneUnanswered: '{provider, select, facebook_page {Một khách trên Facebook} instagram {Một khách trên Instagram} zalo_oa {Một khách trên Zalo} telegram {Một khách trên Telegram} whatsapp {Một khách trên WhatsApp} tiktok_shop {Một khách trên TikTok Shop} web_chat {Một khách trên Chat trực tuyến} other {Một khách}} đang chờ bạn trả lời',
+        channelUnanswered: {
+          facebook_page: '{count, plural, other {# khách trên Facebook}} đang chờ bạn trả lời',
+          instagram: '{count, plural, other {# khách trên Instagram}} đang chờ bạn trả lời',
+          zalo_oa: '{count, plural, other {# khách trên Zalo}} đang chờ bạn trả lời',
+          telegram: '{count, plural, other {# khách trên Telegram}} đang chờ bạn trả lời',
+          whatsapp: '{count, plural, other {# khách trên WhatsApp}} đang chờ bạn trả lời',
+          tiktok_shop: '{count, plural, other {# khách trên TikTok Shop}} đang chờ bạn trả lời',
+          web_chat: '{count, plural, other {# khách trên Chat trực tuyến}} đang chờ bạn trả lời',
+          email: '{count, plural, other {# khách qua email}} đang chờ bạn trả lời',
+          other: '{count, plural, other {# khách}} đang chờ bạn trả lời',
+        },
       },
       projects: {
         taskOverdue: 'Một việc dự án của bạn đã quá hạn',
