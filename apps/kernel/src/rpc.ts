@@ -140,6 +140,7 @@ import {
   listHostedMailboxesRpc,
   registerHostedDomainRpc,
   removeHostedDomainRpc,
+  resetHostedMailboxPasswordRpc,
   resumeHostedMailboxRpc,
   setHostedMailboxAliasesRpc,
   suspendHostedMailboxRpc,
@@ -24532,6 +24533,12 @@ export function createRpcHandler(
         inMail(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới bàn giao được hộp thư công ty');
           return transferHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      resetPassword: os.mailHosted.resetPassword.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đặt lại được mật khẩu hộp thư công ty');
+          return resetHostedMailboxPasswordRpc(mailHostedDeps(), orgId, actor, input);
         }),
       ),
     },

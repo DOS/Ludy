@@ -348,6 +348,8 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { runMailDomainChecks } from './mail-domain-check.ts';
+import { runMailHostedRevokeJob, type MailHostedRevokeJob } from './mail-hosted-revoke.ts';
+import type { MailboxProvisioningAdapter } from '@ludy/mail';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
@@ -1829,6 +1831,8 @@ export interface WorkerDeps {
     bitbucket?: BitbucketClient;
     // Ludy Mail provider adapters (#13487, Refs #13355, ADR-0071): Gmail, Outlook, DNS-pinned IMAP/SMTP, and local sandbox.
     mailProviders?: MailProvidersBundle;
+    // Ludy Mail Phase 2 hosted mailbox provisioning adapter (#13566, Refs #13355, ADR-0071): Stalwart / external_imap / sandbox.
+    mailProvisioning?: MailboxProvisioningAdapter;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -2128,7 +2132,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke, QUEUES.mailHostedRevoke]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
     loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue, QUEUES.mailSend]),
@@ -5154,6 +5158,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job) return;
       await runMailRevokeJob({ runtime: deps.runtime }, job.data);
     });
+    await boss.work<MailHostedRevokeJob>(QUEUES.mailHostedRevoke, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailHostedRevokeJob(
+        {
+          runtime: deps.runtime,
+          workerDb: deps.workerDb,
+          provisioning: deps.channels?.mailProvisioning,
+        },
+        job.data,
+      );
+    });
     await boss.work<MailAiTriageJob>(QUEUES.mailAiTriage, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       const outcome = await runMailAiTriageJob(
@@ -7093,13 +7108,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 return sendExtractJob(boss, row, priorities.get(row) ?? 0);
               }
               if (row.type === 'kernel.org.export_requested') {
-                return boss.send(QUEUES.orgExport, { orgId: row.org_id } satisfies OrgExportJob, {
+                const exportJob = await boss.send(QUEUES.orgExport, { orgId: row.org_id } satisfies OrgExportJob, {
                   // One export per org queued or running at a time; a request while one runs is not queued twice.
                   singletonKey: jobKey(row.org_id, QUEUES.orgExport, 'org'),
                   retryLimit: ORG_EXPORT_RETRY_LIMIT,
                   retryDelay: 60,
                   retryBackoff: true,
                 });
+                if (ludyMail) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    { kind: 'org_offboard_suspend', orgId: row.org_id } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, 'org-offboard'),
+                      retryLimit: 12,
+                      retryDelay: 60,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return exportJob;
               }
               // A person asked for a first comment again (#587): on the channel's publish queue, keyed apart from its
               // publish job.
@@ -7201,7 +7229,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes even while Mail is off.
+              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes and shared memberships even while Mail is off.
               if (ludyMail && row.type === 'kernel.member.removed') {
                 const userId = String(row.payload.userId ?? row.payload.user_id ?? '');
                 if (userId) {
@@ -7212,6 +7240,50 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       singletonKey: jobKey(row.org_id, QUEUES.mailRevoke, userId),
                       retryLimit: 3,
                       retryDelay: 5,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              // Durable Stalwart principal revocation before releasing a 7-day failing hosted domain claim (#13566, Refs #13355).
+              if (ludyMail && row.type === 'mail.hosted_domain.claim_release_requested') {
+                const hostedDomainId = String(row.payload.hostedDomainId ?? '');
+                if (hostedDomainId) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    { kind: 'domain_claim_release', orgId: row.org_id, hostedDomainId } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `domain:${hostedDomainId}`),
+                      retryLimit: 12,
+                      retryDelay: 60,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              // Durable Stalwart credential rotation (and zero-member suspension) when a member leaves (#13566, Refs #13355).
+              if (ludyMail && row.type === 'mail.hosted_mailbox.member_offboard_revoke_requested') {
+                const userId = String(row.payload.userId ?? '');
+                const mailboxIds = Array.isArray(row.payload.mailboxIds)
+                  ? row.payload.mailboxIds.filter((id): id is string => typeof id === 'string')
+                  : [];
+                const suspendMailboxIds = Array.isArray(row.payload.suspendMailboxIds)
+                  ? row.payload.suspendMailboxIds.filter((id): id is string => typeof id === 'string')
+                  : [];
+                if (userId && mailboxIds.length > 0) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    {
+                      kind: 'member_offboard',
+                      orgId: row.org_id,
+                      userId,
+                      mailboxIds,
+                      suspendMailboxIds,
+                    } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `member:${row.event_id}`),
+                      retryLimit: 12,
+                      retryDelay: 60,
                       retryBackoff: true,
                     },
                   );

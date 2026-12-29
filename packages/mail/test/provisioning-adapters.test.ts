@@ -459,4 +459,273 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
 
     await expect(adapter.provisionDomain({ domain: 'example.com' })).rejects.toMatchObject({ code: 'UNREACHABLE' });
   });
+
+  it('rotates credentials cleanly across sandbox, external_imap, and Stalwart while redacting secrets', async () => {
+    const sandbox = new SandboxMailboxProvisioningAdapter();
+    await sandbox.createMailbox({ domain: 'example.com', localPart: 'ops', displayName: 'Ops' });
+    const rotatedSandbox = await sandbox.rotatePassword({
+      address: 'ops@example.com',
+      newPassword: 'SandboxRotatedPassword-1234',
+      reason: 'Member offboarded',
+    });
+    expect(rotatedSandbox).toEqual({
+      provider: 'sandbox',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: false,
+    });
+    expect(sandbox.getMailbox('ops@example.com')?.passwordRotationCount).toBe(1);
+    await expect(
+      sandbox.rotatePassword({ address: 'missing@example.com', newPassword: 'SandboxRotatedPassword-1234' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_NOT_FOUND' });
+
+    const external = new ExternalImapMailboxProvisioningAdapter();
+    await external.createMailbox({ domain: 'example.com', localPart: 'ops' });
+    expect(
+      await external.rotatePassword({
+        address: 'ops@example.com',
+        newPassword: 'ExternalRotatedPassword-1234',
+      }),
+    ).toEqual({
+      provider: 'external_imap',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: true,
+      operatorActionHint: 'external_imap.rotate_password',
+    });
+
+    const patchCalls: Array<{ method: string; path: string; body: unknown }> = [];
+    const rotatedFixture = 'rotated-test-pass-fixture';
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      patchCalls.push({ method: init?.method ?? 'GET', path: url.pathname, body });
+      if (url.pathname.endsWith('missing%40example.com')) {
+        return jsonResponse(404, { error: 'notFound' });
+      }
+      if (url.pathname.endsWith('fail%40example.com')) {
+        return jsonResponse(500, { error: 'internalError', details: `leaked ${rotatedFixture}` });
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-rotate-test' },
+      fetch: fetchMock,
+    });
+
+    const res = await stalwart.rotatePassword({
+      address: 'ops@example.com',
+      newPassword: rotatedFixture,
+      reason: 'Member offboarded',
+    });
+    expect(res).toEqual({
+      provider: 'stalwart',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: false,
+    });
+    expect(patchCalls[0]).toEqual({
+      method: 'PATCH',
+      path: '/api/principal/ops%40example.com',
+      body: [{ action: 'set', field: 'secrets', value: [rotatedFixture] }],
+    });
+
+    await expect(
+      stalwart.rotatePassword({ address: 'missing@example.com', newPassword: rotatedFixture }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_NOT_FOUND' });
+
+    let err: unknown;
+    try {
+      await stalwart.rotatePassword({ address: 'fail@example.com', newPassword: rotatedFixture });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err).toBeInstanceOf(ProvisioningError);
+    expect((err as ProvisioningError).code).toBe('UNREACHABLE');
+    expect((err as ProvisioningError).message).not.toContain(rotatedFixture);
+  });
+
+  it('Stalwart rollbackTransfer removes newly added target alias, restores source principal email, and resumes source', async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const principals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
+      ['an@example.com', { emails: ['an@example.com'], disabledPermissions: [] }],
+      ['mgr@example.com', { emails: ['mgr@example.com'], disabledPermissions: [] }],
+    ]);
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      calls.push({ method, path: url.pathname, body });
+      const addr = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+      const principal = principals.get(addr);
+      if (!principal) return jsonResponse(404, { error: 'notFound' });
+      if (method === 'GET') {
+        return jsonResponse(200, { data: { name: addr, emails: [...principal.emails] } });
+      }
+      if (method === 'PATCH' && Array.isArray(body)) {
+        for (const op of body as Array<{ action: string; field: string; value: string }>) {
+          if (op.field === 'emails' && op.action === 'removeItem') {
+            principal.emails = principal.emails.filter((e) => e !== op.value);
+          } else if (op.field === 'emails' && op.action === 'addItem') {
+            if (!principal.emails.includes(op.value)) principal.emails.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'addItem') {
+            if (!principal.disabledPermissions.includes(op.value)) principal.disabledPermissions.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'removeItem') {
+            principal.disabledPermissions = principal.disabledPermissions.filter((p) => p !== op.value);
+          }
+        }
+        return jsonResponse(200, { ok: true });
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-rollback-test' },
+      fetch: fetchMock,
+    });
+
+    await stalwart.transferMailbox({
+      sourceAddress: 'an@example.com',
+      targetAddress: 'mgr@example.com',
+      mode: 'alias_and_suspend',
+      suspendSource: true,
+      addSourceAsAlias: true,
+    });
+    expect(principals.get('an@example.com')?.emails).toEqual([]);
+    expect(principals.get('mgr@example.com')?.emails).toEqual(['mgr@example.com', 'an@example.com']);
+    expect(principals.get('an@example.com')?.disabledPermissions.length).toBeGreaterThan(0);
+
+    await stalwart.rollbackTransfer({
+      sourceAddress: 'an@example.com',
+      targetAddress: 'mgr@example.com',
+      removeAlias: true,
+      restoreSourceEmail: true,
+      resumeSource: true,
+    });
+    expect(principals.get('an@example.com')?.emails).toEqual(['an@example.com']);
+    expect(principals.get('mgr@example.com')?.emails).toEqual(['mgr@example.com']);
+    expect(principals.get('an@example.com')?.disabledPermissions).toEqual([]);
+
+    // Skipping alias removal preserves an existing alias on target.
+    principals.get('mgr@example.com')!.emails.push('an@example.com');
+    await stalwart.rollbackTransfer({
+      sourceAddress: 'an@example.com',
+      targetAddress: 'mgr@example.com',
+      removeAlias: false,
+      restoreSourceEmail: false,
+      resumeSource: false,
+    });
+    expect(principals.get('mgr@example.com')?.emails).toContain('an@example.com');
+    expect(calls.length).toBeGreaterThan(4);
+  });
+
+  it('Stalwart transferMailbox resumes source and restores source email if addAlias fails upstream', async () => {
+    const principals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
+      ['an@example.com', { emails: ['an@example.com'], disabledPermissions: [] }],
+      ['mgr@example.com', { emails: ['mgr@example.com'], disabledPermissions: [] }],
+    ]);
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      const addr = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+      const principal = principals.get(addr);
+      if (!principal) return jsonResponse(404, { error: 'notFound' });
+      if (method === 'GET') {
+        return jsonResponse(200, {
+          data: { name: addr, emails: [...principal.emails], disabledPermissions: [...principal.disabledPermissions] },
+        });
+      }
+      if (method === 'PATCH' && addr === 'mgr@example.com') {
+        // Simulate upstream failure when attaching alias to target.
+        return jsonResponse(500, { error: 'internalError' });
+      }
+      if (method === 'PATCH' && Array.isArray(body)) {
+        for (const op of body as Array<{ action: string; field: string; value: string }>) {
+          if (op.field === 'emails' && op.action === 'removeItem') {
+            principal.emails = principal.emails.filter((e) => e !== op.value);
+          } else if (op.field === 'emails' && op.action === 'addItem') {
+            if (!principal.emails.includes(op.value)) principal.emails.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'addItem') {
+            if (!principal.disabledPermissions.includes(op.value)) principal.disabledPermissions.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'removeItem') {
+            principal.disabledPermissions = principal.disabledPermissions.filter((p) => p !== op.value);
+          }
+        }
+        return jsonResponse(200, { ok: true });
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-upstream-fail-test' },
+      fetch: fetchMock,
+    });
+
+    await expect(
+      stalwart.transferMailbox({
+        sourceAddress: 'an@example.com',
+        targetAddress: 'mgr@example.com',
+        mode: 'alias_and_suspend',
+        suspendSource: true,
+        addSourceAsAlias: true,
+      }),
+    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
+
+    // Source must remain routable and unsuspended after upstream failure.
+    expect(principals.get('an@example.com')?.emails).toEqual(['an@example.com']);
+    expect(principals.get('an@example.com')?.disabledPermissions).toEqual([]);
+  });
+
+  it('Stalwart rollbackTransfer still resumes source even when removeAlias fails', async () => {
+    const principals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
+      ['an@example.com', { emails: [], disabledPermissions: ['imap-authenticate'] }],
+      ['mgr@example.com', { emails: ['mgr@example.com', 'an@example.com'], disabledPermissions: [] }],
+    ]);
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      const addr = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+      if (method === 'PATCH' && addr === 'mgr@example.com') {
+        return jsonResponse(500, { error: 'internalError' });
+      }
+      const principal = principals.get(addr);
+      if (!principal) return jsonResponse(404, { error: 'notFound' });
+      if (method === 'PATCH' && Array.isArray(body)) {
+        for (const op of body as Array<{ action: string; field: string; value: string }>) {
+          if (op.field === 'emails' && op.action === 'addItem') {
+            if (!principal.emails.includes(op.value)) principal.emails.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'removeItem') {
+            principal.disabledPermissions = principal.disabledPermissions.filter((p) => p !== op.value);
+          }
+        }
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-partial-rollback' },
+      fetch: fetchMock,
+    });
+
+    await expect(
+      stalwart.rollbackTransfer({
+        sourceAddress: 'an@example.com',
+        targetAddress: 'mgr@example.com',
+        removeAlias: true,
+        restoreSourceEmail: true,
+        resumeSource: true,
+      }),
+    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
+
+    // Despite removeAlias failing, restoreSourceEmail and resumeMailbox still executed independently.
+    expect(principals.get('an@example.com')?.emails).toEqual(['an@example.com']);
+    expect(principals.get('an@example.com')?.disabledPermissions).toEqual([]);
+  });
 });

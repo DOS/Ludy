@@ -16,6 +16,8 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRollbackTransferInput,
+  zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
   type AliasResult,
@@ -29,6 +31,9 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RollbackTransferInput,
+  type RotateMailboxPasswordInput,
+  type RotateMailboxPasswordResult,
   type TransferMailboxInput,
   type TransferMailboxResult,
 } from './types.ts';
@@ -511,6 +516,16 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
     return root;
   }
 
+  private extractPrincipalDisabledPermissions(payload: unknown): string[] {
+    const candidate = this.extractPrincipalRecord(payload);
+    if (!candidate) return [];
+    const rawPerms = candidate.disabledPermissions;
+    if (!Array.isArray(rawPerms)) return [];
+    return rawPerms
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim().toLowerCase());
+  }
+
   private extractPrincipalEmails(payload: unknown): string[] {
     const candidate = this.extractPrincipalRecord(payload);
     if (!candidate) return [];
@@ -762,6 +777,35 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
     };
   }
 
+  async rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult> {
+    const parsed = parseProvisioningInput(zRotateMailboxPasswordInput, input, this.provider);
+    const extraSecrets = [parsed.newPassword];
+    const res = await this.request(
+      'PATCH',
+      ['principal', parsed.address],
+      [{ action: 'set', field: 'secrets', value: [parsed.newPassword] }],
+      extraSecrets,
+    );
+    if (res.status === 404) {
+      throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
+        httpStatus: 404,
+        secrets: extraSecrets,
+      });
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ProvisioningError('UNREACHABLE', this.provider, 'Unexpected Stalwart response while rotating mailbox credentials', {
+        httpStatus: res.status,
+        secrets: extraSecrets,
+      });
+    }
+    return {
+      provider: this.provider,
+      address: parsed.address,
+      status: 'rotated',
+      operatorManaged: false,
+    };
+  }
+
   async deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult> {
     const parsed = parseProvisioningInput(zDeleteMailboxInput, input, this.provider);
     const idempotent = parsed.idempotent ?? true;
@@ -837,6 +881,9 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
     const archiveFolderName = transferArchiveFolderName(parsed.sourceAddress);
 
+    const priorDisabled = new Set(this.extractPrincipalDisabledPermissions(sourceLookup.json));
+    const wasAlreadySuspended = STALWART_SUSPEND_PERMISSIONS.every((perm) => priorDisabled.has(perm.toLowerCase()));
+
     let sourceSuspended = false;
     if (suspendSource) {
       await this.suspendMailbox({ address: parsed.sourceAddress });
@@ -848,21 +895,21 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       // Detach the departing address from the suspended principal before binding it as a delivery alias on target.
       const sourceEmails = this.extractPrincipalEmails(sourceLookup.json);
       let detachedSource = false;
-      if (sourceEmails.includes(parsed.sourceAddress)) {
-        const detachRes = await this.request('PATCH', ['principal', parsed.sourceAddress], [
-          { action: 'removeItem', field: 'emails', value: parsed.sourceAddress },
-        ]);
-        if (detachRes.status < 200 || detachRes.status >= 300) {
-          throw new ProvisioningError(
-            'UNREACHABLE',
-            this.provider,
-            'Unexpected Stalwart response while detaching source address during transfer',
-            { httpStatus: detachRes.status },
-          );
-        }
-        detachedSource = true;
-      }
       try {
+        if (sourceEmails.includes(parsed.sourceAddress)) {
+          const detachRes = await this.request('PATCH', ['principal', parsed.sourceAddress], [
+            { action: 'removeItem', field: 'emails', value: parsed.sourceAddress },
+          ]);
+          if (detachRes.status < 200 || detachRes.status >= 300) {
+            throw new ProvisioningError(
+              'UNREACHABLE',
+              this.provider,
+              'Unexpected Stalwart response while detaching source address during transfer',
+              { httpStatus: detachRes.status },
+            );
+          }
+          detachedSource = true;
+        }
         await this.addAlias({
           mailboxAddress: parsed.targetAddress,
           aliasAddress: parsed.sourceAddress,
@@ -874,6 +921,13 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
           await this.request('PATCH', ['principal', parsed.sourceAddress], [
             { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
           ]).catch(() => undefined);
+        }
+        if (sourceSuspended && !wasAlreadySuspended) {
+          // Resume source if this call suspended it so DB (still active) and Stalwart stay aligned (#13566).
+          await this.resumeMailbox({
+            address: parsed.sourceAddress,
+            reason: 'Compensating failed mailbox transfer',
+          }).catch(() => undefined);
         }
         throw error;
       }
@@ -890,6 +944,57 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       archiveFolderName,
       operatorManaged: false,
     };
+  }
+
+  async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
+    const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    // Run every compensation step independently so a failure in removeAlias or email restore never skips resumeMailbox (#13566).
+    const failures: string[] = [];
+    if (parsed.removeAlias) {
+      try {
+        await this.removeAlias({
+          mailboxAddress: parsed.targetAddress,
+          aliasAddress: parsed.sourceAddress,
+          idempotent: true,
+        });
+      } catch (error) {
+        failures.push(`removeAlias:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
+      }
+    }
+    if (parsed.restoreSourceEmail) {
+      try {
+        const res = await this.request('PATCH', ['principal', parsed.sourceAddress], [
+          { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
+        ]);
+        if (res.status !== 409 && (res.status < 200 || res.status >= 300)) {
+          throw new ProvisioningError(
+            'UNREACHABLE',
+            this.provider,
+            'Unexpected Stalwart response while restoring source email during transfer rollback',
+            { httpStatus: res.status },
+          );
+        }
+      } catch (error) {
+        failures.push(`restoreSourceEmail:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
+      }
+    }
+    if (parsed.resumeSource) {
+      try {
+        await this.resumeMailbox({
+          address: parsed.sourceAddress,
+          reason: 'Compensating failed mailbox transfer commit',
+        });
+      } catch (error) {
+        failures.push(`resumeSource:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new ProvisioningError(
+        'UNREACHABLE',
+        this.provider,
+        `Transfer rollback had partial failures (${failures.join(', ')})`,
+      );
+    }
   }
 }
 

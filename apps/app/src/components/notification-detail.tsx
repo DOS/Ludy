@@ -307,6 +307,19 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         const reason = emailDomainFailingReason(n.detail.reason);
         return t(`text.email_domain_failing_${reason}`, { domain });
       }
+      case 'mail.hosted_mailbox_password_rotated':
+        return t(
+          n.detail.mode === 'manual_required'
+            ? 'text.mail_hosted_mailbox_password_manual_required'
+            : 'text.mail_hosted_mailbox_password_rotated',
+          {
+            email: n.detail.emailAddress ?? '',
+          },
+        );
+      case 'mail.hosted_domain_ownership_failing':
+        return t('text.mail_hosted_domain_ownership_failing', {
+          domain: n.detail.domain ?? '',
+        });
       case 'sign.approval_requested':
         return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
       case 'sign.approval_approved':
@@ -403,6 +416,10 @@ export function useNotificationTitle() {
         return titles('crm_zns_cap_reached');
       case 'email.domain_failing':
         return titles('email_domain_failing');
+      case 'mail.hosted_mailbox_password_rotated':
+        return titles('mail_hosted_mailbox_password_rotated');
+      case 'mail.hosted_domain_ownership_failing':
+        return titles('mail_hosted_domain_ownership_failing');
       case 'kernel.personal_data_notice':
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':

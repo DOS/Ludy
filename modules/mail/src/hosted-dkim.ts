@@ -242,6 +242,8 @@ export interface HostedDomainStatusTiming {
   nowMs: number;
   unavailableSinceMs: number | null;
   failingSinceMs: number | null;
+  ownershipLostSinceMs?: number | null | undefined;
+  ownershipLostConclusively?: boolean | undefined;
 }
 
 export function provesHostedDomain(evalResult: Pick<HostedDomainCheckEval, 'mxVerified' | 'spfVerified' | 'dkimVerified' | 'dmarcVerified'>): boolean {
@@ -254,11 +256,9 @@ export function nextHostedDomainStatus(
   heldByAnotherOrg: boolean,
   timing?: HostedDomainStatusTiming,
 ): HostedDomainStatusStep {
-  const failingElapsedMs = timing && timing.failingSinceMs !== null ? Math.max(0, timing.nowMs - timing.failingSinceMs) : 0;
   if (evaluation.unavailable) {
-    if (previous === 'failing' && failingElapsedMs >= HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
-      return { status: 'pending', heldElsewhere: false, nextCheckSeconds: HOSTED_NEXT_CHECK_SECONDS.pending };
-    }
+    // Never release a failing domain claim on a transient/prolonged DNS resolver outage;
+    // only a conclusive ownership failure (both MX and DKIM failing for 7 days) may expire the hold (#13566).
     const unavailableElapsedMs =
       timing && timing.unavailableSinceMs !== null ? Math.max(0, timing.nowMs - timing.unavailableSinceMs) : 0;
     if (previous === 'verified' && unavailableElapsedMs >= HOSTED_DNS_UNAVAILABLE_LIMIT_SECONDS * 1000) {
@@ -278,7 +278,18 @@ export function nextHostedDomainStatus(
   if (previous === 'pending') {
     return { status: 'pending', heldElsewhere: false, nextCheckSeconds: HOSTED_NEXT_CHECK_SECONDS.pending };
   }
-  if (previous === 'failing' && failingElapsedMs >= HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
+  // Only expire the 7-day hold into 'pending' when domain ownership is conclusively lost
+  // (both MX and DKIM failing for >= 7 days from ownershipLostSinceMs), never for SPF/DMARC-only hygiene issues
+  // or time spent in resolver outage (#13566).
+  const ownershipLost =
+    timing?.ownershipLostConclusively !== undefined
+      ? timing.ownershipLostConclusively
+      : !evaluation.mxVerified && !evaluation.dkimVerified;
+  const ownershipElapsedMs =
+    timing && timing.ownershipLostSinceMs !== undefined && timing.ownershipLostSinceMs !== null
+      ? Math.max(0, timing.nowMs - timing.ownershipLostSinceMs)
+      : 0;
+  if (previous === 'failing' && ownershipLost && ownershipElapsedMs >= HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
     return { status: 'pending', heldElsewhere: false, nextCheckSeconds: HOSTED_NEXT_CHECK_SECONDS.pending };
   }
   return { status: 'failing', heldElsewhere: false, nextCheckSeconds: HOSTED_NEXT_CHECK_SECONDS.pending };

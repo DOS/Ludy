@@ -96,6 +96,8 @@ describe('which events wait', () => {
     for (const type of NEVER_HELD_EVENTS) expect(heldAppOf(type), type).toBeNull();
     expect(heldAppOf('social.variant.remove_requested')).toBeNull();
     expect(heldAppOf('mail.mailbox.disconnect_requested')).toBeNull();
+    expect(heldAppOf('mail.hosted_mailbox.member_offboard_revoke_requested')).toBeNull();
+    expect(heldAppOf('mail.hosted_domain.claim_release_requested')).toBeNull();
     // The notice of a failed planned takedown reaches the owners while Social is off (#3456), so it is not parked either.
     expect(heldAppOf('social.variant.remove_failed')).toBeNull();
     // The combined notice of late posts is only ever emitted while Social is on, so it keeps the app's own rule and waits if the app goes off before it is relayed.

@@ -346,6 +346,21 @@ export interface DeleteMailboxResult {
   operatorActionHint?: string | undefined;
 }
 
+export const zRotateMailboxPasswordInput = z.strictObject({
+  address: zMailboxAddress,
+  newPassword: zInitialPassword,
+  reason: zDisplayName.optional(),
+});
+export type RotateMailboxPasswordInput = z.input<typeof zRotateMailboxPasswordInput>;
+
+export interface RotateMailboxPasswordResult {
+  provider: MailboxProvisioningProvider;
+  address: string;
+  status: 'rotated';
+  operatorManaged: boolean;
+  operatorActionHint?: string | undefined;
+}
+
 export const zTransferMailboxInput = z
   .strictObject({
     sourceAddress: zMailboxAddress,
@@ -394,6 +409,19 @@ export function transferArchiveFolderName(sourceAddress: string): string {
   return `Archive/${localPart}`;
 }
 
+export const zRollbackTransferInput = z
+  .strictObject({
+    sourceAddress: zMailboxAddress,
+    targetAddress: zMailboxAddress,
+    removeAlias: z.boolean(),
+    restoreSourceEmail: z.boolean(),
+    resumeSource: z.boolean(),
+  })
+  .refine((v) => v.sourceAddress !== v.targetAddress, {
+    message: 'Transfer target mailbox must differ from source mailbox',
+  });
+export type RollbackTransferInput = z.input<typeof zRollbackTransferInput>;
+
 export interface MailboxProvisioningAdapter {
   readonly provider: MailboxProvisioningProvider;
   provisionDomain(input: ProvisionDomainInput): Promise<ProvisionDomainResult>;
@@ -402,6 +430,8 @@ export interface MailboxProvisioningAdapter {
   removeAlias(input: AliasInput): Promise<RemoveAliasResult>;
   suspendMailbox(input: MailboxRefInput): Promise<MailboxStatusResult>;
   resumeMailbox(input: MailboxRefInput): Promise<MailboxStatusResult>;
+  rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult>;
   deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult>;
   transferMailbox(input: TransferMailboxInput): Promise<TransferMailboxResult>;
+  rollbackTransfer?(input: RollbackTransferInput): Promise<void>;
 }

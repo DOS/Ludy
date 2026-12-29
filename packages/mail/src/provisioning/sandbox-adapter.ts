@@ -13,6 +13,8 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRollbackTransferInput,
+  zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
   type AliasResult,
@@ -26,6 +28,9 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RollbackTransferInput,
+  type RotateMailboxPasswordInput,
+  type RotateMailboxPasswordResult,
   type TransferMailboxInput,
   type TransferMailboxResult,
 } from './types.ts';
@@ -44,6 +49,7 @@ export interface SandboxMailboxRecord {
   readonly displayName: string | null;
   readonly quotaBytes: number;
   readonly status: 'active' | 'suspended';
+  readonly passwordRotationCount: number;
   readonly aliases: readonly string[];
   readonly receivedTransfers: readonly {
     readonly sourceAddress: string;
@@ -59,6 +65,7 @@ interface InternalMailboxState {
   displayName: string | null;
   quotaBytes: number;
   status: 'active' | 'suspended';
+  passwordRotationCount: number;
   aliases: Set<string>;
   receivedTransfers: Array<{ sourceAddress: string; archiveFolderName: string }>;
 }
@@ -147,6 +154,7 @@ export class SandboxMailboxProvisioningAdapter implements MailboxProvisioningAda
       displayName: parsed.displayName ?? null,
       quotaBytes,
       status: 'active',
+      passwordRotationCount: 0,
       aliases: new Set<string>(),
       receivedTransfers: [],
     };
@@ -262,6 +270,23 @@ export class SandboxMailboxProvisioningAdapter implements MailboxProvisioningAda
     };
   }
 
+  async rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult> {
+    const parsed = parseProvisioningInput(zRotateMailboxPasswordInput, input, this.provider);
+    const mailbox = this.mailboxes.get(parsed.address);
+    if (!mailbox) {
+      throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
+        secrets: [parsed.newPassword],
+      });
+    }
+    mailbox.passwordRotationCount += 1;
+    return {
+      provider: this.provider,
+      address: mailbox.address,
+      status: 'rotated',
+      operatorManaged: false,
+    };
+  }
+
   async deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult> {
     const parsed = parseProvisioningInput(zDeleteMailboxInput, input, this.provider);
     const idempotent = parsed.idempotent ?? true;
@@ -343,6 +368,23 @@ export class SandboxMailboxProvisioningAdapter implements MailboxProvisioningAda
     };
   }
 
+  async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
+    const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    if (parsed.removeAlias) {
+      await this.removeAlias({
+        mailboxAddress: parsed.targetAddress,
+        aliasAddress: parsed.sourceAddress,
+        idempotent: true,
+      });
+    }
+    if (parsed.resumeSource) {
+      await this.resumeMailbox({
+        address: parsed.sourceAddress,
+        reason: 'Compensating failed mailbox transfer commit',
+      });
+    }
+  }
+
   getDomain(domain: string): SandboxDomainRecord | null {
     const normalized = normalizeHostedDomain(domain);
     return normalized ? (this.domains.get(normalized) ?? null) : null;
@@ -360,6 +402,7 @@ export class SandboxMailboxProvisioningAdapter implements MailboxProvisioningAda
       displayName: state.displayName,
       quotaBytes: state.quotaBytes,
       status: state.status,
+      passwordRotationCount: state.passwordRotationCount,
       aliases: [...state.aliases].sort(),
       receivedTransfers: state.receivedTransfers.map((entry) => ({ ...entry })),
     };
