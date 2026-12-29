@@ -806,6 +806,17 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       />,
     );
     expect(container.querySelector(laterSelector)).not.toBeNull();
+    // An unconfirmed second try may have been delivered too.
+    await rerender(
+      <MailWorkspace
+        {...props}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [SAMPLE_MESSAGE_HTML, failed, { ...failed, id: 'msg-again', status: 'ambiguous' }],
+        }}
+      />,
+    );
+    expect(container.querySelector(laterSelector)).not.toBeNull();
 
     // A viewer has no button, and the notice does not mention it.
     await rerender(
