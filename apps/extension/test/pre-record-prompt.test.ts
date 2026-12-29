@@ -239,6 +239,22 @@ describe('pre-record-prompt config, preference, and dismissal helpers (#13814)',
     expect(teamsKey1).not.toBe(teamsKey2);
     expect(teamsKey1).not.toContain('call-alpha');
     expect(teamsKey2).not.toContain('call-beta');
+    // Teams pre-join -> in-call transitions sharing a 19:meeting_ thread ID map to the same dismissal key.
+    const teamsPreJoin = preRecordCallSessionKey(
+      { platform: 'teams', roomCode: null, url: 'https://teams.microsoft.com/_' },
+      'https://teams.microsoft.com/_#/pre-join-calling/19%3ameeting_abc123%40thread.v2',
+    );
+    const teamsInCall = preRecordCallSessionKey(
+      { platform: 'teams', roomCode: null, url: 'https://teams.microsoft.com/_' },
+      'https://teams.microsoft.com/_#/calling/19%3ameeting_abc123%40thread.v2',
+    );
+    const teamsOtherThread = preRecordCallSessionKey(
+      { platform: 'teams', roomCode: null, url: 'https://teams.microsoft.com/_' },
+      'https://teams.microsoft.com/_#/calling/19%3ameeting_xyz999%40thread.v2',
+    );
+    expect(teamsPreJoin).toBe(teamsInCall);
+    expect(teamsInCall).not.toBe(teamsOtherThread);
+    expect(teamsPreJoin).not.toContain('abc123');
     const serialized = JSON.stringify({ configVi, configEn });
     expect(serialized).not.toContain('token');
     expect(serialized).not.toContain('orgId');

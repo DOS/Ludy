@@ -117,19 +117,45 @@ function fnv1aHex(input: string): string {
   return hash.toString(16).padStart(8, '0');
 }
 
+const TEAMS_MEETING_THREAD_RE = /19:meeting_[a-z0-9_-]+(?:@thread\.[a-z0-9_-]+)?/i;
+
+function extractStableTeamsThreadId(parsed: URL): string | null {
+  const raw = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // Keep raw URL components when percent-encoding is malformed.
+  }
+  const match = TEAMS_MEETING_THREAD_RE.exec(decoded);
+  return match ? match[0]!.toLowerCase() : null;
+}
+
 /**
  * Builds a bounded, deterministic key identifying one call session on a tab (no raw query/hash/secrets).
- * For Teams URLs without a numeric roomCode (e.g. `/v2?meetingjoin=true` or `#/l/meetup-join/...`),
- * mixes a non-reversible hash of the query/hash so distinct calls in the same tab do not collide.
+ * For Teams URLs without a numeric roomCode, hashes the stable `19:meeting_...` thread ID when present
+ * so pre-join -> in-call transitions keep the same dismissal key; otherwise hashes `search + hash`.
  */
 export function preRecordCallSessionKey(detected: DetectedMeeting, rawUrl?: string | null): string {
   let identity = detected.roomCode ?? detected.url;
   if (detected.roomCode === null && typeof rawUrl === 'string' && rawUrl.length > 0) {
     try {
       const parsed = new URL(rawUrl);
-      const extra = `${parsed.search}${parsed.hash}`;
-      if (extra.length > 0) {
-        identity = `${detected.url}#${fnv1aHex(extra)}`;
+      if (detected.platform === 'teams') {
+        const threadId = extractStableTeamsThreadId(parsed);
+        if (threadId) {
+          identity = `thread#${fnv1aHex(threadId)}`;
+        } else {
+          const extra = `${parsed.search}${parsed.hash}`;
+          if (extra.length > 0) {
+            identity = `${detected.url}#${fnv1aHex(extra)}`;
+          }
+        }
+      } else {
+        const extra = `${parsed.search}${parsed.hash}`;
+        if (extra.length > 0) {
+          identity = `${detected.url}#${fnv1aHex(extra)}`;
+        }
       }
     } catch {
       // Fall back to clean detected URL.
