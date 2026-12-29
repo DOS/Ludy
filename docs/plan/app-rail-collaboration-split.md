@@ -14,7 +14,7 @@
 Following the Navigation & Shell v2 rollout (`#13295`, `#13388`, `#13395`, `#13449`), the owner approved **Model B1 (Lark / DingTalk / WeCom pattern)** via owner popup on **2026-12-29** (`#13691`):
 
 1. **Split `teamwork` into standalone daily Collaboration apps on the default left rail (`AppRail`):**
-   - `Vy` (`/$slug/vy`, AI workspace & single conversational Q&A / task-dispatch hub, always pinned first)
+   - `Vy` (`/$slug/vy`, top-level AI workspace & only cross-app conversational Q&A/task-dispatch assistant, always pinned first; inside **Ludy Chat**, users may also directly `@mention` `@Vy`, `@Ly`, `@Uy`, or `@Dy` per `AGENTS.md` line 11)
    - `Chat` (`messenger`, internal chat & channels)
    - `Mail` (`mail`, standalone 3-column business email, zero nested Teamwork sidebar)
    - `Calendar` (`calendar`, standalone unified calendar with its own `CalendarSidebar`)
@@ -73,9 +73,9 @@ Audited at base commit `70cbbe52dc` (`origin/dev`, post-Batch 107). Hit counts c
 | [apps/app/src/lib/apps.ts](../../apps/app/src/lib/apps.ts) | `teamwork` (1), `APP_IDS` (2), `APP_ORDER` (2), `ITEM_ORDER` (3), `appOfPath` (1), `visibleApps` (1), `VN_ONLY_SHELL_ROUTES` (1) | **Core shell contract** | Slice 1: update `ITEM_ORDER` (`work: ['tasks', 'projects']`), remove `teamwork` key, verify `APP_ORDER === APP_IDS`, verify `appOfPath()` resolves `tasks`, `tasks/$id`, `my-work`, `projects`, `projects/$id` -> `'work'`; `calendar` -> `'calendar'`; `meetings/*` -> `'meetings'`; `notes` -> `'notes'`; `mail` -> `'mail'`. Preserve `TAB_GROUPS` (`tasks` + `my-work`). |
 | [apps/app/src/lib/menu-icons.ts](../../apps/app/src/lib/menu-icons.ts) | `teamwork` (1), `APP_ICON` | **Core icon map (uniqueness enforced)** | Slice 1: replace `teamwork` with distinct icons for `mail`, `calendar`, `meetings`, `work`, `notes` (verified by `apps/app/test/shell-menu-icons.test.ts` so zero two apps share an SVG picture). |
 | [apps/app/src/lib/sidebar-rail.ts](../../apps/app/src/lib/sidebar-rail.ts) | `hasSecondaryNav`, `isMailPath`, `isSocialInboxPath`, `DESKTOP_SUB_SIDEBAR_WIDTH_CLASS` | **Core double-sidebar guard** | Slice 1: return `false` in `hasSecondaryNav` for `'mail'`, `'calendar'`, `'meetings'`, and `'notes'` (plus existing `'messenger'`, `'analytics'`, and `vy`), because each owns its own single-layer sidebar or workspace canvas. Keep `hasSecondaryNav` returning `true` for `'work'` (Tasks/My Work + Projects). |
-| [apps/app/src/lib/app-rail-prefs.ts](../../apps/app/src/lib/app-rail-prefs.ts) | `APP_RAIL_ORDER_STORAGE_PREFIX`, `APP_RAIL_HIDDEN_STORAGE_PREFIX`, `VALID_APP_IDS` (23 refs) | **Core migration & presets** | Slice 2: add non-destructive v2 migration (`teamwork` -> 5 collaboration IDs in `order` and conditional `hidden`), migration marker key, `DEFAULT_COLLABORATION_APP_IDS`, smart role/org-kind default preset helper for fresh orgs/users, and clear migration markers in `resetAppRail*` / `clearShellChromeCache`. |
-| [apps/app/src/lib/app-rail-pins.ts](../../apps/app/src/lib/app-rail-pins.ts) | `VALID_PINNABLE_NAV_PATHS` (3), `createAppRailPinSyncController` | **Core pin dedup + sync** | Slice 2: preserve universal suite sub-app pinning unchanged. Add `PROMOTED_STANDALONE_PIN_PATHS` display deduplication helper (suppress duplicate `Đã ghim` chip when its standalone app is already visible on `AppRail`, without clobbering older tabs during rolling deploys) and cleanup rules on explicit write (Section 5). |
-| [apps/app/src/lib/shell-cache.ts](../../apps/app/src/lib/shell-cache.ts) | `SHELL_ROUTE_KINDS` (`teamwork`: 2) | **Minor cache classification** | Slice 1/2: keep `'teamwork'` in `SHELL_ROUTE_KINDS` or accept standalone kinds for backward compatibility with stored `ludy-shell-chrome-v1`; call v2 rail migration marker reset inside `clearShellChromeCache()`. |
+| [apps/app/src/lib/app-rail-prefs.ts](../../apps/app/src/lib/app-rail-prefs.ts) | `APP_RAIL_ORDER_STORAGE_PREFIX`, `APP_RAIL_HIDDEN_STORAGE_PREFIX`, `VALID_APP_IDS` (23 refs) | **Core migration & presets** | **Slice 1:** add non-destructive v2 migration (`teamwork` -> 5 collaboration IDs in `order` and conditional `hidden`), migration marker key, and clear migration markers in `resetAppRail*` / `clearShellChromeCache` so `normalizeAppOrder()` never drops `'teamwork'` between Slice 1 and Slice 2. **Slice 2:** add `DEFAULT_COLLABORATION_APP_IDS` and smart role/org-kind default preset helper (`computeDefaultHiddenSuites`) for fresh orgs/users. |
+| [apps/app/src/lib/app-rail-pins.ts](../../apps/app/src/lib/app-rail-pins.ts) | `VALID_PINNABLE_NAV_PATHS` (3), `createAppRailPinSyncController` | **Core pin dedup + sync** | Slice 2: preserve universal suite sub-app pinning unchanged. Add `PROMOTED_STANDALONE_APP_BY_PIN_PATH` unconditional display suppression (so legacy promoted pins never appear in `Đã ghim`, even after a user unpins the standalone app) and outgoing cleanup rules on explicit pin or app-unpin actions (Section 5). |
+| [apps/app/src/lib/shell-cache.ts](../../apps/app/src/lib/shell-cache.ts) | `SHELL_ROUTE_KINDS` (`teamwork`: 2) | **Minor cache classification** | Slice 1: keep `'teamwork'` in `SHELL_ROUTE_KINDS` or accept standalone kinds for backward compatibility with stored `ludy-shell-chrome-v1`; call v2 rail migration marker reset inside `clearShellChromeCache()`. |
 | [apps/app/src/lib/vy-floating-dock.ts](../../apps/app/src/lib/vy-floating-dock.ts) | `teamwork` (5) | **Suggestion mapping** | Slice 1: replace `case 'teamwork':` with `case 'work':`, `case 'notes':`, `case 'meetings':`, `case 'calendar':`, `case 'mail':` so Vy contextual dock prompts match each standalone app. |
 | [apps/app/src/lib/notifications.ts](../../apps/app/src/lib/notifications.ts) | `NOTIFICATION_APP_FILTERS` (`teamwork`: 3) | **Filter tab compatibility** | Slice 1 decision: keep `'teamwork'` as a grouped filter bucket in `notifications.ts` for now (grouping `notes.*`, `projects.*`, `meetings.*`, `messenger.*`, `mail.*`, `kernel.task_*`) so notification URL `?app=teamwork` bookmarks and `shell-home-regression.spec.ts` do not break. Splitting notification filters is optional P3 follow-up. |
 | [apps/app/src/lib/home-layout.ts](../../apps/app/src/lib/home-layout.ts) | `teamwork_my_work` (4) | **Keep unchanged** | None. |
@@ -84,7 +84,7 @@ Audited at base commit `70cbbe52dc` (`origin/dev`, post-Batch 107). Hit counts c
 | [apps/app/src/components/workplace-launcher.tsx](../../apps/app/src/components/workplace-launcher.tsx) | `teamwork` (5), `WORKPLACE_CATEGORIES` | **Launcher catalog update** | Slice 1/2: update `WORKPLACE_CATEGORIES`, `WORKPLACE_APP_CATEGORY`, and `WORKPLACE_SEARCH_KEYWORDS` for standalone `mail`, `calendar`, `meetings`, `work`, `notes`; remove duplicate `calendarQuickPin` and `mailQuickPin` chips (now top-level apps pinned via normal app pin/unpin). |
 | [apps/app/src/components/org-apps.tsx](../../apps/app/src/components/org-apps.tsx) | `APP_IDS` (2), `modulesOfApp` | **Settings Org Apps grouping** | Slice 1: because `notes`, `projects`, `meetings`, `mail` each map to their own `AppId`, `OrgAppsCard` automatically renders them as clean single-module switches (zero stale `'teamwork'` group heading). Verify E2E selector in `e2e/tests/org-apps.spec.ts`. |
 | [apps/app/src/routes/apps.tsx](../../apps/app/src/routes/apps.tsx) | `teamwork` (2), `APP_IDS` / `resolveAppSetupTarget` | **Apps & AI Hub page** | Slice 1/2: replace `case 'teamwork':` in `resolveAppSetupTarget` with `meetings` (`/settings/security#meeting-platforms`), `mail` (`/mail` settings or `/settings/apps`), `work` (`/settings/apps`), `calendar` (`/settings/sales#booking-settings`), `notes` (`/settings/apps`). Remove `hasCalendarShortcut` duplicate chip. Emphasize Business Suites section + 1-click Pin/Unpin. |
-| [apps/app/src/routes/org-layout.tsx](../../apps/app/src/routes/org-layout.tsx) | `teamwork` (4, query gates), `APP_IDS`, `createAppRailPinSyncController` | **Query gating & pin context** | Slice 1: update sidebar query `enabled:` predicates: `sidebarProjectsQuery` + `sidebarCommsInboxQuery` + `sidebarTodoListsQuery` -> `screenApp === 'work' || menuOpen`; `sidebarNotesQuery` -> `screenApp === 'notes' || menuOpen` (or drop redundant ShellNav query if `NotesPage` fetches notebooks directly). Slice 2: pass `railAppIds` / `promotedStandaloneAppByPath` into pin deduplication and pass org-kind + role preset inputs to `AppRail`. |
+| [apps/app/src/routes/org-layout.tsx](../../apps/app/src/routes/org-layout.tsx) | `teamwork` (4, query gates), `APP_IDS`, `createAppRailPinSyncController` | **Query gating & pin context** | Slice 1: update sidebar query `enabled:` predicates: `sidebarProjectsQuery` + `sidebarCommsInboxQuery` + `sidebarTodoListsQuery` -> `screenApp === 'work' || menuOpen`; `sidebarNotesQuery` -> `screenApp === 'notes' || menuOpen` (or drop redundant ShellNav query if `NotesPage` fetches notebooks directly). Slice 2: pass org-kind + role preset inputs to `AppRail`, and trigger idempotent legacy pin cleanup when a user unpins a promoted standalone app from `AppRail` / `Apps & AI` Hub. |
 | [apps/app/src/routes/overview.tsx](../../apps/app/src/routes/overview.tsx) | `teamwork` (5: icon, status skip, `teamwork_my_work`) | **Overview card map** | Slice 1: update `OTHER_CARD_ICON` and `statuses()` skip list from `'teamwork'` to `'mail'`, `'calendar'`, `'meetings'`, `'work'`, `'notes'`. Keep `teamwork_my_work` block ID unchanged. |
 | [apps/app/src/routes/my-work.tsx](../../apps/app/src/routes/my-work.tsx) | `TeamworkMobileQuickBar` import (1) | **Keep unchanged** | None. Component filename stays intact to avoid noisy churn. |
 | [apps/app/src/routes/mail.tsx](../../apps/app/src/routes/mail.tsx), [calendar.tsx](../../apps/app/src/routes/calendar.tsx), [meetings.tsx](../../apps/app/src/routes/meetings.tsx), [notes.tsx](../../apps/app/src/routes/notes.tsx) | Existing standalone routes | **Remove duplicate quick-pin headers (Slice 2)** | Slice 1: `hasSecondaryNav === false` eliminates double sidebars. Slice 2: remove redundant sub-app `Ghim lên thanh trái` header buttons on `calendar.tsx` and `mail.tsx` (now top-level rail apps). |
@@ -113,7 +113,7 @@ Audited at base commit `70cbbe52dc` (`origin/dev`, post-Batch 107). Hit counts c
 | Path | Hits | Slice Impact |
 | :--- | :--- | :--- |
 | [apps/app/test/app-rail.test.tsx](../../apps/app/test/app-rail.test.tsx) | 68 `teamwork`, 3 `APP_ORDER`/prefs | Slice 1/2: update rail ordering, Model B1 default grouping, divider before `Apps & AI`, transient suite slot, and pin deduplication tests. |
-| [apps/app/test/app-rail-prefs.test.tsx](../../apps/app/test/app-rail-prefs.test.tsx) | 27 `teamwork`, 2 refs | Slice 2: add unit tests for v2 `order`/`hidden` migration, migration-once guard, promoted-pin unhide preservation, and fresh-org presets. |
+| [apps/app/test/app-rail-prefs.test.tsx](../../apps/app/test/app-rail-prefs.test.tsx) | 27 `teamwork`, 2 refs | Slice 1: add unit tests for v2 `order`/`hidden` migration, migration-once guard, and promoted-pin unhide preservation. Slice 2: add unit tests for fresh-org presets. |
 | [apps/app/test/app-rail-pins.test.ts](../../apps/app/test/app-rail-pins.test.ts) | 3 refs | Slice 2: add unit tests for `PROMOTED_STANDALONE_PIN_PATHS` dedup and `unknownServerPaths` handling. |
 | [apps/app/test/module-screens.test.ts](../../apps/app/test/module-screens.test.ts) | 6 `teamwork`, 7 `APP_IDS`/`MODULE_CATALOG`, 10 `visibleApps`/`appOfPath` | Slice 1: update `CORE`, `APPS`, `ALL_NAV`, and `MODULE_CATALOG` assertions for the 13 `AppId`s (note `calendar` is declared in `KERNEL_SCREENS`). |
 | [apps/app/test/settings-words.test.ts](../../apps/app/test/settings-words.test.ts) | 3 `APP_IDS` | Slice 1: update `APP_IDS.map((id) => modulesOfApp(id))` expectation. |
@@ -127,7 +127,7 @@ Audited at base commit `70cbbe52dc` (`origin/dev`, post-Batch 107). Hit counts c
 | [apps/app/test/engage-sidebar-tree.test.tsx](../../apps/app/test/engage-sidebar-tree.test.tsx) | 4 `teamwork` | Slice 1: update app fixture IDs. |
 | [apps/app/test/overview.test.ts](../../apps/app/test/overview.test.ts) & [overview-page.test.tsx](../../apps/app/test/overview-page.test.tsx) | 9 + 10 `teamwork` | Slice 1: keep `teamwork_my_work` block, update app card icon/status references. |
 | [apps/app/test/calendar-screen.test.tsx](../../apps/app/test/calendar-screen.test.tsx) & [mail-route.test.tsx](../../apps/app/test/mail-route.test.tsx) | `useAppRailPinControl` | Slice 2: update header pin assertions once Calendar/Mail are standalone rail apps. |
-| [apps/app/test/shell-cls-and-cache.test.tsx](../../apps/app/test/shell-cls-and-cache.test.tsx) | 4 `teamwork` | Slice 2: test clearing v2 migration marker on logout / user switch. |
+| [apps/app/test/shell-cls-and-cache.test.tsx](../../apps/app/test/shell-cls-and-cache.test.tsx) | 4 `teamwork` | Slice 1: test clearing v2 migration marker on logout / user switch. |
 | [apps/app/test/vy-floating-dock.test.tsx](../../apps/app/test/vy-floating-dock.test.tsx) | 1 `teamwork` | Slice 1: cover `work`, `notes`, `meetings`, `calendar`, `mail`. |
 | [apps/app/test/notifications.test.ts](../../apps/app/test/notifications.test.ts) & [notifications-screen.test.tsx](../../apps/app/test/notifications-screen.test.tsx) | 11 + 4 `teamwork` | Keep unchanged if `'teamwork'` remains the notification filter bucket. |
 | [apps/app/test/nav-more-group.test.tsx](../../apps/app/test/nav-more-group.test.tsx), [route-tab-strip.test.tsx](../../apps/app/test/route-tab-strip.test.tsx), [projects-wave14b-slice1-nav.test.tsx](../../apps/app/test/projects-wave14b-slice1-nav.test.tsx), [notes-wave14d-slice1.test.tsx](../../apps/app/test/notes-wave14d-slice1.test.tsx), [my-work-wave14c-slice2.test.tsx](../../apps/app/test/my-work-wave14c-slice2.test.tsx), [todo-quick-add.test.tsx](../../apps/app/test/todo-quick-add.test.tsx), [voice-task-capture-sheet.test.tsx](../../apps/app/test/voice-task-capture-sheet.test.tsx) | 1 to 6 each | Slice 1: verify/update fixture `appId: 'teamwork'` -> `'work'` / `'notes'`. |
@@ -295,14 +295,14 @@ export const PROMOTED_STANDALONE_APP_BY_PIN_PATH: Readonly<Record<string, AppId>
 
 Exact two-phase deduplication & `unknownServerPaths` handling:
 
-1. **Display-layer deduplication (immediate, zero duplicate icons, rolling-deploy safe):**
-   - Extend `resolvePinnedNavItems(pinnedPaths, visibleNav, visibleRailAppIds?)` to skip any `path` where `PROMOTED_STANDALONE_APP_BY_PIN_PATH[path]` is present in `visibleRailAppIds`.
-   - Because the standalone app icon is already visible on `AppRail`, the user never sees a duplicate icon in `Đã ghim`, even if their Postgres `member_nav_prefs.pinned_paths` row still contains `'/$slug/mail'` or `'/$slug/calendar'`.
-   - If the user intentionally unpinned that standalone app from `AppRail` (`hiddenSet.has(appId)`), the v2 migration (Section 6.1) already unhid it once when migrating legacy pins; afterward, the user controls visibility cleanly through normal top-level App pin/unpin (never showing duplicate entries).
+1. **Display-layer deduplication (unconditional for promoted paths, zero resurrection, rolling-deploy safe):**
+   - Extend `resolvePinnedNavItems(pinnedPaths, visibleNav)` to **unconditionally** exclude any `path` that is a key in `PROMOTED_STANDALONE_APP_BY_PIN_PATH` from `Đã ghim`, **regardless of whether that standalone app is currently in `hiddenSet`**.
+   - **Why unconditional (not gated on `visibleRailAppIds`):** All five promoted paths are now top-level apps governed solely by `hiddenSet` (app-level pin/unpin). If suppression only checked `visibleRailAppIds`, unpinning `Mail` would cause a stale Postgres `/$slug/mail` pin to immediately reappear inside `Đã ghim`. Unconditional suppression guarantees zero duplicate icons while visible AND guarantees unpinning a standalone app actually hides it.
+   - Continuity for legacy users is preserved once by the v2 migration in Slice 1 (Section 6.1): if a user previously hid `'teamwork'` while actively pinning `/$slug/mail`, that one-time migration leaves `'mail'` visible on `AppRail` before the user ever interacts with `hiddenSet`.
    - Remove the redundant `workplace-quick-pin-mail`, `workplace-quick-pin-calendar`, `apps-hub-quick-pin-calendar`, and header pin buttons on `mail.tsx` and `calendar.tsx` in Slice 2 so users do not create new legacy sub-app pins.
-2. **Sync controller & `unknownServerPaths` safety:**
+2. **Sync controller, app-unpin cleanup & `unknownServerPaths` safety:**
    - **During rolling deploys (Phase 1):** Keep all 5 paths in `VALID_PINNABLE_NAV_PATHS` (because they are the `home` `NavItem`s of standalone apps in `APPS`). Consequently, `data.pinnedPaths.filter((p) => !isCanonicalPinnablePath(p))` will NOT treat them as `unknownServerPaths`, and `onServerData` will NOT crash or drop unrecognized future-build paths.
-   - **Non-destructive cleanup on explicit user pin edit:** Whenever the user explicitly adds/removes/reorders a pin while `state.hydrated === true`, filter out keys of `PROMOTED_STANDALONE_APP_BY_PIN_PATH` from the outgoing `pinnedPaths` array before saving to Postgres (`buildServerPayload`). Genuine `unknownServerPaths` (paths from newer client builds not in `VALID_PINNABLE_NAV_PATHS`) continue to be preserved verbatim so rolling deploys never clobber newer pins.
+   - **Non-destructive cleanup on explicit user pin edit OR standalone app unpin:** Whenever the user explicitly adds/removes/reorders a pin **or unpins a promoted standalone app** (`mail`, `calendar`, `meetings`, `work`, `notes`) while `state.hydrated === true`, filter out keys of `PROMOTED_STANDALONE_APP_BY_PIN_PATH` (or enqueue an idempotent `unpin` op for that app's legacy path) in the outgoing `pinnedPaths` payload before saving to Postgres (`buildServerPayload`). Genuine `unknownServerPaths` (paths from newer client builds not in `VALID_PINNABLE_NAV_PATHS`) continue to be preserved verbatim so rolling deploys never clobber newer pins.
    - **Read-side fallback for already-migrated users:** Never resurrect a stripped promoted path via `unknownServerPaths`, because `PROMOTED_STANDALONE_APP_BY_PIN_PATH` paths are filtered explicitly out of `unknownServerPaths` even if a future refactor removes standalone home paths from `VALID_PINNABLE_NAV_PATHS`.
 
 ---
@@ -318,6 +318,8 @@ Today `app-rail-prefs.ts` stores per-org preferences in two keys:
 Add one per-org migration marker key:
 - `APP_RAIL_V2_MIGRATED_STORAGE_PREFIX = 'ludy-app-rail-v2-migrated:'` (stores `'1'`, zero PII; cleared inside `clearShellChromeCache()` on logout / user switch, and resettable via `resetAppRailOrder` / `resetAppRailHidden` when resetting defaults).
 
+**Migration timing (shipped in Slice 1, NOT deferred to Slice 2):** `migrateAppRailPrefsV2()` MUST ship in the same PR as the `APP_IDS` split (Slice 1). Otherwise `normalizeAppOrder()` / `setAppRailOrder()` in `app-rail-prefs.ts` would strip `'teamwork'` as an unknown ID for any user who reorders their rail between Slice 1 and Slice 2, permanently losing the saved slot before Slice 2 runs.
+
 **Migration algorithm (`migrateAppRailPrefsV2(orgKey, ctx)`):** runs synchronously, **at most once** per org per device (only when marker is absent AND `orgKey` is verified, never during unverified org switches):
 
 1. **Read raw legacy arrays** (`rawOrder` parsed as `string[]`, `rawHidden` parsed as `string[]`, NOT stripped by `VALID_APP_IDS` yet so `'teamwork'` is still visible!).
@@ -329,8 +331,8 @@ Add one per-org migration marker key:
      - Write migrated `order` / `hidden` back (or remove if empty) and set marker `'1'`.
    - **Case B (Fresh user / fresh org: no `rawOrder`, no `rawHidden`, no legacy pins):**
      - Leave `order` empty (uses canonical Model B1 `APP_ORDER`: `messenger`, `mail`, `calendar`, `meetings`, `work`, `notes`, then suites, then `ai`).
-     - Seed `hidden` with `computeDefaultHiddenSuites({ orgKind, role, installedSuiteIds })` (Section 6.2).
-     - Set marker `'1'`.
+     - In Slice 1: leave `hidden` empty (no default-rail hiding yet; safe bisect boundary). In Slice 2: seed `hidden` with `computeDefaultHiddenSuites({ orgKind, role, installedSuiteIds })` (Section 6.2).
+     - Set marker `'1'` (note: Slice 2 uses a separate preset marker or checks whether Model B1 presets were applied so Slice 1 fresh users still receive Model B1 defaults on Slice 2 rollout while preserving any user edits made after Slice 1).
 3. **Zero-CLS & SSR safety:**
    - When `typeof window === 'undefined'`, return deterministic SSR defaults without touching `localStorage`.
    - When `prefOrgKey === null` (unverified org tenancy during org switch), fail closed: do not read, write, or migrate.
@@ -358,48 +360,47 @@ The **default left rail** always shows the 7 daily Collaboration & AI items (`Vy
 
 All slices target `dev` with `Refs #13691` and require **zero DB migrations**. Remember the repo's local resource rule (2026-11-26): do NOT run local `tsc`, `vitest`, `build`, or Playwright; rely on GitHub Actions CI plus fast local `oxlint` / `pnpm docs:check`.
 
-### Slice 1: Contract & Collaboration Split (No Default-Rail Hiding Yet)
+### Slice 1: Contract, Collaboration Split & Legacy `order`/`hidden` Migration (No Default-Rail Hiding Yet)
 
 - **Scope:**
   - Split `'teamwork'` in `APP_IDS`, `MODULE_CATALOG`, and `MODULE_SCREENS` into `'mail'`, `'calendar'`, `'meetings'`, `'work'`, and `'notes'`.
+  - Ship non-destructive legacy `localStorage` migration (`ludy-app-rail-v2-migrated:<orgKey>`) for `'teamwork'` in `order` and `hidden` (expanding in place and preserving visibility for any promoted path in `ludy-app-rail-pins-v1:`) **in the same PR as the `APP_IDS` split**, plus `clearShellChromeCache()` cleanup, so `normalizeAppOrder()` / `setAppRailOrder()` never silently drop `'teamwork'` between Slice 1 and Slice 2.
   - Update `APP_ICON` (13 distinct SVGs), `ITEM_ORDER`, `hasSecondaryNav`, `ShellNav` (`app-nav.tsx`), `org-layout.tsx` query gates, `vy-floating-dock.ts`, `overview.tsx`, `workplace-launcher.tsx`, `apps.tsx`, and `vi.ts`/`en.ts`.
   - Decouple `apps/web/test/products-menu.test.ts` from the shell's 13-item `APP_IDS` so `apps/web` CI stays green without touching public `/cong-tac` / `/en/teamwork` pages.
   - Keep all suites visible on existing rail prefs until Slice 2 applies Model B1 curation (safe bisect boundary).
 - **Files touched:**
   - `packages/kernel-contract/src/apps.ts`, `screens.ts`, `test/apps.test.ts`
-  - `apps/app/src/lib/apps.ts`, `menu-icons.ts`, `sidebar-rail.ts`, `vy-floating-dock.ts`, `shell-cache.ts`
+  - `apps/app/src/lib/apps.ts`, `app-rail-prefs.ts`, `menu-icons.ts`, `sidebar-rail.ts`, `vy-floating-dock.ts`, `shell-cache.ts`
   - `apps/app/src/components/app-nav.tsx`, `workplace-launcher.tsx`, `org-apps.tsx` (verify only)
   - `apps/app/src/routes/org-layout.tsx`, `apps.tsx`, `overview.tsx`
   - `apps/app/src/i18n/messages/vi.ts`, `en.ts`
   - `apps/web/test/products-menu.test.ts`
-  - `apps/app/test/module-screens.test.ts`, `settings-words.test.ts`, `apps.test.ts`, `org-apps.test.tsx`, `sidebar-rail.test.ts`, `sub-sidebar-width-and-settings-layout.test.tsx`, `engage-sidebar-tree.test.tsx`, `overview.test.ts`, `overview-page.test.tsx`, `vy-floating-dock.test.tsx`, `workplace-launcher.test.tsx`, `apps-hub.test.tsx`, `nav-more-group.test.tsx`, `route-tab-strip.test.tsx`, `projects-wave14b-slice1-nav.test.tsx`, `notes-wave14d-slice1.test.tsx`, `my-work-wave14c-slice2.test.tsx`, `todo-quick-add.test.tsx`, `voice-task-capture-sheet.test.tsx`
+  - `apps/app/test/app-rail-prefs.test.tsx`, `shell-cls-and-cache.test.tsx`, `module-screens.test.ts`, `settings-words.test.ts`, `apps.test.ts`, `org-apps.test.tsx`, `sidebar-rail.test.ts`, `sub-sidebar-width-and-settings-layout.test.tsx`, `engage-sidebar-tree.test.tsx`, `overview.test.ts`, `overview-page.test.tsx`, `vy-floating-dock.test.tsx`, `workplace-launcher.test.tsx`, `apps-hub.test.tsx`, `nav-more-group.test.tsx`, `route-tab-strip.test.tsx`, `projects-wave14b-slice1-nav.test.tsx`, `notes-wave14d-slice1.test.tsx`, `my-work-wave14c-slice2.test.tsx`, `todo-quick-add.test.tsx`, `voice-task-capture-sheet.test.tsx`
   - `e2e/tests/org-apps.spec.ts`, `e2e/lib/teamwork-nav.ts`
 - **Acceptance criteria:**
   - Every route URL (`/$slug/mail`, `/$slug/calendar`, `/$slug/meetings`, `/$slug/tasks`, `/$slug/my-work`, `/$slug/projects`, `/$slug/notes`) resolves cleanly and highlights its standalone app icon.
+  - Legacy `ludy-app-rail-order:<org>` and `ludy-app-rail-hidden:<org>` containing `'teamwork'` migrate cleanly in-place with zero lost custom positions (and logout/user-switch wipes `ludy-app-rail-v2-migrated:*`).
   - Zero double sidebars on `Mail`, `Calendar`, `Meetings`, and `Notes`.
   - `Work` owns a single clean secondary sidebar for `Việc` (`tasks` + `my-work`) and `Dự án`.
   - `shell-menu-icons.test.ts`, `module-screens.test.ts`, `settings-words.test.ts`, and `apps/web/test/products-menu.test.ts` all pass in CI.
 
-### Slice 2: Model B1 Default Rail, Business Suites in `Apps & AI`, Migration & Pin Dedup
+### Slice 2: Model B1 Default Rail, Business Suites in `Apps & AI`, Smart Presets & Pin Dedup
 
 - **Scope:**
   - Render visual divider between Business Suites / Collaboration rail list and `Apps & AI` Hub in `AppRail`.
-  - Implement non-destructive v2 migration (`ludy-app-rail-v2-migrated:<orgKey>`) for legacy `'teamwork'` in `order` and `hidden`, plus `clearShellChromeCache()` cleanup.
   - Implement `computeDefaultHiddenSuites` fresh-user/fresh-org smart presets (Model B1 default rail: 7 daily icons + optional preset suite + divider + `Apps & AI`).
-  - Implement `PROMOTED_STANDALONE_APP_BY_PIN_PATH` display deduplication in `resolvePinnedNavItems` + outgoing write cleanup in `createAppRailPinSyncController` (preserving genuine `unknownServerPaths` and all Business Suite sub-app pins).
+  - Implement unconditional `PROMOTED_STANDALONE_APP_BY_PIN_PATH` display suppression in `resolvePinnedNavItems` + outgoing write cleanup on explicit pin edits **and** standalone app unpins in `createAppRailPinSyncController` (preserving genuine `unknownServerPaths` and all Business Suite sub-app pins).
   - Remove redundant `calendar`/`mail` quick-pin chips from `workplace-launcher.tsx`, `apps.tsx`, and header pin buttons in `calendar.tsx` / `mail.tsx`.
   - Ensure `Apps & AI` Hub cleanly groups `Daily Collaboration` vs `Business Suites` with 1-click Pin/Unpin.
 - **Files touched:**
-  - `apps/app/src/lib/app-rail-prefs.ts`, `app-rail-pins.ts`, `shell-cache.ts`
+  - `apps/app/src/lib/app-rail-prefs.ts`, `app-rail-pins.ts`
   - `apps/app/src/components/app-rail.tsx`, `workplace-launcher.tsx`
   - `apps/app/src/routes/org-layout.tsx`, `apps.tsx`, `calendar.tsx`, `mail.tsx`
-  - `apps/app/test/app-rail.test.tsx`, `app-rail-prefs.test.tsx`, `app-rail-pins.test.ts`, `apps-hub.test.tsx`, `workplace-launcher.test.tsx`, `calendar-screen.test.tsx`, `mail-route.test.tsx`, `shell-cls-and-cache.test.tsx`
+  - `apps/app/test/app-rail.test.tsx`, `app-rail-prefs.test.tsx`, `app-rail-pins.test.ts`, `apps-hub.test.tsx`, `workplace-launcher.test.tsx`, `calendar-screen.test.tsx`, `mail-route.test.tsx`
 - **Acceptance criteria:**
   - Fresh org/member lands on Model B1 default rail: `Vy`, `Chat`, `Mail`, `Calendar`, `Meetings`, `Work`, `Notes` (+ `Finance` for `solo` / `team` owner/admin) -> divider -> `Apps & AI`.
   - Opening an unpinned Business Suite renders the dashed transient slot (`TransientAppRailItem`) with 1-click pin to rail.
-  - Existing users with custom `order` / `hidden` migrate once non-destructively (zero lost suite pins; `'teamwork'` expands in place).
-  - Existing users with legacy sub-app pins for `/$slug/mail`, `/$slug/calendar`, `/$slug/meetings`, `/$slug/tasks`, or `/$slug/notes` see **zero duplicate icons** on `AppRail`, while Business Suite sub-app pins (`deals`, `social/inbox`, `sales-invoices`, `hr/payroll`, etc.) remain fully pinnable and synced via Postgres.
-  - Logout / user switch wipes `ludy-app-rail-v2-migrated:*`, `ludy-app-rail-order:*`, `ludy-app-rail-hidden:*`, and `ludy-app-rail-pins-v1:*`.
+  - Existing users with legacy sub-app pins for `/$slug/mail`, `/$slug/calendar`, `/$slug/meetings`, `/$slug/tasks`, or `/$slug/notes` see **zero duplicate icons** on `AppRail`, and unpinning any standalone promoted app never causes its legacy sub-app pin to reappear in `Đã ghim`. Business Suite sub-app pins (`deals`, `social/inbox`, `sales-invoices`, `hr/payroll`, etc.) remain fully pinnable and synced via Postgres.
 
 ### Slice 3: E2E/Unit Parity & Live Visual QA (Beta)
 
@@ -420,7 +421,7 @@ All slices target `dev` with `Refs #13691` and require **zero DB migrations**. R
 
 ### 8.1 Six-Item Review Checklist
 
-1. **Correctness:** All 13 `AppId`s stay in lockstep across `APP_IDS`, `APP_ORDER`, `MODULE_CATALOG`, `APP_ICON`, and `vi`/`en` catalogs; `apps/web/test/products-menu.test.ts` is explicitly decoupled in Slice 1; v2 `localStorage` migration runs once per org/device and preserves custom suite positions and legacy pinned collaboration apps; promoted pin deduplication eliminates duplicates during and after rolling deploys.
+1. **Correctness:** All 13 `AppId`s stay in lockstep across `APP_IDS`, `APP_ORDER`, `MODULE_CATALOG`, `APP_ICON`, and `vi`/`en` catalogs; `apps/web/test/products-menu.test.ts` is explicitly decoupled in Slice 1; v2 `localStorage` migration ships in Slice 1 alongside the `APP_IDS` split so custom `'teamwork'` positions are never dropped between slices; promoted pin suppression is unconditional so unpinning a standalone app never resurrects a legacy sub-app pin.
 2. **Security & authorization:** Zero auth/RLS/command-runtime changes; `isShellItemHidden` and `visibleApps` still enforce manager/member/viewer and `isGlobalPack` rules; `canManageOrgApps` remains fail-closed on verified org slug; `localStorage` stores only non-PII `AppId` / canonical path strings.
 3. **Tenancy:** `app-rail-prefs` remains keyed per encoded verified `orgKey` (`prefOrgKey === null` fails closed during org switches); `app-rail-pins` stays scoped by `fingerprintUserId(userId)` + `orgId` and backed by Postgres RLS; logout and user-switch clear all rail keys including the new v2 migration marker.
 4. **Money:** Not applicable (no money math, amounts, or ledger writes touched; `Finance` suite and approvals stay intact).
@@ -431,4 +432,4 @@ All slices target `dev` with `Refs #13691` and require **zero DB migrations**. R
 
 - **Fit:** Every promoted app (`Chat`, `Mail`, `Calendar`, `Meetings`, `Work`, `Notes`) is used daily by Vietnamese OPCs and SMEs; hiding them under a single `Teamwork` wrapper added discovery friction and double-sidebar collisions.
 - **Smallest slice:** Default rail works out of the box with zero configuration (7 daily icons + optional `Finance` preset + divider + `Apps & AI`).
-- **AI part named:** `Vy` (`gm`) remains pinned at slot #1 and is the **only** user-facing conversational Q&A and task-dispatch interface across all apps. Operational coworkers (`Ly`, `Uy`, `Dy`, `My`, `Ty`) stay inside their domain suites and the `Apps & AI` Agents tab (zero per-app coworker chat drawers or `"Hỏi <name>"` buttons). All navigation and rail flows work 100% with AI off; model calls stay inside `packages/agent` with the AI budget meter and human approval for money, messages, and spend.
+- **AI part named:** `Vy` (`gm`) remains pinned at slot #1 and is the **only** top-level conversational Q&A assistant and cross-app coordinator across domain apps (no `"Hỏi <name>"` buttons, separate coworker chat drawers, or coworker chat switchers in any domain app). Per `AGENTS.md` line 11, inside **Ludy Chat (`Messenger`)**, users may also directly `@mention` any human teammate or hired AI coworker (`@Vy`, `@Ly`, `@Uy`, `@Dy`) from a single unified `@mention` picker for fast task dispatch; AI coworkers never self-interject and reply only inside the message thread when explicitly `@mentioned` (R0/R1 internal actions auto-run with trace; R2/R3 money, external-send, or spend actions post inline Proposal Approval Cards for human approval; unhired/disabled add-on coworkers reply cleanly without spending tokens). All navigation and rail flows work 100% with AI off; model calls stay inside `packages/agent` with the AI budget meter and human approval for money, messages, and spend.
