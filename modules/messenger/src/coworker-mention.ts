@@ -319,14 +319,18 @@ const TAIL_PARTICLE_SET = new Set([
 const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
 
 function cleanSegmentText(text: string): string {
+  // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
   return text
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
     .trim()
     .replace(/^[,;:\-\s]+/, '')
     .replace(/[,;:\-\s]+$/, '')
     .trim();
+}
+
+function isIndependentActionClause(text: string): boolean {
+  if (detectR2R3ActionIntent(text) !== null) return true;
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
 function isConnectorOnlySegment(cleaned: string): boolean {
@@ -520,30 +524,38 @@ export function extractCoworkerSegment(
         gHasUnclaimedLeading &&
         gHasTrailing &&
         groupSpans.length > 1 &&
-        detectR2R3ActionIntent(gTrailing) !== null
+        isIndependentActionClause(gTrailing)
       ) {
-        // Split e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá": leading action goes to earlier
-        // coworkers in the group, trailing independent R2/R3 action goes only to the last coworker.
+        // Split e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá" or "... @Ly, @Dy tóm tắt hội thoại":
+        // leading action (plus any pending leading lines) goes to earlier coworkers in the group (and any
+        // pending mention-only lines), while the trailing independent action goes only to the last coworker.
         const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, -1).map((s) => s.key));
-        addFor(earlierKeys, gLeading);
+        for (const k of pendingMentions) earlierKeys.add(k);
+        const earlierParts: string[] = [];
+        if (pendingText.length > 0) {
+          earlierParts.push(...pendingText);
+          pendingText = [];
+        }
+        earlierParts.push(gLeading);
+        addFor(earlierKeys, earlierParts.join('; '));
         addFor([gLast.key], gTrailing);
         lastActiveKeys = new Set([gLast.key]);
         pendingMentions = new Set();
-        pendingText = [];
       } else if (gHasUnclaimedLeading || gHasTrailing) {
+        const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
+        if (gStart === 0 && pendingMentions.size > 0) {
+          for (const k of pendingMentions) targetKeys.add(k);
+          pendingMentions = new Set();
+        }
         const parts: string[] = [];
-        if (gStart === 0 && pendingText.length > 0 && !gHasUnclaimedLeading) {
+        if (gStart === 0 && pendingText.length > 0) {
           parts.push(...pendingText);
           pendingText = [];
         }
-        if (gHasUnclaimedLeading) {
-          parts.push(gLeading);
-          pendingText = [];
-        }
+        if (gHasUnclaimedLeading) parts.push(gLeading);
         if (gHasTrailing) parts.push(gTrailing);
-        addFor(groupKeys, parts.join('; '));
-        lastActiveKeys = groupKeys;
-        pendingMentions = new Set();
+        addFor(targetKeys, parts.join('; '));
+        lastActiveKeys = targetKeys;
       } else if (pendingText.length > 0) {
         addFor(groupKeys, pendingText.join('; '));
         lastActiveKeys = groupKeys;

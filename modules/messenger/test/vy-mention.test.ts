@@ -400,6 +400,63 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         risk: 'R2',
         category: 'outbound',
       });
+
+      const splitReadMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy tóm tắt hội thoại`;
+      expect(extractCoworkerSegment(splitReadMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(splitReadMsg, 'sales')).toBe('tóm tắt hội thoại');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(splitReadMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(splitReadMsg, 'sales'))).toBeNull();
     }
+
+    // Earlier unclaimed instruction lines are preserved even when the mention line also has leading text.
+    const multilineLeadingMsg = 'Chuyển khoản 5 triệu cho ABC\nlàm ngay giúp em @Ly @Vy';
+    expect(extractCoworkerSegment(multilineLeadingMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; làm ngay giúp em',
+    );
+    expect(extractCoworkerSegment(multilineLeadingMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; làm ngay giúp em',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multilineLeadingMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multilineLeadingMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const multilineLeadingSplitMsg = 'Chuyển khoản 5 triệu cho ABC\ngấp @Ly, @Dy gửi báo giá';
+    expect(extractCoworkerSegment(multilineLeadingSplitMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; gấp',
+    );
+    expect(extractCoworkerSegment(multilineLeadingSplitMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multilineLeadingSplitMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multilineLeadingSplitMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Pending mention-only line merges with the next mention line that carries the shared instruction.
+    const pendingMentionThenInstructionMsg = '@Vy\n@Ly tóm tắt doanh thu; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionThenInstructionMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Code block indentation inside multi-coworker segments is preserved verbatim.
+    const indentedCodeMsg = '@Vy xem đoạn code:\n```python\ndef f():\n    return 1\n```\n@Dy gửi báo giá';
+    expect(extractCoworkerSegment(indentedCodeMsg, 'gm')).toContain('    return 1');
+    expect(extractCoworkerSegment(indentedCodeMsg, 'sales')).toBe('gửi báo giá');
   });
 });
