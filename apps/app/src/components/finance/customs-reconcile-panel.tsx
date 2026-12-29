@@ -253,12 +253,14 @@ export function CustomsReconcilePanel({
 
   const effectiveCt23aOverride = useMemo(() => {
     if (overrides.ct23a === null || overrides.ct23a.trim() === '') return undefined;
-    return WHOLE_DONG_RE.test(overrides.ct23a.trim()) ? overrides.ct23a.trim() : undefined;
+    const raw = overrides.ct23a.trim();
+    return WHOLE_DONG_RE.test(raw) ? BigInt(raw).toString() : undefined;
   }, [overrides.ct23a]);
 
   const effectiveCt24aOverride = useMemo(() => {
     if (overrides.ct24a === null || overrides.ct24a.trim() === '') return undefined;
-    return WHOLE_DONG_RE.test(overrides.ct24a.trim()) ? overrides.ct24a.trim() : undefined;
+    const raw = overrides.ct24a.trim();
+    return WHOLE_DONG_RE.test(raw) ? BigInt(raw).toString() : undefined;
   }, [overrides.ct24a]);
 
   const reconcileMutation = useMutation({
@@ -285,7 +287,7 @@ export function CustomsReconcilePanel({
   });
 
   const stageMutation = useMutation({
-    mutationFn: async (draftKind: CustomsDraftKind) => {
+    mutationFn: async (vars: { draftKind: CustomsDraftKind; entryDate: string }) => {
       if (!reconciledSnapshot || reconciledSnapshot.scopeKey !== scopeKey) {
         throw new Error('PREVIEW_STALE');
       }
@@ -294,8 +296,8 @@ export function CustomsReconcilePanel({
       const res = await clientForOrg(slug).financeCustoms.stageProposal({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
-        draftKind,
-        entryDate: periodTo,
+        draftKind: vars.draftKind,
+        entryDate: vars.entryDate,
         declarations: compactDecls(reconciledSnapshot.declarations),
         ...(reconciledSnapshot.gntReceipts.length > 0 ? { gntReceipts: [...reconciledSnapshot.gntReceipts] } : {}),
       });
@@ -348,7 +350,12 @@ export function CustomsReconcilePanel({
       setGntError(t('gnt.errors.receiptNoRequired'));
       return;
     }
-    if (!WHOLE_DONG_RE.test(cleanedAmount) || cleanedAmount === '0') {
+    if (!WHOLE_DONG_RE.test(cleanedAmount)) {
+      setGntError(t('gnt.errors.amountInvalid'));
+      return;
+    }
+    const normalizedAmount = BigInt(cleanedAmount).toString();
+    if (normalizedAmount === '0') {
       setGntError(t('gnt.errors.amountInvalid'));
       return;
     }
@@ -370,7 +377,7 @@ export function CustomsReconcilePanel({
         paymentDate: gntDate,
         taxType: subcode === '1001' ? 'PIT' : subcode === '1052' ? 'CIT' : 'VAT',
         budgetSubCode: subcode,
-        amount: cleanedAmount,
+        amount: normalizedAmount,
       },
     ]);
     setGntNo('');
@@ -885,6 +892,7 @@ export function CustomsReconcilePanel({
                         >
                           <div className="space-y-1">
                             <p className="text-xs font-semibold text-foreground">{t(`drafts.kinds.${draft.kind}`)}</p>
+                            <p className="text-xs text-muted-foreground">{f.date(draft.date)}</p>
                             <p className="font-mono text-sm font-medium text-foreground">{f.money(draft.total, 'VND')}</p>
                             <ul className="space-y-0.5 text-xs text-muted-foreground">
                               {draft.lines.map((line, idx) => (
@@ -907,8 +915,8 @@ export function CustomsReconcilePanel({
                               size="sm"
                               className="min-h-11 w-full"
                               disabled={!canStage || !reconciledSnapshot || reconciledSnapshot.declarations.length === 0 || stageMutation.isPending}
-                              loading={stageMutation.isPending && stageMutation.variables === draft.kind}
-                              onClick={() => stageMutation.mutate(draft.kind)}
+                              loading={stageMutation.isPending && stageMutation.variables?.draftKind === draft.kind}
+                              onClick={() => stageMutation.mutate({ draftKind: draft.kind, entryDate: draft.date })}
                               data-testid={`customs-stage-${draft.kind}`}
                             >
                               {t('drafts.stageBtn')}

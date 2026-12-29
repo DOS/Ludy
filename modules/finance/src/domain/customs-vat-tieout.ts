@@ -223,6 +223,7 @@ export function computeCustomsVat01Defaults(params: {
 export function buildCustomsDraftVouchers(params: {
   readonly period: string;
   readonly entryDate: string;
+  readonly paymentEntryDate?: string | undefined;
   readonly regime?: string | undefined;
   readonly vnaccsImportVatVnd: string;
   readonly vnaccsImportDutyVnd: string;
@@ -255,7 +256,7 @@ export function buildCustomsDraftVouchers(params: {
     const amt = canonical(paidVat);
     drafts.push({
       kind: 'import_vat_payment',
-      date: params.entryDate,
+      date: params.paymentEntryDate ?? params.entryDate,
       description: `GNT 1702 import VAT payment (${params.period}) [CUSTOMS:GNT1702:${params.period}]`,
       total: amt,
       lines: [
@@ -332,6 +333,7 @@ export function reconcileCustomsImportVat(input: {
   let hasGntImportVatReceipt = false;
   let hasAnyRelevantGnt = false;
   const unmatchedLinkedReceipts: CustomsGntReceipt[] = [];
+  const matchedVatDates: string[] = [];
   const seenReceiptNos = new Set<string>();
 
   if (input.gntReceipts !== undefined) {
@@ -358,6 +360,7 @@ export function reconcileCustomsImportVat(input: {
           continue;
         }
         hasGntImportVatReceipt = true;
+        matchedVatDates.push(receipt.paymentDate);
         gntVat = gntVat.plus(receipt.amount);
       } else if (kind === 'import_duty') {
         gntDuty = gntDuty.plus(receipt.amount);
@@ -833,9 +836,13 @@ export function reconcileCustomsImportVat(input: {
   const remImportVat = Decimal.max(0, roundVnd(vnaccsVat).minus(tb33312Credit));
   const remImportDuty = Decimal.max(0, roundVnd(vnaccsDuty).minus(tb3333Credit));
   const remPaidVat = Decimal.max(0, roundVnd(gntVat).minus(tb33312Debit));
+  // Default GNT payment draft date to the earliest verified 1702 receipt payment date.
+  const earliestPaymentDate =
+    matchedVatDates.length > 0 ? [...matchedVatDates].sort(cmpCodeUnits)[0] : undefined;
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,
     entryDate: periodInfo.to,
+    ...(earliestPaymentDate ? { paymentEntryDate: earliestPaymentDate } : {}),
     regime: input.regime,
     vnaccsImportVatVnd: canonical(remImportVat),
     vnaccsImportDutyVnd: canonical(remImportDuty),
