@@ -3710,7 +3710,10 @@ export const flowDispatch = defineCommand({
         : null;
       if (existingLease && existingLease > ctx.now) {
         // When a worker retry arrives for an already-parked waiting_ai run (e.g., boss.send to automation-flow-ai failed
-        // after waiting_ai committed), only re-emit pendingAiStep when no AI worker holds an active claim on that step (#13631).
+        // after waiting_ai committed), only re-emit pendingAiStep when no AI worker holds an active non-expired 'running'
+        // claim and the step has not already reached a terminal state (flowRecordAiStep atomically transitions both
+        // step_run and run.status = 'queued' in one transaction, so a terminal step row cannot advance via waiting_ai).
+        // If a 'running' claim has expired (started_at + LEASE_SECONDS <= now), re-emitting pendingAiStep allows recovery (#13631).
         let pendingRetry: FlowPendingAiStep | undefined;
         if (existingLocked.status === 'waiting_ai' && input.deferAiSteps === true) {
           const activeClaim = await ctx.trx
@@ -3720,12 +3723,12 @@ export const flowDispatch = defineCommand({
             .where('run_id', '=', existingLocked.id)
             .where('step_index', '=', existingLocked.next_step_index)
             .executeTakeFirst();
-          const claimInFlight =
-            activeClaim !== undefined &&
-            (TERMINAL_STEP_STATUSES.has(activeClaim.status) ||
-              (activeClaim.status === 'running' &&
-                new Date(activeClaim.started_at).getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000 > ctx.now.getTime()));
-          if (!claimInFlight) {
+          const hasActiveRunningClaim =
+            activeClaim?.status === 'running' &&
+            new Date(activeClaim.started_at).getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000 > ctx.now.getTime();
+          const stepAlreadyTerminal =
+            activeClaim !== undefined && TERMINAL_STEP_STATUSES.has(activeClaim.status);
+          if (!hasActiveRunningClaim && !stepAlreadyTerminal) {
             const parsedRetrySteps = zFlowSteps.safeParse(flow.steps);
             const retryStep = parsedRetrySteps.success
               ? parsedRetrySteps.data[existingLocked.next_step_index]

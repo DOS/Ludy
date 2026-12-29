@@ -59884,6 +59884,7 @@ export const en = {
       GIFT_CARD_RESTORE_FAILED: 'Could not restore the gift card balance for this transaction.',
       GIFT_CARD_STATE_CHANGED: 'This gift card balance or expiry date changed; reload before sending the reminder.',
       GIFT_CARD_RECIPIENT_CHANGED: 'The recipient email for this gift card changed; reload and create a new reminder proposal.',
+      REMINDER_RECIPIENT_CHANGED: 'The customer email changed since this payment reminder proposal was created; create a new proposal before approving.',
       GIFT_CARD_STILL_APPLIED: 'This gift card is still applied to an active quote or sales order and cannot be restored yet.',
       GIFT_CARD_VOIDED: 'This gift card or store credit wallet has been voided.',
       ORDER_ALREADY_ATTRIBUTED: 'This sales order is already attributed to an affiliate partner.',
