@@ -29,7 +29,7 @@ export interface MailAiSummaryDetail {
   persisted: boolean;
 }
 
-export type MailQuickFilter = 'all' | 'unread' | 'flagged' | 'attachments';
+export type MailQuickFilter = 'all' | 'unread' | 'flagged' | 'important' | 'attachments';
 
 export type MailComposerMode = 'new' | 'reply' | 'reply_all' | 'forward';
 

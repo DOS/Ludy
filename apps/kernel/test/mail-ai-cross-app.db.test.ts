@@ -528,4 +528,76 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     );
     expect(savedDraft.result.draft.message.status).toBe('draft');
   });
+
+  it('filters the thread list on the server by unread, flagged, important and attachments across pages (#13617)', async () => {
+    const threads = [
+      { key: 'plain-new', minute: 4, isRead: true },
+      { key: 'unread-new', minute: 3, isRead: false },
+      { key: 'plain-old', minute: 2, isRead: true },
+      { key: 'unread-old', minute: 1, isRead: false },
+    ];
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: optOutBox.id,
+        folders: [{ providerFolderId: 'FILTERS', name: 'Filters', kind: 'custom', sortOrder: 90 }],
+        messages: threads.map((item) => ({
+          providerMessageId: `flow-filter-${item.key}`,
+          providerThreadId: `flow-filter-${item.key}`,
+          providerFolderIds: ['FILTERS'],
+          direction: 'inbound',
+          fromAddress: 'filters@partner.test',
+          fromName: 'Filter Partner',
+          toAddresses: [{ email: 'support@flow.test', name: 'Support' }],
+          ccAddresses: [],
+          bccAddresses: [],
+          subject: item.key,
+          bodyText: 'Noi dung thu loc.',
+          isRead: item.isRead,
+          isFlagged: false,
+          labels: [],
+          sentAt: new Date(Date.UTC(2026, 11, 1, 8, item.minute)).toISOString(),
+          attachments: [],
+        })),
+      },
+      { actor: SYSTEM_SYNC, orgId },
+    );
+    const folderId = await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.thread
+            SET is_flagged = provider_thread_id = 'flow-filter-plain-old',
+                is_important = provider_thread_id = 'flow-filter-unread-old',
+                has_attachments = provider_thread_id = 'flow-filter-plain-new'
+          WHERE org_id = $1 AND provider_thread_id LIKE 'flow-filter-%'`,
+        [orgId],
+      );
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND provider_folder_id = 'FILTERS'`,
+        [orgId, optOutBox.id],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const list = async (input: Record<string, unknown>) => {
+      const res = await api.query<{ items: Array<{ subject: string }>; nextCursor: unknown }>(
+        'mail.thread.list',
+        { mailboxId: optOutBox.id, folderId, ...input },
+        { actor: asOwner(), orgId },
+      );
+      return { subjects: res.items.map((item) => item.subject), nextCursor: res.nextCursor };
+    };
+
+    expect((await list({})).subjects).toEqual(['plain-new', 'unread-new', 'plain-old', 'unread-old']);
+    expect((await list({ flaggedOnly: true })).subjects).toEqual(['plain-old']);
+    expect((await list({ importantOnly: true })).subjects).toEqual(['unread-old']);
+    expect((await list({ attachmentsOnly: true })).subjects).toEqual(['plain-new']);
+    expect((await list({ importantOnly: true, attachmentsOnly: true })).subjects).toEqual([]);
+
+    // A page of one still reaches the older unread thread behind the read one.
+    const first = await list({ unreadOnly: true, limit: 1 });
+    expect(first.subjects).toEqual(['unread-new']);
+    const second = await list({ unreadOnly: true, limit: 1, cursor: first.nextCursor });
+    expect(second.subjects).toEqual(['unread-old']);
+    expect(second.nextCursor).toBeNull();
+  });
 });

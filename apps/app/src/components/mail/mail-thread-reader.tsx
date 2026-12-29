@@ -156,6 +156,21 @@ export function MailThreadReader({
         data-testid="mail-thread-reader-pane"
         className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
       >
+        {onBack && (
+          <div className="px-4 pt-4 lg:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={onBack}
+              data-testid="mail-reader-back-btn"
+            >
+              <MailArrowLeftIcon />
+              <span>Quay lại</span>
+            </Button>
+          </div>
+        )}
         <Empty data-testid="mail-reader-empty">
           <EmptyHeader>
             <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>

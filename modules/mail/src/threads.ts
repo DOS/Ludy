@@ -614,6 +614,12 @@ export const mailThreadList = defineQuery({
     if (input.flaggedOnly) {
       q = q.where('t.is_flagged', '=', true);
     }
+    if (input.importantOnly) {
+      q = q.where('t.is_important', '=', true);
+    }
+    if (input.attachmentsOnly) {
+      q = q.where('t.has_attachments', '=', true);
+    }
 
     const search = input.search?.trim();
     if (search && search.length > 0) {

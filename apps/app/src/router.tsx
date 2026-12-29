@@ -2233,7 +2233,13 @@ const mailRoute = createRoute({
   path: 'mail',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { mailbox?: string; folder?: string; thread?: string; view?: 'attachments' } => ({
+  ): {
+    mailbox?: string;
+    folder?: string;
+    thread?: string;
+    filter?: 'unread' | 'flagged' | 'important' | 'attachments';
+    view?: 'attachments';
+  } => ({
     ...(typeof search.mailbox === 'string' && UUID.test(search.mailbox.trim())
       ? { mailbox: search.mailbox.trim().toLowerCase() }
       : {}),
@@ -2242,6 +2248,12 @@ const mailRoute = createRoute({
       : {}),
     ...(typeof search.thread === 'string' && UUID.test(search.thread.trim())
       ? { thread: search.thread.trim().toLowerCase() }
+      : {}),
+    ...(search.filter === 'unread' ||
+    search.filter === 'flagged' ||
+    search.filter === 'important' ||
+    search.filter === 'attachments'
+      ? { filter: search.filter }
       : {}),
     ...(search.view === 'attachments' ? { view: 'attachments' as const } : {}),
   }),

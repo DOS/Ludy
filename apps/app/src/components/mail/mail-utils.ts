@@ -44,6 +44,11 @@ export const MAIL_SHORTCUTS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'j', label: 'Hội thoại tiếp theo' },
   { key: 'k', label: 'Hội thoại trước đó' },
   { key: 'r', label: 'Trả lời hội thoại đang mở' },
+  { key: 'a', label: 'Trả lời tất cả' },
+  { key: 'f', label: 'Chuyển tiếp hội thoại đang mở' },
+  { key: 'e', label: 'Lưu trữ hội thoại đang mở hoặc đã chọn' },
+  { key: 's', label: 'Gắn hoặc bỏ gắn sao' },
+  { key: '#', label: 'Chuyển vào thùng rác' },
   { key: 'c', label: 'Soạn thư mới' },
   { key: '/', label: 'Tìm kiếm email' },
   { key: 'Escape', label: 'Đóng khung soạn hoặc quay lại' },
@@ -249,7 +254,7 @@ export function formatMailTimestamp(iso: string): string {
 
 /**
  * Returns true when keyboard focus is inside an editable form field or contenteditable region
- * so single-key webmail shortcuts (j/k/r/c) do not hijack typing (WCAG 2.1 SC 2.1.4).
+ * so single-key webmail shortcuts (j/k/r/a/f/e/s/#/c) do not hijack typing (WCAG 2.1 SC 2.1.4).
  */
 export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;

@@ -347,7 +347,7 @@ describe('Ludy Mail Slice 3a utilities and static security invariants', () => {
     expect(MAIL_FOLDER_LABELS.inbox).toBe('Hộp thư đến');
     expect(MAIL_AI_CATEGORY_LABELS.invoice).toBe('Hóa đơn');
     expect(MAIL_ACCOUNT_STATUS_LABELS.needs_reauth).toBe('Cần kết nối lại');
-    expect(MAIL_SHORTCUTS.map((s) => s.key)).toEqual(expect.arrayContaining(['j', 'k', 'r', 'c', 'Escape']));
+    expect(MAIL_SHORTCUTS.map((s) => s.key)).toEqual(expect.arrayContaining(['j', 'k', 'r', 'a', 'f', 'e', 's', '#', 'c', 'Escape']));
   });
 
   it('has zero raw HTML injection sinks and zero coworker chatbot triggers across apps/app/src/components/mail', () => {
@@ -623,6 +623,184 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       pressKey(workspace, 'c');
     });
     expect(container.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+  });
+
+  it('archives, trashes, stars, replies to all and forwards from the keyboard (#13617)', async () => {
+    const onArchiveThreads = vi.fn();
+    const onTrashThreads = vi.fn();
+    const onToggleStar = vi.fn();
+    const onComposerDraftChange = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+      onArchiveThreads,
+      onTrashThreads,
+      onToggleStar,
+      onComposerDraftChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    const searchInput = container.querySelector('[data-testid="mail-search-input"]')!;
+    const press = async (node: FakeDomNode, key: string, extra: Record<string, unknown> = {}) => {
+      await act(async () => {
+        pressKey(node, key, extra);
+      });
+    };
+
+    // Typing in search and holding a key move nothing.
+    for (const key of ['e', '#', 's', 'a', 'f']) {
+      await press(searchInput, key);
+      await press(workspace, key, { repeat: true });
+    }
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+    expect(onToggleStar).not.toHaveBeenCalled();
+    expect(onComposerDraftChange).not.toHaveBeenCalled();
+
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledWith(['th-1']);
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenCalledWith(['th-1']);
+    await press(workspace, 's');
+    expect(onToggleStar).toHaveBeenCalledWith('th-1', true);
+
+    // Ticked threads win over the open one while the list is on screen.
+    await act(async () => {
+      const box = container.querySelector('[data-testid="mail-thread-check-th-2"]')!;
+      const input = box.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
+      input.checked = true;
+      clickNode(input);
+    });
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-1']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const retick = container
+      .querySelector('[data-testid="mail-thread-check-th-2"]')!
+      .parentNode!.querySelectorAll('input')
+      .find((el) => el.type === 'checkbox')!;
+    await act(async () => {
+      retick.checked = true;
+      clickNode(retick);
+    });
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-2']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]')!);
+    });
+
+    await press(workspace, 'a');
+    expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'reply_all' }));
+    // An open composer blocks the list shortcuts.
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    await press(workspace, 'Escape');
+    await press(workspace, 'f');
+    expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'forward' }));
+    await press(workspace, 'Escape');
+
+    // An open dialog owns the keyboard.
+    const dialog = new FakeDomNode(1, 'div');
+    dialog.setAttribute('role', 'dialog');
+    container.appendChild(dialog);
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    container.removeChild(dialog);
+
+    // A viewer cannot move or star.
+    await rerender(
+      <MailWorkspace {...props} mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))} />,
+    );
+    for (const key of ['e', '#', 's']) await press(workspace, key);
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    expect(onTrashThreads).toHaveBeenCalledTimes(3);
+    expect(onToggleStar).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
+    const onArchiveThreads = vi.fn();
+    const onTrashThreads = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      onArchiveThreads,
+      onTrashThreads,
+    };
+    // Narrow screen on the list pane: the first thread is preselected but the user has not opened it.
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+
+    // Reader open, but the thread has left the list (already archived).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]') ??
+        container.querySelector('[data-testid="mail-thread-item-th-1"]')!);
+    });
+    await rerender(<MailWorkspace {...props} threads={SAMPLE_THREADS.slice(1)} />);
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+  });
+
+  it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      quickFilter: 'unread',
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    // Archiving in a filtered view closes the thread and opens no other one.
+    await rerender(<MailWorkspace {...props} selectedThreadId={null} activeThreadDetail={null} />);
+    expect(container.querySelector('[data-testid="mail-reader-empty"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+  });
+
+  it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {
+    const onQuickFilterChange = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      quickFilter: 'unread',
+      onQuickFilterChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    // th-2 is read: the parent kept the opened row, so it is not filtered out again here.
+    expect(container.querySelector('[data-testid="mail-thread-item-th-2"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-filter-important"]')!);
+    });
+    expect(onQuickFilterChange).toHaveBeenCalledWith('important');
+
+    await rerender(<MailWorkspace {...props} threads={[]} threadsLoading />);
+    expect(container.querySelector('[data-testid="mail-thread-list-loading"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-thread-list-empty"]')).toBeNull();
+    await rerender(<MailWorkspace {...props} threads={[]} />);
+    expect(container.querySelector('[data-testid="mail-thread-list-empty"]')).not.toBeNull();
   });
 
   it('enforces cross-mailbox tenancy isolation and read-only viewer role when switching mailboxes', async () => {

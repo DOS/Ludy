@@ -36,6 +36,9 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
+  mergeThreadPages,
+  quickFilterToThreadListInput,
+  resolveActiveThreadId,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
@@ -421,6 +424,80 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       inReplyTo: '<secret-thread-b@partner.example>',
       referencesIds: ['<secret-root-b@partner.example>', '<secret-thread-b@partner.example>'],
     });
+  });
+
+  it('sends each quick filter to the server and merges filtered pages without losing the opened row (#13617)', () => {
+    expect(quickFilterToThreadListInput('all')).toEqual({});
+    expect(quickFilterToThreadListInput('unread')).toEqual({ unreadOnly: true });
+    expect(quickFilterToThreadListInput('flagged')).toEqual({ flaggedOnly: true });
+    expect(quickFilterToThreadListInput('important')).toEqual({ importantOnly: true });
+    expect(quickFilterToThreadListInput('attachments')).toEqual({ attachmentsOnly: true });
+
+    const row = (id: string, hour: string, unreadCount = 1): MailThreadSummaryView => ({
+      ...SAMPLE_CONTRACT_THREAD,
+      id,
+      lastMessageAt: `2026-12-28T${hour}:00:00.000Z`,
+      unreadCount,
+    });
+    const ids = (rows: MailThreadSummaryView[]) => rows.map((item) => item.id);
+    const firstPage = [row('t-10', '10'), row('t-08', '08')];
+
+    // Later pages: duplicates go, and rows read since they were loaded leave the Unread view.
+    const laterPages = [row('t-08', '08'), row('t-07', '07'), row('t-06', '06', 0)];
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'unread', keptThreads: [] }))).toEqual([
+      't-10',
+      't-08',
+      't-07',
+    ]);
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'all', keptThreads: [] }))).toEqual([
+      't-10',
+      't-08',
+      't-07',
+      't-06',
+    ]);
+
+    // The opened row is read now, so the server left it out: it keeps its place, and is never listed twice.
+    const kept = row('t-09', '09', 0);
+    expect(ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [kept] }))).toEqual([
+      't-10',
+      't-09',
+      't-08',
+    ]);
+    expect(
+      ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [row('t-08', '08', 0)] })),
+    ).toEqual(['t-10', 't-08']);
+    expect(
+      ids(mergeThreadPages({ firstPage: [], laterPages: [], quickFilter: 'unread', keptThreads: [kept] })),
+    ).toEqual(['t-09']);
+    // Every row opened in this view stays, whatever the order they were opened in.
+    expect(
+      ids(
+        mergeThreadPages({
+          firstPage,
+          laterPages: [],
+          quickFilter: 'unread',
+          keptThreads: [row('t-05', '05', 0), kept],
+        }),
+      ),
+    ).toEqual(['t-10', 't-09', 't-08', 't-05']);
+  });
+
+  it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {
+    const threads = [{ id: 't-1' }, { id: 't-2' }];
+    const base = { directOpenThreadId: null, threads, listSettled: true };
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'all' })).toBe('t-1');
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'unread' })).toBeNull();
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-2', quickFilter: 'unread' })).toBe('t-2');
+    // The open thread stays open when the filter hides its row.
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'unread' })).toBe('t-9');
+    // Unfiltered: an unknown id falls back to the first thread once the list has settled.
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-1');
+    expect(
+      resolveActiveThreadId({ ...base, listSettled: false, requestedThreadId: 't-9', quickFilter: 'all' }),
+    ).toBe('t-9');
+    expect(
+      resolveActiveThreadId({ ...base, directOpenThreadId: 't-9', requestedThreadId: 't-9', quickFilter: 'all' }),
+    ).toBe('t-9');
   });
 
   it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {
