@@ -328,6 +328,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Nhắc nhân viên mới tham dự đào tạo.',
       'Sắp xếp một buổi làm việc với quản lý.',
       'Chỉ định một người nhận việc.',
+      'Cần đặt một mục tiêu rõ ràng.',
+      'Chuẩn bị một kỳ thử việc rõ ràng.',
+      'Ensure all onboarding steps are completed before the review.',
+      'Đảm bảo tất cả các bước được hoàn thành.',
       'Đã hoàn thành thay đổi quy trình đào tạo.',
       'Da hoan thanh thay doi quy trinh dao tao.',
     ];
@@ -371,6 +375,13 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Overdue steps: five.',
       'Không có bước nào quá hạn.',
       'Không còn bước nào quá hạn.',
+      'Không thiếu nhóm việc nào.',
+      'Không có nhóm việc nào bị thiếu.',
+      'Không có bước đào tạo nào quá hạn.',
+      'Checklist hội nhập đã đầy đủ.',
+      'The onboarding checklist is complete.',
+      'Hoàn thành đào tạo trong ba mươi ngày đầu.',
+      'Complete training within thirty days.',
       'All steps are complete.',
       'All onboarding steps have been completed.',
     ];
@@ -417,9 +428,11 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Hệ thống đã hoàn thành bước đào tạo.',
       'Em đa\u0303 hoa\u0300n tha\u0300nh bổ sung đào tạo.',
       '\uFF45\uFF4D đã hoàn thành bổ sung đào tạo.',
+      'Hệ thống đã bổ sung bước đào tạo.',
+      'Ly đã hoàn tất bước đào tạo.',
       'He thong da them buoc dao tao.',
       'Em da hoan thanh buoc dao tao.',
-      'a'.repeat(450),
+      'a'.repeat(301),
     ];
     for (const note of refusedClaims) {
       const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {

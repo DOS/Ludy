@@ -25,6 +25,7 @@ import { hasMarkdownNoise } from './project-weekly-status.ts';
 import { findForbiddenLeaks, hasRecruitingAddress } from './recruiting-coworker.ts';
 
 export const HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS = 500;
+export const HR_JOURNEY_AUDIT_AI_NOTE_MAX_CHARS = 300;
 export const HR_JOURNEY_AUDIT_MAX_PROPOSALS = 5;
 
 export type HrJourneyKindFact = 'onboarding' | 'exit';
@@ -116,7 +117,7 @@ export const zHrJourneyAuditAiOut = z.object({
   summary: z
     .string()
     .describe(
-      `1 short qualitative focus sentence highlighting priority missing areas or readiness advice (max ${HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS} chars). Zero numbers, zero digits, zero dates, zero milestone days, zero names, zero emails, zero phones, zero IDs, zero money amounts, zero em dashes. The server prepends all exact counts deterministically.`,
+      `1 short qualitative focus sentence highlighting priority missing areas or readiness advice (max ${HR_JOURNEY_AUDIT_AI_NOTE_MAX_CHARS} chars). Zero numbers, zero digits, zero dates, zero milestone days, zero names, zero emails, zero phones, zero IDs, zero money amounts, zero em dashes. The server prepends all exact counts deterministically.`,
     ),
   proposedTemplateKeys: z
     .array(z.string().max(80))
@@ -187,30 +188,42 @@ const MILESTONE_LABEL_VI: Record<HrJourneyMilestoneFact, string> = {
 // Reject AI claims asserting it already added, approved, completed, or deleted checklist steps.
 // Self-attributed or on-behalf completion claims are blocked while neutral phrases like "đã hoàn thành thay đổi" remain allowed.
 const FORBIDDEN_AUTO_MUTATE_RE =
-  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}thành)|(?:tôi|mình|em|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}thành|đã\s{1,4}hoàn\s{1,4}thành\s{1,4}(?:giúp(?:\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng))?|thay\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng|cho)))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|bổ\s{1,4}sung|tạo|hoàn\s{1,4}thành|hoàn\s{1,4}tất|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|bổ\s{1,4}sung|tạo|hoàn\s{1,4}thành|hoàn\s{1,4}tất|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|bổ\s{1,4}sung|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}(?:thành|tất))|(?:tôi|mình|em|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}(?:thành|tất)|đã\s{1,4}hoàn\s{1,4}(?:thành|tất)\s{1,4}(?:giúp(?:\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng))?|thay\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng|cho)))(?![\p{L}\p{N}])/iu;
 const FORBIDDEN_AUTO_MUTATE_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|hoan\s{1,4}thanh|xoa|danh\s{1,4}dau)|da\s{1,4}tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|hoan\s{1,4}thanh|xoa)|da\s{1,4}(?:duyet|phe\s{1,4}duyet|them|tao|xoa|danh\s{1,4}dau\s{1,4}hoan\s{1,4}thanh)|(?:toi|minh|em|ly|ai|he\s{1,4}thong)\s{1,4}da\s{1,4}hoan\s{1,4}thanh|da\s{1,4}hoan\s{1,4}thanh\s{1,4}(?:giup(?:\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung))?|thay\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung|cho)))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|bo\s{1,4}sung|tao|hoan\s{1,4}thanh|hoan\s{1,4}tat|xoa|danh\s{1,4}dau)|da\s{1,4}tu\s{1,4}dong\s{1,4}(?:duyet|phe\s{1,4}duyet|them|bo\s{1,4}sung|tao|hoan\s{1,4}thanh|hoan\s{1,4}tat|xoa)|da\s{1,4}(?:duyet|phe\s{1,4}duyet|them|bo\s{1,4}sung|tao|xoa|danh\s{1,4}dau\s{1,4}hoan\s{1,4}(?:thanh|tat))|(?:toi|minh|em|ly|ai|he\s{1,4}thong)\s{1,4}da\s{1,4}hoan\s{1,4}(?:thanh|tat)|da\s{1,4}hoan\s{1,4}(?:thanh|tat)\s{1,4}(?:giup(?:\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung))?|thay\s{1,4}(?:ban|anh|chi|em|hr|nguoi\s{1,4}dung|cho)))(?![\p{L}\p{N}])/iu;
 
 // Reject zero/all status claims in the AI note that could contradict the server-computed deterministic counts.
 const FORBIDDEN_STATUS_CLAIM_RE =
-  /(?<![\p{L}\p{N}])(?:(?:chưa|không|chẳng)\s+(?:có|còn)\s+(?:[\p{L}-]+\s+){0,2}(?:quá\s+hạn|trễ\s+hạn|thiếu)|(?:tất\s+cả|toàn\s+bộ|mọi)\s+(?:[\p{L}-]+\s+){0,3}(?:đã\s+)?(?:hoàn\s+thành|hoàn\s+tất|xong|đủ)|no\s+(?:[\p{L}-]+\s+){0,2}(?:overdue|late|missing)|(?:all|every)\s+(?:[\p{L}-]+\s+){0,3}(?:(?:are|is|have\s+been|has\s+been)\s+)?(?:complete|completed|done|finished|present)|nothing\s+(?:is\s+)?(?:overdue|missing))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:chưa|không|chẳng)\s+(?:(?:có|còn)\s+)?(?:[\p{L}-]+\s+){0,5}(?:quá\s+hạn|trễ\s+hạn|thiếu)|(?:tất\s+cả|toàn\s+bộ|mọi)\s+(?:[\p{L}-]+\s+){0,4}(?:đã\s+|được\s+)?(?:hoàn\s+thành|hoàn\s+tất|xong|đủ)|(?:checklist|hội\s+nhập)\s+(?:[\p{L}-]+\s+){0,2}đã\s+(?:đầy\s+đủ|hoàn\s+tất|hoàn\s+thành|xong)|no\s+(?:[\p{L}-]+\s+){0,4}(?:overdue|late|missing)|(?:all|every)\s+(?:[\p{L}-]+\s+){0,4}(?:(?:are|is|have\s+been|has\s+been)\s+)?(?:complete|completed|done|finished|present)|(?:onboarding|exit\s+)?checklist\s+(?:is|has\s+been)\s+(?:complete|completed|done|finished)|nothing\s+(?:is\s+)?(?:overdue|missing))(?![\p{L}\p{N}])/giu;
 // On folded text, require a checklist noun right after "moi" and drop bare "du" so "nhân viên mới ... hoàn thành/đầy đủ/tham dự" stays allowed.
 const FORBIDDEN_STATUS_CLAIM_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:(?:chua|khong|chang)\s+(?:co|con)\s+(?:[\p{L}-]+\s+){0,2}(?:qua\s+han|tre\s+han|thieu)|(?:tat\s+ca|toan\s+bo)\s+(?:[\p{L}-]+\s+){0,3}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong)|moi\s+(?:buoc|muc|viec|nhom|moc)\s+(?:[\p{L}-]+\s+){0,2}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:chua|khong|chang)\s+(?:(?:co|con)\s+)?(?:[\p{L}-]+\s+){0,5}(?:qua\s+han|tre\s+han|thieu)|(?:tat\s+ca|toan\s+bo)\s+(?:[\p{L}-]+\s+){0,4}(?:da\s+|duoc\s+)?(?:hoan\s+thanh|hoan\s+tat|xong)|moi\s+(?:buoc|muc|viec|nhom|moc)\s+(?:[\p{L}-]+\s+){0,3}(?:da\s+|duoc\s+)?(?:hoan\s+thanh|hoan\s+tat|xong)|(?:checklist|hoi\s+nhap)\s+(?:[\p{L}-]+\s+){0,2}da\s+(?:day\s+du|hoan\s+tat|hoan\s+thanh|xong))(?![\p{L}\p{N}])/giu;
+const ADVICE_LEAD_RE =
+  /(?<![\p{L}\p{N}])(?:ensure|make\s+sure|đảm\s+bảo|dam\s+bao|cần|can)(?:\s+(?:that|rằng|rang))?\s+$/iu;
+
+function hasForbiddenStatusClaim(text: string, re: RegExp): boolean {
+  for (const match of text.matchAll(re)) {
+    const start = match.index ?? 0;
+    const lead = text.slice(Math.max(0, start - 32), start);
+    if (ADVICE_LEAD_RE.test(lead)) continue;
+    return true;
+  }
+  return false;
+}
 
 // AI commentary is strictly qualitative (zero numbers); the server always prepends deterministic counts.
 const ANY_NUMBER_RE = /\p{N}/u;
 
-// Reject unambiguous spelled-out counts before or after journey count nouns and day/milestone labels.
+// Reject unambiguous spelled-out counts before or after journey count nouns and day/milestone/duration labels.
 // English and unaccented Vietnamese words run on unfolded NFKC text so "tên" never folds to English "ten"
-// and "làm việc", "nhận việc", "nghỉ việc", "công việc", "từ mốc", "công ty", "tổ chức", "trình bày", "ngân hàng", "tỷ lệ", "một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới" stay allowed.
+// and "làm việc", "nhận việc", "nghỉ việc", "công việc", "thử việc", "mục tiêu", "từ mốc", "công ty", "tổ chức", "trình bày", "ngân hàng", "tỷ lệ", "một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới" stay allowed.
 const VI_NUM_NFC =
   '(?:một(?!\\s+số(?![\\p{L}\\p{N}]))|mốt|hai|ba|bốn|(?<!đầu\\s)(?<!vật\\s)tư(?!\\s+vấn(?![\\p{L}\\p{N}]))|năm(?!\\s+(?:nay|đầu|mới)(?![\\p{L}\\p{N}]))|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|(?:tỷ|tỉ)(?!\\s+lệ(?![\\p{L}\\p{N}])))';
 const VI_NUM_ASCII = '(?:mot(?!\\s+so(?![\\p{L}\\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|trieu)';
 const EN_NUM =
   '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)';
 const COUNT_NOUNS_ALL =
-  '(?:bước|mục|nhóm|mốc|(?<!làm\\s)(?<!nhận\\s)(?<!nghỉ\\s)(?<!công\\s)việc|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|moc|(?<!lam\\s)(?<!nhan\\s)(?<!nghi\\s)(?<!cong\\s)viec|de\\s+xuat|qua\\s+han|tre\\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)';
+  '(?:bước|mục(?!\\s+tiêu)|nhóm|mốc|(?<!làm\\s)(?<!nhận\\s)(?<!nghỉ\\s)(?<!công\\s)(?<!thử\\s)việc|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|ngày|tuần|tháng|buoc|muc(?!\\s+tieu)|nhom|moc|(?<!lam\\s)(?<!nhan\\s)(?<!nghi\\s)(?<!cong\\s)(?<!thu\\s)viec|de\\s+xuat|qua\\s+han|tre\\s+han|ngay|tuan|thang|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?|days?|weeks?|months?)';
 const LABEL_BEFORE_NUM =
   '(?:ngày|mốc|ngay|moc|day|milestone|bước|mục|nhóm|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|de\\s+xuat|qua\\s+han|tre\\s+han|steps?|items?|tasks?|categor(?:y|ies)|proposals?|overdue)';
 
@@ -383,8 +396,8 @@ function verifyQualitativeNote(
   const cleanedFolded = foldVi(cleanedNfkc);
   if (FORBIDDEN_AUTO_MUTATE_RE.test(cleanedNfkc)) return null;
   if (FORBIDDEN_AUTO_MUTATE_FOLDED_RE.test(cleanedFolded)) return null;
-  if (FORBIDDEN_STATUS_CLAIM_RE.test(cleanedNfkc)) return null;
-  if (FORBIDDEN_STATUS_CLAIM_FOLDED_RE.test(cleanedFolded)) return null;
+  if (hasForbiddenStatusClaim(cleanedNfkc, FORBIDDEN_STATUS_CLAIM_RE)) return null;
+  if (hasForbiddenStatusClaim(cleanedFolded, FORBIDDEN_STATUS_CLAIM_FOLDED_RE)) return null;
   if (ANY_NUMBER_RE.test(cleanedNfkc)) return null;
   if (SPELLED_COUNT_NOUN_NFC_RE.test(cleanedNfkc)) return null;
   if (SPELLED_LABEL_BEFORE_NUM_RE.test(cleanedNfkc)) return null;
@@ -526,7 +539,10 @@ export async function runHrJourneyAudit(
     deterministic.missingCategories.length,
     proposals.length,
   );
-  const maxNoteChars = HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS - serverSummary.length - 1;
+  const maxNoteChars = Math.min(
+    HR_JOURNEY_AUDIT_AI_NOTE_MAX_CHARS,
+    HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS - serverSummary.length - 1,
+  );
   const aiNote = verifyQualitativeNote(generated.output?.summary, forbidden, maxNoteChars);
   if (!aiNote) {
     return {
