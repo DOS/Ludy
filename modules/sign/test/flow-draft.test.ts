@@ -243,4 +243,87 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
       }),
     ).toThrow(/unambiguously/);
   });
+
+  it('rejects conflicting quoteId/salesOrderId vs sourceId fail-closed (#13747)', () => {
+    const quoteA = '01900000-0000-7000-8000-000000000101';
+    const quoteB = '01900000-0000-7000-8000-000000000102';
+    const orderA = '01900000-0000-7000-8000-000000000201';
+    const orderB = '01900000-0000-7000-8000-000000000202';
+    const tplId = '01900000-0000-7000-8000-000000000010';
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: quoteB },
+      }),
+    ).toThrow(/Conflicting quoteId and sourceId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, quoteId: quoteA, sourceId: quoteB },
+      }),
+    ).toThrow(/Conflicting quoteId and sourceId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderB },
+      }),
+    ).toThrow(/Conflicting salesOrderId and sourceId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, salesOrderId: orderA, sourceId: orderB },
+      }),
+    ).toThrow(/Conflicting salesOrderId and sourceId/);
+
+    const matchedQuote = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: tplId,
+        sourceKind: 'crm_quote',
+        quoteId: quoteA,
+        sourceId: quoteA.toUpperCase(),
+      },
+    });
+    expect(matchedQuote.sourceKind).toBe('crm_quote');
+    expect(matchedQuote.sourceId).toBe(quoteA);
+
+    const inferredQuote = buildDeterministicSignFlowDraftPayload({
+      payload: { templateId: tplId, sourceKind: 'crm_quote', quoteId: quoteA },
+    });
+    expect(inferredQuote.sourceKind).toBe('crm_quote');
+    expect(inferredQuote.sourceId).toBe(quoteA);
+
+    const matchedOrder = buildDeterministicSignFlowDraftPayload({
+      payload: { templateId: tplId, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderA },
+    });
+    expect(matchedOrder.sourceKind).toBe('crm_order');
+    expect(matchedOrder.sourceId).toBe(orderA);
+  });
+
+  it('rejects mergeValues on non-template proposals (#13747)', () => {
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: {
+          sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+          mergeValues: { party_name: 'Acme' },
+        },
+      }),
+    ).toThrow(/mergeValues is only supported for template-based/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: {
+          sourceFileId: '01900000-0000-7000-8000-000000000051',
+          mergeValues: { party_name: 'Acme' },
+        },
+      }),
+    ).toThrow(/mergeValues is only supported for template-based/);
+
+    const emptyMerge = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceFileId: '01900000-0000-7000-8000-000000000051',
+        mergeValues: {},
+      },
+    });
+    expect(emptyMerge.mergeValues).toBeUndefined();
+  });
 });
