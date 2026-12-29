@@ -17,10 +17,11 @@ export interface VarianceMemoAi {
     draftProse: (facts: VarianceMemoDraftFacts) => Promise<VarianceMemoDraftResult>;
   } | null;
   budget: DraftBudget;
-  kept: Map<string, { prose: string; at: number }>;
+  kept: Map<string, { prose: string; at: number; ok: boolean }>;
 }
 
 export const VARIANCE_MEMO_AI_KEEP_MS = 30 * 60 * 1000;
+export const VARIANCE_MEMO_AI_FAIL_KEEP_MS = 5 * 60 * 1000;
 export const VARIANCE_MEMO_AI_KEEP_MAX = 200;
 
 export function varianceMemoAi(
@@ -42,6 +43,14 @@ export function buildVarianceMemoDraftFacts(
   memo: VarianceMemoResult,
   lang: 'vi' | 'en',
 ): VarianceMemoDraftFacts {
+  const summaryVi =
+    memo.counts.material > 0 || memo.counts.moderate > 0
+      ? `Tổng hợp kỳ ${memo.period}: ${memo.counts.aligned} chỉ tiêu khớp, ${memo.counts.material} trọng yếu, ${memo.counts.moderate} trung bình, ${memo.counts.zeroBaseline} gốc 0 và ${memo.counts.missingSource} thiếu nguồn. Cần kế toán rà soát và giải trình trước khi khóa sổ.`
+      : memo.summaryVi;
+  const summaryEn =
+    memo.counts.material > 0 || memo.counts.moderate > 0
+      ? `Period ${memo.period} summary: ${memo.counts.aligned} aligned, ${memo.counts.material} material, ${memo.counts.moderate} moderate, ${memo.counts.zeroBaseline} zero-baseline, and ${memo.counts.missingSource} missing sources. Accountant review is recommended before closing.`
+      : memo.summaryEn;
   return {
     period: memo.period,
     currency: memo.currency,
@@ -53,7 +62,7 @@ export function buildVarianceMemoDraftFacts(
     zeroBaselineCount: memo.counts.zeroBaseline,
     missingSourceCount: memo.counts.missingSource,
     deterministicHeadline: lang === 'en' ? memo.headlineEn : memo.headlineVi,
-    deterministicSummary: lang === 'en' ? memo.summaryEn : memo.summaryVi,
+    deterministicSummary: lang === 'en' ? summaryEn : summaryVi,
     allowedNumericTokens: memo.allowedNumericTokens,
   };
 }
@@ -99,10 +108,13 @@ export async function enrichVarianceMemoWithAi(
 
   const key = varianceMemoAiCacheKey(orgId, memo, lang);
   const hit = ai.kept.get(key);
-  if (hit && now() - hit.at < VARIANCE_MEMO_AI_KEEP_MS) {
+  const ttl = hit?.ok ? VARIANCE_MEMO_AI_KEEP_MS : VARIANCE_MEMO_AI_FAIL_KEEP_MS;
+  if (hit && now() - hit.at < ttl) {
     ai.kept.delete(key);
     ai.kept.set(key, hit);
-    return toVarianceMemoOut(memo, hit.prose, 'used', false);
+    return hit.ok
+      ? toVarianceMemoOut(memo, hit.prose, 'used', false)
+      : toVarianceMemoOut(memo, fallbackProse, 'failed', true);
   }
   if (hit) ai.kept.delete(key);
 
@@ -114,13 +126,18 @@ export async function enrichVarianceMemoWithAi(
   try {
     const result = await ai.reader.draftProse(facts);
     if (result.kind !== 'prose' || !result.prose.trim()) {
+      if (ai.kept.size >= VARIANCE_MEMO_AI_KEEP_MAX) {
+        const oldest = ai.kept.keys().next().value;
+        if (oldest !== undefined) ai.kept.delete(oldest);
+      }
+      ai.kept.set(key, { prose: '', at: now(), ok: false });
       return toVarianceMemoOut(memo, fallbackProse, 'failed', true);
     }
     if (ai.kept.size >= VARIANCE_MEMO_AI_KEEP_MAX) {
       const oldest = ai.kept.keys().next().value;
       if (oldest !== undefined) ai.kept.delete(oldest);
     }
-    ai.kept.set(key, { prose: result.prose, at: now() });
+    ai.kept.set(key, { prose: result.prose, at: now(), ok: true });
     return toVarianceMemoOut(memo, result.prose, 'used', false);
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {

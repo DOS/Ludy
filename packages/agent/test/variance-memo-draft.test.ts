@@ -28,7 +28,7 @@ const FACTS: VarianceMemoDraftFacts = {
 describe('variance-memo-draft AI helper', () => {
   it('masks emails, phones, UUIDs, and leading-zero MSTs while preserving monetary amounts and %', () => {
     const raw =
-      'Lien he abc@company.vn sdt 090 123 4567 landline 028-3822-1234 MST: 3123456789 va 0312345678 id 00000000-0000-4000-8000-000000000001 lech 6.000.000 VND (+60%) va -15.500.000 VND.';
+      'Lien he abc@company.vn sdt 090 123 4567 landline 028-3822-1234 MST: 3123456789 va 0312345678 id 00000000-0000-4000-8000-000000000001 lech 6.000.000 VND (+60%), 1.035.000.000 VND, 84.500.000.000 VND va -15.500.000 VND.';
     const masked = maskPiiPreservingTrendAmounts(raw);
     expect(masked).not.toContain('abc@company.vn');
     expect(masked).not.toContain('090 123 4567');
@@ -37,6 +37,8 @@ describe('variance-memo-draft AI helper', () => {
     expect(masked).not.toContain('0312345678');
     expect(masked).not.toContain('00000000-0000-4000-8000-000000000001');
     expect(masked).toContain('6.000.000 VND');
+    expect(masked).toContain('1.035.000.000 VND');
+    expect(masked).toContain('84.500.000.000 VND');
     expect(masked).toContain('+60%');
     expect(masked).toContain('-15.500.000 VND');
 
@@ -87,11 +89,14 @@ describe('variance-memo-draft AI helper', () => {
       });
     }
 
-    // "tỷ lệ" (ratio/rate) must NOT trigger the scaled money guard.
+    // "tỷ lệ" and Unicode Vietnamese words starting with tr/m/k/b (e.g. "1 trọng yếu", "1 trung bình", "1 mục") MUST pass.
     expect(
-      checkVarianceMemoDraftOutput(FACTS, {
-        prose: 'Cần rà soát tỷ lệ chênh lệch 60% trên TK 133 trước khi khóa sổ.',
-      }).kind,
+      checkVarianceMemoDraftOutput(
+        { ...FACTS, moderateCount: 1, missingSourceCount: 1 },
+        {
+          prose: 'Cần rà soát 1 trọng yếu, 1 trung bình và 1 mục thiếu nguồn với tỷ lệ chênh lệch 60% trên TK 133 trước khi khóa sổ.',
+        },
+      ).kind,
     ).toBe('prose');
 
     expect(

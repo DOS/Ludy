@@ -66,7 +66,7 @@ const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\
 const LABELED_MST_RE = /(\b(?:MST|Mã số thuế|Tax ID|Tax Code)\s*[:#]?\s*)((?:\d{10}(?:-\d{3})?|\d{12}))\b/gi;
 // Standalone leading-zero 10-digit MST or 10-3 branch tax code NOT attached to currency units or %.
 const STANDALONE_BRANCH_MST_RE = /\b(\d{10}-\d{3}|0\d{9})\b(?!\s*(?:VND|USD|EUR|đ|₫|%))/gi;
-const PHONE_RE = /(?<!\d)(?:\+?84[\s.-]?|0)(?:2\d|[35789])(?:[\s.-]?\d){8}(?!\d)/g;
+const PHONE_RE = /(?<![\d.,])(?:\+?84[\s.-]?|0)(?:2\d|[35789])(?:[\s.-]?\d){8}(?![\d.,])(?!\s*(?:VND|USD|EUR|GBP|JPY|đồng|đ(?![\p{L}])|₫|%))/giu;
 
 /**
  * Masks outbound PII (email, UUID, VN phone numbers, labeled/branch Vietnamese MST tax codes
@@ -115,9 +115,9 @@ function canonicalizeNumberToken(raw: string): string[] {
 }
 
 const NUMBER_TOKEN_RE = /(?<![\p{L}\p{N}])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu;
-// Reject scaled/spelled-out money expressions (including compound word numbers; never blocks "tỷ lệ").
+// Reject scaled/spelled-out money expressions (Unicode boundaries so "1 trọng yếu", "2 mục", "3 kỳ" pass).
 const SCALED_MONEY_WORDS =
-  /(?:\d+\s*(?:triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|nghìn|ngàn|trăm|million|billion|thousand|hundred|tr\b|ty\b|k\b|m\b|b\b)|\b(?:một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|linh|lẻ|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+[\p{L}]+){0,4}\s+(?:trăm|nghìn|ngàn|triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|hundred|thousand|million|billion)(?:\s*(?:đồng|vnd|đ|usd|eur))?|\b(?:triệu|tỷ|tỉ|nghìn|ngàn)\s+(?:đồng|vnd|đ)\b)/iu;
+  /(?:\d+\s*(?:triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|nghìn|ngàn|trăm|million|billion|thousand|hundred|tr(?![\p{L}\p{N}])|ty(?![\p{L}\p{N}])|k(?![\p{L}\p{N}])|m(?![\p{L}\p{N}])|b(?![\p{L}\p{N}]))|(?<![\p{L}\p{N}])(?:một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|linh|lẻ|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+[\p{L}]+){0,4}\s+(?:trăm|nghìn|ngàn|triệu|tỷ(?!\s*lệ)|tỉ(?!\s*lệ)|hundred|thousand|million|billion)(?:\s*(?:đồng|vnd|đ(?![\p{L}])|usd|eur))?|(?<![\p{L}\p{N}])(?:triệu|tỷ|tỉ|nghìn|ngàn)\s+(?:đồng|vnd|đ(?![\p{L}]))(?![\p{L}\p{N}]))/iu;
 // Reject ASCII letters directly attached to digits (e.g., 500M, 500tr, VND500, VND500,000,000).
 const DIGIT_ATTACHED_LETTER_RE = /(?:[A-Za-z]\d|\d[A-Za-z])/;
 // Detect currency-attached numeric tokens so counts/account codes never pass as money amounts.
