@@ -1002,7 +1002,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
 
     // Pending leading money line survives a thank-you followed by '.' before the next coworker group.
     const pendingMoneyBeforeThanksDotMsg = 'Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy. @Ly kiểm tra số dư';
-    expect(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'gm')).toBe('Cảm ơn .');
+    expect(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'gm')).toBe('Cảm ơn');
     expect(extractCoworkerSegment(pendingMoneyBeforeThanksDotMsg, 'finance')).toBe(
       'Chuyển khoản 5 triệu cho ABC; kiểm tra số dư',
     );
@@ -1023,5 +1023,52 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Conditional approval clauses stay attached to the payment even when text follows the referenced approver.
+    for (const sep of ['\n', '; ']) {
+      const condApproverTrailingMsg = `@Ly chuyển khoản 5 triệu cho ABC${sep}nhưng chỉ sau khi @Vy duyệt`;
+      expect(extractCoworkerSegment(condApproverTrailingMsg, 'finance')).toContain('nhưng chỉ sau khi @Vy duyệt');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condApproverTrailingMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condApproverTrailingMsg, 'gm'))).toBeNull();
+
+      const condIfAgreeMsg = `@Ly chuyển khoản 5 triệu cho ABC${sep}nếu @Vy đồng ý`;
+      expect(extractCoworkerSegment(condIfAgreeMsg, 'finance')).toContain('nếu @Vy đồng ý');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condIfAgreeMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condIfAgreeMsg, 'gm'))).toBeNull();
+    }
+
+    // Mention-only line followed by a verb outside the action regexes stays isolated from the previous coworker.
+    const isolatedFollowupLinesMsg = '@Ly tóm tắt doanh thu\n@Dy\ngọi cho khách ABC\ngửi báo giá cho khách';
+    expect(extractCoworkerSegment(isolatedFollowupLinesMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(isolatedFollowupLinesMsg, 'sales')).toBe(
+      'gọi cho khách ABC; gửi báo giá cho khách',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(isolatedFollowupLinesMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(isolatedFollowupLinesMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Pending money line is not consumed by a thank-you with pronoun across ';' or '.'.
+    for (const sep of ['; ', '. ']) {
+      const pendingBeforePronounThanksMsg = `Chuyển khoản 5 triệu cho ABC\nCảm ơn em @Vy${sep}@Ly kiểm tra số dư`;
+      expect(extractCoworkerSegment(pendingBeforePronounThanksMsg, 'gm')).toBe('Cảm ơn em');
+      expect(extractCoworkerSegment(pendingBeforePronounThanksMsg, 'finance')).toBe(
+        'Chuyển khoản 5 triệu cho ABC; kiểm tra số dư',
+      );
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingBeforePronounThanksMsg, 'gm'))).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegment(pendingBeforePronounThanksMsg, 'finance')),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
   });
 });

@@ -649,15 +649,21 @@ export function extractCoworkerSegment(
             addFor(pendingMentions, text);
             lastActiveKeys = new Set(pendingMentions);
           } else {
-            // Non-action continuation line (e.g. "ghi chú: ...") extends both the pending fallback and active group.
+            // Only extend the previous active group when pending mentions are sharing its leading-instruction
+            // fallback; otherwise bind this line strictly to the pending mentions so earlier coworkers stay isolated.
+            const hasFallbackShare = [...pendingMentions].some((k) => pendingFallbackText.has(k));
             for (const k of pendingMentions) {
               const fb = pendingFallbackText.get(k);
               addFor([k], fb ? joinCoworkerSegments([fb, text]) : text);
             }
-            if (lastActiveKeys.size > 0) {
-              addFor(lastActiveKeys, text);
+            if (hasFallbackShare) {
+              if (lastActiveKeys.size > 0) {
+                addFor(lastActiveKeys, text);
+              }
+              for (const k of pendingMentions) lastActiveKeys.add(k);
+            } else {
+              lastActiveKeys = new Set(pendingMentions);
             }
-            for (const k of pendingMentions) lastActiveKeys.add(k);
           }
           pendingMentions = new Set();
           pendingLocalText.clear();
@@ -759,14 +765,16 @@ export function extractCoworkerSegment(
       if (
         gStart === 0 &&
         gHasUnclaimedLeading &&
-        !gHasTrailing &&
         lastActiveKeys.size > 0 &&
         isConditionalPrefix(gLeading) &&
-        ENDS_WITH_REFERENCE_RE.test(stripDiacritics(gLeading).toLowerCase())
+        detectR2R3ActionIntent(gLeading) === null &&
+        !isIndependentActionClause(gTrailing)
       ) {
-        // Keep a pure conditional reference on a new line or after ';' attached to the payment/task it restricts
-        // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi hỏi @Vy").
-        addFor(lastActiveKeys, gLeading);
+        // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
+        // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi @Vy duyệt", "; sau khi có xác nhận của @Vy",
+        // or "\nnếu @Vy đồng ý").
+        const wholeClause = cleanSegmentText(nfc.slice(clause.start, clause.end));
+        addFor(lastActiveKeys, wholeClause);
         resolvePendingMentionsOnClaim(null);
         for (const k of groupKeys) {
           if (!droppedBareMentions.has(k)) {
@@ -814,6 +822,20 @@ export function extractCoworkerSegment(
         addFor(laterKeys, joinCoworkerSegments(laterParts));
         lastActiveKeys = laterKeys;
         lastLeadingOnlyText = null;
+      } else if (
+        pendingText.length > 0 &&
+        gStart === 0 &&
+        !gHasTrailing &&
+        (gNext !== undefined || spanIdx < allSpans.length) &&
+        THANKS_LEAD_RE.test(stripDiacritics(clauseLeading))
+      ) {
+        // Do not let a thanked coworker (with or without a pronoun like "Cảm ơn em @Vy; @Ly ...")
+        // claim pending leading instructions before a later coworker clause.
+        for (const k of groupKeys) {
+          if (!droppedBareMentions.has(k)) {
+            droppedBareMentions.set(k, clauseLeading);
+          }
+        }
       } else if (gHasUnclaimedLeading || gHasTrailing) {
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
         resolvePendingMentionsOnClaim(gStart === 0 ? targetKeys : null);
@@ -842,30 +864,14 @@ export function extractCoworkerSegment(
         lastActiveKeys = targetKeys;
         lastLeadingOnlyText = !gHasTrailing ? chosen : null;
       } else if (pendingText.length > 0) {
-        const hasLaterMention = gNext !== undefined || spanIdx < allSpans.length;
-        if (
-          gStart === 0 &&
-          !gHasTrailing &&
-          hasLaterMention &&
-          THANKS_LEAD_RE.test(stripDiacritics(clauseLeading))
-        ) {
-          // Do not let a thanked coworker claim pending leading instructions before a later coworker clause
-          // (e.g. "Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy; @Ly kiểm tra số dư").
-          for (const k of groupKeys) {
-            if (!droppedBareMentions.has(k)) {
-              droppedBareMentions.set(k, clauseLeading);
-            }
-          }
-        } else {
-          const pendingJoined = joinCoworkerSegments(pendingText);
-          addFor(groupKeys, pendingJoined);
-          lastActiveKeys = groupKeys;
-          lastLeadingOnlyText = pendingJoined;
-          pendingMentions = new Set();
-          pendingLocalText.clear();
-          pendingFallbackText.clear();
-          pendingText = [];
-        }
+        const pendingJoined = joinCoworkerSegments(pendingText);
+        addFor(groupKeys, pendingJoined);
+        lastActiveKeys = groupKeys;
+        lastLeadingOnlyText = pendingJoined;
+        pendingMentions = new Set();
+        pendingLocalText.clear();
+        pendingFallbackText.clear();
+        pendingText = [];
       } else if (gStart > 0 && prevHasTrailing) {
         // Bare mention referenced inside an already-claimed clause (e.g. "@Ly chuyển khoản 5 triệu rồi báo @Vy nhé"):
         // keep only its own trailing modifier (or "@<name>" fallback) so it never inherits the previous group's action
