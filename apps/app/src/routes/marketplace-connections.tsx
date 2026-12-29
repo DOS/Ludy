@@ -191,7 +191,13 @@ function ConnectionItem({
             (signsShopeeInBrowser(connection) ? (
               // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
               // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
-              <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
+              <ShopeeAuthorize
+                connectionId={connection.id}
+                orgSlug={orgSlug}
+                again={connection.authorizeState === 'authorized'}
+                highlight={notice !== null}
+                onDirtyChange={(dirty) => onOneTimeSecretChange?.(`shopee:${connection.id}`, dirty)}
+              />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
                 {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}

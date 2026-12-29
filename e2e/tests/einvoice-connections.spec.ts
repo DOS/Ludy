@@ -63,6 +63,8 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
   });
 
   await test.step('the series are the ones the invoice form offers', async () => {
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();
@@ -77,6 +79,8 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
     await card.getByRole('button', { name: 'Ngắt kết nối' }).last().click();
     await expect(card.getByText('Chưa kết nối nhà cung cấp nào.')).toBeVisible();
     // The series are the entity's and stay: the invoice form still offers them.
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();

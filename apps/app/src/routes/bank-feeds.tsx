@@ -1078,9 +1078,9 @@ export function BankFeedsCard({
       {/* It needs only the connect call, so it stays when a read above failed. */}
       {!loading && offers.tingee && <ConnectTingeeForm onDirtyChange={(d) => setDirtySource('tingee', d)} />}
       {!loading && offers.sepay && <ConnectSepayForm onDirtyChange={(d) => setDirtySource('sepay', d)} />}
-      {!loading && offers.wise && <ConnectWiseForm />}
-      {!loading && offers.stripe && <ConnectStripeForm />}
-      {!loading && offers.plaid && <ConnectPlaidForm />}
+      {!loading && offers.wise && <ConnectWiseForm onDirtyChange={(d) => setDirtySource('wise', d)} />}
+      {!loading && offers.stripe && <ConnectStripeForm onDirtyChange={(d) => setDirtySource('stripe', d)} />}
+      {!loading && offers.plaid && <ConnectPlaidForm onDirtyChange={(d) => setDirtySource('plaid', d)} />}
       {!loading && offers.gocardless && <ConnectGocardlessForm orgSlug={orgSlug} />}
       {!loading && offers.sandbox && <ConnectForm onDirtyChange={(d) => setDirtySource('sandbox', d)} />}
     </>

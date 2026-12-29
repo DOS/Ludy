@@ -1546,7 +1546,13 @@ export function CrossAuditPanel({
                 )}
               {activeDetailPair.findings.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  {activeDetailPair.status === 'not_applicable' ? t('detailNotApplicableNote') : t('detailCleanNote')}
+                  {activeDetailPair.status === 'not_applicable'
+                    ? t('detailNotApplicableNote')
+                    : !isGlobalOrg &&
+                        activeDetailPair.key === 'cit_deductibility_provisional' &&
+                        Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated)
+                      ? t('statusPartialScan')
+                      : t('detailCleanNote')}
                 </p>
               ) : (
                 <div className="space-y-2">

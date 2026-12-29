@@ -221,11 +221,18 @@ test('creating a push address moves focus to the read-only field, Close returns 
   expect(secrets).toHaveLength(2);
 
   await test.step('leaving, re-entering, reloading, storage, and subsequent requests hold no secret push address', async () => {
+    // Close the modal drawer before navigating tabs; it resets to closed across tab switches and reloads.
+    await page.keyboard.press('Escape');
+    await expect(marketplaceCard).toBeHidden();
+
     await openSettingsTab(page, 'org');
     await expect(page.getByText('Hồ sơ thuế', { exact: true })).toBeVisible();
     await expect(pushCard).toHaveCount(0);
 
     await openSettingsTab(page, 'connections');
+    await expect(marketplaceSummary).toBeVisible();
+    await marketplaceSummary.getByTestId('marketplace-open-drawer').click();
+    await expect(marketplaceCard).toBeVisible();
     await expect(pushCard).toBeVisible();
     await expect(pushCard.getByText(/Địa chỉ tạo lúc/)).toBeVisible();
     await expect(pushCard.getByLabel('Địa chỉ nhận thông báo')).toHaveCount(0);
@@ -238,6 +245,9 @@ test('creating a push address moves focus to the read-only field, Close returns 
     }
 
     await page.reload();
+    await expect(marketplaceSummary).toBeVisible();
+    await marketplaceSummary.getByTestId('marketplace-open-drawer').click();
+    await expect(marketplaceCard).toBeVisible();
     await expect(pushCard).toBeVisible();
     await expect(pushCard.getByText(/Địa chỉ tạo lúc/)).toBeVisible();
     await expect(pushCard.getByLabel('Địa chỉ nhận thông báo')).toHaveCount(0);

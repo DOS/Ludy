@@ -37,6 +37,8 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
     await expect(card.getByText('Nhà cung cấp hóa đơn thử nghiệm', { exact: true })).toBeVisible();
     await card.getByRole('button', { name: 'Kiểm tra kết nối' }).click();
     await expect(card.getByText('Kết nối dùng được')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
   });
 
   await test.step('a draft for a business buyer is saved', async () => {
