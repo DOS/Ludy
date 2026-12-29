@@ -346,6 +346,8 @@ const PENDING_TABLES = new Set<string>([
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to active RLS checks.
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
+  // #13802 (Slice 2 Step 0): isolated Messenger file/image attachment table (drafts nullable message_id, bound once on send).
+  'ludy_messenger.message_attachment',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -643,6 +645,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_messenger.channel', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.channel_member', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.message', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message_attachment', () => 'false'], // Ludy Messenger attachments (#13802 Slice 2 Step 0); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.message_reaction', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.read_cursor', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   // Catalog 'read': the notes its member could read, own private and shared (the factory's private notes are the first owner's, not the member's, so only the shared ones).
@@ -12329,6 +12332,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
         ],
         row: { org_id: o.id, id: randomUUID(), channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS message ${tag()}` },
+      };
+    },
+  },
+  // #13802 (Slice 2 Step 0): isolated Messenger message/draft attachment with its own BlobStore namespace (messenger/<org_id>/<id>).
+  'ludy_messenger.message_attachment': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      const attachmentId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: attachmentId,
+          channel_id: channelId,
+          message_id: messageId,
+          author_user_id: o.owner,
+          filename: `rls-${tag()}.png`,
+          content_type: 'image/png',
+          size_bytes: 128,
+          sha256: hex64(),
+          storage_key: `messenger/${o.id}/${attachmentId}`,
+        },
       };
     },
   },
