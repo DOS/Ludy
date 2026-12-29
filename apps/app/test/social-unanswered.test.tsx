@@ -28,7 +28,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current };
 });
 
-const { UnansweredComments, UnansweredProvider, postRefsOf, readsOf, unansweredByPost } = await import('../src/components/social-unanswered.tsx');
+const { UnansweredComments, UnansweredProvider, commentTotalsByPost, postRefsOf, preferredCommentStatus, readsOf, unansweredByPost } = await import('../src/components/social-unanswered.tsx');
 
 const C1 = '10000000-0000-4000-8000-000000000001';
 const C2 = '10000000-0000-4000-8000-000000000002';
@@ -69,6 +69,28 @@ describe('postRefsOf and unansweredByPost (#3298)', () => {
       ['p2', 1],
     ]);
     expect(unansweredByPost(posts, []).size).toBe(0);
+  });
+
+  it('summarizes total comment counts per post, orders channels by unanswered work, and picks a non-empty Inbox status tab (#13687)', () => {
+    const totals = commentTotalsByPost(
+      posts,
+      [
+        { connectionId: C2, externalPostId: 'ig-1', unanswered: 2 },
+        { connectionId: C1, externalPostId: 'fb-2', unanswered: 0 },
+      ],
+      [
+        { connectionId: C1, externalPostId: 'fb-1', total: 5, pending: 1, resolved: 4 },
+        { connectionId: C2, externalPostId: 'ig-1', total: 7, pending: 2, resolved: 3 },
+        { connectionId: C1, externalPostId: 'fb-2', total: 3, pending: 0, resolved: 3 },
+      ],
+    );
+    expect(totals.get('p1')?.total).toBe(12);
+    expect(totals.get('p1')?.channels.map((c) => c.externalPostId)).toEqual(['ig-1', 'fb-1']);
+    expect(totals.get('p2')?.total).toBe(3);
+    expect(totals.has('p3')).toBe(false);
+    expect(preferredCommentStatus({ unanswered: 1, pending: 2, resolved: 3 })).toBe('new');
+    expect(preferredCommentStatus({ unanswered: 0, pending: 2, resolved: 3 })).toBe('pending');
+    expect(preferredCommentStatus({ unanswered: 0, pending: 0, resolved: 3 })).toBe('resolved');
   });
 });
 

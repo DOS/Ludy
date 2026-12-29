@@ -1148,6 +1148,8 @@ export const zConversationList = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  // Filter comment_thread conversations to one platform post id (combined with connectionId when known).
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
   // The threads under these posts (a post page lists the threads of all its channels).
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POSTS_MAX).optional(),
   assignee: z.enum(['me', 'none']).optional(),
@@ -1176,6 +1178,8 @@ export type ConversationAvatarsResult = z.infer<typeof zConversationAvatarsResul
 export const zConversationCounts = z.strictObject({
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  // Filter comment_thread counts to one platform post id (matches list filter).
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
   // The same posts filter as the list, so the tabs of a post page count what the list shows.
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POSTS_MAX).optional(),
 });
@@ -1195,6 +1199,7 @@ export const zConversationInboxFacetsInput = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
+  externalPostId: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').optional(),
 });
 export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
 export const zConversationChannelFacet = z.strictObject({
@@ -1227,11 +1232,22 @@ export type ConversationInboxFacets = z.infer<typeof zConversationInboxFacets>;
 
 // The comment threads still New (nobody has answered or resolved them) under each of the posts a screen shows (#3298): one grouped read for the whole
 // page of the post list or the calendar. Only a post with at least one is listed; a count carries no text and no name.
+// When includeTotal is true (#13687), `totals` also carries all comment_thread counts across statuses so Social Posts can link straight into Inbox.
 export const zConversationPostCounts = z.strictObject({
   posts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string().min(1).max(300) })).min(1).max(CONVERSATION_POST_COUNTS_MAX),
+  includeTotal: z.boolean().optional(),
 });
+export const zConversationPostTotal = z.strictObject({
+  connectionId: zId,
+  externalPostId: z.string(),
+  total: z.number().int().min(1),
+  pending: z.number().int().min(0),
+  resolved: z.number().int().min(0),
+});
+export type ConversationPostTotal = z.infer<typeof zConversationPostTotal>;
 export const zConversationPostCounted = z.strictObject({
   counts: z.array(z.strictObject({ connectionId: zId, externalPostId: z.string(), unanswered: z.number().int().min(1) })),
+  totals: z.array(zConversationPostTotal).optional(),
 });
 export type ConversationPostCounted = z.infer<typeof zConversationPostCounted>;
 

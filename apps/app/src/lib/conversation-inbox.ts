@@ -10,6 +10,8 @@ const zInboxSearch = z.object({
   kind: z.enum(CONVERSATION_KINDS).optional().catch(undefined),
   c: z.uuid().optional().catch(undefined),
   channel: z.uuid().optional().catch(undefined),
+  // Platform external_post_id filter when jumping from Social Posts to a post's comment threads (#13687).
+  post: z.string().trim().min(1).max(300).refine((v) => !v.includes('\u0000'), 'NUL character').optional().catch(undefined),
   assignee: z.enum(['me', 'none']).optional().catch(undefined),
   // The label a person applied, or none (CV3, #2306); and the order of the New list by the suggested intent (a read-only sort of the page).
   intent: z.enum([...CONVERSATION_INTENTS, 'none']).optional().catch(undefined),
@@ -20,10 +22,11 @@ const zInboxSearch = z.object({
 export type InboxSearch = Defined<z.output<typeof zInboxSearch>>;
 
 export function parseConversationInboxSearch(search: Record<string, unknown>): InboxSearch {
-  // The router reads a digits-only value as a number: a search for a phone number is still text.
+  // The router reads a digits-only value as a number: a search for a phone number or numeric post id is still text.
   const q = typeof search.q === 'number' && Number.isSafeInteger(search.q) ? String(search.q) : search.q;
+  const post = typeof search.post === 'number' && Number.isSafeInteger(search.post) ? String(search.post) : search.post;
   const settings = search.settings === true || search.settings === 'true' || search.settings === 1 ? true : undefined;
-  return readSearch(zInboxSearch, { ...search, q, settings });
+  return readSearch(zInboxSearch, { ...search, q, post, settings });
 }
 
 // What the list asks the server for: the tab and the filters in force (a tab is New unless the address names another).
@@ -31,6 +34,7 @@ export function inboxListInput(search: InboxSearch): {
   status: 'new' | 'pending' | 'resolved';
   kind?: ConversationKind;
   connectionId?: string;
+  externalPostId?: string;
   assignee?: 'me' | 'none';
   intent?: InboxSearch['intent'];
   q?: string;
@@ -40,6 +44,7 @@ export function inboxListInput(search: InboxSearch): {
     status: search.status ?? 'new',
     ...(search.kind ? { kind: search.kind } : {}),
     ...(search.channel ? { connectionId: search.channel } : {}),
+    ...(search.post ? { externalPostId: search.post } : {}),
     ...(search.assignee ? { assignee: search.assignee } : {}),
     ...(search.intent ? { intent: search.intent } : {}),
     ...(search.q ? { q: search.q } : {}),
@@ -47,9 +52,13 @@ export function inboxListInput(search: InboxSearch): {
   };
 }
 
-// The counts of the tabs follow the kind and channel filters (the same threads as the list, whatever its tab).
-export function inboxCountsInput(search: InboxSearch): { kind?: ConversationKind; connectionId?: string } {
-  return { ...(search.kind ? { kind: search.kind } : {}), ...(search.channel ? { connectionId: search.channel } : {}) };
+// The counts of the tabs follow the kind, channel and post filters (the same threads as the list, whatever its tab).
+export function inboxCountsInput(search: InboxSearch): { kind?: ConversationKind; connectionId?: string; externalPostId?: string } {
+  return {
+    ...(search.kind ? { kind: search.kind } : {}),
+    ...(search.channel ? { connectionId: search.channel } : {}),
+    ...(search.post ? { externalPostId: search.post } : {}),
+  };
 }
 
 // The page size of the list; "load older" asks for the next page of the same size.

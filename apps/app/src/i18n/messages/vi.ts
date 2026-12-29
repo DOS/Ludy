@@ -25591,6 +25591,8 @@ export const vi = {
         moreTitle: 'Bộ lọc hội thoại',
         moreCount: 'Lọc ({count} đang bật)',
         search: 'Tìm kiếm',
+        filteringByPost: 'Đang lọc theo bài viết',
+        clearPost: 'Xóa bộ lọc',
         removeChip: 'Bỏ lọc {label}',
         clearSecondary: 'Xóa tất cả bộ lọc',
       },
@@ -57650,6 +57652,9 @@ export const vi = {
     openComments: '{count, number} bình luận chưa xử lý',
     // Platform comments nobody has answered yet, on a post's row, card and calendar chip (#3298).
     unansweredComments: '{count, number} bình luận chưa trả lời',
+    commentCount: '{count, number} bình luận',
+    openCommentsInInbox: 'Xem bình luận trong Hộp thư',
+    openCommentsInInboxChannel: 'Xem bình luận trên {channel} trong Hộp thư',
     submitOpenComments: 'Bài còn {count, number} bình luận nội bộ chưa xử lý. Bạn vẫn gửi duyệt được, nhưng nên xem lại các góp ý này trước.',
     changedElsewhere: 'Bài vừa được sửa ở nơi khác. Thay đổi của bạn chưa lưu; tải bản mới sẽ bỏ chúng.',
     loadLatest: 'Tải bản mới',
