@@ -401,17 +401,30 @@ export function DyStaleDealsBanner({
   );
 }
 
-export function DyDealFollowupCard({
+type DyDealFollowupCardProps = {
+  dealId: string;
+  /** The customer on the deal now: a draft is written for one customer and carries their email. */
+  partyId: string;
+  stageKind?: string | undefined;
+  canEdit: boolean;
+  onInsertIntoNote?: ((text: string) => void) | undefined;
+};
+
+/**
+ * Keyed on the deal and its customer here, not at the call sites: when the deal gets another customer, the open
+ * draft, its recipient and a request still running for the old customer are dropped (#13710). A refresh of the
+ * same deal with the same customer keeps the text the person edited.
+ */
+export function DyDealFollowupCard({ partyId, ...props }: DyDealFollowupCardProps) {
+  return <DyDealFollowupCardBody key={`${props.dealId}:${partyId}`} {...props} />;
+}
+
+function DyDealFollowupCardBody({
   dealId,
   stageKind,
   canEdit,
   onInsertIntoNote,
-}: {
-  dealId: string;
-  stageKind?: string | undefined;
-  canEdit: boolean;
-  onInsertIntoNote?: ((text: string) => void) | undefined;
-}) {
+}: Omit<DyDealFollowupCardProps, 'partyId'>) {
   const t = useTranslations('deals.dyStale');
   const uiLocale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const [channel, setChannel] = useState<DyDealFollowupChannel>('email');

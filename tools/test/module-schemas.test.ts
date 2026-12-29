@@ -112,8 +112,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "scrubRemovedInboundBundles (#9313) scrubs and dismisses derived deal_inbound rows in ludy_crm.dy_action_bundle whenever an inbound message is removed on platform, erased, or purged (ADR-0031, migrations create the table; zero CRM rows is a fast no-op when CRM is off)",
   },
   'packages/kernel/src/conversations.ts': {
-    modules: ['crm', 'email'],
-    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title, earliest verified upcoming booking, and active customer portal link presence from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, ludy_crm.event_type, and ludy_crm.customer_portal_link for savedReplyContext merge fields (#9086, #12389), returning nulls/omitting portal link flags when CRM is absent or disabled; and campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies",
+    modules: ['crm', 'email', 'social'],
+    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title, earliest verified upcoming booking, and active customer portal link presence from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, ludy_crm.event_type, and ludy_crm.customer_portal_link for savedReplyContext merge fields (#9086, #12389), returning nulls/omitting portal link flags when CRM is absent or disabled; campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies; and loadConversationPostContext (#13677) checks ctx.installed('social') before reading original post excerpt and permalink from ludy_social.post_variant, ludy_social.post, and ludy_social.external_post strictly scoped by org_id, channel_connection_id, and external_post_id for comment_thread detail and draft_source",
   },
   'packages/kernel/src/engage-view.ts': {
     modules: ['ads', 'crm', 'email', 'social'],

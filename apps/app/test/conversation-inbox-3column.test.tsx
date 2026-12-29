@@ -512,4 +512,27 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     expect(tokens).toContain('pointer-coarse:min-w-11');
     expect(tokens).toContain('pointer-coarse:min-h-11');
   });
+
+  it('shows a removable post filter chip with 44px mobile touch target and clears post filter on click (#13687)', async () => {
+    const changes: unknown[] = [];
+    const container = await mount(
+      <InboxScreen
+        search={{ kind: 'comment_thread', channel: 'ch-fb', post: 'fb_post_1' }}
+        onSearch={(next) => changes.push(next)}
+      />,
+    );
+    const chip = container.querySelector('[data-testid="inbox-post-filter-chip"]')!;
+    expect(chip).not.toBeNull();
+    expect(chip.textContent).toContain('Đang lọc theo bài viết');
+    const clearBtn = container.querySelector('[data-testid="inbox-post-filter-clear"]')!;
+    expect(clearBtn).not.toBeNull();
+    expect(clearBtn.textContent).toContain('Xóa bộ lọc');
+    const tokens = clearBtn.className.split(/\s+/);
+    expect(tokens).toContain('max-md:min-h-11');
+    expect(tokens).toContain('pointer-coarse:min-h-11');
+    await act(async () => {
+      clearBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(changes.at(-1)).toEqual({ kind: 'comment_thread', channel: 'ch-fb' });
+  });
 });

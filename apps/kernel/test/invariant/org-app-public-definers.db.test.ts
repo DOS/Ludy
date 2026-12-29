@@ -185,6 +185,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_kernel.channel_hub_grant_active_user_ids(uuid[])',
+    "sealed-context ludy_kernel core tenancy definer (requires ctx_org_id, ctx_actor_type() = 'user', and active non-disabled owner/admin caller) returning the subset of requested user IDs that are still active non-disabled owners or admins in ctx_org_id, matching ludy_kernel.credential_get without exposing user_account to tenant code (kernel is always effective per ADR-0053, #13678)",
+    { reason: '#13678 (1-click Facebook Page reconnect via OAuth Hub, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
   // #12482 Step 0 -> #12483 (Wave 43-CA Step 1): all 6 ludy_sign.member_ca_connection_* author-only definers graduated to EXEMPT below.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.

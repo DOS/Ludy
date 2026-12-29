@@ -1469,7 +1469,7 @@ export function InboxScreen({
       removeLabel: ti('filters.removeChip', { label: tn('order') }),
     });
   }
-  const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
+  const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && !search.post && status === 'new';
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
     activated &&
@@ -1615,7 +1615,7 @@ export function InboxScreen({
               size="sm"
               className={cn('w-full', TOUCH_BUTTON)}
               data-testid="inbox-more-filters-clear"
-              onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })}
+              onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined, post: undefined })}
             >
               {ti('filters.clearSecondary')}
             </Button>
@@ -1640,7 +1640,7 @@ export function InboxScreen({
         >
           {split && (
             <div
-              className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/60 px-3 py-2"
+              className="flex min-h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border/70 px-3 xl:h-12"
               data-testid="inbox-list-header"
             >
               <InboxFilterPopover
@@ -1718,6 +1718,27 @@ export function InboxScreen({
               </Tabs>
               {!split && moreFiltersPopover}
             </div>
+            {search.post && (
+              <div
+                data-testid="inbox-post-filter-chip"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+                  <NavIcon name="comments" className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium">{ti('filters.filteringByPost')}</span>
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="inbox-post-filter-clear"
+                  className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11"
+                  onClick={() => change({ post: undefined })}
+                >
+                  {ti('filters.clearPost')}
+                </Button>
+              </div>
+            )}
             {activeChips.length > 0 && (
               <ActiveFilterChips
                 chips={activeChips}
@@ -1726,7 +1747,7 @@ export function InboxScreen({
                 {...(activeChips.length > 1
                   ? {
                       onClearAll: () =>
-                        change({ q: undefined, channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined }),
+                        change({ q: undefined, channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined, post: undefined }),
                     }
                   : {})}
                 clearAllLabel={ti('filters.clearSecondary')}
@@ -1737,7 +1758,7 @@ export function InboxScreen({
                 {tn('budget')}
               </p>
             )}
-            {canWrite && showListContent && items.length > 0 && (
+            {canWrite && showListContent && items.length > 0 && selectedIds.size > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs" data-testid="inbox-selection-bar">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
@@ -1753,27 +1774,20 @@ export function InboxScreen({
                       setSelectedIds((prev) => selectVisibleIds(prev, items));
                     }}
                   >
-                    {selectedIds.size > 0
-                      ? ti('bulk.selectAll')
-                      : ti('bulk.selectVisible', { count: String(Math.min(items.length, CONVERSATION_BULK_MAX)) })}
+                    {ti('bulk.selectAll')}
                   </Button>
-                  {selectedIds.size > 0 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={bulkBusy}
-                      data-testid="inbox-bulk-clear-top"
-                      className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
-                      onClick={() => setSelectedIds(new Set())}
-                    >
-                      {ti('bulk.clear')}
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={bulkBusy}
+                    data-testid="inbox-bulk-clear-top"
+                    className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    {ti('bulk.clear')}
+                  </Button>
                 </div>
-                <span className="hidden text-subtle-foreground xl:inline" data-testid="inbox-shortcuts-hint">
-                  {ti('shortcutsHint')}
-                </span>
               </div>
             )}
           </div>
@@ -1855,7 +1869,7 @@ export function InboxScreen({
                 <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />
               )
             )}
-            {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && status === 'new') && <PaneEmpty title={search.q ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && status === 'new' ? ti('emptyNewHint') : undefined} testId="inbox-list-empty" />}
+            {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && !search.post && status === 'new') && <PaneEmpty title={search.q || search.post ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && !search.post && status === 'new' ? ti('emptyNewHint') : undefined} testId="inbox-list-empty" />}
             {activated && !listRefetchFailed && items.length > 0 && (
               <div className={hideList ? 'hidden' : undefined} data-testid="inbox-list-content">
                 <ul ref={listUlRef} className="space-y-0.5 p-2">

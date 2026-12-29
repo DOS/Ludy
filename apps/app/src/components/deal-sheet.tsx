@@ -155,8 +155,8 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
                 <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
                 <DyDealFollowupCard
-                  key={`dy-deal-followup-sheet-${deal.id}`}
                   dealId={deal.id}
+                  partyId={deal.partyId}
                   stageKind={deal.stageKind}
                   canEdit={canEdit}
                 />

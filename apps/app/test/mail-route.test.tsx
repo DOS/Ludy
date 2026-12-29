@@ -39,7 +39,9 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
+  mergeSavedAttachments,
   mergeThreadPages,
+  planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
   recordDraftSaved,
@@ -48,10 +50,13 @@ import {
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
   resolveServerDraftMode,
+  resolveThreadFolderKind,
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
   shouldSaveDraftBeforeClosing,
+  threadIdToReleaseFromHeldUnread,
+  type ParkedMailDraft,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -1021,6 +1026,313 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(aiOnHtml).toContain('mail-ai-summary-card');
     expect(aiOnHtml).toContain('mail-reader-ai-priority');
     expect(aiOnHtml).toContain('Tóm tắt ngắn gọn từ Vy.');
+  });
+
+  it('preserves conflicted, unsaved, and in-flight drafts across mailbox switches (#13661, #13694)', () => {
+    const mbA = 'mb-a';
+    const mbB = 'mb-b';
+    const draft = {
+      draftId: 'draft-1',
+      threadId: 'thread-1',
+      mode: 'reply' as const,
+      replyToMessageId: 'msg-1',
+      to: ['client@example.test'],
+      cc: [],
+      bcc: [],
+      subject: 'Re: Bao gia',
+      bodyText: 'Noi dung chua luu',
+      attachments: [],
+      signatureId: null,
+      draftVersion: 2,
+      draftContentHash: 'h1',
+      visibility: 'author_only' as const,
+    };
+    const conflict = { code: 'DRAFT_CONFLICT' as const, message: 'Version mismatch' };
+    const replyContext = { threadId: 'thread-1', inReplyTo: '<m1>', referencesIds: ['<m1>'] };
+    const parked = new Map<string, ParkedMailDraft>();
+
+    // Active conflict: do not call save, park draft + conflict under mailbox A, show nothing on B.
+    const toBConflict = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: conflict,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 3, revision: 2, savedRevision: 1 },
+      sessionId: 3,
+      sendInFlight: false,
+      parkedByMailbox: parked,
+      nextSaveToken: 1,
+    });
+    expect(toBConflict.saveDraftOnSwitch).toBe(false);
+    expect(toBConflict.parkedToStore).toEqual({
+      mailboxId: mbA,
+      draft,
+      conflict,
+      replyContext,
+      hasUnsavedEdits: true,
+      inFlightSaveToken: null,
+      chainToken: 1,
+      sendSessionId: null,
+      saveError: null,
+    });
+    expect(toBConflict.restoredDraft).toBeNull();
+    parked.set(mbA, toBConflict.parkedToStore!);
+
+    // Switching back to A restores draft, conflict, and reply context.
+    const backToA = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbB,
+      nextMailboxId: mbA,
+      currentDraft: null,
+      currentConflict: null,
+      currentReplyContext: null,
+      edits: { sessionId: 4, revision: 0, savedRevision: 0 },
+      sessionId: 4,
+      sendInFlight: false,
+      parkedByMailbox: parked,
+      nextSaveToken: 2,
+    });
+    expect(backToA.parkedToStore).toBeNull();
+    expect(backToA.restoredDraft).toEqual(toBConflict.parkedToStore);
+
+    // Unsaved draft without conflict: trigger save AND park with inFlightSaveToken until save succeeds.
+    const unsavedSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 5, revision: 3, savedRevision: 1 },
+      sessionId: 5,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 7,
+    });
+    expect(unsavedSwitch.saveDraftOnSwitch).toBe(true);
+    expect(unsavedSwitch.parkedToStore?.inFlightSaveToken).toBe(7);
+    expect(unsavedSwitch.parkedToStore?.chainToken).toBe(7);
+
+    // Rapid A->B->A->B keeps the same chainToken so queued saves reuse prior saved draft metadata.
+    const secondSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: unsavedSwitch.parkedToStore?.chainToken,
+      edits: { sessionId: 6, revision: 1, savedRevision: 0 },
+      sessionId: 6,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 10,
+    });
+    expect(secondSwitch.parkedToStore?.inFlightSaveToken).toBe(10);
+    expect(secondSwitch.parkedToStore?.chainToken).toBe(7);
+
+    // Clean already-saved draft: neither save nor park.
+    const cleanSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 5, revision: 2, savedRevision: 2 },
+      sessionId: 5,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 8,
+    });
+    expect(cleanSwitch.saveDraftOnSwitch).toBe(false);
+    expect(cleanSwitch.parkedToStore).toBeNull();
+
+    // In-flight send: park with original sendSessionId without firing a duplicate save; re-parking keeps that sendSessionId.
+    const sendSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 6, revision: 1, savedRevision: 1 },
+      sessionId: 6,
+      sendInFlight: true,
+      sendSessionId: 6,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 9,
+    });
+    expect(sendSwitch.saveDraftOnSwitch).toBe(false);
+    expect(sendSwitch.parkedToStore?.inFlightSaveToken).toBe(9);
+    expect(sendSwitch.parkedToStore?.sendSessionId).toBe(6);
+
+    const sendRepark = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: sendSwitch.parkedToStore?.chainToken,
+      edits: { sessionId: 8, revision: 1, savedRevision: 0 },
+      sessionId: 8,
+      sendInFlight: true,
+      sendSessionId: 6,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 11,
+    });
+    expect(sendRepark.saveDraftOnSwitch).toBe(false);
+    expect(sendRepark.parkedToStore?.inFlightSaveToken).toBe(11);
+    expect(sendRepark.parkedToStore?.sendSessionId).toBe(6);
+    expect(sendRepark.parkedToStore?.chainToken).toBe(9);
+
+    // Writing on mailbox B while mailbox A is still sending takes the normal save path (sendInFlight: false).
+    const otherMailboxDraft = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbB,
+      nextMailboxId: mbA,
+      currentDraft: draft,
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      edits: { sessionId: 7, revision: 2, savedRevision: 0 },
+      sessionId: 7,
+      sendInFlight: false,
+      sendSessionId: null,
+      parkedByMailbox: new Map([[mbA, sendSwitch.parkedToStore!]]),
+      nextSaveToken: 12,
+    });
+    expect(otherMailboxDraft.saveDraftOnSwitch).toBe(true);
+    expect(otherMailboxDraft.parkedToStore?.sendSessionId).toBeNull();
+    expect(otherMailboxDraft.restoredDraft?.sendSessionId).toBe(6);
+
+    // Remove during first-switch in-flight upload: allocated chainToken carries removal into switch-save.
+    const existingAtt = { id: 'a1', filename: 'old.pdf', sizeBytes: 10, contentType: 'application/pdf', sha256: 's1', storageKey: 'k1' };
+    const uploadedAtt = { id: 'a2', filename: 'new.pdf', sizeBytes: 20, contentType: 'application/pdf', sha256: 's2', storageKey: 'k2' };
+    const removedAtt = { id: 'a3', filename: 'gone.pdf', sizeBytes: 30, contentType: 'application/pdf', sha256: 's3', storageKey: 'k3' };
+    const removeChainSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: { ...draft, attachments: [existingAtt] },
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: 42,
+      edits: { sessionId: 9, revision: 2, savedRevision: 1 },
+      sessionId: 9,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 43,
+    });
+    expect(removeChainSwitch.parkedToStore?.chainToken).toBe(42);
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
+      existingAtt,
+      uploadedAtt,
+    ]);
+    // Aborted send after switch: merge newly uploaded attachments recorded under the send session while respecting removals.
+    expect(mergeSavedAttachments([], [uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([uploadedAtt]);
+  });
+
+  it('resolves reader folder kind from real thread_folder ids and releases held unread on Back (#13694)', () => {
+    const folders = [
+      { id: 'f-inbox', kind: 'inbox' as const },
+      { id: 'f-sent', kind: 'sent' as const },
+      { id: 'f-archive', kind: 'archive' as const },
+      { id: 'f-spam', kind: 'spam' as const },
+      { id: 'f-trash', kind: 'trash' as const },
+      { id: 'f-drafts', kind: 'drafts' as const },
+    ];
+    expect(resolveThreadFolderKind(['f-sent', 'f-archive'], folders, 'inbox')).toBe('archive');
+    expect(resolveThreadFolderKind(['f-trash'], folders, 'inbox')).toBe('trash');
+    expect(resolveThreadFolderKind(['f-spam'], folders, 'inbox')).toBe('spam');
+    expect(resolveThreadFolderKind(['f-drafts'], folders, 'inbox')).toBe('drafts');
+    // Multi-folder thread viewed from Inbox must stay in Inbox (never show Restore / hide Trash or Spam).
+    expect(resolveThreadFolderKind(['f-trash', 'f-inbox'], folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind(['f-spam', 'f-inbox'], folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind(['f-trash', 'f-inbox'], folders, 'trash')).toBe('trash');
+    expect(resolveThreadFolderKind(undefined, folders, 'inbox')).toBe('inbox');
+    expect(resolveThreadFolderKind([], folders, 'inbox')).toBe('inbox');
+
+    // Saved attachments uploaded during A->B->A merge into the restored draft without re-adding removed files.
+    const existingAtt = { id: 'a1', filename: 'old.pdf', sizeBytes: 10, contentType: 'application/pdf', sha256: 's1', storageKey: 'k1' };
+    const uploadedAtt = { id: 'a2', filename: 'new.pdf', sizeBytes: 20, contentType: 'application/pdf', sha256: 's2', storageKey: 'k2' };
+    const removedAtt = { id: 'a3', filename: 'gone.pdf', sizeBytes: 30, contentType: 'application/pdf', sha256: 's3', storageKey: 'k3' };
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['s3:k3']))).toEqual([
+      existingAtt,
+      uploadedAtt,
+    ]);
+    expect(mergeSavedAttachments([existingAtt], [uploadedAtt], new Set(['a2']))).toEqual([existingAtt]);
+    // Fast A->B->A->B: save 2 omits removed X while save 1 recorded a newer version still holding X.
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
+      existingAtt,
+    ]);
+
+    const mapped = mapThreadDetailToUi(
+      {
+        thread: SAMPLE_CONTRACT_THREAD,
+        messages: [SAMPLE_CONTRACT_MESSAGE],
+        folderIds: ['f-archive', 'f-sent'],
+      },
+      {},
+    );
+    expect(mapped.folderIds).toEqual(['f-archive', 'f-sent']);
+
+    // Phone close-to-list keeps thread held; navigating Back into it releases.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-1',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: false,
+        isHistoryPop: false,
+      }),
+    ).toBeNull();
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: undefined,
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: null,
+        nextActiveThreadId: 'th-1',
+        wideLayout: false,
+        isHistoryPop: true,
+      }),
+    ).toBe('th-1');
+    // App-driven URL write (e.g. changing quick filter while replying) must not release a held-unread thread.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: undefined,
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: false,
+      }),
+    ).toBeNull();
+    // Desktop Back from th-2 to unfiltered default th-1 releases th-1; app-driven close (archiving th-2) keeps th-1 held.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-2',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-2',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: true,
+      }),
+    ).toBe('th-1');
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-2',
+        nextSearchThread: undefined,
+        prevActiveThreadId: 'th-2',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: false,
+      }),
+    ).toBeNull();
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: 'th-1',
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: true,
+      }),
+    ).toBeNull();
   });
 
   it('enforces SPDX, zero em dashes, zero dangerouslySetInnerHTML, and strict Vy-only boundary across new mail routes', () => {

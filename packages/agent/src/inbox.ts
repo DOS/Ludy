@@ -221,6 +221,11 @@ import {
   type CloseAutopilotBriefResponse,
 } from './close-autopilot-brief.ts';
 import {
+  generatePortalThreeWayBriefWithLy,
+  type PortalThreeWayBriefFacts,
+  type PortalThreeWayBriefResponse,
+} from './portal-three-way-brief.ts';
+import {
   InventoryHealthCommentaryCoworker,
   type InventoryHealthCommentaryFacts,
   type InventoryHealthCommentaryResult,
@@ -4136,6 +4141,11 @@ export class InboxReader {
   /** Ly Auto-Close Autopilot metered strictly zero-PII brief (Wave 31-1, #13374). */
   closeAutopilotBrief(facts: CloseAutopilotBriefFacts): Promise<CloseAutopilotBriefResponse> {
     return generateCloseAutopilotBriefWithLy({ config: this.aiConfig }, facts);
+  }
+
+  /** Ly 3-way reconciliation discrepancy metered strictly zero-PII brief (Wave 36-2, #13684). */
+  portalThreeWayBrief(facts: PortalThreeWayBriefFacts): Promise<PortalThreeWayBriefResponse> {
+    return generatePortalThreeWayBriefWithLy({ config: this.aiConfig }, facts);
   }
 
   /** Ly coworker's metered PII-free Inventory Capital Health commentary (Wave 8C-1, #11094). */

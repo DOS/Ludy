@@ -627,11 +627,21 @@ describe('InboxScreen mounted bulk triage & keyboard shortcuts (#9086)', () => {
       await flush();
     };
 
-    // 1. Writer selects all visible items -> sticky action bar opens -> clicks bulk resolve -> feedback banner shows.
+    // 1. When 0 conversations are selected, neither the selection bar nor the shortcuts hint eats vertical space (#13677).
     await renderApp('new');
     expect(container.querySelectorAll('[data-testid="conversation-select"]')).toHaveLength(3);
+    expect(container.querySelector('[data-testid="inbox-selection-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-bulk-select-visible"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-shortcuts-hint"]')).toBeNull();
+
+    // Ticking 1 checkbox reveals the active selection bar (with Select all visible / Clear) and sticky action bar.
+    await act(async () => {
+      container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="inbox-selection-bar"]')).not.toBeNull();
     const selectVisibleBtn = container.querySelector('[data-testid="inbox-bulk-select-visible"]');
     expect(selectVisibleBtn).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-bulk-clear-top"]')).not.toBeNull();
 
     await act(async () => {
       selectVisibleBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -672,8 +682,12 @@ describe('InboxScreen mounted bulk triage & keyboard shortcuts (#9086)', () => {
     expect(testState.bulkAssignCalls).toEqual([{ conversationIds: [id(1)], assigneeUserId: 'u2' }]);
     expect(container.querySelector('[data-testid="inbox-bulk-result"]')?.textContent ?? '').toContain('1');
 
-    // 3. Resolved tab offers bulk reopen instead of resolve.
+    // 3. Resolved tab hides selection bar at 0 selected, reveals it on tick, and offers bulk reopen instead of resolve.
     await renderApp('resolved');
+    expect(container.querySelector('[data-testid="inbox-selection-bar"]')).toBeNull();
+    await act(async () => {
+      container.querySelector('[data-testid="conversation-select"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
     await act(async () => {
       container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });

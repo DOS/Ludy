@@ -2598,7 +2598,15 @@ export async function runConversationDraft(deps: DraftDeps, job: ConversationDra
   let result: ReplyDraftResult | null = null;
   let budgetSpent = false;
   try {
-    const request = { messages: source.messages, customerName: source.customerName, language: 'vi' as const, maxChars: source.maxChars, savedReplies: source.savedReplies, orgName: source.orgName };
+    const request = {
+      messages: source.messages,
+      customerName: source.customerName,
+      language: 'vi' as const,
+      maxChars: source.maxChars,
+      savedReplies: source.savedReplies,
+      orgName: source.orgName,
+      ...(source.postContext ? { postContext: source.postContext } : {}),
+    };
     // The call counts against the org's AI budget of the month (the meter records its cost, so it still counts toward the daily cost limit above).
     result = deps.meter ? await withAiScope({ orgId: job.orgId, meter: deps.meter }, () => deps.writer.draft(request)) : await deps.writer.draft(request);
   } catch (error) {

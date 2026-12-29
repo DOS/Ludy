@@ -138,6 +138,27 @@ describe('SalesWeekCard (AI-off CRM "Tuần rồi" block, #8181)', () => {
     expect(html).not.toContain('data-testid="sales-week-support"');
   });
 
+  it('shows the partial-data warning even when inquiries is 0 and there is no other activity (#13694)', () => {
+    const truncatedEmpty: SalesWeekSummary = {
+      weekStart: '2026-12-07',
+      weekEnd: '2026-12-13',
+      newContacts: { total: 0, bySource: [] },
+      newDeals: 0,
+      quotes: { sent: 0, accepted: 0, declined: 0, expired: 0 },
+      orders: { count: 0, valueByCurrency: {} },
+      deliveries: { delivered: 0, failed: 0 },
+      support: { inquiries: 0, answered: 0, waiting: 0, medianReplyMinutes: null, partial: true },
+      openDealsByStage: [],
+      staleDeals: [],
+      figures: ['0'],
+      tainted: true,
+    };
+    const html = renderCard(truncatedEmpty, 'vi');
+    expect(html).not.toContain('chưa có hoạt động bán hàng mới');
+    expect(html).toContain('data-testid="sales-week-support"');
+    expect(html).toContain('chỉ tính trên các hội thoại mới nhất');
+  });
+
   it('uses org baseCurrency for zero-order fallback and USD stage totals in Global Mode (#11193)', () => {
     const usdSummary: SalesWeekSummary = {
       ...SEEDED_SUMMARY,

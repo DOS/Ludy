@@ -779,7 +779,7 @@ export function VyChatComposer({
             disabled={isStreaming}
             rows={rows}
             data-testid="coworker-chat-input"
-            className="min-h-16 resize-none"
+            className="field-sizing-fixed min-h-16 max-h-32 resize-none overflow-y-auto"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
