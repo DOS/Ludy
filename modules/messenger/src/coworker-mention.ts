@@ -524,11 +524,12 @@ export function extractCoworkerSegment(
         gHasUnclaimedLeading &&
         gHasTrailing &&
         groupSpans.length > 1 &&
+        isIndependentActionClause([...pendingText, gLeading].join('; ')) &&
         isIndependentActionClause(gTrailing)
       ) {
         // Split e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá" or "... @Ly, @Dy tóm tắt hội thoại":
-        // leading action (plus any pending leading lines) goes to earlier coworkers in the group (and any
-        // pending mention-only lines), while the trailing independent action goes only to the last coworker.
+        // only when BOTH the leading text (including pending lines) and the trailing text are independent actions,
+        // so greetings/prefaces like "Chào @Vy và @Ly, ..." or "Nhờ @Ly và @Dy ..." remain shared.
         const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, -1).map((s) => s.key));
         for (const k of pendingMentions) earlierKeys.add(k);
         const earlierParts: string[] = [];
@@ -545,8 +546,9 @@ export function extractCoworkerSegment(
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
         if (gStart === 0 && pendingMentions.size > 0) {
           for (const k of pendingMentions) targetKeys.add(k);
-          pendingMentions = new Set();
         }
+        // Clear pending mentions once any group claims text so an earlier bare mention cannot steal continuation lines.
+        pendingMentions = new Set();
         const parts: string[] = [];
         if (gStart === 0 && pendingText.length > 0) {
           parts.push(...pendingText);

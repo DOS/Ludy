@@ -458,5 +458,26 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const indentedCodeMsg = '@Vy xem đoạn code:\n```python\ndef f():\n    return 1\n```\n@Dy gửi báo giá';
     expect(extractCoworkerSegment(indentedCodeMsg, 'gm')).toContain('    return 1');
     expect(extractCoworkerSegment(indentedCodeMsg, 'sales')).toBe('gửi báo giá');
+
+    // Non-action greetings and prefaces before adjacent mentions must NOT strip the shared instruction from earlier coworkers.
+    const greetingSharedMsg = 'Chào @Vy và @Ly, tóm tắt doanh thu tuần này';
+    expect(extractCoworkerSegment(greetingSharedMsg, 'gm')).toBe('Chào; tóm tắt doanh thu tuần này');
+    expect(extractCoworkerSegment(greetingSharedMsg, 'finance')).toBe('Chào; tóm tắt doanh thu tuần này');
+
+    const prefaceMoneyMsg = 'Nhờ @Ly và @Dy chuyển khoản 5 triệu cho ABC';
+    expect(extractCoworkerSegment(prefaceMoneyMsg, 'finance')).toBe('Nhờ; chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(prefaceMoneyMsg, 'sales')).toBe('Nhờ; chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceMoneyMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceMoneyMsg, 'sales'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // An earlier bare mention in the same clause must not steal continuation lines from the group that claimed text.
+    const bareBeforeActiveMsg = '@Vy. @Dy gửi báo giá\ncho khách ABC';
+    expect(extractCoworkerSegment(bareBeforeActiveMsg, 'sales')).toBe('gửi báo giá; cho khách ABC');
   });
 });
