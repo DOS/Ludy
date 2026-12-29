@@ -84,6 +84,10 @@ import {
   suggestMeetingTitle,
 } from './meeting-prefill.ts';
 import {
+  loadPreRecordPromptEnabled,
+  savePreRecordPromptEnabled,
+} from './pre-record-prompt.ts';
+import {
   LOST_KEY,
   PENDING_UPLOAD_STATUS_SESSION_KEY,
   pendingScopeKey,
@@ -2517,7 +2521,7 @@ async function meetingsView(
     return out;
   }
 
-  const [autoDetectGranted, micReadiness] = await Promise.all([
+  const [autoDetectGranted, micReadiness, preRecordPromptEnabled] = await Promise.all([
     chrome.permissions
       .contains({
         permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
@@ -2525,7 +2529,9 @@ async function meetingsView(
       })
       .catch(() => false),
     queryMicReadiness(),
+    loadPreRecordPromptEnabled(area),
   ]);
+  if (!isCurrent()) return out;
 
   const { currentTab, detectedTab, extractedRoomTitle } = liveCall;
   const tabCaptureStatus = diagnoseActiveTabCapture(currentTab);
@@ -2783,6 +2789,11 @@ async function meetingsView(
   // Off by default and never remembered: ticked for one recording only.
   const liveNotes = h('input', { type: 'checkbox', id: 'live', checked: draft.liveNotes });
   liveNotes.addEventListener('change', () => void (draft.liveNotes = liveNotes.checked));
+  // On by default: shows a dismissible pre-record prompt when Google Meet, Zoom, or Teams opens.
+  const preRecordPrompt = h('input', { type: 'checkbox', id: 'pre-record-prompt', checked: preRecordPromptEnabled });
+  preRecordPrompt.addEventListener('change', () => {
+    void savePreRecordPromptEnabled(area, preRecordPrompt.checked).catch(() => undefined);
+  });
 
   // Hidden by default for standard orgs (1-click recording, owner decision 2026-12-18 #9906). Revealed fail-closed
   // with written methods only after the server refuses with 422 CONSENT_METHOD_NOT_ALLOWED.
@@ -3018,6 +3029,7 @@ async function meetingsView(
           h('div', { class: 'check-row' }, liveNotes, h('label', { for: 'live' }, T.liveNotes)),
         ),
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
+        h('div', { class: 'check-row' }, preRecordPrompt, h('label', { for: 'pre-record-prompt' }, T.preRecordPromptToggle)),
       ),
       startHint,
       takeNoticeBanner(),

@@ -128,5 +128,6 @@ declare namespace chrome {
     function getBadgeText(details: object): Promise<string>;
     function setBadgeBackgroundColor(details: { color: string }): Promise<void>;
     function setTitle(details: { title: string }): Promise<void>;
+    const openPopup: (() => Promise<void>) | undefined;
   }
 }
