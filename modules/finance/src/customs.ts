@@ -172,6 +172,33 @@ async function loadCustomsLedgerSnapshot(
       )
     GROUP BY account_group`.execute(ctx.trx);
 
+  const byDateRows = await sql<{ entry_date: string; debit: string }>`
+    SELECT
+      e.entry_date::text AS entry_date,
+      COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e
+      ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${legalEntityId}::uuid
+      AND e.entry_date >= ${from}::date
+      AND e.entry_date <= ${to}::date
+      AND ${prefixConditionSql(col, '33312')}
+      AND l.debit > 0
+      AND e.reverses_entry_id IS NULL
+      AND ${latestRevision('e')}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_entry r
+        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+      )
+    GROUP BY e.entry_date`.execute(ctx.trx);
+
+  const tb33312DebitByDate: Record<string, string> = {};
+  for (const r of byDateRows.rows) {
+    tb33312DebitByDate[r.entry_date] = r.debit;
+  }
+
   const byGroup = new Map(rows.map((r) => [r.account_group, r]));
   const r33312 = byGroup.get('33312');
   const r1331 = byGroup.get('1331');
@@ -197,18 +224,21 @@ async function loadCustomsLedgerSnapshot(
       tb3333PeriodCredit: r3333?.period_credit ?? '0',
       tb3332PeriodCredit: r3332?.period_credit ?? '0',
       tb33381PeriodCredit: r33381?.period_credit ?? '0',
+      tb33312DebitByDate,
     },
     hasLedgerActivity,
   };
 }
 
-function draftTag(kind: CustomsDraftKind, period: string): string {
+function draftTag(kind: CustomsDraftKind, period: string, paymentDate?: string): string {
   if (kind === 'import_vat_accrual') return `[CUSTOMS:33312:${period}]`;
-  if (kind === 'import_vat_payment') return `[CUSTOMS:GNT1702:${period}]`;
+  if (kind === 'import_vat_payment') {
+    return paymentDate ? `[CUSTOMS:GNT1702:${period}:${paymentDate}]` : `[CUSTOMS:GNT1702:${period}]`;
+  }
   return `[CUSTOMS:3333:${period}]`;
 }
 
-const CUSTOMS_TAG_RE = /\[CUSTOMS:(33312|GNT1702|3333):((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]))\]/;
+const CUSTOMS_TAG_RE = /\[CUSTOMS:(33312|GNT1702|3333):((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]))(?::(\d{4}-\d{2}-\d{2}))?\]/;
 
 function overlappingCustomsPeriods(periodText: string): string[] {
   const p = vatPeriod(periodText);
@@ -259,8 +289,13 @@ export async function refuseSecondCustomsEntry(
   if (!match?.[1] || !match[2]) return;
   const tagPrefix = match[1];
   const periodText = match[2];
+  const paymentDate = tagPrefix === 'GNT1702' ? match[3] : undefined;
   const overlaps = overlappingCustomsPeriods(periodText);
-  const overlapTags = overlaps.map((p) => `[CUSTOMS:${tagPrefix}:${p}]`);
+  const overlapTags = overlaps.flatMap((p) =>
+    paymentDate
+      ? [`[CUSTOMS:${tagPrefix}:${p}:${paymentDate}]`, `[CUSTOMS:${tagPrefix}:${p}]`]
+      : [`[CUSTOMS:${tagPrefix}:${p}]`],
+  );
   const kind: CustomsDraftKind =
     tagPrefix === '33312'
       ? 'import_vat_accrual'
@@ -319,17 +354,19 @@ export async function refuseSecondCustomsEntry(
     if (own?.created_at) {
       const p = vatPeriod(periodText);
       const acctPrefix = tagPrefix === '3333' ? '3333' : '33312';
-      // Filter by the exact side each draft's shortfall uses so accrual (Cr 33312) and
-      // GNT 1702 payment (Dr 33312) never falsely mark each other stale.
+      // Filter by the exact side (and exact paymentDate for GNT1702 dated drafts) so accrual
+      // (Cr 33312) and separate payment dates (Dr 33312) never falsely mark each other stale.
       const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
+      const dateCondition = paymentDate
+        ? sql`e.entry_date = ${paymentDate}::date`
+        : sql`e.entry_date >= ${p.from}::date AND e.entry_date <= ${p.to}::date`;
       const { rows } = await sql<{ cnt: string }>`
         SELECT pg_catalog.count(*)::text AS cnt
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
         WHERE l.org_id = ${ctx.orgId}::uuid
           AND l.legal_entity_id = ${legalEntityId}::uuid
-          AND e.entry_date >= ${p.from}::date
-          AND e.entry_date <= ${p.to}::date
+          AND ${dateCondition}
           AND e.created_at > ${own.created_at}
           AND e.reverses_entry_id IS NULL
           AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
@@ -463,7 +500,8 @@ export async function consumeCustomsGrant(
 ): Promise<void> {
   const match = CUSTOMS_TAG_RE.exec(description);
   if (!match?.[1] || !match[2]) return;
-  const expected = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${match[1]}:${match[2]}]`;
+  const dateSuffix = match[3] ? `:${match[3]}` : '';
+  const expected = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${match[1]}:${match[2]}${dateSuffix}]`;
   const { rows } = await sql<{ val: string | null }>`SELECT pg_catalog.current_setting('ludy.customs_grant', true) AS val`.execute(ctx.trx);
   if (rows[0]?.val !== expected) {
     throw customsKeyReserved();
@@ -671,8 +709,9 @@ export const customsStageProposalCommand = defineCommand({
     const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
     assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
 
-    // Serialize and enforce duplicate guard per (org, entity, period, draftKind).
-    await refuseSecondCustomsEntry(ctx, legalEntityId, draftTag(input.draftKind, input.period));
+    // Serialize and enforce duplicate guard per (org, entity, period, draftKind[, paymentDate]).
+    const tagPaymentDate = input.draftKind === 'import_vat_payment' ? input.entryDate : undefined;
+    await refuseSecondCustomsEntry(ctx, legalEntityId, draftTag(input.draftKind, input.period, tagPaymentDate));
 
     const { ledger, hasLedgerActivity } = await loadCustomsLedgerSnapshot(ctx, legalEntityId, period.from, period.to);
     let reconciled: CustomsReconcileOut;
@@ -691,12 +730,13 @@ export const customsStageProposalCommand = defineCommand({
       mapTieOutError(error);
     }
 
-    // Subtract already-posted period turnover so partially booked accounts never double-post.
+    // Subtract already-posted period turnover (or per-date posted 33312 debit for GNT 1702 payments)
+    // so partially booked accounts and multi-date treasury payments never double-post or under-stage.
     const remImportVat = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportVatVnd).minus(ledger.tb33312PeriodCredit));
     const remImportDuty = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportDutyVnd).minus(ledger.tb3333PeriodCredit));
-    const remPaidVat = Decimal.max(0, new Decimal(reconciled.totals.gntImportVatPaidVnd).minus(ledger.tb33312PeriodDebit));
+    let remPaidVat = new Decimal(0);
+    let paymentDrafts: Array<{ date: string; amount: string }> | undefined;
 
-    // Refuse staging a single combined GNT 1702 payment voucher when matched receipts span multiple dates.
     if (input.draftKind === 'import_vat_payment' && input.gntReceipts && input.gntReceipts.length > 0) {
       const importDeclNos = new Set(
         input.declarations
@@ -708,35 +748,37 @@ export const customsStageProposalCommand = defineCommand({
           )
           .map((d) => d.declarationNo.trim()),
       );
-      const matchedDates = new Set(
-        input.gntReceipts
-          .filter((r) => {
-            if (r.paymentDate < period.from || r.paymentDate > period.to) return false;
-            if (classifyCustomsGntReceipt(r, importDeclNos) !== 'import_vat') return false;
-            return !r.declarationNo || importDeclNos.has(r.declarationNo.trim());
-          })
-          .map((r) => r.paymentDate),
-      );
-      if (matchedDates.size > 1) {
-        throw new DomainError(
-          'MULTIPLE_PAYMENT_DATES',
-          422,
-          'Verified GNT 1702 receipts span multiple payment dates; stage each payment date separately so bank balances stay accurate.',
+      const matchedVatByDate = new Map<string, InstanceType<typeof Decimal>>();
+      for (const r of input.gntReceipts) {
+        if (r.paymentDate < period.from || r.paymentDate > period.to) continue;
+        if (classifyCustomsGntReceipt(r, importDeclNos) !== 'import_vat') continue;
+        if (r.declarationNo && !importDeclNos.has(r.declarationNo.trim())) continue;
+        matchedVatByDate.set(
+          r.paymentDate,
+          (matchedVatByDate.get(r.paymentDate) ?? new Decimal(0)).plus(r.amount),
         );
       }
-      const onlyDate = [...matchedDates][0];
-      if (onlyDate && input.entryDate !== onlyDate) {
-        throw new DomainError(
-          'PAYMENT_DATE_MISMATCH',
-          422,
-          `GNT 1702 payment draft entryDate (${input.entryDate}) must match receipt paymentDate (${onlyDate}).`,
-        );
+      if (matchedVatByDate.size > 0) {
+        if (!matchedVatByDate.has(input.entryDate)) {
+          const available = [...matchedVatByDate.keys()].sort().join(', ');
+          throw new DomainError(
+            'PAYMENT_DATE_MISMATCH',
+            422,
+            `GNT 1702 payment draft entryDate (${input.entryDate}) must match a verified receipt paymentDate (${available}).`,
+          );
+        }
+        const dayTotal = matchedVatByDate.get(input.entryDate)!.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+        const dayPosted = new Decimal(ledger.tb33312DebitByDate?.[input.entryDate] ?? '0');
+        remPaidVat = Decimal.max(0, dayTotal.minus(dayPosted));
+        paymentDrafts = [{ date: input.entryDate, amount: remPaidVat.isZero() ? '0' : remPaidVat.toFixed() }];
       }
     }
 
     const drafts = buildCustomsDraftVouchers({
       period: input.period,
       entryDate: input.entryDate,
+      ...(tagPaymentDate ? { paymentEntryDate: tagPaymentDate } : {}),
+      ...(paymentDrafts ? { paymentDrafts } : {}),
       regime,
       vnaccsImportVatVnd: remImportVat.isZero() ? '0' : remImportVat.toFixed(),
       vnaccsImportDutyVnd: remImportDuty.isZero() ? '0' : remImportDuty.toFixed(),
@@ -756,7 +798,8 @@ export const customsStageProposalCommand = defineCommand({
     // Issue one-shot transaction-local grant so journal-voucher.ts accepts [CUSTOMS:...] only from this command.
     const grantMatch = CUSTOMS_TAG_RE.exec(draft.description);
     if (grantMatch?.[1] && grantMatch[2]) {
-      const grantVal = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${grantMatch[1]}:${grantMatch[2]}]`;
+      const dateSuffix = grantMatch[3] ? `:${grantMatch[3]}` : '';
+      const grantVal = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${grantMatch[1]}:${grantMatch[2]}${dateSuffix}]`;
       await sql`SELECT pg_catalog.set_config('ludy.customs_grant', ${grantVal}, true)`.execute(ctx.trx);
     }
 

@@ -370,6 +370,17 @@ describe('vnaccs-parser', () => {
     ).toThrow(expect.objectContaining({ code: 'INVALID_XML' }));
     expect(Date.now() - started).toBeLessThan(1000);
 
+    // Regression: ~680 KB CSV header cell repeating "d " must never trigger quadratic regex backtracking.
+    const redosCsv = `${'d '.repeat(340_000)}x,clearanceDate\n105099,2026-09-12\n`;
+    const redosStart = Date.now();
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'redos-header.csv', content: redosCsv },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'MISSING_REQUIRED_FIELD' }));
+    expect(Date.now() - redosStart).toBeLessThan(1000);
+
     const vnCsv = [
       'Số tờ khai,Ngày thông quan,Loại tiền,Tỷ giá,Trị giá nguyên tệ,Tiền thuế GTGT',
       '105008,2026-09-12,KRW,18.123,100000,181230',

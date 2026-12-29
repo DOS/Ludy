@@ -884,10 +884,10 @@ export function CustomsReconcilePanel({
                   </div>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
                     {reconciled.draftVouchers.map((draft) => {
-                      const alreadyStaged = staged.find((s) => s.draftKind === draft.kind);
+                      const alreadyStaged = staged.find((s) => s.draftKind === draft.kind && s.entryDate === draft.date);
                       return (
                         <div
-                          key={draft.kind}
+                          key={`${draft.kind}:${draft.date}`}
                           className="flex flex-col justify-between gap-3 rounded-lg border border-border p-3"
                         >
                           <div className="space-y-1">
@@ -896,7 +896,7 @@ export function CustomsReconcilePanel({
                             <p className="font-mono text-sm font-medium text-foreground">{f.money(draft.total, 'VND')}</p>
                             <ul className="space-y-0.5 text-xs text-muted-foreground">
                               {draft.lines.map((line, idx) => (
-                                <li key={`${draft.kind}:${idx}`} className="font-mono">
+                                <li key={`${draft.kind}:${draft.date}:${idx}`} className="font-mono">
                                   {line.debit !== '0'
                                     ? `${t('drafts.debitShort')} ${line.account}: ${f.money(line.debit, 'VND')}`
                                     : `${t('drafts.creditShort')} ${line.account}: ${f.money(line.credit, 'VND')}`}
@@ -915,7 +915,11 @@ export function CustomsReconcilePanel({
                               size="sm"
                               className="min-h-11 w-full"
                               disabled={!canStage || !reconciledSnapshot || reconciledSnapshot.declarations.length === 0 || stageMutation.isPending}
-                              loading={stageMutation.isPending && stageMutation.variables?.draftKind === draft.kind}
+                              loading={
+                                stageMutation.isPending &&
+                                stageMutation.variables?.draftKind === draft.kind &&
+                                stageMutation.variables?.entryDate === draft.date
+                              }
                               onClick={() => stageMutation.mutate({ draftKind: draft.kind, entryDate: draft.date })}
                               data-testid={`customs-stage-${draft.kind}`}
                             >

@@ -5,6 +5,7 @@ import type { CustomsGntReceipt, VnaccsDeclaration } from '@ludy/kernel-contract
 import {
   CustomsTieOutError,
   ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+  buildCustomsDraftVouchers,
   computeCustomsVat01Defaults,
   reconcileCustomsImportVat,
 } from '../src/domain/customs-vat-tieout.ts';
@@ -183,7 +184,42 @@ describe('customs-vat-tieout', () => {
     expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_MISMATCH');
     expect(ruleCodes).toContain('CUSTOMS_VAT_TB_33312_CLOSING_BALANCE');
     const tt99PayDraft = res.draftVouchers.find((d) => d.kind === 'import_vat_payment');
-    expect(tt99PayDraft?.lines.some((l) => l.account === '112' && l.credit === '8000000')).toBe(true);
+    expect(tt99PayDraft).toBeUndefined();
+    const tt99PreviewDrafts = buildCustomsDraftVouchers({
+      period: '2026-09',
+      entryDate: '2026-09-30',
+      paymentEntryDate: '2026-09-20',
+      regime: 'tt99',
+      vnaccsImportVatVnd: '0',
+      vnaccsImportDutyVnd: '0',
+      gntImportVatPaidVnd: '8000000',
+    });
+    expect(tt99PreviewDrafts[0]?.lines.some((l) => l.account === '112' && l.credit === '8000000')).toBe(true);
+    expect(tt99PreviewDrafts[0]?.description).toContain('[CUSTOMS:GNT1702:2026-09:2026-09-20]');
+
+    // Multi-date GNT 1702 receipts emit one dated draft per date and subtract only each date's posted debit.
+    const multiDate = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt99',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [
+        gnt({ id: 'g1', receiptNo: 'GNT-1', paymentDate: '2026-09-19', amount: '5000000' }),
+        gnt({ id: 'g2', receiptNo: 'GNT-2', paymentDate: '2026-09-20', amount: '5500000' }),
+      ],
+      ledger: {
+        ...ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        tb33312PeriodDebit: '5000000',
+        tb33312DebitByDate: { '2026-09-19': '5000000' },
+      },
+      hasLedgerActivity: true,
+    });
+    const payDrafts = multiDate.draftVouchers.filter((d) => d.kind === 'import_vat_payment');
+    expect(payDrafts).toHaveLength(1);
+    expect(payDrafts[0]?.date).toBe('2026-09-20');
+    expect(payDrafts[0]?.total).toBe('5500000');
+    expect(payDrafts[0]?.description).toContain('[CUSTOMS:GNT1702:2026-09:2026-09-20]');
 
     expect(() =>
       reconcileCustomsImportVat({

@@ -34,6 +34,7 @@ export interface CustomsLedgerSnapshot {
   readonly tb3333PeriodCredit: string;
   readonly tb3332PeriodCredit: string;
   readonly tb33381PeriodCredit: string;
+  readonly tb33312DebitByDate?: Readonly<Record<string, string>> | undefined;
 }
 
 export const ZERO_CUSTOMS_LEDGER_SNAPSHOT: CustomsLedgerSnapshot = {
@@ -224,6 +225,7 @@ export function buildCustomsDraftVouchers(params: {
   readonly period: string;
   readonly entryDate: string;
   readonly paymentEntryDate?: string | undefined;
+  readonly paymentDrafts?: readonly { readonly date: string; readonly amount: string }[] | undefined;
   readonly regime?: string | undefined;
   readonly vnaccsImportVatVnd: string;
   readonly vnaccsImportDutyVnd: string;
@@ -251,19 +253,39 @@ export function buildCustomsDraftVouchers(params: {
     });
   }
 
-  const paidVat = roundVnd(new Decimal(params.gntImportVatPaidVnd));
-  if (paidVat.greaterThan(0)) {
-    const amt = canonical(paidVat);
-    drafts.push({
-      kind: 'import_vat_payment',
-      date: params.paymentEntryDate ?? params.entryDate,
-      description: `GNT 1702 import VAT payment (${params.period}) [CUSTOMS:GNT1702:${params.period}]`,
-      total: amt,
-      lines: [
-        { account: '33312', debit: amt, credit: '0', memo: 'Settle import VAT liability (GNT 1702)' },
-        { account: bankAcc, debit: '0', credit: amt, memo: 'State Treasury payment from bank account' },
-      ],
-    });
+  if (params.paymentDrafts !== undefined && params.paymentDrafts.length > 0) {
+    for (const pay of params.paymentDrafts) {
+      const dayVat = roundVnd(new Decimal(pay.amount));
+      if (!dayVat.greaterThan(0)) continue;
+      const amt = canonical(dayVat);
+      drafts.push({
+        kind: 'import_vat_payment',
+        date: pay.date,
+        description: `GNT 1702 import VAT payment (${params.period}, ${pay.date}) [CUSTOMS:GNT1702:${params.period}:${pay.date}]`,
+        total: amt,
+        lines: [
+          { account: '33312', debit: amt, credit: '0', memo: 'Settle import VAT liability (GNT 1702)' },
+          { account: bankAcc, debit: '0', credit: amt, memo: 'State Treasury payment from bank account' },
+        ],
+      });
+    }
+  } else {
+    const paidVat = roundVnd(new Decimal(params.gntImportVatPaidVnd));
+    if (paidVat.greaterThan(0)) {
+      const amt = canonical(paidVat);
+      const payDate = params.paymentEntryDate ?? params.entryDate;
+      const dateSuffix = params.paymentEntryDate ? `:${params.paymentEntryDate}` : '';
+      drafts.push({
+        kind: 'import_vat_payment',
+        date: payDate,
+        description: `GNT 1702 import VAT payment (${params.period}${params.paymentEntryDate ? `, ${params.paymentEntryDate}` : ''}) [CUSTOMS:GNT1702:${params.period}${dateSuffix}]`,
+        total: amt,
+        lines: [
+          { account: '33312', debit: amt, credit: '0', memo: 'Settle import VAT liability (GNT 1702)' },
+          { account: bankAcc, debit: '0', credit: amt, memo: 'State Treasury payment from bank account' },
+        ],
+      });
+    }
   }
 
   const duty = roundVnd(new Decimal(params.vnaccsImportDutyVnd));
@@ -333,7 +355,7 @@ export function reconcileCustomsImportVat(input: {
   let hasGntImportVatReceipt = false;
   let hasAnyRelevantGnt = false;
   const unmatchedLinkedReceipts: CustomsGntReceipt[] = [];
-  const matchedVatDates: string[] = [];
+  const matchedVatByDate = new Map<string, DecimalValue>();
   const seenReceiptNos = new Set<string>();
 
   if (input.gntReceipts !== undefined) {
@@ -360,7 +382,7 @@ export function reconcileCustomsImportVat(input: {
           continue;
         }
         hasGntImportVatReceipt = true;
-        matchedVatDates.push(receipt.paymentDate);
+        matchedVatByDate.set(receipt.paymentDate, (matchedVatByDate.get(receipt.paymentDate) ?? new Decimal(0)).plus(receipt.amount));
         gntVat = gntVat.plus(receipt.amount);
       } else if (kind === 'import_duty') {
         gntDuty = gntDuty.plus(receipt.amount);
@@ -836,18 +858,39 @@ export function reconcileCustomsImportVat(input: {
   const remImportVat = Decimal.max(0, roundVnd(vnaccsVat).minus(tb33312Credit));
   const remImportDuty = Decimal.max(0, roundVnd(vnaccsDuty).minus(tb3333Credit));
   const remPaidVat = Decimal.max(0, roundVnd(gntVat).minus(tb33312Debit));
-  // Only default paymentEntryDate when all verified 1702 receipts share a single paymentDate;
-  // when receipts span multiple dates, fall back to periodTo in preview (stage_proposal refuses ambiguous multi-date batching).
-  const distinctPaymentDates = [...new Set(matchedVatDates)].sort(cmpCodeUnits);
+  // Emit one GNT 1702 payment draft per payment date using per-date posted 33312 debits when available
+  // (or FIFO allocation across sorted dates for pure aggregate snapshots) so multi-date payments stay accurate.
+  const distinctPaymentDates = [...matchedVatByDate.keys()].sort(cmpCodeUnits);
+  const paymentDrafts: Array<{ date: string; amount: string }> = [];
+  if (distinctPaymentDates.length > 0) {
+    if (input.ledger.tb33312DebitByDate) {
+      for (const date of distinctPaymentDates) {
+        const dayTotal = roundVnd(matchedVatByDate.get(date)!);
+        const dayPosted = new Decimal(input.ledger.tb33312DebitByDate[date] ?? '0');
+        const dayRem = Decimal.max(0, dayTotal.minus(dayPosted));
+        if (dayRem.greaterThan(0)) paymentDrafts.push({ date, amount: canonical(dayRem) });
+      }
+    } else {
+      let remainingCredit = Decimal.max(0, tb33312Debit);
+      for (const date of distinctPaymentDates) {
+        const dayTotal = roundVnd(matchedVatByDate.get(date)!);
+        const applied = Decimal.min(dayTotal, remainingCredit);
+        remainingCredit = remainingCredit.minus(applied);
+        const dayRem = dayTotal.minus(applied);
+        if (dayRem.greaterThan(0)) paymentDrafts.push({ date, amount: canonical(dayRem) });
+      }
+    }
+  }
   const singlePaymentDate = distinctPaymentDates.length === 1 ? distinctPaymentDates[0] : undefined;
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,
     entryDate: periodInfo.to,
     ...(singlePaymentDate ? { paymentEntryDate: singlePaymentDate } : {}),
+    ...(distinctPaymentDates.length > 0 ? { paymentDrafts } : {}),
     regime: input.regime,
     vnaccsImportVatVnd: canonical(remImportVat),
     vnaccsImportDutyVnd: canonical(remImportDuty),
-    gntImportVatPaidVnd: canonical(remPaidVat),
+    gntImportVatPaidVnd: distinctPaymentDates.length > 0 ? '0' : canonical(remPaidVat),
   });
 
   return {

@@ -1172,10 +1172,22 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
   ],
 };
 
+const HEADER_CURRENCY_SUFFIXES: ReadonlySet<string> = new Set(['vnd', 'dong', 'd']);
+
+function stripHeaderCurrencySuffix(folded: string): string {
+  if (!folded) return '';
+  const tokens = folded.split(' ');
+  while (tokens.length > 0 && HEADER_CURRENCY_SUFFIXES.has(tokens[tokens.length - 1] ?? '')) {
+    tokens.pop();
+  }
+  return tokens.join(' ');
+}
+
 function matchColumn(header: string): CustomsTableCol | undefined {
+  if (header.length > 200) return undefined;
   const exact = foldLabel(header);
   if (!exact) return undefined;
-  const stripped = exact.replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
+  const stripped = stripHeaderCurrencySuffix(exact);
   for (const [col, aliases] of Object.entries(COLUMN_SYNONYMS) as Array<[CustomsTableCol, readonly string[]]>) {
     if (aliases.includes(exact) || (stripped && stripped !== exact && aliases.includes(stripped))) return col;
   }
@@ -1238,7 +1250,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
   for (let c = 0; c < headerRow.length; c += 1) {
     if (mappedCols.has(c)) continue;
     const rawHeader = headerRow[c]?.text.trim() ?? '';
-    const folded = foldLabel(rawHeader).replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
+    const folded = stripHeaderCurrencySuffix(foldLabel(rawHeader));
     if (!folded || !/\b(thue|tax|duty|tri gia|vat|gtgt|sct|ttdb|bvmt|cif)\b/.test(folded)) continue;
     if (/^(tong thue|tong tien thue|total tax|total taxes|total taxes vnd)$/.test(folded)) continue;
     const hasData = rows.slice(headerIndex + 1).some((r) => (r[c]?.text.trim() ?? '') !== '');

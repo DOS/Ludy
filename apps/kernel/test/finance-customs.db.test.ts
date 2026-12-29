@@ -280,49 +280,71 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     expect(xmlOverride.body.ct24aSource).toBe('edited');
     expect(xmlOverride.body.xml).toContain('<ct24a>8000000</ct24a>');
 
-    // Stage GNT 1702 payment alongside the pending accrual proposal, then approve BOTH:
-    // accrual (Cr 33312) and payment (Dr 33312) must not falsely mark each other stale.
+    // Stage GNT 1702 payments across TWO payment dates alongside the pending accrual proposal,
+    // verify mismatched date fails with 422, duplicate same-date fails with 409, and approving
+    // accrual (Cr 33312) plus BOTH dated payments (Dr 33312) succeeds without false staleness.
     const mfaToken = await tokenFor(owner, { mfa: true });
-    const gntPaid = {
-      id: 'gnt-1702-ok',
+    const gntDay1 = {
+      id: 'gnt-1702-a',
       orgId: org.orgId,
       legalEntityId: parsed.legalEntityId,
       period: '2026-09',
-      receiptNo: 'GNT-1702-OK',
+      receiptNo: 'GNT-1702-A',
+      paymentDate: '2026-09-19',
+      taxType: 'VAT' as const,
+      budgetSubCode: '1702',
+      amount: '5000000',
+    };
+    const gntDay2 = {
+      id: 'gnt-1702-b',
+      orgId: org.orgId,
+      legalEntityId: parsed.legalEntityId,
+      period: '2026-09',
+      receiptNo: 'GNT-1702-B',
       paymentDate: '2026-09-20',
       taxType: 'VAT' as const,
       budgetSubCode: '1702',
-      amount: '10500000',
+      amount: '5500000',
     };
-    const multiDateStage = await rpc('financeCustoms/stageProposal', token, {
-      period: '2026-09',
-      draftKind: 'import_vat_payment',
-      entryDate: '2026-09-20',
-      declarations: parsed.declarations,
-      gntReceipts: [
-        { ...gntPaid, id: 'gnt-1702-a', receiptNo: 'GNT-1702-A', paymentDate: '2026-09-19', amount: '5000000' },
-        { ...gntPaid, id: 'gnt-1702-b', receiptNo: 'GNT-1702-B', paymentDate: '2026-09-20', amount: '5500000' },
-      ],
-    });
-    expect(multiDateStage.status).toBe(422);
-
     const wrongDateStage = await rpc('financeCustoms/stageProposal', token, {
       period: '2026-09',
       draftKind: 'import_vat_payment',
       entryDate: '2026-09-30',
       declarations: parsed.declarations,
-      gntReceipts: [gntPaid],
+      gntReceipts: [gntDay1, gntDay2],
     });
     expect(wrongDateStage.status).toBe(422);
 
-    const payStage = await rpc('financeCustoms/stageProposal', token, {
+    const payStage1 = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-09-19',
+      declarations: parsed.declarations,
+      gntReceipts: [gntDay1, gntDay2],
+    });
+    expect(payStage1.status).toBe(200);
+    expect(payStage1.body.total).toBe('5000000');
+    expect(payStage1.body.description).toContain('[CUSTOMS:GNT1702:2026-09:2026-09-19]');
+
+    const dupDay1 = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-09-19',
+      declarations: parsed.declarations,
+      gntReceipts: [gntDay1, gntDay2],
+    });
+    expect(dupDay1.status).toBe(409);
+
+    const payStage2 = await rpc('financeCustoms/stageProposal', token, {
       period: '2026-09',
       draftKind: 'import_vat_payment',
       entryDate: '2026-09-20',
       declarations: parsed.declarations,
-      gntReceipts: [gntPaid],
+      gntReceipts: [gntDay1, gntDay2],
     });
-    expect(payStage.status).toBe(200);
+    expect(payStage2.status).toBe(200);
+    expect(payStage2.body.total).toBe('5500000');
+    expect(payStage2.body.description).toContain('[CUSTOMS:GNT1702:2026-09:2026-09-20]');
 
     const approveAccrual = await rpc('inbox/approve', mfaToken, {
       id: staged.proposalId,
@@ -332,13 +354,21 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     });
     expect(approveAccrual.status).toBe(200);
 
-    const approvePayment = await rpc('inbox/approve', mfaToken, {
-      id: payStage.body.proposalId,
+    const approvePayment1 = await rpc('inbox/approve', mfaToken, {
+      id: payStage1.body.proposalId,
       revision: 1,
       acceptFailedChecks: false,
       idempotencyKey: randomUUID(),
     });
-    expect(approvePayment.status).toBe(200);
+    expect(approvePayment1.status).toBe(200);
+
+    const approvePayment2 = await rpc('inbox/approve', mfaToken, {
+      id: payStage2.body.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(approvePayment2.status).toBe(200);
 
     // For a fresh period (2026-10), stage an accrual, post a manual same-side Cr 33312 entry,
     // and verify approving the stale proposal is refused with 409 STALE_CUSTOMS_PROPOSAL.
