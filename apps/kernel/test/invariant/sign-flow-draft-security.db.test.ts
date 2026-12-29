@@ -224,11 +224,11 @@ suite('Ludy Flows x eSign draft security invariants (#13686)', () => {
       meetingEnvA = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_sign.envelope (
-             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key,
              source_generation, source_sha256, inspect_status, retained_org_visible, retained_reader_ids, created_by
-           ) VALUES ($1, 'Biên bản họp kín', 'completed', 'sequential', 'meeting_minutes', $2, $3, $4, $5, 'passed', false, ARRAY[$6]::uuid[], $6)
+           ) VALUES ($1, 'Biên bản họp kín', 'completed', 'sequential', 'meeting_minutes', $2, $3, $4, $5, $6, 'passed', false, ARRAY[$7]::uuid[], $7)
            RETURNING id`,
-          [orgA, fMeeting.id, fMeeting.storageKey, fMeeting.generation, fMeeting.sha256, ownerA],
+          [orgA, randomUUID(), fMeeting.id, fMeeting.storageKey, fMeeting.generation, fMeeting.sha256, ownerA],
         )
       ).rows[0]!.id;
     });
