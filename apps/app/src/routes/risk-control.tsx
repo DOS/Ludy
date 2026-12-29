@@ -687,7 +687,9 @@ export function RiskControlView({ slug }: { slug: string }) {
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
         {scopeReady && !overallStatusPending && effectiveOverallStatus
-          ? t(`status.${effectiveOverallStatus}`)
+          ? isAuditNoData && effectiveOverallStatus === 'clean'
+            ? t('riskBand.no_data')
+            : t(`status.${effectiveOverallStatus}`)
           : ''}
       </p>
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-export-status">

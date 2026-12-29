@@ -922,23 +922,25 @@ function LySummaryCard({
   filingStatus: TaxFilingLifecycleState | null;
   summaryData: FinanceMonthEndSummaryOut | undefined;
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
+  isGlobalOrg?: boolean | undefined;
   month: string;
   slug: string;
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
+  const isNoData = Boolean(audit && (audit.hasData === false || audit.riskBand === 'no_data'));
   const hasFindings = Boolean(
-    audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
+    !isNoData && audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
   );
-  // Suppress server summaries when a zero-finding scan is truncated so the brief never claims the period is clean or ready to lock.
-  const partialScanClean = decree441Truncated && !hasFindings;
-  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean;
+  // Suppress server summaries when a zero-finding scan is truncated or empty so the brief never claims the period is clean or ready to lock.
+  const partialScanClean = !isNoData && decree441Truncated && !hasFindings;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean && !isNoData;
   const effectiveSummary = aiAllowed ? summaryData : undefined;
   const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
   const fallbackActions = useMemo(
-    () => buildDeterministicMonthEndActions(audit, filingStatus),
-    [audit, filingStatus],
+    () => buildDeterministicMonthEndActions(audit, filingStatus, { isGlobalOrg }),
+    [audit, filingStatus, isGlobalOrg],
   );
 
   const sourceText = aiUsed
@@ -949,19 +951,21 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const baseSummaryText = partialScanClean
-    ? t('fallbackSummaryPartialScan')
-    : aiUsed
-      ? effectiveSummary.summary
-      : effectiveSummary && effectiveSummary.summary.trim().length > 0
+  const baseSummaryText = isNoData
+    ? t('fallbackSummaryNoData')
+    : partialScanClean
+      ? t('fallbackSummaryPartialScan')
+      : aiUsed
         ? effectiveSummary.summary
-        : !hasFindings
-          ? t('fallbackSummaryClean')
-          : t('fallbackSummaryIssues', {
-              high: String(audit?.counts.high ?? 0),
-              medium: String(audit?.counts.medium ?? 0),
-              low: String(audit?.counts.low ?? 0),
-            });
+        : effectiveSummary && effectiveSummary.summary.trim().length > 0
+          ? effectiveSummary.summary
+          : !hasFindings
+            ? t('fallbackSummaryClean')
+            : t('fallbackSummaryIssues', {
+                high: String(audit?.counts.high ?? 0),
+                medium: String(audit?.counts.medium ?? 0),
+                low: String(audit?.counts.low ?? 0),
+              });
 
   const summaryText =
     decree441Truncated && hasFindings
@@ -988,9 +992,15 @@ function LySummaryCard({
           a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0;
         return {
           actionKey: a.actionKey,
-          reason: isPartialScanAction
-            ? t('actionLabels.cit_decree441_partial_scan')
-            : t(`actionLabels.${a.actionKey}`),
+          reason: isNoData
+            ? a.actionKey === 'bank_cash_arap'
+              ? t('actionLabels.no_data_bank')
+              : a.actionKey === 'invoices_vat'
+                ? t('actionLabels.no_data_invoices')
+                : t(`actionLabels.${a.actionKey}`)
+            : isPartialScanAction
+              ? t('actionLabels.cit_decree441_partial_scan')
+              : t(`actionLabels.${a.actionKey}`),
           ...(isPartialScanAction ? { partialScanRiskControlLink: true } : {}),
         };
       });
@@ -3378,6 +3388,7 @@ export function MonthEndHubView({
         filingStatus={filingStatus}
         summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}
+        isGlobalOrg={isGlobalOrg}
         month={month}
         slug={slug}
         onSelectTab={setActiveTab}
