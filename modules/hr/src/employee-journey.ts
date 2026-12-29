@@ -73,6 +73,8 @@ const invalidTemplateKey = () =>
   new DomainError('HR_JOURNEY_INVALID_TEMPLATE_KEY', 400, 'Mã mẫu checklist không hợp lệ hoặc không khớp hành trình');
 const templateAlreadyExists = () =>
   new DomainError('HR_JOURNEY_TEMPLATE_EXISTS', 409, 'Mục checklist mẫu này đã tồn tại cho nhân viên');
+const journeyLimitReached = () =>
+  new DomainError('HR_JOURNEY_LIMIT_REACHED', 409, 'Đã đạt giới hạn 200 mục checklist cho hành trình này');
 
 const JOURNEY_READ_LIMIT = 200;
 
@@ -278,6 +280,7 @@ export const journeyList = defineQuery({
   name: 'hr.journey.list',
   input: zHrJourneyListInput,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrJourneyListResult> => {
     const emp = await requireScopedEmployee(ctx, input.employeeId);
     const todayIso = vietnamDay(new Date());
@@ -293,6 +296,7 @@ export const journeySelfList = defineQuery({
   name: 'hr.journey.self_list',
   input: zHrJourneySelfListInput,
   access: STAFF_ROLES,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrJourneyListResult> => {
     const callerUserId = userOf(ctx.actor);
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
@@ -445,6 +449,17 @@ export const journeyAddItem = defineCommand({
         .where('user_id', '=', input.assignedUserId)
         .executeTakeFirst();
       if (!member) throw assigneeNotInOrg();
+    }
+
+    const existingCountRow = await ctx.trx
+      .selectFrom('ludy_hr.employee_journey_item')
+      .select(sql<string>`COUNT(*)::text`.as('cnt'))
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('journey_kind', '=', input.journeyKind)
+      .executeTakeFirst();
+    if (Number(existingCountRow?.cnt ?? 0) >= JOURNEY_READ_LIMIT) {
+      throw journeyLimitReached();
     }
 
     const row = (await ctx.trx
@@ -641,6 +656,7 @@ export const journeyAiAuditSource = defineQuery({
   name: 'hr.journey.ai_audit_source',
   input: zHrJourneyAiAuditInput,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrJourneyAiAuditSource> => {
     userOf(ctx.actor);
     const emp = await requireScopedEmployee(ctx, input.employeeId);

@@ -1,19 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 36-3 (#13685): Ly's zero-PII Onboarding Day 1-90 & Exit Checklist audit coworker (`hr.journey_audit`).
-// Strictly reads anonymized counts, milestone/category coverage enums, and closed-catalog template keys ONLY:
+// Strictly self-contained (zero @ludy/kernel-contract dependency).
+// Reads anonymized counts, milestone/category coverage enums, and closed-catalog template entries ONLY:
 // ZERO employee names, emails, phones, IDs, titles, descriptions, or salaries ever enter the prompt.
-// Every proposal comes exclusively from HR_JOURNEY_CLOSED_CATALOG (works 100% with AI off).
+// Every proposal comes exclusively from the caller-supplied closed catalog (works 100% with AI off).
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { z } from 'zod';
-import {
-  HR_JOURNEY_CATALOG_BY_KEY,
-  HR_JOURNEY_CLOSED_CATALOG,
-  HR_JOURNEY_MILESTONE_BY_KIND,
-  type HrJourneyCategory,
-  type HrJourneyKind,
-  type HrJourneyMilestone,
-  type HrJourneyProposalView,
-} from '@ludy/kernel-contract';
 import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
@@ -31,6 +23,49 @@ import { findForbiddenLeaks, hasRecruitingAddress } from './recruiting-coworker.
 export const HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS = 500;
 export const HR_JOURNEY_AUDIT_MAX_PROPOSALS = 5;
 
+export type HrJourneyKindFact = 'onboarding' | 'exit';
+export type HrJourneyMilestoneFact = 'day_1' | 'day_30' | 'day_60' | 'day_90' | 'exit';
+export type HrJourneyCategoryFact =
+  | 'paperwork'
+  | 'access_it'
+  | 'equipment'
+  | 'orientation'
+  | 'training'
+  | 'compliance'
+  | 'feedback'
+  | 'goals'
+  | 'knowledge_transfer'
+  | 'final_pay'
+  | 'offboarding_admin';
+export type HrJourneyOwnerRoleFact = 'hr' | 'manager' | 'it' | 'employee' | 'finance';
+
+export interface HrJourneyCatalogEntryFact {
+  templateKey: string;
+  journeyKind: HrJourneyKindFact;
+  milestone: HrJourneyMilestoneFact;
+  category: HrJourneyCategoryFact;
+  ownerRole: HrJourneyOwnerRoleFact;
+  isSensitive: boolean;
+  offsetDays: number;
+  titleVi: string;
+  titleEn: string;
+  descriptionVi: string;
+  descriptionEn: string;
+}
+
+export interface HrJourneyProposalFact {
+  templateKey: string;
+  journeyKind: HrJourneyKindFact;
+  milestone: HrJourneyMilestoneFact;
+  category: HrJourneyCategoryFact;
+  ownerRole: HrJourneyOwnerRoleFact;
+  isSensitive: boolean;
+  title: string;
+  description: string;
+  suggestedOffsetDays: number;
+  reason: string;
+}
+
 export type HrJourneyAuditAiReason =
   | 'ok'
   | 'off'
@@ -42,29 +77,30 @@ export type HrJourneyAuditAiReason =
 export interface HrJourneyAuditFactInput {
   language: 'vi' | 'en';
   todayIso: string;
-  journeyKind: HrJourneyKind;
+  journeyKind: HrJourneyKindFact;
   totalItems: number;
   completedItems: number;
   overdueItems: number;
   existingTemplateKeys: readonly string[];
-  presentMilestones: readonly HrJourneyMilestone[];
-  presentCategories: readonly HrJourneyCategory[];
+  presentMilestones: readonly HrJourneyMilestoneFact[];
+  presentCategories: readonly HrJourneyCategoryFact[];
   overdueByMilestone: Readonly<Record<string, number>>;
+  catalog: readonly HrJourneyCatalogEntryFact[];
 }
 
 export interface HrJourneyAuditDeterministicBrief {
   summary: string;
   overdueCount: number;
-  missingMilestones: HrJourneyMilestone[];
-  missingCategories: HrJourneyCategory[];
-  proposals: HrJourneyProposalView[];
+  missingMilestones: HrJourneyMilestoneFact[];
+  missingCategories: HrJourneyCategoryFact[];
+  proposals: HrJourneyProposalFact[];
   usedAi: false;
 }
 
 export interface HrJourneyAuditOutcome {
   summary: string | null;
   deterministic: HrJourneyAuditDeterministicBrief;
-  proposals: HrJourneyProposalView[];
+  proposals: HrJourneyProposalFact[];
   usedAi: boolean;
   ai: {
     ok: boolean;
@@ -97,7 +133,12 @@ export interface RunHrJourneyAuditOptions {
   onUsage?: ((usage: AiUsage) => void) | undefined;
 }
 
-const REQUIRED_CATEGORIES_BY_KIND: Record<HrJourneyKind, readonly HrJourneyCategory[]> = {
+const MILESTONE_ORDER_BY_KIND: Record<HrJourneyKindFact, readonly HrJourneyMilestoneFact[]> = {
+  onboarding: ['day_1', 'day_30', 'day_60', 'day_90'],
+  exit: ['exit'],
+};
+
+const REQUIRED_CATEGORIES_BY_KIND: Record<HrJourneyKindFact, readonly HrJourneyCategoryFact[]> = {
   onboarding: [
     'paperwork',
     'access_it',
@@ -116,6 +157,32 @@ const REQUIRED_CATEGORIES_BY_KIND: Record<HrJourneyKind, readonly HrJourneyCateg
     'offboarding_admin',
   ],
 };
+
+const CATEGORY_LABEL_VI: Record<HrJourneyCategoryFact, string> = {
+  paperwork: 'Hồ sơ',
+  access_it: 'Tài khoản & IT',
+  equipment: 'Thiết bị',
+  orientation: 'Hội nhập',
+  training: 'Đào tạo',
+  compliance: 'Tuân thủ',
+  feedback: 'Phản hồi',
+  goals: 'Mục tiêu',
+  knowledge_transfer: 'Bàn giao công việc',
+  final_pay: 'Lương cuối kỳ',
+  offboarding_admin: 'Thủ tục nghỉ việc',
+};
+
+const MILESTONE_LABEL_VI: Record<HrJourneyMilestoneFact, string> = {
+  day_1: 'Ngày 1',
+  day_30: 'Ngày 30',
+  day_60: 'Ngày 60',
+  day_90: 'Ngày 90',
+  exit: 'Nghỉ việc',
+};
+
+// Reject AI claims asserting it already added, approved, completed, or deleted checklist steps.
+const FORBIDDEN_AUTO_MUTATE_RE =
+  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}(?:tự\s{1,4}động\s{1,4})?(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa))(?![\p{L}\p{N}])/iu;
 
 function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2014\u2013]/g, ', ');
@@ -136,31 +203,9 @@ function classifyProviderCatch(error: unknown): HrJourneyAuditAiReason | null {
   return null;
 }
 
-const CATEGORY_LABEL_VI: Record<HrJourneyCategory, string> = {
-  paperwork: 'Hồ sơ',
-  access_it: 'Tài khoản & IT',
-  equipment: 'Thiết bị',
-  orientation: 'Hội nhập',
-  training: 'Đào tạo',
-  compliance: 'Tuân thủ',
-  feedback: 'Phản hồi',
-  goals: 'Mục tiêu',
-  knowledge_transfer: 'Bàn giao công việc',
-  final_pay: 'Lương cuối kỳ',
-  offboarding_admin: 'Thủ tục nghỉ việc',
-};
-
-const MILESTONE_LABEL_VI: Record<HrJourneyMilestone, string> = {
-  day_1: 'Ngày 1',
-  day_30: 'Ngày 30',
-  day_60: 'Ngày 60',
-  day_90: 'Ngày 90',
-  exit: 'Nghỉ việc',
-};
-
 function proposalReason(
-  milestone: HrJourneyMilestone,
-  category: HrJourneyCategory,
+  milestone: HrJourneyMilestoneFact,
+  category: HrJourneyCategoryFact,
   language: 'vi' | 'en',
 ): string {
   if (language === 'en') {
@@ -172,7 +217,7 @@ function proposalReason(
 export function buildDeterministicJourneyAudit(
   input: HrJourneyAuditFactInput,
 ): HrJourneyAuditDeterministicBrief {
-  const milestoneOrder = HR_JOURNEY_MILESTONE_BY_KIND[input.journeyKind];
+  const milestoneOrder = MILESTONE_ORDER_BY_KIND[input.journeyKind];
   const presentMilestoneSet = new Set(input.presentMilestones);
   const missingMilestones = milestoneOrder.filter((m) => !presentMilestoneSet.has(m));
 
@@ -181,7 +226,7 @@ export function buildDeterministicJourneyAudit(
   const missingCategories = requiredCategories.filter((c) => !presentCategorySet.has(c));
 
   const existingKeySet = new Set(input.existingTemplateKeys);
-  const candidateTemplates = HR_JOURNEY_CLOSED_CATALOG.filter(
+  const candidateTemplates = input.catalog.filter(
     (entry) =>
       entry.journeyKind === input.journeyKind &&
       !existingKeySet.has(entry.templateKey) &&
@@ -192,11 +237,11 @@ export function buildDeterministicJourneyAudit(
   const orderedTemplates =
     candidateTemplates.length > 0
       ? candidateTemplates
-      : HR_JOURNEY_CLOSED_CATALOG.filter(
+      : input.catalog.filter(
           (entry) => entry.journeyKind === input.journeyKind && !existingKeySet.has(entry.templateKey),
         );
 
-  const proposals: HrJourneyProposalView[] = orderedTemplates
+  const proposals: HrJourneyProposalFact[] = orderedTemplates
     .slice(0, HR_JOURNEY_AUDIT_MAX_PROPOSALS)
     .map((entry) => ({
       templateKey: entry.templateKey,
@@ -260,14 +305,17 @@ function verifySummaryLine(
   forbidden: readonly string[],
 ): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = plainLine(sanitizeNoEmDash(raw)).trim();
+  const rawNormalized = sanitizeNoEmDash(raw).trim();
+  if (!rawNormalized || rawNormalized.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
+  const cleaned = plainLine(rawNormalized, HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS);
   if (!cleaned || cleaned.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
-  if (hasInvisibleFormat(cleaned)) return null;
-  if (hasPromptMarkupLeak(cleaned)) return null;
+  if (hasInvisibleFormat(rawNormalized)) return null;
+  if (hasPromptMarkupLeak(rawNormalized)) return null;
   if (hasMarkdownNoise(cleaned)) return null;
   if (hasObfuscatedContactOrLink(cleaned)) return null;
   if (hasRecruitingAddress(cleaned)) return null;
   if (hasAutonomousActionDirective(cleaned)) return null;
+  if (FORBIDDEN_AUTO_MUTATE_RE.test(cleaned)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
   return cleaned;
 }
@@ -286,7 +334,10 @@ export function createHrJourneyAuditGenerator(config: AiConfig): HrJourneyAuditG
         ...retries,
       }),
     );
-    return { output, usage };
+    return {
+      output: output ?? null,
+      usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+    };
   };
 }
 
@@ -307,10 +358,17 @@ export async function runHrJourneyAudit(
     };
   }
 
+  const catalogByKey = new Map<string, HrJourneyCatalogEntryFact>();
+  for (const entry of input.catalog) {
+    if (entry.journeyKind === input.journeyKind) {
+      catalogByKey.set(entry.templateKey, entry);
+    }
+  }
+
   const existingKeySet = new Set(input.existingTemplateKeys);
-  const missingTemplateKeys = HR_JOURNEY_CLOSED_CATALOG.filter(
-    (entry) => entry.journeyKind === input.journeyKind && !existingKeySet.has(entry.templateKey),
-  ).map((entry) => entry.templateKey);
+  const missingTemplateKeys = input.catalog
+    .filter((entry) => entry.journeyKind === input.journeyKind && !existingKeySet.has(entry.templateKey))
+    .map((entry) => entry.templateKey);
   const allowedKeySet = new Set(missingTemplateKeys);
 
   // Zero-PII structured JSON prompt (counts, enums, and closed catalog keys only).
@@ -375,17 +433,17 @@ export async function runHrJourneyAudit(
   for (const key of aiKeys) {
     if (typeof key !== 'string') continue;
     if (!allowedKeySet.has(key) || seen.has(key)) continue;
-    const entry = HR_JOURNEY_CATALOG_BY_KEY.get(key);
+    const entry = catalogByKey.get(key);
     if (!entry || entry.journeyKind !== input.journeyKind) continue;
     seen.add(key);
     pickedKeys.push(key);
     if (pickedKeys.length >= HR_JOURNEY_AUDIT_MAX_PROPOSALS) break;
   }
 
-  const proposals: HrJourneyProposalView[] =
+  const proposals: HrJourneyProposalFact[] =
     pickedKeys.length > 0
       ? pickedKeys.map((key) => {
-          const entry = HR_JOURNEY_CATALOG_BY_KEY.get(key)!;
+          const entry = catalogByKey.get(key)!;
           return {
             templateKey: entry.templateKey,
             journeyKind: entry.journeyKind,

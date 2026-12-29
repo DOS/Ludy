@@ -11,11 +11,12 @@ import {
   type AiMeter,
   type InboxReader,
 } from '@ludy/agent';
-import type {
-  HrJourneyAiAuditInput,
-  HrJourneyAiAuditRecordInput,
-  HrJourneyAiAuditResult,
-  HrJourneyAiState,
+import {
+  HR_JOURNEY_CLOSED_CATALOG,
+  type HrJourneyAiAuditInput,
+  type HrJourneyAiAuditRecordInput,
+  type HrJourneyAiAuditResult,
+  type HrJourneyAiState,
 } from '@ludy/kernel-contract';
 import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 import type { HrJourneyAiAuditSource } from '@ludy/mod-hr';
@@ -76,6 +77,7 @@ export async function auditHrJourneyWithLy(
     presentMilestones: source.presentMilestones,
     presentCategories: source.presentCategories,
     overdueByMilestone: source.overdueByMilestone,
+    catalog: HR_JOURNEY_CLOSED_CATALOG,
   };
   const deterministic = buildDeterministicJourneyAudit(factInput);
 
@@ -174,5 +176,7 @@ export async function auditHrJourneyWithLy(
       return finish('off', null, null);
     }
     return finish('failed', null, null);
+  } finally {
+    ticket.release();
   }
 }

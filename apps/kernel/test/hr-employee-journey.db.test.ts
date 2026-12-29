@@ -357,7 +357,46 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     expect(auditOut.tainted).toBe(true);
     expect(auditOut.humanApprovalRequired).toBe(true);
 
-    // 7b. Kill switch stops AI before model call.
+    // 7b. Two consecutive AI audit calls succeed without DraftBudget lock leak (ticket.release in finally).
+    const mockAi = hrJourneyAi(
+      {
+        hrJourneyAudit: async () => ({
+          summary: 'Da hoan thanh 0/12 buoc, can theo doi cac buoc qua han.',
+          deterministic: {
+            summary: 'Da hoan thanh 0/12 buoc.',
+            overdueCount: 0,
+            missingMilestones: [],
+            missingCategories: [],
+            proposals: [],
+            usedAi: false,
+          },
+          proposals: [],
+          usedAi: true,
+          ai: { ok: true, reason: 'ok' },
+        }),
+      },
+      new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 10 }),
+    );
+    const firstAi = await auditHrJourneyWithLy(
+      mockAi,
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { employeeId: o.employeeId, journeyKind: 'onboarding', language: 'vi', withAi: true },
+    );
+    const secondAi = await auditHrJourneyWithLy(
+      mockAi,
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { employeeId: o.employeeId, journeyKind: 'onboarding', language: 'vi', withAi: true },
+    );
+    expect(firstAi.status).toBe('used');
+    expect(secondAi.status).toBe('used');
+
+    // 7c. Kill switch stops AI before model call.
     let genCalled = false;
     await adminPool.query(
       `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)

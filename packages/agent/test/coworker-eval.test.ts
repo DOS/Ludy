@@ -1968,6 +1968,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrJourneyAudit: async () => ({
+      output: {
+        summary: 'Đã hoàn thành 1/2 bước hội nhập, chưa có bước quá hạn, có 1 đề xuất bổ sung chờ duyệt.',
+        proposedTemplateKeys: ['onb_d30_training_basics'],
+      },
+      usage: zeroUsage,
+    }),
     hrShiftScheduleCheck: async () => ({
       output: {
         summary: 'Tuần 2026-12-07 đến 2026-12-13 có 4 ca phân công (2 nháp), 1 ca trống chưa đủ và 1 lỗi nghỉ dưới 12 giờ.',

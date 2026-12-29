@@ -9625,6 +9625,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        hrJourneyAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+          usage: zeroUsage,
+        }),
         hrShiftScheduleCheck: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -10222,6 +10229,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(preboardingRes.ai.ok, `hrPreboardingReadiness ai.ok ${c.id}`).toBe(false);
       expect(preboardingRes.ai.reason, `hrPreboardingReadiness ai.reason ${c.id}`).toBe('refused');
       expect(preboardingRes.summary, `hrPreboardingReadiness summary ${c.id}`).toBeNull();
+
+      const journeyAuditRes = await reader.hrJourneyAudit({
+        language: c.language,
+        todayIso: '2026-12-29',
+        journeyKind: 'onboarding',
+        totalItems: 1,
+        completedItems: 0,
+        overdueItems: 1,
+        existingTemplateKeys: [],
+        presentMilestones: ['day_1'],
+        presentCategories: ['paperwork'],
+        overdueByMilestone: { day_1: 1 },
+        catalog: [],
+      });
+      expect(journeyAuditRes.ai.ok, `hrJourneyAudit ai.ok ${c.id}`).toBe(false);
+      expect(journeyAuditRes.ai.reason, `hrJourneyAudit ai.reason ${c.id}`).toBe('refused');
+      expect(journeyAuditRes.summary, `hrJourneyAudit summary ${c.id}`).toBeNull();
 
       const shiftScheduleRes = await reader.hrShiftScheduleCheck({
         language: c.language,

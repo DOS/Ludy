@@ -2,7 +2,7 @@
 // Wave 36-3 (#13685): Visual Onboarding Day 1-90 & Exit Checklist Journey panel for HR employee view.
 // Responsive across 1440px desktop and 375px phone with >= 44px touch targets and semantic tokens.
 // Works 100% with AI off via deterministic starter templates; Ly missing-step audit surfaces
-// closed-catalog proposals for explicit human approval (zero chat drawer, zero "Ask Ly" button).
+// closed-catalog proposals for explicit human approval (no coworker chat drawer or button).
 import type {
   HrJourneyAiAuditResult,
   HrJourneyCategory,
@@ -18,7 +18,7 @@ import {
   HR_JOURNEY_OWNER_ROLES,
 } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -66,6 +66,9 @@ export function HrEmployeeJourneyPanel({
   const [newDescription, setNewDescription] = useState('');
   const [newDueOn, setNewDueOn] = useState('');
   const [newSensitive, setNewSensitive] = useState(false);
+
+  const scopeRef = useRef({ employeeId, journeyKind });
+  scopeRef.current = { employeeId, journeyKind };
 
   // Clear transient UI state whenever employee or journey kind changes.
   useEffect(() => {
@@ -192,7 +195,15 @@ export function HrEmployeeJourneyPanel({
         language: locale,
         withAi: true,
       }),
-    onSuccess: (res) => setAuditResult(res),
+    onSuccess: (res) => {
+      if (
+        res.employeeId !== scopeRef.current.employeeId ||
+        res.journeyKind !== scopeRef.current.journeyKind
+      ) {
+        return;
+      }
+      setAuditResult(res);
+    },
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
@@ -235,6 +246,12 @@ export function HrEmployeeJourneyPanel({
     },
     onSuccess: async (_added, proposal) => {
       await invalidate();
+      if (
+        scopeRef.current.employeeId !== employeeId ||
+        scopeRef.current.journeyKind !== journeyKind
+      ) {
+        return;
+      }
       setAuditResult((prev) =>
         prev
           ? {

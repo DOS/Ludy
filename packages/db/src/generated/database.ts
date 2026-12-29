@@ -6400,7 +6400,7 @@ export interface HrEmployeeJourneyItemTable {
   journey_kind: ColumnType<string, string, NotGranted>;
   milestone: ColumnType<string, string, NotGranted>;
   category: ColumnType<string, string, NotGranted>;
-  template_key: ColumnType<string | null, string | null | undefined, NotGranted>;
+  template_key: ColumnType<string | null, string | null, NotGranted>;
   title: string;
   description: string | null;
   owner_role: Generated<string>;
