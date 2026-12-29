@@ -1269,5 +1269,58 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixThenUnlistedVerbMsg, 'sales'))).toBeNull();
+
+    // Thank-you followed by a suffix-style payment isolates the thanked coworker across '.', ',', and pronoun forms.
+    for (const msg of [
+      'Cảm ơn @Vy. Chuyển khoản 5 triệu cho ABC @Ly',
+      'Cảm ơn @Vy, Chuyển khoản 5 triệu cho ABC @Ly',
+      'Cảm ơn em @Vy, Chuyển khoản 5 triệu cho ABC @Ly',
+    ]) {
+      expect(extractCoworkerSegment(msg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Condition placed right after the addressee stays with the addressee (unless a later mention owns its own action).
+    const addresseeThenCondMsg = '@Ly, nếu @Vy duyệt thì chuyển khoản 5 triệu cho ABC';
+    expect(extractCoworkerSegment(addresseeThenCondMsg, 'finance')).toBe(
+      'nếu @Vy duyệt thì chuyển khoản 5 triệu cho ABC',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(addresseeThenCondMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(addresseeThenCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const addresseeThenCondOtherActionMsg = '@Ly, nếu khách đồng ý thì @Dy gửi báo giá';
+    expect(extractCoworkerSegment(addresseeThenCondOtherActionMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(addresseeThenCondOtherActionMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Conditional payment ending in "rồi báo @Dy" stays attached to the active coworker instead of the notified coworker.
+    const condNotifyRefMsg = '@Ly kiểm tra số dư\nnếu @Vy duyệt, chuyển khoản 5 triệu rồi báo @Dy';
+    expect(extractCoworkerSegment(condNotifyRefMsg, 'finance')).toContain(
+      'chuyển khoản 5 triệu rồi báo @Dy',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condNotifyRefMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condNotifyRefMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condNotifyRefMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Payment details on the last line stay attached to the shared transfer instruction.
+    const paymentDetailLineMsg = 'Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly\nsố tài khoản 0123456789';
+    expect(extractCoworkerSegment(paymentDetailLineMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; số tài khoản 0123456789',
+    );
+    expect(extractCoworkerSegment(paymentDetailLineMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; số tài khoản 0123456789',
+    );
   });
 });

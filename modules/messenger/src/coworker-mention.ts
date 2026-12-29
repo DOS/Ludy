@@ -366,7 +366,9 @@ function isNoteOrConditionLine(text: string): boolean {
   return (
     isConditionalPrefix(trimmed) ||
     RAW_NON_ACTION_PREFIX_RE.test(trimmed) ||
-    /^(?:luu y|ghi chu|chu y|note\s*:)/i.test(norm)
+    /^(?:luu y|ghi chu|chu y|note\s*:|so tai khoan|stk\b|noi dung|so tien|ngan hang|chu tai khoan|ma giao dich|bank\b|account\b|amount\b|memo\b|ref\s*:)/i.test(
+      norm,
+    )
   );
 }
 
@@ -729,6 +731,75 @@ export function extractCoworkerSegment(
       let gHasTrailing = !isTrivialTrailingText(gTrailing);
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
+      // Thank-you followed by a suffix-style instruction (e.g. "Cảm ơn @Vy. Chuyển khoản 5 triệu cho ABC @Ly",
+      // ", ", or "Cảm ơn em @Vy, ..."): isolate the thanked group and defer the action to the next group.
+      if (
+        gStart === 0 &&
+        gHasTrailing &&
+        gNext &&
+        THANKS_LEAD_RE.test(stripDiacritics(clauseLeading)) &&
+        canDeferAt(clauseSpans, clause.end, gEnd)
+      ) {
+        resolvePendingMentionsOnClaim(null);
+        for (const k of groupKeys) {
+          if (!droppedBareMentions.has(k)) {
+            droppedBareMentions.set(k, clauseLeading);
+          }
+        }
+        deferredTrailing = gTrailing.replace(/^[.,\s]+/, '').replace(LEADING_CONJ_STRIP_RE, '').trim();
+        lastLeadingOnlyText = null;
+        prevHasTrailing = false;
+        gStart = gEnd + 1;
+        continue;
+      }
+
+      // Condition placed right after the addressee (e.g. "@Ly, nếu @Vy duyệt thì chuyển khoản 5 triệu cho ABC"):
+      // keep the condition and action with the addressee unless a later mention owns its own trailing action.
+      if (!gHasUnclaimedLeading && gHasTrailing && gNext && isConditionalPrefix(gTrailing)) {
+        const restOfClause = cleanSegmentText(nfc.slice(gLast.end, clause.end));
+        let laterHasOwnAction = false;
+        let scanStart = gEnd + 1;
+        while (scanStart < clauseSpans.length) {
+          let scanEnd = scanStart;
+          while (scanEnd + 1 < clauseSpans.length) {
+            const gap = nfc.slice(clauseSpans[scanEnd]!.end, clauseSpans[scanEnd + 1]!.start);
+            if (isConnectorOnlySegment(cleanSegmentText(gap))) {
+              scanEnd += 1;
+              continue;
+            }
+            break;
+          }
+          const sLast = clauseSpans[scanEnd]!;
+          const sAfter = clauseSpans[scanEnd + 1];
+          const sTrailing = cleanSegmentText(nfc.slice(sLast.end, sAfter ? sAfter.start : clause.end));
+          if (isTrailingSplitAction(sTrailing)) {
+            laterHasOwnAction = true;
+            break;
+          }
+          scanStart = scanEnd + 1;
+        }
+        if (!laterHasOwnAction && isIndependentActionClause(restOfClause.split(COND_MARKER_RE).slice(1).join(' ').trim())) {
+          const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
+          resolvePendingMentionsOnClaim(gStart === 0 ? targetKeys : null);
+          const parts: string[] = [];
+          if (pendingText.length > 0) {
+            parts.push(...pendingText);
+            pendingText = [];
+          }
+          parts.push(restOfClause);
+          addFor(targetKeys, joinCoworkerSegments(parts));
+          for (const sp of clauseSpans.slice(gEnd + 1)) {
+            if (!droppedBareMentions.has(sp.key)) {
+              droppedBareMentions.set(sp.key, '');
+            }
+          }
+          lastActiveKeys = targetKeys;
+          lastLeadingOnlyText = null;
+          prevHasTrailing = false;
+          break;
+        }
+      }
+
       // For suffix-style instructions separated by '.', ',', 'và', or 'and' (including 3+ coworker chains like
       // "Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu @Ly, gửi báo giá @Dy"), defer the intervening action when this
       // group already has its own independent leading action and the lookahead confirms a suffix chain.
@@ -800,6 +871,7 @@ export function extractCoworkerSegment(
           // action (either after the target mention or between the marker and the target mention).
           let targetStart = gEnd + 1;
           let foundDeferredAction = false;
+          let sawNotifyRefAction = false;
           while (targetStart < clauseSpans.length) {
             let targetEnd = targetStart;
             while (targetEnd + 1 < clauseSpans.length) {
@@ -816,17 +888,37 @@ export function extractCoworkerSegment(
             const prefixBeforeTarget = nfc.slice(clause.start, clauseSpans[targetStart]!.start);
             const prefixParts = prefixBeforeTarget.split(COND_MARKER_RE);
             const prefixAfterMarker = prefixParts.slice(1).join(' ').trim();
+            const prefixEndsWithRef = ENDS_WITH_REFERENCE_RE.test(
+              stripDiacritics(prefixAfterMarker).toLowerCase(),
+            );
+            if (prefixParts.length > 1 && prefixEndsWithRef && isIndependentActionClause(prefixAfterMarker)) {
+              sawNotifyRefAction = true;
+            }
             const targetOwnsAction =
               detectR2R3ActionIntent(tTrailing) !== null ||
               (prefixParts.length > 1 &&
                 ((prefixAfterMarker.length === 0 && !isTrivialTrailingText(tTrailing)) ||
                   isTrailingSplitAction(tTrailing) ||
-                  isIndependentActionClause(prefixAfterMarker)));
+                  (!prefixEndsWithRef && isIndependentActionClause(prefixAfterMarker))));
             if (targetOwnsAction) {
               foundDeferredAction = true;
               break;
             }
             targetStart = targetEnd + 1;
+          }
+          if (sawNotifyRefAction && !foundDeferredAction && lastActiveKeys.size > 0) {
+            // Do not hand a conditional payment ending in "rồi báo @Dy" to the notified coworker.
+            const wholeClause = cleanSegmentText(nfc.slice(clause.start, clause.end));
+            addFor(lastActiveKeys, wholeClause);
+            resolvePendingMentionsOnClaim(null);
+            for (const sp of clauseSpans) {
+              if (!droppedBareMentions.has(sp.key)) {
+                droppedBareMentions.set(sp.key, '');
+              }
+            }
+            lastLeadingOnlyText = null;
+            prevHasTrailing = false;
+            break;
           }
           if (foundDeferredAction) {
             // Defer the condition prefix to the action-owning group (even when lastActiveKeys is empty,
