@@ -205,6 +205,50 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
   }
 
   it('pins helper privileges, isolates staged uploads via RLS, and enforces cap <= 20 and storage_key prefix', async () => {
+    // Pin SECURITY DEFINER, search_path, EXECUTE matrices, and raw write revokes on all 3 helpers.
+    const helperSigs = [
+      'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
+      'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
+      'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
+    ];
+    await admin(async (c) => {
+      const tenantRole = dbIds!.roleName('ludy_tenant');
+      for (const sig of helperSigs) {
+        const meta = await c.query<{ prosecdef: boolean; proconfig: string[] | null; pub: boolean }>(
+          `SELECT
+             p.prosecdef,
+             p.proconfig,
+             pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub
+           FROM pg_catalog.pg_proc p
+           WHERE p.oid = pg_catalog.to_regprocedure($1)`,
+          [sig],
+        );
+        expect(meta.rows[0]?.prosecdef).toBe(true);
+        expect(meta.rows[0]?.proconfig).toContain('search_path=pg_catalog, pg_temp');
+        expect(meta.rows[0]?.pub).toBe(false);
+        const execMatrix = await c.query<{ rolname: string; ok: boolean; expected: boolean }>(
+          `SELECT r.rolname,
+                  pg_catalog.has_function_privilege(r.oid, $1::regprocedure, 'EXECUTE') AS ok,
+                  pg_catalog.pg_has_role(r.oid, $2, 'MEMBER') AS expected
+           FROM pg_catalog.pg_roles r
+           WHERE (r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%')
+             AND r.rolname NOT LIKE '%\\_test\\_%'
+             AND r.rolname NOT LIKE 'crove\\_test%'`,
+          [sig, tenantRole],
+        );
+        expect(execMatrix.rows.length).toBeGreaterThan(0);
+        expect(execMatrix.rows.every((r) => r.ok === r.expected), `${sig} EXECUTE matrix mismatch`).toBe(true);
+      }
+      const privs = await c.query<{ ins: boolean; upd: boolean; del: boolean }>(
+        `SELECT
+           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'INSERT') AS ins,
+           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'UPDATE') AS upd,
+           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'DELETE') AS del`,
+        [tenantRole],
+      );
+      expect(privs.rows[0]).toEqual({ ins: false, upd: false, del: false });
+    });
+
     const a = await seedOrgAndThread('web_chat', 'direct');
     const b = await seedOrgAndThread('web_chat', 'direct');
     const staged = await stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.owner });
