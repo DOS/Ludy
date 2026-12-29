@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The finance coworker's proposal for matching CSV/XLSX columns to cash-forecast manual schedule fields (#13683, feature `finance.cash_forecast_columns`).
 // Follows the exact zero-PII masked-shape convention of marketplace-columns.ts: only column indices, sanitized header text, and up to three MASKED sample shapes
-// (digits as '9', letters as 'a', capped at 12 chars) ever reach the model. Raw labels, party names, and real amounts never leave the browser.
+// (digits as '9', letters as 'a', capped at 16 chars) ever reach the model. Raw labels, party names, and real amounts never leave the browser.
 // Output is tainted and strictly validated: unknown column indices, duplicate columns, duplicate fields, and values outside the closed field set are dropped.
 // Humans review and confirm every row before saving via Runtime.execute('finance.cash_forecast_item_set'). Nothing here writes to the database.
 import { stripStealthControls } from './injection-guards.ts';

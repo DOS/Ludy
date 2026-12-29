@@ -172,8 +172,10 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     await rt.execute('kernel.org.set_vat_filing_period', { vatFilingPeriod: 'month' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     await seedOpeningCash(o, o.entity, '2026-09-01', '50000000');
     await seedPitWithholding(o, o.entity, '2026-09-28', '6000000');
+    // Current-period (October) withholding must NOT bleed into September's 2026-10-20 payment estimate.
+    await seedPitWithholding(o, o.entity, '2026-10-08', '5000000');
 
-    // Default fallback to monthly vat_filing_period -> due 2026-10-20.
+    // Default fallback to monthly vat_filing_period -> due 2026-10-20, amount 6M (excludes October's 5M).
     const monthly = await forecast(o);
     expect(monthly.taxEstimates).toContainEqual({
       kind: 'pit_withholding',
@@ -185,9 +187,9 @@ suite('cash-flow forecast derived PIT withholding TK 3335 (#13683)', () => {
     });
     expect(balanceOn(monthly, PIT_DUE_MONTH)).toBe('44000000');
 
-    // Explicit tax_profile pit_filing_period = 'quarter' overrides monthly fallback -> due 2026-11-02.
+    // Explicit tax_profile pit_filing_period = 'quarter' overrides monthly fallback -> due 2026-11-02 (Q3 = 6M, excludes October's 5M).
     await rt.execute(
-      'kernel.tax_profile.set',
+      'kernel.tax_profile.save',
       { obligations: ['pit_withholding'], pitFilingPeriod: 'quarter', fiscalYearEndMonth: 12 },
       { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );

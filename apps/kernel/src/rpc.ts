@@ -12549,7 +12549,10 @@ export function createRpcHandler(
             hasReader: Boolean(financeCashForecastColumnsAi.reader),
             legalEntityId,
             off: { ai: 'off' as const, assignments: [] },
-            read: async () => true,
+            read: async () => {
+              await runtime.query('finance.explain.access', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
+              return true;
+            },
             explain: () => proposeCashForecastColumns(financeCashForecastColumnsAi, orgId, actor.userId, columns, lang ?? 'vi'),
           });
         }),

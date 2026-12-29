@@ -2253,6 +2253,7 @@ export const en = {
         status: 'Status',
       },
       rowValid: 'Ready',
+      rowSaved: 'Saved',
       rowInvalid: 'Invalid',
       rowErrors: {
         missing_label: 'missing name',

@@ -73,6 +73,7 @@ import { addDays } from './domain/payment-reminder.ts';
 import { canonical } from './domain/money.ts';
 import { computeRecurringInvoiceLines, parseStoredRecurringInvoiceLines } from './domain/recurring-invoices.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
+import { vatPeriod } from './domain/vat-return.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -708,19 +709,48 @@ async function obligationDone(ctx: QueryContext, entity: string, obligation: 'va
   return row !== undefined;
 }
 
-// Open net TK 3335 (PIT withholding) payable balance (credit minus debit up to `today`), matching owner-tax-brief.ts.
-async function openPit3335Balance(ctx: QueryContext, entity: string, today: string): Promise<string> {
+// Open PIT withholding (TK 3335) payable attributable to `periodKey` as of `today` (#13683):
+// - Sums net TK 3335 lines whose effective date (the original entry's date for a reversal, else the entry's own date) is <= `periodEnd`
+//   so a reversal of a prior-period accrual reduces that period while a reversal of a current-period accrual never bleeds backward.
+// - Subtracts non-reversal net-debit payment entries posted strictly after `periodEnd` and up to `today`.
+// - Floors at 0. Current-period accruals posted after `periodEnd` are intentionally excluded so they land on their own next-period due date.
+async function openPit3335BalanceForPeriod(
+  ctx: QueryContext,
+  entity: string,
+  periodEnd: string,
+  today: string,
+): Promise<string> {
   const p3335 = prefixConditionSql(sql.ref('l.account_code'), '3335');
-  const { rows } = await sql<{ net_3335: string }>`
-    SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS net_3335
-    FROM ludy_finance.journal_line l
-    INNER JOIN ludy_finance.journal_entry e
-      ON e.org_id = l.org_id AND e.id = l.entry_id AND e.legal_entity_id = l.legal_entity_id
-    WHERE l.org_id = ${ctx.orgId}::uuid
-      AND l.legal_entity_id = ${entity}::uuid
-      AND e.entry_date <= ${today}::date
-      AND ${p3335}`.execute(ctx.trx);
-  return new Decimal(rows[0]?.net_3335 ?? '0').toFixed();
+  const { rows } = await sql<{ accrued: string; settled_after: string }>`
+    WITH entry_net AS (
+      SELECT
+        e.id AS entry_id,
+        e.entry_date,
+        e.reverses_entry_id,
+        COALESCE(orig.entry_date, e.entry_date) AS effective_date,
+        pg_catalog.sum(l.credit - l.debit) AS net_credit
+      FROM ludy_finance.journal_line l
+      INNER JOIN ludy_finance.journal_entry e
+        ON e.org_id = l.org_id AND e.id = l.entry_id AND e.legal_entity_id = l.legal_entity_id
+      LEFT JOIN ludy_finance.journal_entry orig
+        ON orig.org_id = e.org_id AND orig.id = e.reverses_entry_id AND orig.legal_entity_id = e.legal_entity_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND e.entry_date <= ${today}::date
+        AND ${p3335}
+      GROUP BY e.id, e.entry_date, e.reverses_entry_id, orig.entry_date
+    )
+    SELECT
+      COALESCE(pg_catalog.sum(net_credit) FILTER (WHERE effective_date <= ${periodEnd}::date), 0)::text AS accrued,
+      COALESCE(pg_catalog.sum(-net_credit) FILTER (
+        WHERE effective_date > ${periodEnd}::date
+          AND reverses_entry_id IS NULL
+          AND net_credit < 0
+      ), 0)::text AS settled_after
+    FROM entry_net`.execute(ctx.trx);
+  const accrued = new Decimal(rows[0]?.accrued ?? '0');
+  const settledAfter = new Decimal(rows[0]?.settled_after ?? '0');
+  return Decimal.max(accrued.minus(settledAfter), 0).toFixed();
 }
 
 // Reads the org's configured PIT withholding filing cadence from tax_profile; falls back to vat_filing_period (Decree 126/2020 Art. 9 default alignment) when no explicit PIT cadence is configured.
@@ -793,13 +823,10 @@ async function derivedTaxEstimates(
     .where('id', '=', entity)
     .executeTakeFirst();
   if (entityRow && entityRow.kind !== 'household') {
-    const [fiscalEnd, pitKind, openPit3335, pitReceipts] = await Promise.all([
+    const [fiscalEnd, pitKind] = await Promise.all([
       readFiscalYearEndMonth(ctx, entity),
       resolvePitFilingPeriod(ctx, vatKind),
-      openPit3335Balance(ctx, entity, today),
-      loadLatestTaxReceipts(ctx, entity, 'pit_05_kk'),
     ]);
-    if (pitReceipts.truncated) truncated = true;
 
     if (fiscalEnd === 12) {
       const quarterKey = lastEndedQuarter(today);
@@ -823,17 +850,25 @@ async function derivedTaxEstimates(
       }
     }
 
-    if (pitKind !== null && new Decimal(openPit3335).greaterThan(0)) {
+    if (pitKind !== null) {
       const pitPeriodKey = lastEndedPitPeriod(today, pitKind);
-      const done = await obligationDone(ctx, entity, 'pit_withholding', pitPeriodKey);
-      const pitEstimate = derivePitWithholdingEstimate({
-        today,
-        pitFilingPeriod: pitKind,
-        openBalance3335: openPit3335,
-        done,
-        hasReceipt: pitReceipts.byKey.has(receiptKey('pit_05_kk', pitPeriodKey)),
-      });
-      if (pitEstimate !== null) estimates.push(pitEstimate);
+      const pitPeriodEnd = vatPeriod(pitPeriodKey).to;
+      const openPit3335 = await openPit3335BalanceForPeriod(ctx, entity, pitPeriodEnd, today);
+      if (new Decimal(openPit3335).greaterThan(0)) {
+        const [done, pitReceipts] = await Promise.all([
+          obligationDone(ctx, entity, 'pit_withholding', pitPeriodKey),
+          loadLatestTaxReceipts(ctx, entity, 'pit_05_kk'),
+        ]);
+        if (pitReceipts.truncated) truncated = true;
+        const pitEstimate = derivePitWithholdingEstimate({
+          today,
+          pitFilingPeriod: pitKind,
+          openBalance3335: openPit3335,
+          done,
+          hasReceipt: pitReceipts.byKey.has(receiptKey('pit_05_kk', pitPeriodKey)),
+        });
+        if (pitEstimate !== null) estimates.push(pitEstimate);
+      }
     }
   }
 

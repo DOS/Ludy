@@ -2283,6 +2283,7 @@ export const vi = {
         status: 'Trạng thái',
       },
       rowValid: 'Sẵn sàng',
+      rowSaved: 'Đã lưu',
       rowInvalid: 'Lỗi',
       rowErrors: {
         missing_label: 'thiếu tên khoản',

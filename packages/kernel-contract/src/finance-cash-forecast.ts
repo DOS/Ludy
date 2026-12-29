@@ -432,7 +432,7 @@ export const zCashForecastItems = z.object({
 export type CashForecastItems = z.infer<typeof zCashForecastItems>;
 
 // Preview-first CSV/XLSX manual cash-schedule import column-mapping suggestion (#13683).
-// Only column headers and masked sample shapes (digits as '9', letters as 'a', max 12 chars) leave the browser; raw rows and labels never reach the AI model.
+// Only column headers and masked sample shapes (digits as '9', letters as 'a', max 16 chars) leave the browser; raw rows and labels never reach the AI model.
 export const CASH_FORECAST_IMPORT_FIELDS = ['label', 'category', 'direction', 'amount', 'firstDate', 'recurrence', 'endDate'] as const;
 export const zCashForecastImportField = z.enum(CASH_FORECAST_IMPORT_FIELDS);
 export type CashForecastImportField = z.infer<typeof zCashForecastImportField>;

@@ -40,6 +40,10 @@ export type CashForecastImportFileError =
 export interface ParsedScheduleTable {
   headers: string[];
   rows: string[][];
+  // Source 1-based spreadsheet row numbers corresponding to `rows` (accurate even after blank rows are skipped).
+  rowNumbers: number[];
+  // Per-cell origin ('number' for native XLSX numeric cells, 'text' for CSV and string cells).
+  cellKinds: Array<Array<'text' | 'number'>>;
   truncated: boolean;
 }
 
@@ -153,10 +157,13 @@ export function parseScheduleCsvText(
     .sort((a, b) => b.n - a.n)[0]?.d ?? ',';
 
   const parsedRows: string[][] = [];
+  const rowNumbers: number[] = [];
+  const cellKinds: Array<Array<'text' | 'number'>> = [];
   let row: string[] = [];
   let value = '';
   let quoted = false;
   let fieldStarted = false;
+  let sourceRowNo = 1;
   let truncated = false;
 
   const pushCell = () => {
@@ -168,12 +175,16 @@ export function parseScheduleCsvText(
     pushCell();
     if (row.some((cell) => cell !== '')) {
       if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
-        parsedRows.push(row.slice(0, CASH_FORECAST_IMPORT_COLUMNS_MAX));
+        const sliced = row.slice(0, CASH_FORECAST_IMPORT_COLUMNS_MAX);
+        parsedRows.push(sliced);
+        rowNumbers.push(sourceRowNo);
+        cellKinds.push(sliced.map(() => 'text'));
       } else {
         truncated = true;
       }
     }
     row = [];
+    sourceRowNo += 1;
   };
 
   for (let i = 0; i < body.length; i++) {
@@ -211,6 +222,8 @@ export function parseScheduleCsvText(
     table: {
       headers,
       rows: parsedRows.slice(1),
+      rowNumbers: rowNumbers.slice(1),
+      cellKinds: cellKinds.slice(1),
       truncated,
     },
   };
@@ -219,28 +232,34 @@ export function parseScheduleCsvText(
 export function sheetRowsToScheduleTable(
   sheet: SheetRows,
 ): { ok: true; table: ParsedScheduleTable } | { ok: false; error: CashForecastImportFileError } {
-  const rowNumbers = [...sheet.keys()].sort((a, b) => a - b);
   const parsedRows: string[][] = [];
+  const rowNumbers: number[] = [];
+  const cellKinds: Array<Array<'text' | 'number'>> = [];
   let maxCol = -1;
   let truncated = false;
 
-  for (const rowNo of rowNumbers) {
+  for (const rowNo of rowNumbersSorted(sheet)) {
     const cells = sheet.get(rowNo);
     if (!cells || cells.size === 0) continue;
     const rowMax = Math.min(Math.max(...cells.keys()), CASH_FORECAST_IMPORT_COLUMNS_MAX - 1);
     const values: string[] = [];
+    const kinds: Array<'text' | 'number'> = [];
     for (let c = 0; c <= rowMax; c++) {
       const cell = cells.get(c);
       if (!cell) {
         values.push('');
+        kinds.push('text');
       } else {
         const raw = cell.kind === 'number' && cell.pad !== undefined ? cell.value.padStart(cell.pad, '0') : cell.value;
         values.push(stripControls(raw));
+        kinds.push(cell.kind === 'number' && cell.pad === undefined ? 'number' : 'text');
       }
     }
     if (!values.some((v) => v !== '')) continue;
     if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
       parsedRows.push(values);
+      rowNumbers.push(rowNo);
+      cellKinds.push(kinds);
       if (rowMax > maxCol) maxCol = rowMax;
     } else {
       truncated = true;
@@ -260,9 +279,15 @@ export function sheetRowsToScheduleTable(
     table: {
       headers,
       rows: parsedRows.slice(1),
+      rowNumbers: rowNumbers.slice(1),
+      cellKinds: cellKinds.slice(1),
       truncated,
     },
   };
+}
+
+function rowNumbersSorted(sheet: SheetRows): number[] {
+  return [...sheet.keys()].sort((a, b) => a - b);
 }
 
 export async function parseScheduleFile(
@@ -307,10 +332,23 @@ export function maskScheduleSample(raw: string): string {
     .join('');
 }
 
+const DATA_LIKE_AMOUNT_RE = /^[-+]?\d[\d.,\s]*(?:₫|đ|vnd|usd|eur|gbp|sgd|jpy|krw|aud|cad|chf)?$/iu;
+
+/** Detects a headerless file whose first row holds dates or amounts so raw values are masked before calling AI. */
+export function looksLikeDataHeaderRow(headers: readonly string[]): boolean {
+  return headers.some((raw) => {
+    const trimmed = stripControls(raw);
+    if (trimmed === '') return false;
+    return parseImportDate(trimmed) !== null || DATA_LIKE_AMOUNT_RE.test(trimmed);
+  });
+}
+
 export function buildMaskedImportColumns(table: ParsedScheduleTable): CashForecastImportColumn[] {
+  const maskHeaders = looksLikeDataHeaderRow(table.headers);
   const columns: CashForecastImportColumn[] = [];
   for (let i = 0; i < Math.min(table.headers.length, CASH_FORECAST_IMPORT_COLUMNS_MAX); i++) {
-    const header = (table.headers[i] ?? '').slice(0, CASH_FORECAST_IMPORT_HEADER_MAX);
+    const rawHeader = (table.headers[i] ?? '').slice(0, CASH_FORECAST_IMPORT_HEADER_MAX);
+    const header = maskHeaders ? maskScheduleSample(rawHeader) : rawHeader;
     const samples: string[] = [];
     for (const row of table.rows) {
       const masked = maskScheduleSample(row[i] ?? '');
@@ -362,14 +400,15 @@ export function guessCashForecastColumnMapping(headers: readonly string[]): Cash
       }
     }
   }
-  // Pass 2: phrase containment
+  // Pass 2: token-bounded phrase match so short Vietnamese tokens ('han', 'ten', 'lap') never match inside unrelated words ('Khách hàng', 'Thành tiền', 'Ngân hàng').
   for (const field of HEURISTIC_ORDER) {
     if (mapping[field] !== null) continue;
     for (let col = 0; col < folded.length; col++) {
       if (usedCols.has(col)) continue;
       const h = folded[col] ?? '';
       if (h === '') continue;
-      if (HEURISTIC_KEYWORDS[field].some((kw) => h.includes(kw))) {
+      const padded = ` ${h} `;
+      if (HEURISTIC_KEYWORDS[field].some((kw) => padded.includes(` ${kw} `))) {
         mapping[field] = col;
         usedCols.add(col);
         break;
@@ -428,6 +467,7 @@ export function parseImportDate(raw: string): string | null {
 export function parseImportAmount(
   raw: string,
   currency: string,
+  sourceKind: 'text' | 'number' = 'text',
 ): { amount: string; negative: boolean } | null {
   const cleaned = stripControls(raw).replace(CURRENCY_SUFFIX_RE, '').replace(/\s+/g, '');
   if (cleaned === '') return null;
@@ -443,48 +483,52 @@ export function parseImportAmount(
 
   const code = currency.trim().toUpperCase();
   const units = CURRENCY_MINOR_UNITS[code] ?? (code === '' ? 0 : 2);
-  const dots = (body.match(/\./g) ?? []).length;
-  const commas = (body.match(/,/g) ?? []).length;
-
   let canonicalText = body;
-  if (dots > 0 && commas > 0) {
-    // Whichever separator appears last is the decimal mark; the other is thousands grouping.
-    const lastDot = body.lastIndexOf('.');
-    const lastComma = body.lastIndexOf(',');
-    if (lastComma > lastDot) {
-      canonicalText = body.replaceAll('.', '').replace(',', '.');
-    } else {
+
+  if (sourceKind === 'number') {
+    // Native XLSX numeric cells always store '.' as the decimal mark and never carry thousands grouping.
+    if (!/^\d+(?:\.\d+)?$/.test(body)) return null;
+  } else {
+    const dots = (body.match(/\./g) ?? []).length;
+    const commas = (body.match(/,/g) ?? []).length;
+    if (dots > 0 && commas > 0) {
+      // Whichever separator appears last is the decimal mark; the other is thousands grouping.
+      const lastDot = body.lastIndexOf('.');
+      const lastComma = body.lastIndexOf(',');
+      if (lastComma > lastDot) {
+        canonicalText = body.replaceAll('.', '').replace(',', '.');
+      } else {
+        canonicalText = body.replaceAll(',', '');
+      }
+    } else if (dots > 1) {
+      if (!/^\d{1,3}(?:\.\d{3})+$/.test(body)) return null;
+      canonicalText = body.replaceAll('.', '');
+    } else if (commas > 1) {
+      if (!/^\d{1,3}(?:,\d{3})+$/.test(body)) return null;
       canonicalText = body.replaceAll(',', '');
-    }
-  } else if (dots > 1) {
-    if (!/^\d{1,3}(?:\.\d{3})+$/.test(body)) return null;
-    canonicalText = body.replaceAll('.', '');
-  } else if (commas > 1) {
-    if (!/^\d{1,3}(?:,\d{3})+$/.test(body)) return null;
-    canonicalText = body.replaceAll(',', '');
-  } else if (dots === 1) {
-    const [intPart = '', fracPart = ''] = body.split('.');
-    if (units === 0 && fracPart.length === 3 && intPart.length >= 1 && intPart.length <= 3) {
-      canonicalText = `${intPart}${fracPart}`;
-    } else {
-      canonicalText = body;
-    }
-  } else if (commas === 1) {
-    const [intPart = '', fracPart = ''] = body.split(',');
-    if (units === 0 && fracPart.length === 3 && intPart.length >= 1 && intPart.length <= 3) {
-      canonicalText = `${intPart}${fracPart}`;
-    } else {
-      canonicalText = `${intPart}.${fracPart}`;
+    } else if (dots === 1 || commas === 1) {
+      const sep = dots === 1 ? '.' : ',';
+      const [intPart = '', fracPart = ''] = body.split(sep);
+      // Treat single separator followed by exactly 3 digits as thousands grouping when intPart is 1..3 digits
+      // (so USD "1,500" and EUR "1.500" become 1500 instead of silently truncating to 1.5).
+      // Reject >= 4 integer digits with exactly 3 trailing digits on text cells as ambiguous (e.g. "1000.000").
+      if (fracPart.length === 3) {
+        if (intPart.length >= 1 && intPart.length <= 3) canonicalText = `${intPart}${fracPart}`;
+        else return null;
+      } else {
+        canonicalText = `${intPart}.${fracPart}`;
+      }
     }
   }
 
   if (!/^\d+(?:\.\d+)?$/.test(canonicalText)) return null;
   const [intDigits = '', fracDigits = ''] = canonicalText.split('.');
   const trimmedInt = intDigits.replace(/^0+/, '') || '0';
-  const trimmedFrac = fracDigits.replace(/0+$/, '');
-  if (trimmedInt.length > 15 || trimmedFrac.length > units) return null;
+  // Check precision against untrimmed fractional digits on text cells so trailing zeros never hide an invalid scale.
+  const scaleCheckFrac = sourceKind === 'number' ? fracDigits.replace(/0+$/, '') : fracDigits;
+  if (trimmedInt.length > 15 || scaleCheckFrac.length > units) return null;
 
-  const normalized = trimmedFrac === '' ? trimmedInt : `${trimmedInt}.${trimmedFrac}`;
+  const normalized = scaleCheckFrac === '' ? trimmedInt : `${trimmedInt}.${scaleCheckFrac}`;
   const value = new Decimal(normalized);
   if (!value.isFinite() || value.lessThanOrEqualTo(0)) return null;
   return { amount: value.toFixed(), negative };
@@ -499,11 +543,18 @@ function parseDirection(raw: string): CashForecastEnteredDirection | null {
 }
 
 function parseCategory(raw: string): CashForecastEnteredCategory | null {
+  const accented = stripControls(raw).toLowerCase().normalize('NFC');
+  if (accented === '') return null;
+  // Distinguish accented Vietnamese 'thuê' (rent) vs 'thuế' (tax) BEFORE stripping diacritics so rent never maps to tax.
+  if (['thuê', 'tiền thuê', 'thuê nhà', 'thuê văn phòng'].includes(accented)) return 'rent';
+  if (['thuế', 'nộp thuế', 'tiền thuế'].includes(accented)) return 'tax';
   const f = foldHeader(raw);
   if (f === '') return null;
+  // Unaccented 'thue' is ambiguous between rent ('thuê') and tax ('thuế'): reject so the user confirms manually.
+  if (f === 'thue') return null;
   if (['payroll', 'salary', 'luong', 'tien luong', 'nhan su'].includes(f)) return 'payroll';
   if (['insurance', 'bhxh', 'bao hiem', 'bao hiem xa hoi'].includes(f)) return 'insurance';
-  if (['tax', 'thue', 'nop thue', 'tncn', 'gtgt', 'tndn'].includes(f)) return 'tax';
+  if (['tax', 'nop thue', 'tncn', 'gtgt', 'tndn'].includes(f)) return 'tax';
   if (['rent', 'thue nha', 'mat bang', 'tien thue', 'office rent', 'van phong'].includes(f)) return 'rent';
   if (['loan', 'vay', 'khoan vay', 'tra no vay', 'no vay'].includes(f)) return 'loan';
   if (['other', 'khac', 'chi phi khac', 'thu khac'].includes(f)) return 'other';
@@ -542,9 +593,10 @@ export function parseCashForecastImportRows(
 
   for (let i = 0; i < table.rows.length; i++) {
     const rawRow = table.rows[i] ?? [];
-    const rowNo = i + 2; // 1-based sheet row (row 1 is header).
+    const rowNo = table.rowNumbers[i] ?? i + 2;
     const rawLabel = cellAt(rawRow, mapping.label);
     const rawAmount = cellAt(rawRow, mapping.amount);
+    const amountKind = mapping.amount !== null ? (table.cellKinds[i]?.[mapping.amount] ?? 'text') : 'text';
     const rawFirstDate = cellAt(rawRow, mapping.firstDate);
     const rawDirection = cellAt(rawRow, mapping.direction);
     const rawCategory = cellAt(rawRow, mapping.category);
@@ -556,7 +608,7 @@ export function parseCashForecastImportRows(
     if (rawLabel === '') errors.push('missing_label');
     else if (Array.from(rawLabel).length > CASH_FORECAST_ITEM_LABEL_MAX) errors.push('label_too_long');
 
-    const parsedAmount = parseImportAmount(rawAmount, currency);
+    const parsedAmount = parseImportAmount(rawAmount, currency, amountKind);
     if (!parsedAmount) errors.push('invalid_amount');
 
     let direction: CashForecastEnteredDirection = defaults.direction;
@@ -564,7 +616,8 @@ export function parseCashForecastImportRows(
       const parsedDir = parseDirection(rawDirection);
       if (!parsedDir) errors.push('invalid_direction');
       else direction = parsedDir;
-    } else if (parsedAmount?.negative && mapping.direction === null) {
+    } else if (parsedAmount?.negative) {
+      // Infer outflow on any negative amount when the direction cell is unmapped or blank so it never becomes an inflow.
       direction = 'out';
     }
     if (parsedAmount?.negative && mapping.direction !== null && rawDirection !== '') {

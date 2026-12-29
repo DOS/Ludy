@@ -20,6 +20,7 @@ import {
   type CashForecastImportColumnsProposal,
   type CashForecastImportField,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -86,6 +87,7 @@ export function CashForecastImportDialog({
   const [mapping, setMapping] = useState<CashForecastColumnMapping>(() => guessCashForecastColumnMapping([]));
   const [defaults, setDefaults] = useState<CashForecastImportDefaults>(DEFAULT_PREFS);
   const [excludedRowNos, setExcludedRowNos] = useState<ReadonlySet<number>>(() => new Set());
+  const [savedRowNos, setSavedRowNos] = useState<ReadonlySet<number>>(() => new Set());
   const [aiStatus, setAiStatus] = useState<CashForecastImportColumnsProposal['ai'] | null>(null);
   const [aiAppliedCount, setAiAppliedCount] = useState<number>(0);
   const [saveSummary, setSaveSummary] = useState<{ saved: number; failed: number; firstError: string | null } | null>(null);
@@ -99,12 +101,27 @@ export function CashForecastImportDialog({
     return parseCashForecastImportRows(table, mapping, defaults, currency);
   }, [table, mapping, mappingComplete, defaults, currency]);
 
-  const validRows = useMemo(() => (preview ? preview.rows.filter((r) => r.valid && r.payload !== null) : []), [preview]);
+  const visibleRows = useMemo(() => (preview ? preview.rows.slice(0, PREVIEW_LIMIT) : []), [preview]);
+  // Restrict selectable/saveable rows strictly to visible preview rows and never re-send already-saved rows on retry.
+  const validRows = useMemo(
+    () => visibleRows.filter((r) => r.valid && r.payload !== null && !savedRowNos.has(r.rowNo)),
+    [visibleRows, savedRowNos],
+  );
   const selectedRows = useMemo(
     () => validRows.filter((r) => !excludedRowNos.has(r.rowNo)),
     [validRows, excludedRowNos],
   );
   const exceedsCapacity = selectedRows.length > remainingSlots;
+  const selectedTotals = useMemo(() => {
+    let inflow = new Decimal(0);
+    let outflow = new Decimal(0);
+    for (const row of selectedRows) {
+      if (!row.payload) continue;
+      if (row.payload.direction === 'in') inflow = inflow.plus(row.payload.amount);
+      else outflow = outflow.plus(row.payload.amount);
+    }
+    return { inflow: inflow.toFixed(), outflow: outflow.toFixed() };
+  }, [selectedRows]);
 
   const suggestColumns = useMutation({
     mutationFn: async () => {
@@ -137,6 +154,7 @@ export function CashForecastImportDialog({
       const toSave = selectedRows.slice(0, remainingSlots);
       let saved = 0;
       let failed = 0;
+      const newlySaved: number[] = [];
       let firstError: string | null = null;
       setSavingProgress({ done: 0, total: toSave.length });
       for (const row of toSave) {
@@ -153,16 +171,24 @@ export function CashForecastImportDialog({
             endDate: row.payload.recurrence === 'once' ? null : row.payload.endDate,
           });
           saved += 1;
+          newlySaved.push(row.rowNo);
         } catch (err: unknown) {
           failed += 1;
           if (firstError === null) firstError = errorMessage(err);
         }
         setSavingProgress({ done: saved + failed, total: toSave.length });
       }
-      return { saved, failed, firstError };
+      return { saved, failed, newlySaved, firstError };
     },
     onSuccess: async (res) => {
       setSavingProgress(null);
+      if (res.newlySaved.length > 0) {
+        setSavedRowNos((prev) => {
+          const next = new Set(prev);
+          for (const rowNo of res.newlySaved) next.add(rowNo);
+          return next;
+        });
+      }
       if (res.saved > 0) {
         await invalidateCashForecastAfterImport();
       }
@@ -171,7 +197,7 @@ export function CashForecastImportDialog({
         onClose();
         return;
       }
-      setSaveSummary(res);
+      setSaveSummary({ saved: res.saved, failed: res.failed, firstError: res.firstError });
       if (res.saved > 0) toast(t('savedPartialToast', { saved: String(res.saved), failed: String(res.failed) }), 'success');
     },
     onError: () => {
@@ -187,6 +213,8 @@ export function CashForecastImportDialog({
     setAiAppliedCount(0);
     setSaveSummary(null);
     setExcludedRowNos(new Set());
+    setSavedRowNos(new Set());
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (!file) {
       setFileName(null);
       setTable(null);
@@ -225,7 +253,6 @@ export function CashForecastImportDialog({
   };
 
   const allValidChecked = validRows.length > 0 && selectedRows.length === validRows.length;
-  const visibleRows = preview ? preview.rows.slice(0, PREVIEW_LIMIT) : [];
 
   return (
     <Dialog open onOpenChange={(open) => !open && !isBusy && onClose()}>
@@ -405,10 +432,10 @@ export function CashForecastImportDialog({
                     </div>
                     <div className="flex flex-wrap items-center gap-3 tabular-nums text-muted-foreground">
                       <span>
-                        {tItems('direction.in')}: <MoneyText className="font-medium text-success">{f.money(preview.inflowTotal, currency)}</MoneyText>
+                        {tItems('direction.in')}: <MoneyText className="font-medium text-success">{f.money(selectedTotals.inflow, currency)}</MoneyText>
                       </span>
                       <span>
-                        {tItems('direction.out')}: <MoneyText className="font-medium text-foreground">{f.money(preview.outflowTotal, currency)}</MoneyText>
+                        {tItems('direction.out')}: <MoneyText className="font-medium text-foreground">{f.money(selectedTotals.outflow, currency)}</MoneyText>
                       </span>
                     </div>
                   </div>
@@ -447,20 +474,23 @@ export function CashForecastImportDialog({
                       </TableHeader>
                       <TableBody>
                         {visibleRows.map((row) => {
-                          const isChecked = row.valid && !excludedRowNos.has(row.rowNo);
+                          const isSaved = savedRowNos.has(row.rowNo);
+                          const isChecked = row.valid && !isSaved && !excludedRowNos.has(row.rowNo);
                           return (
                             <TableRow key={row.rowNo} data-testid="cash-forecast-import-preview-row">
                               <TableCell>
                                 <Checkbox
                                   checked={isChecked}
-                                  disabled={!row.valid || isBusy}
+                                  disabled={!row.valid || isSaved || isBusy}
                                   aria-label={t('selectRowAria', { row: String(row.rowNo) })}
                                   onCheckedChange={(checked) => toggleRow(row.rowNo, checked === true)}
                                 />
                               </TableCell>
                               <TableCell className="tabular-nums text-xs text-muted-foreground">{row.rowNo}</TableCell>
                               <TableCell className="min-w-28 text-xs">
-                                {row.valid ? (
+                                {isSaved ? (
+                                  <Badge variant="outline">{t('rowSaved')}</Badge>
+                                ) : row.valid ? (
                                   <Badge variant="secondary">{t('rowValid')}</Badge>
                                 ) : (
                                   <div className="space-y-0.5">

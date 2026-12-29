@@ -68,6 +68,19 @@ describe('heuristic column matching & PII masking (#13683)', () => {
       category: null,
       recurrence: null,
     });
+    // Short token 'han' must NOT falsely match inside 'Khách hàng', 'Thành tiền', or 'Ngân hàng'.
+    const tricky = guessCashForecastColumnMapping(['Khách hàng', 'Thành tiền', 'Ngân hàng']);
+    expect(tricky.firstDate).toBeNull();
+  });
+
+  it('masks row 1 when a headerless CSV contains date or amount values so zero raw data leaves the browser', () => {
+    const parsed = parseScheduleCsvText('Công ty ABC,25000000,2026-10-20\nTrả lương T10,12000000,2026-10-25');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const masked = buildMaskedImportColumns(parsed.table);
+    expect(JSON.stringify(masked)).not.toContain('Công ty ABC');
+    expect(JSON.stringify(masked)).not.toContain('25000000');
+    expect(JSON.stringify(masked)).not.toContain('2026-10-20');
   });
 
   it('masks sample values so zero raw labels, names, or amounts leave the browser for AI suggestion', () => {
@@ -118,15 +131,54 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(parseImportDate('32/01/2026')).toBeNull();
   });
 
-  it('parses VND whole amounts and USD decimal amounts with decimal.js rules', () => {
+  it('parses VND whole amounts and USD/EUR decimal amounts accurately without 1000x grouping corruption', () => {
     expect(parseImportAmount('15.000.000 đ', 'VND')).toEqual({ amount: '15000000', negative: false });
     expect(parseImportAmount('15,000,000', 'VND')).toEqual({ amount: '15000000', negative: false });
     expect(parseImportAmount('-5.000.000', 'VND')).toEqual({ amount: '5000000', negative: true });
     expect(parseImportAmount('1,250.50 USD', 'USD')).toEqual({ amount: '1250.5', negative: false });
     expect(parseImportAmount('1.250,50', 'EUR')).toEqual({ amount: '1250.5', negative: false });
+    // Single separator + 3 digits on text cells must be treated as thousands grouping (NEVER 1.5 or 25).
+    expect(parseImportAmount('1,500', 'USD', 'text')).toEqual({ amount: '1500', negative: false });
+    expect(parseImportAmount('25,000', 'USD', 'text')).toEqual({ amount: '25000', negative: false });
+    expect(parseImportAmount('1.500', 'EUR', 'text')).toEqual({ amount: '1500', negative: false });
+    // Native XLSX numeric cells always treat '.' as decimal.
+    expect(parseImportAmount('1500.5', 'USD', 'number')).toEqual({ amount: '1500.5', negative: false });
+    expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false });
+    // Ambiguous >= 4 integer digits + 3 trailing digits on text cells are rejected.
+    expect(parseImportAmount('1000.000', 'VND', 'text')).toBeNull();
     expect(parseImportAmount('0', 'VND')).toBeNull();
     expect(parseImportAmount('100.5', 'VND')).toBeNull();
     expect(parseImportAmount('abc', 'VND')).toBeNull();
+  });
+
+  it('distinguishes accented Vietnamese Thuê (rent) from Thuế (tax) and rejects ambiguous unaccented thue', () => {
+    const csv = [
+      'Nội dung,Số tiền,Ngày,Nhóm',
+      'Văn phòng,15000000,2026-10-20,Thuê',
+      'Thuế GTGT,8000000,2026-10-20,Thuế',
+      'Không rõ,5000000,2026-10-20,thue',
+    ].join('\n');
+    const parsed = parseScheduleCsvText(csv);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const preview = parseCashForecastImportRows(parsed.table, guessCashForecastColumnMapping(parsed.table.headers), { direction: 'out', category: 'other', recurrence: 'once' }, 'VND');
+    expect(preview.rows[0]?.payload?.category).toBe('rent');
+    expect(preview.rows[1]?.payload?.category).toBe('tax');
+    expect(preview.rows[2]?.valid).toBe(false);
+    expect(preview.rows[2]?.errors).toContain('invalid_category');
+  });
+
+  it('preserves exact source spreadsheet row numbers across blank rows and infers outflow when direction cell is blank', () => {
+    const csv = 'Name,Amount,Date,Direction\n\nLoan payment,-3500000,2026-10-20,\nBad row,abc,2026-10-21,';
+    const parsed = parseScheduleCsvText(csv);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const preview = parseCashForecastImportRows(parsed.table, guessCashForecastColumnMapping(parsed.table.headers), { direction: 'in', category: 'loan', recurrence: 'once' }, 'VND');
+    expect(preview.rows[0]?.rowNo).toBe(3);
+    expect(preview.rows[0]?.payload?.direction).toBe('out');
+    expect(preview.rows[0]?.payload?.amount).toBe('3500000');
+    expect(preview.rows[1]?.rowNo).toBe(4);
+    expect(preview.rows[1]?.valid).toBe(false);
   });
 
   it('validates mixed valid/malformed CSV rows cleanly for AI-off preview before saving', () => {
