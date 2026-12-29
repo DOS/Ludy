@@ -94,4 +94,52 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
       zSignEnvelopeDraftCreateApprovedPayload.safeParse({ ...built, autoSend: true }).success,
     ).toBe(false);
   });
+
+  it('assigns CRM party to the sole open non-CC template role (e.g. r1 fixed, r2 open)', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: { templateId: '01900000-0000-7000-8000-000000000010' },
+      templateTitle: 'Hợp đồng khung',
+      templateRoles: [
+        {
+          roleKey: 'r1',
+          signerRole: 'signer',
+          roleLabel: 'Bên A',
+          routingOrder: 1,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+          fixedUserId: '01900000-0000-7000-8000-000000000099',
+        },
+        {
+          roleKey: 'r2',
+          signerRole: 'signer',
+          roleLabel: 'Bên B',
+          routingOrder: 2,
+          deliveryMode: 'email',
+          requireEmailOtp: true,
+          fixedUserId: null,
+        },
+      ],
+      party: {
+        id: '01900000-0000-7000-8000-000000000030',
+        name: 'Công ty TNHH Bình Minh',
+        taxCode: '0311112222',
+        address: null,
+        email: 'ky@binhminh.example.test',
+        phone: null,
+      },
+    });
+    expect(built.recipients).toEqual([
+      {
+        roleKey: 'r2',
+        signerRole: 'signer',
+        roleLabel: 'Bên B',
+        routingOrder: 2,
+        name: 'Công ty TNHH Bình Minh',
+        email: 'ky@binhminh.example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: true,
+      },
+    ]);
+  });
 });

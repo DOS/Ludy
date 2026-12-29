@@ -1190,7 +1190,23 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
   },
 
   [SIGN_FLOW_DRAFT_COMMAND]: async (ctx, input, actorCtx) => {
-    const parsed = zSignFlowProposeDraftPayload.safeParse(input.payload);
+    // Drop optional ID keys left blank after template interpolation (e.g. {{trigger.deal.id}} on standalone envelopes).
+    const normalizedPayload: Record<string, unknown> = { ...input.payload };
+    for (const idKey of [
+      'dealId',
+      'partyId',
+      'quoteId',
+      'salesOrderId',
+      'sourceId',
+      'templateId',
+      'sourceEnvelopeId',
+      'sourceFileId',
+    ]) {
+      if (typeof normalizedPayload[idKey] === 'string' && (normalizedPayload[idKey] as string).trim() === '') {
+        delete normalizedPayload[idKey];
+      }
+    }
+    const parsed = zSignFlowProposeDraftPayload.safeParse(normalizedPayload);
     if (!parsed.success) {
       throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
     }

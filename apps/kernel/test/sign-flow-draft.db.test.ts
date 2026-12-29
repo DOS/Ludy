@@ -622,4 +622,89 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       expect(source.sealed_sha256).toBe('b'.repeat(64));
     });
   });
+
+  it('preserves bound signer user_id on non-template renewals and strips empty {{trigger.deal.id}} tokens', async () => {
+    const fInternal = await seedPdfFile(orgA, ownerA, 'internal-bound-contract');
+    const internalEnvId = await admin(async (c) => {
+      const envId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng nội bộ 2026', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', 'sealed', $6, now(), $7)
+           RETURNING id`,
+          [orgA, fInternal.id, fInternal.storageKey, fInternal.generation, fInternal.sha256, 'c'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_sign.signer (
+           org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email,
+           delivery_mode, user_id, status
+         ) VALUES ($1, $2, 'r1', 1, 'signer', 'Giám đốc', 'Owner A', 'owner-a@sign-flow.test', 'email', $3, 'signed')`,
+        [orgA, envId, ownerA],
+      );
+      return envId;
+    });
+
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Gia hạn không dùng mẫu',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose_nontpl',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: '{{trigger.envelope.id}}',
+                dealId: '{{trigger.deal.id}}',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: flow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    const dispatched = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: internalEnvId, sourceKind: 'standalone' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+    expect(dispatched.proposalsEnqueued).toHaveLength(1);
+    const proposalId = dispatched.proposalsEnqueued[0]!;
+
+    const approved = await app.execute<{ envelopeId: string; status: 'draft' }>(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: 1 },
+      { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(approved.status).toBe('draft');
+
+    const signers = await admin(async (c) => {
+      const r = await c.query<{ role_key: string; user_id: string | null }>(
+        'SELECT role_key, user_id FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2',
+        [orgA, approved.envelopeId],
+      );
+      return r.rows;
+    });
+    expect(signers).toEqual([{ role_key: 'r1', user_id: ownerA }]);
+  });
 });

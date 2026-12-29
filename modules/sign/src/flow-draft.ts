@@ -234,6 +234,15 @@ export interface DeterministicSignFlowDraftFacts {
   readonly templateSubject?: string | null | undefined;
   readonly templateMessage?: string | null | undefined;
   readonly templateMergeVariables?: readonly string[] | undefined;
+  readonly templateRoles?: ReadonlyArray<{
+    readonly roleKey: string;
+    readonly signerRole: 'signer' | 'approver' | 'cc';
+    readonly roleLabel: string;
+    readonly routingOrder: number;
+    readonly deliveryMode: 'email' | 'link';
+    readonly requireEmailOtp: boolean;
+    readonly fixedUserId: string | null;
+  }> | undefined;
   readonly sourceEnvelopeTitle?: string | null | undefined;
   readonly sourceEnvelopeStatus?: string | null | undefined;
   readonly sourceEnvelopeSourceKind?: string | null | undefined;
@@ -376,19 +385,36 @@ export function buildDeterministicSignFlowDraftPayload(
     const cleanEmail = cleanSingleLine(facts.party.email, 254);
     const emailCheck = cleanEmail ? z.email().max(254).safeParse(cleanEmail.toLowerCase()) : null;
     const validEmail = emailCheck?.success ? emailCheck.data : null;
-    recipients = [
-      {
-        roleKey: 'r1',
-        signerRole: 'signer',
-        roleLabel: 'Bên ký',
-        routingOrder: 1,
-        name: partyName,
-        email: validEmail,
-        phone: null,
-        deliveryMode: validEmail ? 'email' : 'link',
-        requireEmailOtp: false,
-      },
-    ];
+    const openRoles = (facts.templateRoles ?? []).filter(
+      (r) => r.signerRole !== 'cc' && r.fixedUserId === null,
+    );
+    if (facts.templateRoles && facts.templateRoles.length > 0 && openRoles.length !== 1) {
+      if (openRoles.length > 1) {
+        throw new DomainError(
+          'SIGN_RECIPIENT_MAPPING_AMBIGUOUS',
+          422,
+          'Template has multiple open signer roles; specify recipients explicitly',
+        );
+      }
+      recipients = [];
+    } else {
+      const targetRole = openRoles[0];
+      const deliveryMode =
+        targetRole?.deliveryMode === 'link' ? 'link' : validEmail ? 'email' : 'link';
+      recipients = [
+        {
+          roleKey: targetRole?.roleKey ?? 'r1',
+          signerRole: targetRole?.signerRole ?? 'signer',
+          roleLabel: targetRole?.roleLabel ?? 'Bên ký',
+          routingOrder: targetRole?.routingOrder ?? 1,
+          name: partyName,
+          email: validEmail,
+          phone: null,
+          deliveryMode,
+          requireEmailOtp: Boolean(targetRole?.requireEmailOtp),
+        },
+      ];
+    }
   }
 
   const effectiveRelationship =
@@ -934,6 +960,15 @@ export const signFlowProposeDraft = defineCommand({
       templateSubject: tplMeta?.subject ?? null,
       templateMessage: tplMeta?.message ?? null,
       templateMergeVariables: tplMeta?.mergeVariables ?? [],
+      templateRoles: tplMeta?.roles.map((r) => ({
+        roleKey: r.role_key,
+        signerRole: r.signer_role,
+        roleLabel: r.role_label,
+        routingOrder: r.routing_order,
+        deliveryMode: r.delivery_mode,
+        requireEmailOtp: r.require_email_otp,
+        fixedUserId: r.fixed_user_id,
+      })),
       sourceEnvelopeTitle: sourceEnvMeta?.title ?? null,
       sourceEnvelopeStatus: sourceEnvMeta?.status ?? null,
       sourceEnvelopeSourceKind: sourceEnvMeta?.source_kind ?? null,
@@ -1662,6 +1697,63 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
     );
 
     if (p.recipients.length > 0) {
+      // Restore fixed internal member user_id bindings when renewing a non-template source envelope.
+      const boundUserByRoleKey = new Map<string, string>();
+      if (p.sourceEnvelopeId) {
+        const srcSigners = await ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['role_key', 'signer_role', 'user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', p.sourceEnvelopeId)
+          .execute();
+        const candidateIds = Array.from(
+          new Set(
+            srcSigners
+              .filter((s) => s.signer_role !== 'cc' && s.user_id !== null)
+              .map((s) => s.user_id!),
+          ),
+        );
+        if (candidateIds.length > 0) {
+          const activeMembers = await ctx.trx
+            .selectFrom('ludy_kernel.tenant_member')
+            .select(['user_id', 'role'])
+            .where('org_id', '=', ctx.orgId)
+            .where('user_id', 'in', candidateIds)
+            .where('role', 'in', ['owner', 'admin', 'member'])
+            .execute();
+          const activeSet = new Set(activeMembers.map((m) => m.user_id));
+          const { rows: profileRows } = await sql<{ user_id: string; email: string | null }>`
+            SELECT user_id, email FROM ludy_kernel.member_profiles(${candidateIds}::uuid[])
+          `.execute(ctx.trx);
+          const emailByUid = new Map(
+            profileRows.map((pr) => [pr.user_id, pr.email ? pr.email.trim().toLowerCase() : null]),
+          );
+          const recByKey = new Map(p.recipients.map((r) => [r.roleKey, r]));
+          for (const s of srcSigners) {
+            if (s.signer_role === 'cc' || !s.user_id) continue;
+            const rec = recByKey.get(s.role_key);
+            if (!rec) continue;
+            if (!activeSet.has(s.user_id)) {
+              throw new DomainError(
+                'SIGN_INVALID_SIGNER',
+                422,
+                `Assigned member ${s.user_id} is no longer an active writer in this organization`,
+              );
+            }
+            const memberEmail = emailByUid.get(s.user_id) ?? null;
+            const recEmail = rec.email ? rec.email.trim().toLowerCase() : null;
+            if (memberEmail && recEmail && memberEmail !== recEmail) {
+              throw new DomainError(
+                'SIGN_INVALID_SIGNER',
+                422,
+                `Recipient email does not match assigned member for role ${s.role_key}`,
+              );
+            }
+            boundUserByRoleKey.set(s.role_key, s.user_id);
+          }
+        }
+      }
+
       try {
         await ctx.trx
           .insertInto('ludy_sign.signer')
@@ -1680,7 +1772,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
                 phone: r.phone ?? null,
                 delivery_mode: email ? r.deliveryMode : 'link',
                 require_email_otp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
-                user_id: null,
+                user_id: r.signerRole === 'cc' ? null : (boundUserByRoleKey.get(r.roleKey) ?? null),
                 status: 'waiting' as const,
                 created_at: ctx.now,
                 updated_at: ctx.now,
