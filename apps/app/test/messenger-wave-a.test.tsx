@@ -415,6 +415,18 @@ async function waitUntil(predicate: () => boolean, label: string): Promise<void>
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+function clickNode(node: FakeDomNode | null | undefined): void {
+  if (!node) throw new Error('Expected DOM node to click');
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function setInputValue(node: FakeDomNode | null | undefined, value: string): void {
+  if (!node) throw new Error('Expected input DOM node');
+  const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+  setter?.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
 const domHarness = createScopedDomHarness();
 
 beforeEach(() => {
@@ -438,9 +450,9 @@ beforeEach(() => {
   };
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete (FakeDomNode.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView;
-  domHarness.teardownScopedDom();
+  await domHarness.teardownScopedDom();
 });
 
 describe('Messenger reading ergonomics helpers (#13802)', () => {
@@ -717,11 +729,10 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     expect(state.scrolledTestIds).toContain(`messenger-message-${REPLY_1}`);
   });
 
-  it('renders unread divider above first unread root and hides it when only thread replies are unread', async () => {
+  it('renders unread divider above first unread root message', async () => {
     const m1 = makeMessage({ id: MSG_1, body: 'Read message', createdAt: '2026-12-29T10:00:00.000Z' });
     const m2 = makeMessage({ id: MSG_2, body: 'Unread root', createdAt: '2026-12-29T10:05:00.000Z' });
 
-    // Case 1: unreadCount > 0 and lastReadAt precedes m2 -> divider shown.
     state.channelsList = [makeChannel({ unreadCount: 1, lastReadAt: '2026-12-29T10:00:00.000Z' })];
     state.messagesList = [m2, m1];
 
@@ -740,29 +751,31 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       () => container.querySelector('[data-testid="messenger-unread-divider"]') !== null,
       'unread divider rendered for unread root message',
     );
+  });
 
-    // Case 2: unreadCount = 3 (all in threads), lastReadAt >= latest root -> NO divider!
-    domHarness.teardownScopedDom();
-    state.queryClient.clear();
+  it('hides unread divider when only thread replies are unread', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Read message', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Unread reply-only root', createdAt: '2026-12-29T10:05:00.000Z' });
+
     state.channelsList = [makeChannel({ unreadCount: 3, lastReadAt: '2026-12-29T10:05:00.000Z' })];
     state.messagesList = [m2, m1];
 
-    const body2 = domHarness.installScopedDom();
-    const container2 = new FakeDomNode(1, 'div');
-    body2.appendChild(container2);
-    const root2 = createRoot(container2 as unknown as Element);
-    domHarness.setMountedRoot(root2);
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
-      root2.render(wrapI18n('vi', <MessengerPage />));
+      root.render(wrapI18n('vi', <MessengerPage />));
       await flushAsync();
     });
 
     await waitUntil(
-      () => container2.querySelector(`[data-testid="messenger-message-${MSG_2}"]`) !== null,
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_2}"]`) !== null,
       'messages rendered with reply-only unreads',
     );
-    expect(container2.querySelector('[data-testid="messenger-unread-divider"]')).toBeNull();
+    expect(container.querySelector('[data-testid="messenger-unread-divider"]')).toBeNull();
   });
 
   it('switches A -> B by URL with A fully loaded without firing a false messageTooOld toast', async () => {
@@ -854,7 +867,7 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     expect(chBBtn).not.toBeNull();
     // Simulate sidebar click while URL still holds stale ?channel=A&message=MSG_1.
     await act(async () => {
-      chBBtn?.click();
+      clickNode(chBBtn);
       await flushAsync();
     });
     await waitUntil(
@@ -908,17 +921,14 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
 
     const searchBtn = container.querySelector('[data-testid="messenger-header-search-btn"]');
     await act(async () => {
-      searchBtn?.click();
+      clickNode(searchBtn);
       await flushAsync();
     });
 
     const input = container.querySelector('[data-testid="messenger-search-input"]');
     expect(input).not.toBeNull();
     await act(async () => {
-      if (input) {
-        input.value = 'Alpha';
-        input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-      }
+      setInputValue(input, 'Alpha');
       await flushAsync();
     });
 
@@ -931,7 +941,7 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
 
     // First click
     await act(async () => {
-      hitBtn?.click();
+      clickNode(hitBtn);
       await flushAsync();
     });
     expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
@@ -940,7 +950,7 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     const hitBtnAgain = container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`);
     expect(hitBtnAgain).not.toBeNull();
     await act(async () => {
-      hitBtnAgain?.click();
+      clickNode(hitBtnAgain);
       await flushAsync();
     });
     expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(2);
@@ -1073,7 +1083,7 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     const chBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_ID}"]`);
     expect(chBtn).not.toBeNull();
     await act(async () => {
-      chBtn?.click();
+      clickNode(chBtn);
       await flushAsync();
     });
     expect(timeline.scrollTop).toBe(900);
@@ -1137,7 +1147,7 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
     state.search = { channel: CHANNEL_ID, thread: undefined, message: MSG_1 };
     const chBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_ID}"]`);
     await act(async () => {
-      chBtn?.click();
+      clickNode(chBtn);
       await flushAsync();
     });
     expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
