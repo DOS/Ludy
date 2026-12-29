@@ -78,6 +78,18 @@ import {
 } from './today.ts';
 import { zHomeLayoutSaveInput, zHomeLayoutView } from './home-layout.ts';
 import { zMemberNavPrefsSetInput, zMemberNavPrefsView } from './member-nav-prefs.ts';
+import {
+  zVyChannelArchiveInput,
+  zVyChannelAssignThreadInput,
+  zVyChannelAssignThreadResult,
+  zVyChannelCreateInput,
+  zVyChannelListInput,
+  zVyChannelListResult,
+  zVyChannelUpdateInput,
+  zVyChannelView,
+  zVyOutputsListInput,
+  zVyOutputsListResult,
+} from './vy-channels.ts';
 import { zLegalEntity, zLegalEntityInput } from './legal-entity.ts';
 import { zBuiltinRoleKey, zMemberRoles, zRoleAssignInput } from './roles.ts';
 import {
@@ -568,6 +580,16 @@ export const coreContractParts = {
     activity: {
       list: oc.input(zVyActivityListInput.optional()).output(zVyActivityListResult),
       detail: oc.input(zVyActivityDetailInput).output(zVyActivityDetailResult),
+    },
+    channels: {
+      list: oc.input(zVyChannelListInput.optional()).output(zVyChannelListResult),
+      create: oc.input(zVyChannelCreateInput).output(zVyChannelView),
+      update: oc.input(zVyChannelUpdateInput).output(zVyChannelView),
+      archive: oc.input(zVyChannelArchiveInput).output(zVyChannelView),
+      assignThread: oc.input(zVyChannelAssignThreadInput).output(zVyChannelAssignThreadResult),
+    },
+    outputs: {
+      list: oc.input(zVyOutputsListInput.optional()).output(zVyOutputsListResult),
     },
     routines: {
       list: oc.input(zVyRoutineListInput.optional()).output(z.array(zVyRoutineView)),

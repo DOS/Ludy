@@ -45,6 +45,12 @@ import type {
 import { DomainError, defineQuery, type CommandContext, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { proposalOfApp } from './org-apps.ts';
+import {
+  resolveVyChannelScope,
+  vyChannelProposalMatchSql,
+  vyChannelTaskMatchSql,
+  type ResolvedVyChannelScope,
+} from './vy-channels.ts';
 
 export const VY_ACTIVITY_SUMMARY_MAX = 300;
 export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
@@ -603,6 +609,18 @@ export const vyActivityList = defineQuery({
     const offApps = tenant?.apps_off ?? [];
     const orgBookCurrency = normalizeBookCurrency(tenant?.base_currency);
 
+    // 0b. If channelId is given, verify ownership under caller RLS and resolve channel scope upfront (fail closed).
+    let channelScope: ResolvedVyChannelScope | null = null;
+    if (input.channelId !== undefined) {
+      channelScope = await resolveVyChannelScope(ctx, userId, input.channelId, offApps);
+      if (!channelScope) {
+        return {
+          items: [],
+          counts: { all: 0, active: 0, suggested: 0, completed: 0 },
+        };
+      }
+    }
+
     // 1. Read deterministic Today brief items & coworker roster under caller RLS.
     let todayData: TodayList | null = null;
     try {
@@ -616,6 +634,10 @@ export const vyActivityList = defineQuery({
     };
 
     // 2. Read open tasks and recently completed tasks (last 7 days) under separate caps so completed history never starves active tasks.
+    // When channelId is active, apply the channel scope predicate in SQL BEFORE LIMIT so outside tasks never starve channel tasks.
+    const taskChannelFilterSql = channelScope
+      ? sql`AND ${vyChannelTaskMatchSql(ctx.orgId, userId, channelScope, sql.ref('t.id'), sql.ref('p.module'))}`
+      : sql``;
     const { rows: taskRows } = await sql<{
       id: string;
       title: string;
@@ -658,6 +680,7 @@ export const vyActivityList = defineQuery({
           ) ls ON true
          WHERE t.org_id = ${ctx.orgId}::uuid
            AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+           ${taskChannelFilterSql}
          ORDER BY COALESCE(t.updated_at, t.created_at) DESC, t.id DESC
          LIMIT ${ACTIVITY_TASK_LIMIT}
       )
@@ -680,17 +703,58 @@ export const vyActivityList = defineQuery({
          WHERE t.org_id = ${ctx.orgId}::uuid
            AND t.status IN ('done', 'cancelled')
            AND COALESCE(t.done_at, t.updated_at, t.created_at) >= pg_catalog.now() - interval '7 days'
+           ${taskChannelFilterSql}
          ORDER BY COALESCE(t.done_at, t.updated_at, t.created_at) DESC, t.id DESC
          LIMIT ${ACTIVITY_COMPLETED_TASK_LIMIT}
       )`.execute(ctx.trx);
 
     // 3. Read pending proposals via kernel.inbox.list (enforcing proposal RLS + decimal amounts) and recent decided proposals.
+    // When channelId is active, select up to ACTIVITY_PROPOSAL_LIMIT matching pending proposal IDs in SQL FIRST
+    // (avoiding kernel.inbox.list's 200-row org-wide cap), then hydrate those exact IDs via kernel.inbox.list.
     let pendingProposals: InboxItem[] = [];
-    try {
-      const listed = await queryOk<InboxItem[]>(ctx, 'kernel.inbox.list', { status: 'pending' });
-      pendingProposals = (listed ?? []).slice(0, ACTIVITY_PROPOSAL_LIMIT);
-    } catch {
-      pendingProposals = [];
+    if (channelScope) {
+      let pendingIdsQuery = ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'pending')
+        .where(
+          vyChannelProposalMatchSql(
+            ctx.orgId,
+            userId,
+            channelScope,
+            sql.ref('ludy_kernel.proposal.id'),
+            sql.ref('ludy_kernel.proposal.source_task_id'),
+            sql.ref('ludy_kernel.proposal.kind'),
+            sql.ref('ludy_kernel.proposal.command'),
+          ),
+        );
+      if (offApps.length > 0) {
+        pendingIdsQuery = pendingIdsQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
+      }
+      const matchedPendingRows = await pendingIdsQuery
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(ACTIVITY_PROPOSAL_LIMIT)
+        .execute();
+      if (matchedPendingRows.length > 0) {
+        try {
+          const listed = await queryOk<InboxItem[]>(ctx, 'kernel.inbox.list', {
+            status: 'pending',
+            ids: matchedPendingRows.map((r) => r.id),
+          });
+          pendingProposals = (listed ?? []).slice(0, ACTIVITY_PROPOSAL_LIMIT);
+        } catch {
+          pendingProposals = [];
+        }
+      }
+    } else {
+      try {
+        const listed = await queryOk<InboxItem[]>(ctx, 'kernel.inbox.list', { status: 'pending' });
+        pendingProposals = (listed ?? []).slice(0, ACTIVITY_PROPOSAL_LIMIT);
+      } catch {
+        pendingProposals = [];
+      }
     }
 
     // Batch-read payload currency hints for pending proposals so non-VND invoices/vouchers display accurate currency.
@@ -703,16 +767,16 @@ export const vyActivityList = defineQuery({
         payload_currency: string | null;
         has_converted_foreign: boolean;
       }>`
-        SELECT id,
-               kind,
+        SELECT prop.id,
+               prop.kind,
                CASE
-                 WHEN kind = 'finance.purchase' THEN payload->'invoice'->>'currency'
-                 ELSE payload->>'currency'
+                 WHEN prop.kind = 'finance.purchase' THEN prop.payload->'invoice'->>'currency'
+                 ELSE prop.payload->>'currency'
                END AS payload_currency,
-               (kind = 'finance.purchase' AND payload->'invoice'->'foreign' IS NOT NULL) AS has_converted_foreign
-          FROM ludy_kernel.proposal
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND id = ANY(${pendingIds}::uuid[])`.execute(ctx.trx);
+               (prop.kind = 'finance.purchase' AND prop.payload->'invoice'->'foreign' IS NOT NULL) AS has_converted_foreign
+          FROM ludy_kernel.proposal prop
+         WHERE prop.org_id = ${ctx.orgId}::uuid
+           AND prop.id = ANY(${pendingIds}::uuid[])`.execute(ctx.trx);
       for (const cr of currencyRows) {
         if (cr.kind === 'finance.purchase') {
           pendingCurrencyById.set(
@@ -727,7 +791,7 @@ export const vyActivityList = defineQuery({
 
     let decidedQuery = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'kind', 'title', 'status', 'created_at', 'decided_at'])
+      .select(['id', 'kind', 'command', 'title', 'status', 'source_task_id', 'created_at', 'decided_at'])
       .where('org_id', '=', ctx.orgId)
       .where('status', 'in', ['executed', 'rejected', 'expired'])
       .where(sql<boolean>`COALESCE(decided_at, created_at) >= pg_catalog.now() - interval '7 days'`)
@@ -736,6 +800,19 @@ export const vyActivityList = defineQuery({
       .limit(ACTIVITY_DECIDED_PROPOSAL_LIMIT);
     if (offApps.length > 0) {
       decidedQuery = decidedQuery.where(sql<boolean>`NOT (${proposalOfApp(offApps)})`);
+    }
+    if (channelScope) {
+      decidedQuery = decidedQuery.where(
+        vyChannelProposalMatchSql(
+          ctx.orgId,
+          userId,
+          channelScope,
+          sql.ref('ludy_kernel.proposal.id'),
+          sql.ref('ludy_kernel.proposal.source_task_id'),
+          sql.ref('ludy_kernel.proposal.kind'),
+          sql.ref('ludy_kernel.proposal.command'),
+        ),
+      );
     }
     const decidedProposals = await decidedQuery.execute();
 
@@ -821,6 +898,7 @@ export const vyActivityList = defineQuery({
 
     const coveredProposalIds = new Set<string>();
     const items: VyActivityItem[] = [];
+    const todayAppByItemId = new Map<string, string>();
 
     for (const row of taskRows) {
       const rawProposalRefId = parseTaskProposalRef(row.source_ref);
@@ -959,6 +1037,18 @@ export const vyActivityList = defineQuery({
     }
 
     // 4b. Read recent visible Vy routine runs (active + last 7 days completed) under caller RLS.
+    // When channelId is active, filter routine runs by their linked task in SQL BEFORE LIMIT so unrelated runs never starve channel runs.
+    const routineRunChannelFilterSql = channelScope
+      ? sql`AND rr.linked_task_id IS NOT NULL AND EXISTS (
+          SELECT 1
+            FROM ludy_kernel.task lt
+            LEFT JOIN ludy_kernel.position lp
+              ON lp.org_id = lt.org_id AND lp.id = lt.assignee_position_id
+           WHERE lt.org_id = rr.org_id
+             AND lt.id = rr.linked_task_id
+             AND ${vyChannelTaskMatchSql(ctx.orgId, userId, channelScope, sql.ref('lt.id'), sql.ref('lp.module'))}
+        )`
+      : sql``;
     const { rows: routineRunRows } = await sql<{
       id: string;
       routine_id: string;
@@ -979,6 +1069,7 @@ export const vyActivityList = defineQuery({
             ON r.org_id = rr.org_id AND r.id = rr.routine_id
          WHERE rr.org_id = ${ctx.orgId}::uuid
            AND rr.status IN ('queued', 'running', 'waiting_approval', 'partial', 'failed', 'halted')
+           ${routineRunChannelFilterSql}
          ORDER BY rr.updated_at DESC, rr.id DESC
          LIMIT ${ACTIVITY_ROUTINE_RUN_LIMIT}
       )
@@ -994,6 +1085,7 @@ export const vyActivityList = defineQuery({
          WHERE rr.org_id = ${ctx.orgId}::uuid
            AND rr.status IN ('completed', 'skipped')
            AND rr.updated_at >= pg_catalog.now() - interval '7 days'
+           ${routineRunChannelFilterSql}
          ORDER BY rr.updated_at DESC, rr.id DESC
          LIMIT ${ACTIVITY_ROUTINE_RUN_LIMIT}
       )`.execute(ctx.trx);
@@ -1031,8 +1123,10 @@ export const vyActivityList = defineQuery({
       const severity = signal.severity ?? null;
       const isSuggested = signal.kind === 'flag' && (severity === null || severity === 'info');
       const coworkerKey = todayCoworkerKey(signal.app);
+      const itemId = `today:${signal.app}:${signal.id}`;
+      todayAppByItemId.set(itemId, signal.app);
       items.push({
-        id: `today:${signal.app}:${signal.id}`,
+        id: itemId,
         subjectType: 'today_signal',
         subjectId: signal.id,
         group: isSuggested ? 'suggested' : 'active',
@@ -1092,16 +1186,33 @@ export const vyActivityList = defineQuery({
       }
     }
 
-    items.sort(compareActivityItems);
+    // Tasks, pending proposals, decided proposals, and routine runs are already filtered by channelScope in SQL BEFORE LIMIT;
+    // here we filter external_mcp_action, today_signal, and hr_watch.
+    const scopedItems = channelScope
+      ? items.filter((item) => {
+          if (item.subjectType === 'task' || item.subjectType === 'proposal' || item.subjectType === 'routine_run') {
+            return true;
+          }
+          if (item.subjectType === 'today_signal') {
+            return channelScope.scopeApp !== null && todayAppByItemId.get(item.id) === channelScope.scopeApp;
+          }
+          if (item.subjectType === 'hr_watch') {
+            return channelScope.scopeApp === 'hr';
+          }
+          return false;
+        })
+      : items;
+
+    scopedItems.sort(compareActivityItems);
 
     const counts = {
-      all: items.length,
-      active: items.filter((item) => item.group === 'active').length,
-      suggested: items.filter((item) => item.group === 'suggested').length,
-      completed: items.filter((item) => item.group === 'completed').length,
+      all: scopedItems.length,
+      active: scopedItems.filter((item) => item.group === 'active').length,
+      suggested: scopedItems.filter((item) => item.group === 'suggested').length,
+      completed: scopedItems.filter((item) => item.group === 'completed').length,
     };
 
-    const filtered = filter === 'all' ? items : items.filter((item) => item.group === filter);
+    const filtered = filter === 'all' ? scopedItems : scopedItems.filter((item) => item.group === filter);
     return {
       items: filtered.slice(0, limit),
       counts,

@@ -334,6 +334,20 @@ export {
   type VyActivityStepRow,
 } from './vy-activity.ts';
 export {
+  proposalMatchesScopeApp,
+  resolveVyChannelScope,
+  sanitizeVyChannelName,
+  vyChannelArchive,
+  vyChannelAssignThread,
+  vyChannelCommands,
+  vyChannelCreate,
+  vyChannelList,
+  vyChannelQueries,
+  vyChannelUpdate,
+  vyOutputsList,
+  type ResolvedVyChannelScope,
+} from './vy-channels.ts';
+export {
   createTaskFromRoutineRun,
   haltMemberVyRoutines,
   settleRoutineRunForProposal,

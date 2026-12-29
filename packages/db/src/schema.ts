@@ -465,6 +465,31 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
+export const VY_CHANNEL_SCOPE_APPS = [
+  'finance',
+  'crm',
+  'projects',
+  'hr',
+  'social',
+  'ads',
+  'sign',
+  'meetings',
+  'notes',
+  'mail',
+  'messenger',
+  'email',
+  'analytics',
+  'conversations',
+] as const;
+export type VyChannelScopeApp = (typeof VY_CHANNEL_SCOPE_APPS)[number];
+
+export type MemberVyChannelTable = Refine<
+  G.KernelMemberVyChannelTable,
+  {
+    scope_app: VyChannelScopeApp | null;
+  }
+>;
+
 export const VY_ACTIVITY_SUBJECT_TYPES = ['task', 'proposal', 'external_mcp_action', 'routine_run'] as const;
 export type VyActivitySubjectType = (typeof VY_ACTIVITY_SUBJECT_TYPES)[number];
 
@@ -7089,6 +7114,7 @@ type Refined = Tables<{
   'ludy_kernel.native_push_device': NativePushDeviceTable;
   'ludy_kernel.member_coworker_attachment': MemberCoworkerAttachmentTable;
   'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
+  'ludy_kernel.member_vy_channel': MemberVyChannelTable;
   'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_external_link': OrgExternalLinkTable;
   'ludy_kernel.org_usage': OrgUsageTable;

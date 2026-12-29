@@ -11114,6 +11114,28 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.detail', input, { actor, orgId })),
         ),
       },
+      channels: {
+        list: os.vy.channels.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.channel.list', input ?? {}, { actor, orgId })),
+        ),
+        create: os.vy.channels.create.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.create', input, { actor, orgId })),
+        ),
+        update: os.vy.channels.update.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.update', input, { actor, orgId })),
+        ),
+        archive: os.vy.channels.archive.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.archive', input, { actor, orgId })),
+        ),
+        assignThread: os.vy.channels.assignThread.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.assign_thread', input, { actor, orgId })),
+        ),
+      },
+      outputs: {
+        list: os.vy.outputs.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.outputs.list', input ?? {}, { actor, orgId })),
+        ),
+      },
       routines: {
         list: os.vy.routines.list.handler(({ context, input }) =>
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.list', input ?? {}, { actor, orgId })),

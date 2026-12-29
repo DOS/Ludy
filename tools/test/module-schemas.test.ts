@@ -187,6 +187,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['mail'],
     why: 'Ludy Mail incremental sync, crash-safe outbound send, and member-removal credential revocation worker (#13487): queries worker-only definer ludy_mail.mailboxes_due_for_sync during the 5-minute sweep, worked and scheduled only when mail is installed (worker.ts)',
   },
+  'packages/kernel/src/vy-channels.ts': {
+    modules: ['projects'],
+    why: "Vy Workspace v2 Slice 4 (#13588) checks ctx.installed('projects') and ctx.appEnabled('projects') (with offAppsOf fallback) before reading ludy_projects.project and ludy_projects.project_task under caller RLS to validate scopeProjectId and resolve channel-scoped project tasks/proposals, failing closed when projects is uninstalled, unentitled, or disabled",
+  },
   'packages/kernel/src/vy-routines.ts': {
     modules: ['projects'],
     why: 'kernel.vy.routine.domain_read_system enforces private-project task visibility (ludy_projects.project, project_task, project_member, ADR-0056) during AI-off deterministic fallback for non-owner/admin routine owners whatever is installed now, so tasks linked to private projects left by an earlier install of projects stay hidden from non-members even when projects is off',

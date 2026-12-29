@@ -42,6 +42,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.member_nav_prefs': "private to its member: a member's own pinned AppRail sub-apps preference is readable by that member alone (#12196)",
   'ludy_kernel.member_coworker_attachment': "private to its member: a member's own Vy chat file and image attachments are readable by that member alone in a user context (#13114)",
   'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
+  'ludy_kernel.member_vy_channel': "private to its member: a member's own Vy topic channels are readable by that member alone in a user context (#13588)",
   'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
   'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.message': 'private channel and DM message bodies carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',

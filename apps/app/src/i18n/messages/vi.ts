@@ -61952,6 +61952,7 @@ export const vi = {
       ATTACHMENT_FILE_MISSING: 'Chưa chọn tệp đính kèm để tải lên',
       ATTACHMENT_INVALID: 'Tệp đính kèm rỗng, bị hỏng, có mật khẩu bảo vệ hoặc vượt giới hạn xử lý',
       ATTACHMENT_LIMIT_EXCEEDED: 'Bạn đã đạt giới hạn số lượng tệp đính kèm cho phép',
+      CHANNEL_LIMIT_EXCEEDED: 'Bạn đã đạt giới hạn tối đa 100 kênh công việc cá nhân; hãy lưu trữ hoặc xóa bớt kênh không còn dùng',
       ATTACHMENT_TOO_LARGE: 'Tệp đính kèm vượt quá dung lượng cho phép cho định dạng này',
       ATTACHMENT_UNSUPPORTED_TYPE: 'Định dạng tệp không được hỗ trợ. Chỉ nhận PDF, XML hóa đơn điện tử, DOCX, XLSX, CSV và ảnh PNG, JPEG, WebP',
       EXTRACT_UNAVAILABLE: 'Dịch vụ đọc tệp đính kèm tạm thời không phản hồi, hãy thử lại sau',
@@ -66948,6 +66949,16 @@ export const vi = {
         activity: {
           detail: 'Xem chi tiết hoạt động trong không gian làm việc',
           list: 'Xem danh sách hoạt động trong không gian làm việc',
+        },
+        channel: {
+          archive: 'Lưu trữ hoặc khôi phục kênh công việc cá nhân',
+          assign_thread: 'Gắn hoặc bỏ gắn cuộc trò chuyện vào kênh công việc',
+          create: 'Tạo kênh công việc cá nhân',
+          list: 'Xem danh sách kênh công việc cá nhân',
+          update: 'Cập nhật kênh công việc cá nhân',
+        },
+        outputs: {
+          list: 'Xem danh sách tệp đính kèm và đầu ra trong không gian làm việc',
         },
         routine: {
           archive: 'Lưu trữ một lịch chạy định kỳ',
