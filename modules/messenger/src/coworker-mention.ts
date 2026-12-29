@@ -308,7 +308,7 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
@@ -395,7 +395,7 @@ const POLITE_PREFACE_NFC_TOKEN_SET = new Set([
   'plz',
 ]);
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,2}[.!?\s]*$/iu;
+  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)(?:\s+(?:sáng|trưa|chiều|tối)(?:\s+(?:nay|mai))?)?|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,4}[.!?\s]*$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -512,7 +512,13 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     .filter((p) => p.length > 0);
   if (parts.length > 1) {
     const last = parts[parts.length - 1]!;
-    if (NON_DEFERRABLE_TAIL_NFC_RE.test(last) || ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(last)) return true;
+    if (
+      NON_DEFERRABLE_TAIL_NFC_RE.test(last) ||
+      ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(last) ||
+      NOTIFY_HANDOFF_VERB_NFC_RE.test(last)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -587,13 +593,9 @@ export function extractCoworkerSegment(
         if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
         if (betweenIsAction) {
           const tailAfterNext = runTrailingFrom(nextEnd + 1);
-          const gapNorm = stripDiacritics(gap).toLowerCase();
-          const hasExplicitSep =
-            gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
             !isTrivialOrClosingRemark(tailAfterNext.replace(/^[.!?\s]+/, '')) &&
-            ((hasExplicitSep && !isContinuationTail(tailAfterNext)) ||
-              detectR2R3ActionIntent(tailAfterNext) !== null)
+            !isContinuationTail(tailAfterNext)
           ) {
             break;
           }
@@ -657,17 +659,16 @@ export function extractCoworkerSegment(
         if (/[;\n]/.test(gap)) {
           if (cachedRunHasText && !isContinuationTail(cachedRunTrailing)) break;
         } else {
-          // Break across an explicit ',', '&', '/', '+', '-', 'và', 'and' separator (or ANY separator when the leading
-          // instruction is an action and the following run carries an R2/R3 action) when the tail is not a continuation modifier.
+          // Break across any separator when the leading instruction is an action and the tail is not a continuation
+          // modifier (preventing duplicate R2/R3 proposals on space-separated mentions with separate tasks), or across
+          // an explicit separator when the tail carries an R2/R3 action.
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep =
             gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
             cachedRunHasText &&
-            ((hasExplicitSep &&
-              !isContinuationTail(cachedRunTrailing) &&
-              (leadingIsAction || detectR2R3ActionIntent(cachedRunTrailing) !== null)) ||
-              (leadingIsAction && detectR2R3ActionIntent(cachedRunTrailing) !== null))
+            !isContinuationTail(cachedRunTrailing) &&
+            (leadingIsAction || (hasExplicitSep && detectR2R3ActionIntent(cachedRunTrailing) !== null))
           ) {
             break;
           }

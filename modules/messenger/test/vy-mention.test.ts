@@ -838,5 +838,50 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(extractCoworkerSegment(numericPeriodMsg, 'gm')).toBe(`Tóm tắt doanh thu; ${period}`);
       expect(extractCoworkerSegment(numericPeriodMsg, 'finance')).toBe(`Tóm tắt doanh thu; ${period}`);
     }
+
+    // Bare notify/handoff verbs after ',', ';', or newline must NOT defer an R3 transfer.
+    for (const sep of [', ', '; ', '\n']) {
+      for (const verb of ['nhắc', 'tag', 'bàn giao']) {
+        const bareHandoffMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC${sep}${verb} @Dy`;
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(bareHandoffMsg, 'finance'))).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(bareHandoffMsg, 'sales'))).toBeNull();
+      }
+    }
+
+    // Role nouns after recipient prepositions must NOT defer an R3 transfer onto the payee.
+    for (const role of ['nhân viên', 'khách hàng', 'đối tác', 'nhà cung cấp']) {
+      const roleRecipientMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ${role} @Dy`;
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(roleRecipientMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(roleRecipientMsg, 'sales'))).toBeNull();
+    }
+
+    // Space-separated mentions split when the leading instruction is an action and the tail is a separate task.
+    const spaceSepUnlistedMsg = 'Chuyển khoản 5 triệu cho ABC @Ly @Dy cập nhật CRM';
+    expect(extractCoworkerSegment(spaceSepUnlistedMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(spaceSepUnlistedMsg, 'sales')).toBe('cập nhật CRM');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceSepUnlistedMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(spaceSepUnlistedMsg, 'sales'))).toBeNull();
+
+    // Clock times with time-of-day qualifiers and multi-token polite tails stay attached to the shared instruction.
+    const clockTailR3Msg = 'Chuyển khoản 5 triệu cho ABC @Dy và @Ly trước 5h chiều nhé';
+    expect(extractCoworkerSegment(clockTailR3Msg, 'sales')).toBe('Chuyển khoản 5 triệu cho ABC; trước 5h chiều nhé');
+    expect(extractCoworkerSegment(clockTailR3Msg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC; trước 5h chiều nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(clockTailR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const multiPoliteTailMsg = 'Tóm tắt doanh thu @Vy và @Ly trong tuần này giúp em nhé';
+    expect(extractCoworkerSegment(multiPoliteTailMsg, 'gm')).toBe('Tóm tắt doanh thu; trong tuần này giúp em nhé');
+    expect(extractCoworkerSegment(multiPoliteTailMsg, 'finance')).toBe('Tóm tắt doanh thu; trong tuần này giúp em nhé');
   });
 });
