@@ -29,12 +29,13 @@ import {
   coworkerAvatarTone,
   coworkerInitial,
   detectUnhiredCoworkerNotice,
+  stripMarkdownCodePreservingOffsets,
   tokenizeMessageMentions,
   type TokenizeMentionsContext,
 } from '../../lib/messenger-mentions.ts';
 import {
-  parseMessengerInlineNodes,
-  parseMessengerMarkdownBlocks,
+  parseMessengerInlineNodesWithCodeMask,
+  parseMessengerMarkdownBlocksWithCodeMask,
   type MessengerInlineNode,
 } from '../../lib/messenger-markdown.ts';
 import { MessengerAppCard } from './app-card.tsx';
@@ -96,6 +97,9 @@ function renderInlineMarkdown(
     const key = `${keyPrefix}-n-${index}`;
     switch (node.kind) {
       case 'text':
+        if (node.codeMasked) {
+          return <Fragment key={key}>{node.text}</Fragment>;
+        }
         return <Fragment key={key}>{renderMentionedText(node.text, mentionContext, key)}</Fragment>;
       case 'code':
         return (
@@ -150,15 +154,18 @@ function MessengerMarkdownBody({
   mentionContext: TokenizeMentionsContext;
   testId?: string;
 }) {
-  const blocks = useMemo(() => parseMessengerMarkdownBlocks(body), [body]);
-  if (blocks.length === 0) return null;
+  const entries = useMemo(
+    () => parseMessengerMarkdownBlocksWithCodeMask(body, stripMarkdownCodePreservingOffsets),
+    [body],
+  );
+  if (entries.length === 0) return null;
 
   return (
     <div
       className="mt-1 space-y-1.5 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]"
       data-testid={testId}
     >
-      {blocks.map((block, blockIdx) => {
+      {entries.map(({ block, masks }, blockIdx) => {
         const key = `blk-${blockIdx}`;
         if (block.kind === 'codeBlock') {
           return (
@@ -182,7 +189,7 @@ function MessengerMarkdownBody({
               className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground"
             >
               {renderInlineMarkdown(
-                parseMessengerInlineNodes(block.lines.join('\n')),
+                parseMessengerInlineNodesWithCodeMask(block.lines.join('\n'), masks[0]),
                 mentionContext,
                 `${key}-q`,
               )}
@@ -194,7 +201,11 @@ function MessengerMarkdownBody({
             <ul key={key} className="list-disc space-y-0.5 pl-5">
               {block.items.map((item, itemIdx) => (
                 <li key={`${key}-u-${itemIdx}`}>
-                  {renderInlineMarkdown(parseMessengerInlineNodes(item), mentionContext, `${key}-u-${itemIdx}`)}
+                  {renderInlineMarkdown(
+                    parseMessengerInlineNodesWithCodeMask(item, masks[itemIdx]),
+                    mentionContext,
+                    `${key}-u-${itemIdx}`,
+                  )}
                 </li>
               ))}
             </ul>
@@ -210,7 +221,7 @@ function MessengerMarkdownBody({
               {block.items.map((item, itemIdx) => (
                 <li key={`${key}-o-${itemIdx}`} value={item.value}>
                   {renderInlineMarkdown(
-                    parseMessengerInlineNodes(item.text),
+                    parseMessengerInlineNodesWithCodeMask(item.text, masks[itemIdx]),
                     mentionContext,
                     `${key}-o-${itemIdx}`,
                   )}
@@ -222,7 +233,7 @@ function MessengerMarkdownBody({
         return (
           <p key={key} className="whitespace-pre-wrap break-words">
             {renderInlineMarkdown(
-              parseMessengerInlineNodes(block.lines.join('\n')),
+              parseMessengerInlineNodesWithCodeMask(block.lines.join('\n'), masks[0]),
               mentionContext,
               `${key}-p`,
             )}

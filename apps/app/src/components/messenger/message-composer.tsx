@@ -26,7 +26,9 @@ import { resolveMessengerVyStatus } from '../../lib/messenger.ts';
 import {
   MESSENGER_EMOJI_CATEGORIES,
   applyMessengerFormat,
+  insertMentionInsideFormatMarkers,
   insertTextAtCaret,
+  needsSpaceBeforeMentionTrigger,
   type MessengerEmojiCategory,
   type MessengerFormatAction,
 } from '../../lib/messenger-markdown.ts';
@@ -349,7 +351,14 @@ export function MessengerComposer({
       setMentionRange(null);
       return;
     }
-    const inserted = insertMentionToken(draft, activeRange, candidate.displayName);
+    const inserted =
+      insertMentionInsideFormatMarkers(
+        draft,
+        activeRange.start,
+        activeRange.end,
+        candidate.displayName,
+        MAX_MESSAGE_LENGTH,
+      ) ?? insertMentionToken(draft, activeRange, candidate.displayName, MAX_MESSAGE_LENGTH);
     if (!inserted) {
       setMentionRange(null);
       return;
@@ -471,7 +480,7 @@ export function MessengerComposer({
     const cursor = Math.max(0, Math.min(rawCursor, draft.length));
     const before = draft.slice(0, cursor);
     const after = draft.slice(cursor);
-    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const needsSpace = needsSpaceBeforeMentionTrigger(before, after);
     const prefix = needsSpace ? ' @' : '@';
     const nextDraft = `${before}${prefix}${after}`;
     if (nextDraft.length > MAX_MESSAGE_LENGTH) return;
@@ -695,8 +704,10 @@ export function MessengerComposer({
                 rows={expanded ? 5 : 1}
                 maxLength={MAX_MESSAGE_LENGTH}
                 className={cn(
-                  'min-w-0 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-sm leading-5 shadow-none focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent',
-                  expanded ? 'min-h-40 max-h-[50vh] overflow-y-auto' : 'min-h-9 max-h-40 overflow-y-auto',
+                  'min-w-0 resize-none border-0 bg-transparent px-2 py-1.5 text-sm leading-5 shadow-none focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent',
+                  expanded
+                    ? 'flex-none min-h-40 max-h-[50vh] overflow-y-auto'
+                    : 'flex-none @[30rem]/composer:flex-1 min-h-9 max-h-40 overflow-y-auto',
                 )}
                 data-testid={`${testIdPrefix}-input`}
               />
