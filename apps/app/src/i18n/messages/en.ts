@@ -37256,6 +37256,8 @@ export const en = {
       errors: {
         unsupportedFile: 'Only .xml, .xlsx, and .csv files are supported.',
         fileSize: 'File size must be between 1 byte and 700 KB.',
+        conflictingDuplicate: 'Declaration {declNo} conflicts with an already-staged declaration; clear staged files before retrying.',
+        tooManyDeclarations: 'Cannot stage more than 500 declarations in one period.',
       },
       gnt: {
         title: 'GNT NSNN receipts ({count})',
@@ -37284,6 +37286,7 @@ export const en = {
         exportXmlBtn: 'Download 01/GTGT XML',
         exportXmlDone: 'Exported 01/GTGT XML with [23a] = {ct23a} and [24a] = {ct24a}.',
         customsModeLabel: 'How imports relate to purchase invoices',
+        customsModeAuto: 'Auto (ask if overlap)',
         customsModeAdd: 'Add imports onto [23]/[24]',
         customsModeIncluded: 'Already in [23]/[24] (floor)',
         ct23aLabel: '[23a] Imported goods/services value (VND)',
@@ -37302,6 +37305,7 @@ export const en = {
       },
       tieout: {
         title: 'TK 33312 reconciliation result',
+        findingsTitle: 'Notes & discrepancies ({count})',
         excludedDomestic: 'Excluded {count} domestic GNT receipt(s).',
         excludedExports: 'Excluded {count} export declaration(s).',
         noDataTitle: 'No customs data in this period',

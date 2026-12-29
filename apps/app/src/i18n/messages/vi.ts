@@ -37283,6 +37283,8 @@ export const vi = {
       errors: {
         unsupportedFile: 'Chỉ hỗ trợ tệp .xml, .xlsx và .csv.',
         fileSize: 'Dung lượng tệp phải từ 1 byte đến 700 KB.',
+        conflictingDuplicate: 'Tờ khai {declNo} mâu thuẫn với tờ khai đã tải trước đó; hãy xóa danh sách rồi tải lại.',
+        tooManyDeclarations: 'Không thể lưu tạm quá 500 tờ khai trong một kỳ.',
       },
       gnt: {
         title: 'Giấy nộp tiền NSNN ({count})',
@@ -37311,6 +37313,7 @@ export const vi = {
         exportXmlBtn: 'Tải XML 01/GTGT',
         exportXmlDone: 'Đã xuất XML 01/GTGT với [23a] = {ct23a} và [24a] = {ct24a}.',
         customsModeLabel: 'Cách cộng hàng nhập khẩu vào bảng kê mua vào',
+        customsModeAuto: 'Tự động (hỏi nếu nghi trùng)',
         customsModeAdd: 'Cộng thêm vào [23]/[24]',
         customsModeIncluded: 'Đã nằm trong [23]/[24]',
         ct23aLabel: '[23a] Giá trị hàng hóa, dịch vụ nhập khẩu (đ)',
@@ -37329,6 +37332,7 @@ export const vi = {
       },
       tieout: {
         title: 'Kết quả đối chiếu TK 33312',
+        findingsTitle: 'Cảnh báo & chênh lệch ({count})',
         excludedDomestic: 'Đã loại trừ {count} chứng từ GNT nội địa.',
         excludedExports: 'Đã loại trừ {count} tờ khai xuất khẩu.',
         noDataTitle: 'Chưa có dữ liệu hải quan trong kỳ',

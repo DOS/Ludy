@@ -1431,10 +1431,17 @@ function collectLeafHsLines(root: XmlNode, tagLowerSet: ReadonlySet<string>, max
     for (const child of node.children) {
       if (walk(child)) descendantMatched = true;
     }
-    const isLine =
+    const hasHs = findText(node, ['hsCode', 'maHS', 'maSoHangHoa']) !== undefined;
+    const isLine = node !== root && tagLowerSet.has(node.tagLower) && hasHs;
+    const hasLineAmountsWithoutHs =
       node !== root &&
       tagLowerSet.has(node.tagLower) &&
-      findText(node, ['hsCode', 'maHS', 'maSoHangHoa']) !== undefined;
+      !descendantMatched &&
+      !hasHs &&
+      findText(node, ['cifVnd', 'cifForeign', 'triGiaTinhThue', 'triGiaNT', 'importVatVnd', 'thueGTGT']) !== undefined;
+    if (hasLineAmountsWithoutHs) {
+      throw new CustomsParseError('MISSING_REQUIRED_FIELD', `XML goods line <${node.tag}> contains monetary amounts without an HS code`);
+    }
     if (isLine && !descendantMatched) {
       if (out.length >= maxLines) {
         throw new CustomsParseError('PAYLOAD_TOO_LARGE', `Declaration exceeds ${maxLines} HS lines`);

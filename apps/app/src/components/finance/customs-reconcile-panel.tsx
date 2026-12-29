@@ -133,6 +133,8 @@ export function CustomsReconcilePanel({
   activeScopeKeyRef.current = scopeKey;
 
   const [declarations, setDeclarations] = useState<VnaccsDeclaration[]>([]);
+  const declarationsRef = useRef<VnaccsDeclaration[]>([]);
+  declarationsRef.current = declarations;
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [parseSkipped, setParseSkipped] = useState<number>(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -147,11 +149,12 @@ export function CustomsReconcilePanel({
   const [staged, setStaged] = useState<CustomsStageProposalOut[]>([]);
   const [xmlStatus, setXmlStatus] = useState<string | null>(null);
   const [outOfPeriodPolicy, setOutOfPeriodPolicy] = useState<'reject' | 'skip'>('reject');
-  const [customsMode, setCustomsMode] = useState<'add' | 'included'>('add');
+  const [customsMode, setCustomsMode] = useState<'add' | 'included' | null>(null);
 
   const invalidatePreview = () => {
     scopeSeqRef.current += 1;
     setReconciledSnapshot(null);
+    setStaged([]);
     setXmlStatus(null);
   };
 
@@ -176,6 +179,7 @@ export function CustomsReconcilePanel({
     setReconciledSnapshot(null);
     setStaged([]);
     setXmlStatus(null);
+    setCustomsMode(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [scopeKey, periodTo]);
 
@@ -206,10 +210,35 @@ export function CustomsReconcilePanel({
     },
     onSuccess: ({ res, capturedScopeKey, seq }) => {
       if (parseSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
+      // Merge subsequent uploads by declarationNo synchronously via ref to avoid React updater timing issues.
+      const byNo = new Map(declarationsRef.current.map((d) => [d.declarationNo, d]));
+      for (const incoming of res.declarations) {
+        const existing = byNo.get(incoming.declarationNo);
+        if (existing) {
+          if (
+            existing.clearanceDate !== incoming.clearanceDate ||
+            existing.direction !== incoming.direction ||
+            existing.cifVnd !== incoming.cifVnd ||
+            existing.importVatVnd !== incoming.importVatVnd ||
+            existing.importDutyVnd !== incoming.importDutyVnd
+          ) {
+            setUploadError(t('errors.conflictingDuplicate', { declNo: incoming.declarationNo }));
+            return;
+          }
+          continue;
+        }
+        if (byNo.size >= 500) {
+          setUploadError(t('errors.tooManyDeclarations'));
+          return;
+        }
+        byNo.set(incoming.declarationNo, incoming);
+      }
+      const merged = [...byNo.values()];
+      declarationsRef.current = merged;
+      setDeclarations(merged);
       setUploadError(null);
-      setDeclarations(res.declarations);
-      setParseWarnings(res.warnings);
-      setParseSkipped(res.skippedOutOfPeriodCount);
+      setParseWarnings((prev) => [...prev, ...res.warnings].slice(0, 50));
+      setParseSkipped((prev) => prev + res.skippedOutOfPeriodCount);
       invalidatePreview();
     },
     onError: (err) => {
@@ -246,6 +275,7 @@ export function CustomsReconcilePanel({
     },
     onSuccess: ({ capturedScopeKey, seq, res, snapDecls, snapGnts }) => {
       if (scopeSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
+      setStaged([]);
       setReconciledSnapshot({ scopeKey: capturedScopeKey, result: res, declarations: snapDecls, gntReceipts: snapGnts });
     },
   });
@@ -284,7 +314,7 @@ export function CustomsReconcilePanel({
         ...(gntReceipts.length > 0 ? { gntReceipts: [...gntReceipts] } : {}),
         ...(effectiveCt23aOverride !== undefined ? { importedGoodsValue: effectiveCt23aOverride } : {}),
         ...(effectiveCt24aOverride !== undefined ? { importedGoodsVat: effectiveCt24aOverride } : {}),
-        customsMode,
+        ...(customsMode !== null ? { customsMode } : {}),
         ...(carriedForward !== undefined && carriedForward !== null ? { carriedForward } : {}),
         ...(deductChoice === 'suggested' ? { deductSuggested: true } : deductChoice === 'all' ? { deductInput: true } : {}),
       });
@@ -631,11 +661,12 @@ export function CustomsReconcilePanel({
           <div className="flex flex-wrap items-center gap-2">
             <NativeSelect
               aria-label={t('indicators.customsModeLabel')}
-              className="min-h-11 w-48"
-              value={customsMode}
-              onChange={(e) => setCustomsMode(e.target.value as 'add' | 'included')}
+              className="min-h-11 w-56"
+              value={customsMode ?? ''}
+              onChange={(e) => setCustomsMode(e.target.value === 'add' || e.target.value === 'included' ? e.target.value : null)}
               data-testid="customs-mode-select"
             >
+              <NativeSelectOption value="">{t('indicators.customsModeAuto')}</NativeSelectOption>
               <NativeSelectOption value="add">{t('indicators.customsModeAdd')}</NativeSelectOption>
               <NativeSelectOption value="included">{t('indicators.customsModeIncluded')}</NativeSelectOption>
             </NativeSelect>
@@ -659,7 +690,7 @@ export function CustomsReconcilePanel({
               variant="outline"
               size="sm"
               className="min-h-11"
-              disabled={!ready || !orgId || ct23aInvalid || ct24aInvalid || exportXmlMutation.isPending}
+              disabled={!ready || !orgId || ct23aInvalid || ct24aInvalid || carriedForward === null || exportXmlMutation.isPending}
               loading={exportXmlMutation.isPending}
               onClick={() => exportXmlMutation.mutate()}
               data-testid="customs-export-xml-btn"
@@ -786,6 +817,34 @@ export function CustomsReconcilePanel({
                   ))}
                 </DataTable>
               </div>
+
+              {reconciled.findings.length > 0 && (
+                <div className="space-y-2 border-t border-border pt-4" data-testid="customs-findings-section">
+                  <h4 className="text-sm font-semibold text-foreground">
+                    {t('tieout.findingsTitle', { count: reconciled.findings.length })}
+                  </h4>
+                  <ul className="space-y-2">
+                    {reconciled.findings.map((finding) => (
+                      <li
+                        key={finding.id}
+                        className="rounded-lg border border-border p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={finding.severity === 'high' ? 'destructive' : 'secondary'}>
+                            {finding.severity}
+                          </Badge>
+                          <span className="font-medium text-foreground">
+                            {locale === 'en' ? finding.titleEn : finding.titleVi}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-muted-foreground break-words">
+                          {locale === 'en' ? finding.descriptionEn : finding.descriptionVi}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {reconciled.draftVouchers.length > 0 && (
                 <div className="space-y-3 border-t border-border pt-4" data-testid="customs-drafts-section">
