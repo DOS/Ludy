@@ -104,7 +104,12 @@ export async function handleProjectTaskAttachmentUpload(deps: {
   }
   const projectId = deps.projectId.toLowerCase();
   const projectTaskId = deps.projectTaskId.toLowerCase();
-  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(deps.req, PROJECT_TASK_ATTACHMENT_MAX_BYTES);
+  const { bytes, rawName, declaredType, formFields } = await readAttachmentUploadRequest(deps.req, PROJECT_TASK_ATTACHMENT_MAX_BYTES);
+  const rawCommentId = formFields?.commentId?.trim() ?? '';
+  if (rawCommentId !== '' && !UUID_RE.test(rawCommentId)) {
+    throw new DomainError('INVALID', 400, 'Mã bình luận không hợp lệ');
+  }
+  const commentId = rawCommentId !== '' ? rawCommentId.toLowerCase() : null;
   const { contentType } = classifyAttachmentBytes(bytes, rawName, declaredType);
   const filename = sanitizeAttachmentFilename(rawName, contentType, PROJECT_TASK_ATTACHMENT_FILENAME_MAX);
   const sha256 = sha256Hex(bytes);
@@ -127,6 +132,7 @@ export async function handleProjectTaskAttachmentUpload(deps: {
         attachmentId,
         projectId,
         projectTaskId,
+        ...(commentId !== null ? { commentId } : {}),
         filename,
         contentType,
         sizeBytes: bytes.byteLength,

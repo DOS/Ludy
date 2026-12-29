@@ -14,7 +14,7 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
+import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, TASK_COMMENT_MENTIONS_MAX, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
@@ -38,6 +38,7 @@ export const NOTIFICATION_KIND = /^[a-z]+\.[a-z0-9_]+$/;
 export const APPROVAL_WAITING = 'kernel.approval_waiting';
 export const FILE_UNREADABLE = 'kernel.file_unreadable';
 export const TASK_ASSIGNED = 'kernel.task_assigned';
+export const TASK_COMMENT_MENTION = 'kernel.task_comment_mention';
 export const TASK_REROUTED = 'kernel.task_rerouted';
 export const CONVERSATION_NOTE_MENTION = 'kernel.conversation_note_mention';
 export const MESSENGER_MENTION = 'messenger.mention';
@@ -193,6 +194,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.file.read_failed',
   'kernel.task.created',
   'kernel.task.assigned',
+  'kernel.task.comment_mentioned',
   'kernel.task.rerouted',
   'kernel.personal_data.notified',
   'kernel.channel.expired',
@@ -474,12 +476,97 @@ export const notificationDispatch = defineCommand({
         }
         return { sent };
       }
+      case 'kernel.task.comment_mentioned': {
+        const e = z
+          .object({
+            taskId: zId,
+            commentId: zId,
+            mentionedUserIds: z.array(zId).min(1).max(TASK_COMMENT_MENTIONS_MAX),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const task = await ctx.trx
+          .selectFrom('ludy_kernel.task')
+          .select(['id', 'legal_entity_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.taskId)
+          .executeTakeFirst();
+        if (!task) return { sent: 0 };
+        const comment = await ctx.trx
+          .selectFrom('ludy_kernel.task_comment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.commentId)
+          .where('task_id', '=', task.id)
+          .executeTakeFirst();
+        if (!comment) return { sent: 0 };
+        const candidates = [...new Set(e.data.mentionedUserIds)];
+        let recipients = candidates;
+        if (ctx.installed('projects')) {
+          const { rows: eligibleRows } = await sql<{ user_id: string }>`
+            SELECT tm.user_id
+              FROM ludy_kernel.tenant_member tm
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.user_id = ANY(${candidates}::uuid[])
+               AND NOT EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.project_task pt
+                   JOIN ludy_projects.project p
+                     ON p.org_id = pt.org_id AND p.id = pt.project_id
+                  WHERE pt.org_id = ${ctx.orgId}::uuid
+                    AND pt.task_id = ${task.id}::uuid
+                    AND p.visibility <> 'org'
+                    AND tm.role NOT IN ('owner', 'admin')
+                    AND tm.user_id IS DISTINCT FROM p.owner_user_id
+                    AND NOT EXISTS (
+                      SELECT 1
+                        FROM ludy_projects.project_member pm
+                       WHERE pm.org_id = p.org_id
+                         AND pm.project_id = p.id
+                         AND pm.user_id = tm.user_id
+                    )
+               )`.execute(ctx.trx);
+          recipients = eligibleRows.map((r) => r.user_id);
+        }
+        if (recipients.length === 0) return { sent: 0 };
+        // Never copy comment body or task title into detail (#1977); title is read live from kernel.task.
+        const detail = { commentId: e.data.commentId };
+        if (task.legal_entity_id !== null) {
+          const sent = await notifyMembers(ctx, {
+            kind: TASK_COMMENT_MENTION,
+            users: recipients,
+            key: `task_comment_mention:${e.data.commentId}`,
+            subject: { type: 'kernel.task', id: task.id },
+            legalEntityId: task.legal_entity_id,
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+          return { sent };
+        }
+        let sent = 0;
+        for (const userId of recipients) {
+          sent += await notifyMembers(ctx, {
+            kind: TASK_COMMENT_MENTION,
+            users: [userId],
+            key: `task_comment_mention:${e.data.commentId}`,
+            subject: { type: 'kernel.task', id: task.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        return { sent };
+      }
       case 'kernel.conversation.note_mentioned': {
         const e = z
           .object({
             conversationId: zId,
             noteId: zId,
-            mentionedUserIds: z.array(zId).min(1).max(20),
+            mentionedUserIds: z.array(zId).min(1).max(TASK_COMMENT_MENTIONS_MAX),
           })
           .safeParse(event.payload);
         if (!e.success) return { sent: 0 };

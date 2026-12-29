@@ -13,6 +13,7 @@ import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
+  TASK_COMMENT_MENTIONS_MAX,
   TASK_DONE_COUNT_READ,
   auditValue,
   defaultCoworkerName,
@@ -1423,27 +1424,89 @@ export const checkoutTask = defineCommand({
 
 export const commentTask = defineCommand({
   name: 'kernel.task.comment',
-  input: z.object({ id: zId, body: z.string().trim().min(1).max(10000), fence: zFence.optional() }),
+  input: z.object({
+    id: zId,
+    body: z.string().trim().min(1).max(10000),
+    fence: zFence.optional(),
+    mentionedUserIds: z.array(zId).max(TASK_COMMENT_MENTIONS_MAX).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
   agent: { roles: 'any', taint: 'propagate' },
-  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task_comment', ['org_id', 'task_id', 'body', 'author_type']), TASK_TAINT_WRITE, RUN_TAINT_WRITE],
+  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task_comment', ['org_id', 'task_id', 'body', 'author_type', 'mentioned_user_ids']), TASK_TAINT_WRITE, RUN_TAINT_WRITE],
   target: (input) => ({ type: 'kernel.task', id: input.id }),
   handler: async (ctx, input) => {
+    let mentionedUserIds: string[] = [];
     if (ctx.actor.type === 'agent') {
+      if ((input.mentionedUserIds?.length ?? 0) > 0) {
+        throw new DomainError('FORBIDDEN', 403, 'Tác tử AI không thể gắn thẻ thành viên qua bình luận');
+      }
       if (input.fence === undefined) throw new DomainError('LEASE_LOST', 409, 'Tác tử AI không còn giữ việc này');
       await requireLease(ctx, input.id, input.fence);
     } else {
       requireUser(ctx);
       const task = await ctx.trx.selectFrom('ludy_kernel.task').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.id).executeTakeFirst();
       if (!task) throw new DomainError('TASK_NOT_FOUND', 404, 'Không tìm thấy việc này');
+      mentionedUserIds = [...new Set(input.mentionedUserIds ?? [])];
+      if (mentionedUserIds.length > 0) {
+        const orgMembers = await ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', mentionedUserIds)
+          .execute();
+        if (orgMembers.length !== mentionedUserIds.length) {
+          throw new DomainError('TASK_COMMENT_INVALID_MENTION', 422, 'Một số thành viên được nhắc tên không thuộc tổ chức này');
+        }
+        if (ctx.installed('projects')) {
+          const { rows: eligible } = await sql<{ user_id: string }>`
+            SELECT tm.user_id
+              FROM ludy_kernel.tenant_member tm
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.user_id = ANY(${mentionedUserIds}::uuid[])
+               AND NOT EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.project_task pt
+                   JOIN ludy_projects.project p
+                     ON p.org_id = pt.org_id AND p.id = pt.project_id
+                  WHERE pt.org_id = ${ctx.orgId}::uuid
+                    AND pt.task_id = ${input.id}::uuid
+                    AND p.visibility <> 'org'
+                    AND tm.role NOT IN ('owner', 'admin')
+                    AND tm.user_id IS DISTINCT FROM p.owner_user_id
+                    AND NOT EXISTS (
+                      SELECT 1
+                        FROM ludy_projects.project_member pm
+                       WHERE pm.org_id = p.org_id
+                         AND pm.project_id = p.id
+                         AND pm.user_id = tm.user_id
+                    )
+               )`.execute(ctx.trx);
+          if (eligible.length !== mentionedUserIds.length) {
+            throw new DomainError('TASK_COMMENT_INVALID_MENTION', 422, 'Một số thành viên được nhắc tên không có quyền xem dự án này');
+          }
+        }
+      }
     }
     const comment = await ctx.trx
       .insertInto('ludy_kernel.task_comment')
-      .values({ org_id: ctx.orgId, task_id: input.id, body: input.body, author_type: ctx.actor.type })
+      .values({
+        org_id: ctx.orgId,
+        task_id: input.id,
+        body: input.body,
+        author_type: ctx.actor.type,
+        mentioned_user_ids: mentionedUserIds,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (ctx.actor.type === 'user' && mentionedUserIds.length > 0) {
+      await ctx.emit('kernel.task.comment_mentioned', {
+        taskId: input.id,
+        commentId: comment.id,
+        mentionedUserIds,
+      });
+    }
     return { commentId: comment.id };
   },
 });
@@ -2373,7 +2436,7 @@ export const taskGet = defineQuery({
     if (!task) throw new DomainError('TASK_NOT_FOUND', 404, 'Không tìm thấy việc này');
     const comments = await ctx.trx
       .selectFrom('ludy_kernel.task_comment')
-      .select(['id', 'body', 'author_type', 'author_id', 'tainted', 'created_at'])
+      .select(['id', 'body', 'author_type', 'author_id', 'tainted', 'mentioned_user_ids', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('task_id', '=', task.id)
       .orderBy('created_at')
@@ -2396,7 +2459,15 @@ export const taskGet = defineQuery({
     }
     return {
       task: { ...taskView(task), description: task.description, fence: task.fence, checkedOut: task.checkout_run_id !== null },
-      comments: comments.map((c) => ({ id: c.id, body: c.body, authorType: c.author_type, authorId: c.author_id, tainted: c.tainted, createdAt: c.created_at.toISOString() })),
+      comments: comments.map((c) => ({
+        id: c.id,
+        body: c.body,
+        authorType: c.author_type,
+        authorId: c.author_id,
+        tainted: c.tainted,
+        mentionedUserIds: c.mentioned_user_ids,
+        createdAt: c.created_at.toISOString(),
+      })),
       proposal,
     };
   },
