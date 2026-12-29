@@ -69,6 +69,7 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { actorRef, addAuthor, eligibleApprovers, hasApprovalPolicy } from './approval.ts';
 import {
   actorHasEntityAccess,
@@ -214,6 +215,40 @@ function isUuid(value: unknown): value is string {
     typeof value === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   );
+}
+
+const FLOW_TARGET_TOKEN_RE =
+  /^\{\{\s*(trigger\.[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*|steps\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)\s*\}\}$/;
+
+function hasValidFlowTargetId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  return isUuid(value) || FLOW_TARGET_TOKEN_RE.test(value);
+}
+
+interface MissingFlowTarget {
+  readonly stepId: string;
+  readonly actionType: FlowAllowedAction;
+  readonly field: 'channelId' | 'projectId' | 'stageId' | 'assigneeUserId';
+}
+
+function findMissingFlowStepTargets(steps: readonly FlowStep[]): MissingFlowTarget[] {
+  const missing: MissingFlowTarget[] = [];
+  for (const step of steps) {
+    if (step.actionType === 'messenger.message.system_post' && !hasValidFlowTargetId(step.config.channelId)) {
+      missing.push({ stepId: step.id, actionType: step.actionType, field: 'channelId' });
+    } else if (step.actionType === 'projects.flow.create_task' && !hasValidFlowTargetId(step.config.projectId)) {
+      missing.push({ stepId: step.id, actionType: step.actionType, field: 'projectId' });
+    } else if (step.actionType === 'crm.flow.move_deal' && !hasValidFlowTargetId(step.config.stageId)) {
+      missing.push({ stepId: step.id, actionType: step.actionType, field: 'stageId' });
+    } else if (
+      step.actionType === 'kernel.flow.assign_conversation' &&
+      step.config.assigneeUserId !== null &&
+      !hasValidFlowTargetId(step.config.assigneeUserId)
+    ) {
+      missing.push({ stepId: step.id, actionType: step.actionType, field: 'assigneeUserId' });
+    }
+  }
+  return missing;
 }
 
 export function computeFlowDerivedMeta(
@@ -2656,6 +2691,18 @@ export const flowUpdate = defineCommand({
       logicChanged &&
       current.enabled_by !== ctx.actor.userId;
 
+    if (current.status === 'enabled' && !mustPauseForReenable) {
+      const missingTargets = findMissingFlowStepTargets(steps);
+      if (missingTargets.length > 0) {
+        throw new DomainError(
+          'FLOW_TARGETS_INCOMPLETE',
+          422,
+          'Every flow step must have its required destination configured while the flow is enabled',
+          { missingTargets },
+        );
+      }
+    }
+
     if (
       current.status === 'enabled' &&
       !mustPauseForReenable &&
@@ -2760,6 +2807,20 @@ export const flowEnable = defineCommand({
     }
     if (current.legal_entity_id) {
       await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, current.legal_entity_id);
+    }
+
+    const parsedSteps = zFlowSteps.safeParse(current.steps);
+    if (!parsedSteps.success) {
+      throw new DomainError('VALIDATION', 422, 'Flow steps configuration is invalid');
+    }
+    const missingTargets = findMissingFlowStepTargets(parsedSteps.data);
+    if (missingTargets.length > 0) {
+      throw new DomainError(
+        'FLOW_TARGETS_INCOMPLETE',
+        422,
+        'Every flow step must have its required destination configured before enabling',
+        { missingTargets },
+      );
     }
 
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('automation_flow_enable:' || ${ctx.orgId}::text))`.execute(
@@ -6313,6 +6374,28 @@ export const flowInstallTemplate = defineCommand({
       await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, legalEntityId);
     }
 
+    // Serialize installs of the same template within an org so concurrent tabs or admins cannot insert duplicates.
+    await acquireAdvisoryXactLock(
+      ctx.trx,
+      advisoryLockKey('ludy.automation_flow_template', ctx.orgId.toLowerCase(), spec.templateKey),
+    );
+    const existingTemplateFlow = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('template_key', '=', spec.templateKey)
+      .where('status', '!=', 'archived')
+      .limit(1)
+      .executeTakeFirst();
+    if (existingTemplateFlow) {
+      throw new DomainError(
+        'FLOW_TEMPLATE_ALREADY_INSTALLED',
+        409,
+        `Flow template ${spec.templateKey} is already installed in this organization`,
+        { templateKey: spec.templateKey, existingFlowId: existingTemplateFlow.id },
+      );
+    }
+
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId) {
       // Only auto-select a public channel the installer belongs to (never a DM or private channel).
@@ -6410,19 +6493,8 @@ export const flowInstallTemplate = defineCommand({
       }
     }
 
-    // Keep template in draft if any step still lacks a required target destination (channel/project/stage).
-    const allTargetsReady = steps.every((s) => {
-      if (s.actionType === 'messenger.message.system_post') {
-        return typeof s.config.channelId === 'string' && s.config.channelId.length > 0;
-      }
-      if (s.actionType === 'projects.flow.create_task') {
-        return typeof s.config.projectId === 'string' && s.config.projectId.length > 0;
-      }
-      if (s.actionType === 'crm.flow.move_deal') {
-        return typeof s.config.stageId === 'string' && s.config.stageId.length > 0;
-      }
-      return true;
-    });
+    // Keep template in draft if any step still lacks a required target destination (channel/project/stage/assignee).
+    const allTargetsReady = findMissingFlowStepTargets(steps).length === 0;
 
     const shouldEnable = input.enable && allModulesReady && allTargetsReady;
     if (shouldEnable) {
@@ -6458,12 +6530,16 @@ export const flowInstallTemplate = defineCommand({
       }
     }
 
+    const locale = input.locale ?? 'vi';
+    const defaultTitle = locale === 'en' ? spec.titleEn : spec.titleVi;
+    const defaultDescription = locale === 'en' ? spec.descriptionEn : spec.descriptionVi;
+
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.automation_flow')
       .values({
         org_id: ctx.orgId,
-        name: (input.name ?? spec.titleVi).slice(0, 120),
-        description: spec.descriptionVi.slice(0, 500),
+        name: (input.name ?? defaultTitle).slice(0, 120),
+        description: defaultDescription.slice(0, 500),
         template_key: spec.templateKey,
         status: shouldEnable ? 'enabled' : 'draft',
         trigger_type: spec.triggerType,
