@@ -731,13 +731,18 @@ export function CalendarGrid({
     const secEnd = secondaryZoneShortOffset(activeSecondaryTz, lastMs);
     const priStart = secondaryZoneShortOffset(timeZone, firstMs);
     const priEnd = secondaryZoneShortOffset(timeZone, lastMs);
-    const dstDiffers = secStart !== secEnd || priStart !== priEnd;
+    const secChanged = secStart !== secEnd;
+    const priChanged = priStart !== priEnd;
+    const dstParts: string[] = [];
+    if (secChanged) dstParts.push(`${activeSecondaryTz} ${secStart} -> ${secEnd}`);
+    if (priChanged) dstParts.push(`${timeZone} ${priStart} -> ${priEnd}`);
+    const dstRange = dstParts.length > 0 ? dstParts.join(', ') : null;
     return {
-      secondaryShort: secStart === secEnd ? secStart : `${secStart}/${secEnd}`,
+      secondaryShort: secChanged ? `${secStart}/${secEnd}` : secStart,
       secondaryFull: secondaryZoneLabel(activeSecondaryTz, referenceMs),
-      primaryShort: priStart === priEnd ? priStart : `${priStart}/${priEnd}`,
+      primaryShort: priChanged ? `${priStart}/${priEnd}` : priStart,
       primaryFull: secondaryZoneLabel(timeZone, referenceMs),
-      dstRange: dstDiffers ? `${secStart} -> ${secEnd}` : null,
+      dstRange,
     };
   }, [activeSecondaryTz, anchorYmd, days, timeZone, referenceMs]);
   const secondaryHourLabels = useMemo(

@@ -333,6 +333,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+const { CalendarGrid } = await import('../src/components/calendar/calendar-grid.tsx');
 const { CalendarPage } = await import('../src/routes/calendar.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -765,6 +766,81 @@ describe('calendar-layout pure helpers (#13243)', () => {
     });
     expect(zeroDeltaResize.durationMinutes).toBe(50);
     expect(zeroDeltaResize.endsAt).toBe('2026-06-10T02:50:00.000Z');
+  });
+
+  it('preserves original instants on zero-delta same-day drag during DST fall-back repeated hour (#13880)', () => {
+    // 2027-11-07T06:30:00Z is the second occurrence of 01:30 (EST) in America/New_York.
+    const secondOccurrence = makeItem({
+      id: 'ev:ny-fall-second',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-11-07T06:30:00.000Z',
+      endsAt: '2027-11-07T07:30:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const zeroDelta = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(zeroDelta.startsAt).toBe('2027-11-07T06:30:00.000Z');
+    expect(zeroDelta.endsAt).toBe('2027-11-07T07:30:00.000Z');
+    expect(zeroDelta.previewStartMinute).toBe(90);
+    expect(zeroDelta.previewEndMinute).toBe(150);
+
+    // Small vertical jitter rounding to deltaMin === 0 behaves identically.
+    const wobble = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 2,
+      hourHeightPx: 48,
+    });
+    expect(wobble.startsAt).toBe('2027-11-07T06:30:00.000Z');
+    expect(wobble.endsAt).toBe('2027-11-07T07:30:00.000Z');
+
+    // Non-zero seconds are also preserved when deltaMin === 0 on the same day.
+    const withSeconds = makeItem({
+      ...secondOccurrence,
+      startsAt: '2027-11-07T06:30:45.000Z',
+      endsAt: '2027-11-07T07:30:45.000Z',
+    });
+    const preservedSeconds = resolveEventMoveRange({
+      item: withSeconds,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(preservedSeconds.startsAt).toBe('2027-11-07T06:30:45.000Z');
+    expect(preservedSeconds.endsAt).toBe('2027-11-07T07:30:45.000Z');
+
+    // Non-zero +15m drag inside the second occurrence stays in EST (06:45Z, not 05:45Z EDT).
+    const movedInSecond = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 12,
+      hourHeightPx: 48,
+    });
+    expect(movedInSecond.startsAt).toBe('2027-11-07T06:45:00.000Z');
+    expect(movedInSecond.endsAt).toBe('2027-11-07T07:45:00.000Z');
+    expect(movedInSecond.previewStartMinute).toBe(105);
+    expect(movedInSecond.previewEndMinute).toBe(165);
+
+    // Dragging earlier across the boundary (-45m to 00:45) falls back to the unique EDT instant (04:45Z).
+    const movedBeforeRepeat = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: -36,
+      hourHeightPx: 48,
+    });
+    expect(movedBeforeRepeat.startsAt).toBe('2027-11-07T04:45:00.000Z');
+    expect(movedBeforeRepeat.endsAt).toBe('2027-11-07T05:45:00.000Z');
   });
 });
 
@@ -2208,5 +2284,77 @@ describe('CalendarPage mounted DOM (#13243)', () => {
         Date.parse(String(state.updateEventCalls[1]!.startsAt))) /
       60_000;
     expect(lateDurationMin).toBe(60);
+  });
+
+  it('announces only the shifted zone offset(s) in the DST aria-label (#13880)', async () => {
+    const dstWeek = [
+      '2027-11-02',
+      '2027-11-03',
+      '2027-11-04',
+      '2027-11-05',
+      '2027-11-06',
+      '2027-11-07',
+      '2027-11-08',
+    ];
+    const renderGrid = async (timeZone: string, secondaryTimeZone: string, days: readonly string[]) => {
+      await act(async () => {
+        root!.render(
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarGrid
+                view="week"
+                anchorYmd={days[days.length - 1]!}
+                todayYmd={days[0]!}
+                days={days}
+                timeZone={timeZone}
+                secondaryTimeZone={secondaryTimeZone}
+                workingHours={DEFAULT_WORKING_HOURS}
+                holidays={[]}
+                items={[]}
+                onSelectItem={() => undefined}
+                onSelectDay={() => undefined}
+              />
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const header = container.querySelector('[data-testid="calendar-secondary-tz-header"]') as FakeDomNode | null;
+      expect(header).not.toBeNull();
+      return header!;
+    };
+
+    // Only primary shifts (America/New_York GMT-4 -> GMT-5; Asia/Ho_Chi_Minh stays GMT+7)
+    const primaryOnly = await renderGrid('America/New_York', 'Asia/Ho_Chi_Minh', dstWeek);
+    expect(primaryOnly.getAttribute('data-dst-varies')).toBe('true');
+    expect(primaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
+    expect(primaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
+
+    // Only secondary shifts (Asia/Ho_Chi_Minh stays GMT+7; America/New_York GMT-4 -> GMT-5)
+    const secondaryOnly = await renderGrid('Asia/Ho_Chi_Minh', 'America/New_York', dstWeek);
+    expect(secondaryOnly.getAttribute('data-dst-varies')).toBe('true');
+    expect(secondaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
+    expect(secondaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
+
+    // Both shift (America/Chicago GMT-5 -> GMT-6 and America/New_York GMT-4 -> GMT-5)
+    const bothShift = await renderGrid('America/New_York', 'America/Chicago', dstWeek);
+    expect(bothShift.getAttribute('data-dst-varies')).toBe('true');
+    expect(bothShift.getAttribute('aria-label')).toContain(
+      'America/Chicago GMT-5 -> GMT-6, America/New_York GMT-4 -> GMT-5',
+    );
+
+    // Neither shifts
+    const steadyWeek = [
+      '2026-06-08',
+      '2026-06-09',
+      '2026-06-10',
+      '2026-06-11',
+      '2026-06-12',
+      '2026-06-13',
+      '2026-06-14',
+    ];
+    const steady = await renderGrid('Asia/Ho_Chi_Minh', 'Asia/Kolkata', steadyWeek);
+    expect(steady.getAttribute('data-dst-varies')).toBeNull();
+    expect(steady.getAttribute('aria-label')).not.toContain('->');
   });
 });
