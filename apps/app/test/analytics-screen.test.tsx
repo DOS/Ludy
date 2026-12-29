@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Analytics V1 Wave 1 Slice 2A UI tests (issue #9127, docs/plan/analytics-v1.md):
-// Verifies Executive Overview KPIs, daily metric series table, Sources + CSV import forms,
-// read-only role state, 44px mobile touch targets, VI/EN i18n parity, and zero separate coworker chat drawer.
+// Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841) UI tests:
+// Verifies Executive Overview KPIs, responsive SVG charts with Chart/Table toggle,
+// period-over-period % delta indicators, custom date range inputs, human-readable EN/VI metric labels,
+// Sources + CSV import forms, read-only role state, 44px mobile touch targets, zero native title=,
+// and zero separate coworker chat drawer.
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -89,10 +91,18 @@ const sampleSeries: AnalyticsOverviewSeriesView = {
     blendedRoas: '4',
   },
   alerts: { unacknowledgedCount: 0 },
-  metricKeys: ['orders', 'revenue'],
+  metricKeys: ['custom_shop_gmv', 'orders', 'revenue'],
   series: [
     {
       date: '2026-12-14',
+      metricKey: 'revenue',
+      currencyCode: 'VND',
+      value: '10000000',
+      sampleCount: 15,
+      rowCount: 1,
+    },
+    {
+      date: '2026-12-15',
       metricKey: 'revenue',
       currencyCode: 'VND',
       value: '15000000',
@@ -105,6 +115,46 @@ const sampleSeries: AnalyticsOverviewSeriesView = {
       currencyCode: 'VND',
       value: '18',
       sampleCount: 18,
+      rowCount: 1,
+    },
+    {
+      date: '2026-12-15',
+      metricKey: 'custom_shop_gmv',
+      currencyCode: 'VND',
+      value: '5000000',
+      sampleCount: 5,
+      rowCount: 1,
+    },
+  ],
+};
+
+const samplePreviousSeries: AnalyticsOverviewSeriesView = {
+  ...sampleSeries,
+  from: '2026-11-16',
+  to: '2026-11-30',
+  finance: {
+    ...sampleSeries.finance,
+    revenue: '100000000',
+  },
+  marketing: {
+    ...sampleSeries.marketing,
+    adSpend: '25000000',
+  },
+  series: [
+    {
+      date: '2026-11-29',
+      metricKey: 'revenue',
+      currencyCode: 'VND',
+      value: '20000000',
+      sampleCount: 10,
+      rowCount: 1,
+    },
+    {
+      date: '2026-11-29',
+      metricKey: 'orders',
+      currencyCode: 'VND',
+      value: '0',
+      sampleCount: 0,
       rowCount: 1,
     },
   ],
@@ -125,20 +175,25 @@ const sampleSource: AnalyticsSourceView = {
   updatedAt: '2026-12-15T08:00:00.000Z',
 };
 
-describe('Analytics V1 Wave 1 Slice 2A screen (#9127)', () => {
+describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
   it('computes inclusive date windows cleanly', () => {
     expect(rangeForWindow(7, '2026-12-15')).toEqual({ from: '2026-12-09', to: '2026-12-15' });
     expect(rangeForWindow(30, '2026-12-15')).toEqual({ from: '2026-11-16', to: '2026-12-15' });
   });
 
-  it('renders Executive Overview KPIs and daily metric series in Vietnamese and English with 44px mobile targets and no coworker chat drawer', () => {
+  it('renders Executive Overview KPIs, SVG charts, deltas, custom date toggle, and human-readable EN/VI labels without coworker chat drawer or native title=', () => {
     const htmlVi = render(
       <AnalyticsOverviewPanel
         data={sampleSeries}
+        previousData={samplePreviousSeries}
         windowDays={30}
+        rangePreset="custom"
         onWindowDaysChange={() => undefined}
+        onApplyCustomRange={() => undefined}
         metricKeyFilter=""
         onMetricKeyFilterChange={() => undefined}
+        viewMode="chart"
+        chartKind="line"
         onOpenSources={() => undefined}
       />,
       'vi',
@@ -148,18 +203,30 @@ describe('Analytics V1 Wave 1 Slice 2A screen (#9127)', () => {
     expect(htmlVi).toContain('Chi tiêu quảng cáo');
     expect(htmlVi).toContain('ROAS tổng hợp: 4x');
     expect(htmlVi).toContain('Chuỗi chỉ số hàng ngày');
-    expect(htmlVi).toContain('revenue');
-    expect(htmlVi).toContain('orders');
+    expect(htmlVi).toContain('Doanh thu');
+    expect(htmlVi).toContain('Đơn hàng');
+    expect(htmlVi).toContain('Custom Shop GMV');
+    expect(htmlVi).toContain('analytics-series-chart');
+    expect(htmlVi).toContain('analytics-sparkline');
+    expect(htmlVi).toContain('+25%');
+    expect(htmlVi).toContain('+20%');
+    expect(htmlVi).toContain('Mới');
+    expect(htmlVi).toContain('Chưa có kỳ trước để đối chiếu');
+    expect(htmlVi).toContain('type="date"');
     expect(htmlVi).toContain('max-md:min-h-11');
+    expect(htmlVi).not.toContain('title="');
     expect(htmlVi).not.toContain('Hỏi Ky');
 
     const htmlEn = render(
       <AnalyticsOverviewPanel
         data={sampleSeries}
+        previousData={samplePreviousSeries}
         windowDays={30}
         onWindowDaysChange={() => undefined}
+        onApplyCustomRange={() => undefined}
         metricKeyFilter=""
         onMetricKeyFilterChange={() => undefined}
+        viewMode="table"
         onOpenSources={() => undefined}
       />,
       'en',
@@ -168,7 +235,81 @@ describe('Analytics V1 Wave 1 Slice 2A screen (#9127)', () => {
     expect(htmlEn).toContain('Ledger revenue');
     expect(htmlEn).toContain('Blended ROAS: 4x');
     expect(htmlEn).toContain('Daily metric series');
+    expect(htmlEn).toContain('Revenue');
+    expect(htmlEn).toContain('Orders');
+    expect(htmlEn).toContain('Custom Shop GMV');
+    expect(htmlEn).toContain('+20%');
+    expect(htmlEn).toContain('<table');
+    expect(htmlEn).not.toContain('>custom_shop_gmv<');
+    expect(htmlEn).not.toContain('title="');
     expect(htmlEn).not.toContain('Ask Ky');
+
+    const htmlEnChart = render(
+      <AnalyticsOverviewPanel
+        data={sampleSeries}
+        previousData={samplePreviousSeries}
+        windowDays={30}
+        onWindowDaysChange={() => undefined}
+        onApplyCustomRange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        viewMode="chart"
+        chartKind="line"
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(htmlEnChart).toContain('New');
+    expect(htmlEnChart).toContain('No prior-period baseline');
+    expect(htmlEnChart).toContain('analytics-series-chart');
+  });
+
+  it('renders clear-filter empty state when active metric filter is missing from current data', () => {
+    const staleFilterHtml = render(
+      <AnalyticsOverviewPanel
+        data={sampleSeries}
+        windowDays={30}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter="nonexistent_metric"
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(staleFilterHtml).toContain('No matching data for this metric');
+    expect(staleFilterHtml).toContain('Clear filter');
+    expect(staleFilterHtml).toContain('Nonexistent Metric');
+  });
+
+  it('renders bar chart mode cleanly and handles empty series', () => {
+    const barHtml = render(
+      <AnalyticsOverviewPanel
+        data={sampleSeries}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter="revenue"
+        onMetricKeyFilterChange={() => undefined}
+        viewMode="chart"
+        chartKind="bar"
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(barHtml).toContain('data-chart-kind="bar"');
+    expect(barHtml).not.toContain('analytics-metric-card-orders');
+
+    const emptyHtml = render(
+      <AnalyticsOverviewPanel
+        data={{ ...sampleSeries, metricKeys: [], series: [] }}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(emptyHtml).toContain('No daily metric series yet');
   });
 
   it('renders Sources list, create form, and CSV import for managers, and read-only notice for viewers', () => {
