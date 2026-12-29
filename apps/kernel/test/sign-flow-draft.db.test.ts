@@ -1060,7 +1060,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       return (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, kind, name, email, tax_code)
-           VALUES ($1, 'organization', 'Khách báo giá cũ', 'old-quote@example.test', '0319999001')
+           VALUES ($1, 'organization', 'Khách báo giá cũ', 'old-quote@example.test', '0319999003')
            RETURNING id`,
           [orgA],
         )
@@ -1264,49 +1264,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       return { entityB: nextEntityId, quoteEnvBId: envId };
     });
 
-    // Scoped flow on entityA must fail closed with RECORD_UNREADABLE against entityB's quote-linked source envelope.
-    const scopedCrossEntityFlow = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'Cross-entity scoped standalone #13727',
-        triggerType: 'event',
-        triggerEvent: 'sign.envelope.completed',
-        legalEntityId: entityA,
-        steps: [
-          {
-            id: 'propose',
-            kind: 'action',
-            actionType: SIGN_FLOW_DRAFT_COMMAND,
-            config: {
-              payload: {
-                sourceEnvelopeId: quoteEnvBId,
-                sourceKind: 'standalone',
-              },
-            },
-          },
-        ],
-      },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    await app.execute(
-      'kernel.flow.enable',
-      { flowId: scopedCrossEntityFlow.id },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    const scopedCrossRes = await runAutomationFlowJob(
-      { runtime: worker },
-      {
-        orgId: orgA,
-        flowId: scopedCrossEntityFlow.id,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'sign.envelope.completed',
-        rawPayload: { envelopeId: quoteEnvBId, sourceKind: 'crm_quote' },
-        triggerActorUserId: ownerA,
-      },
-    );
-    expect(scopedCrossRes.proposalsEnqueued).toHaveLength(0);
-    expect(scopedCrossRes.reasonCode).toBe('RECORD_UNREADABLE');
-
+    // Cross-entity refusal (RECORD_UNREADABLE) lives in apps/kernel/test/invariant/sign-flow-draft-security.db.test.ts.
     // Unscoped flow must still file the proposal under entityB (not default entityA) without inferring party/price.
     const unscopedFlow = await app.execute<FlowView>(
       'kernel.flow.create',
