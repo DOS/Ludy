@@ -141,7 +141,7 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
         `INSERT INTO ludy_kernel.file (
            org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
          ) VALUES ($1, $2, $3, $4, $5, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 1024, 'upload', $6)`,
-        [opts.orgId, fileId, sha256, `test/${listId}`, opts.filename, opts.createdBy],
+        [opts.orgId, fileId, sha256, `org/${opts.orgId}/${sha256}`, opts.filename, opts.createdBy],
       );
       // portal_invoice_list_before_insert requires every new row to start pending with no outcome or removal.
       await c.query(
@@ -664,6 +664,8 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
     const pendingFileId = randomUUID();
     const removedListId = randomUUID();
     const removedFileId = randomUUID();
+    const pendingSha = createHash('sha256').update(pendingFileId).digest('hex');
+    const removedSha = createHash('sha256').update(removedFileId).digest('hex');
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
@@ -674,12 +676,12 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
         [
           orgA,
           pendingFileId,
-          createHash('sha256').update(pendingFileId).digest('hex'),
-          `test/${pendingFileId}`,
+          pendingSha,
+          `org/${orgA}/${pendingSha}`,
           ownerA,
           removedFileId,
-          createHash('sha256').update(removedFileId).digest('hex'),
-          `test/${removedFileId}`,
+          removedSha,
+          `org/${orgA}/${removedSha}`,
         ],
       );
       await c.query(

@@ -414,11 +414,13 @@ describe('Wave 38-2 bank import & GDT portal list triggers (#13795)', () => {
 
       const steps = tpl.buildSteps({ builtinKey: 'default' });
       expect(steps).toHaveLength(2);
-      expect(steps[0]?.kind).toBe('ai');
-      expect(steps[0]?.actionType).toBe('ai.summarize');
-      expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
-      expect(typeof steps[0]?.config.fallbackText).toBe('string');
-      expect((steps[0]?.config.fallbackText as string).length).toBeLessThanOrEqual(600);
+      const firstStep = steps[0];
+      expect(firstStep?.kind).toBe('ai');
+      expect(firstStep?.actionType).toBe('ai.summarize');
+      expect(firstStep?.onAiUnavailable).toBe('use_deterministic_fallback');
+      const fallbackText = firstStep?.config.fallbackText;
+      expect(typeof fallbackText).toBe('string');
+      expect((fallbackText as string).length).toBeLessThanOrEqual(600);
       expect(steps[1]?.kind).toBe('action');
       expect(steps[1]?.actionType).toBe('kernel.flow.create_task');
     }
