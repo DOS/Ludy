@@ -129,9 +129,26 @@ export function resolveNoteImageFocusAction(fromPaste: boolean, editorFocused: b
 }
 
 /**
+ * Chooses the live selection for image insertion.
+ * In Preview mode (`hasEditorElement === false`), returns `null` so manual inserts append safely instead of
+ * reusing a stale selection left over from Write mode.
+ */
+export function resolveManualImageSelection(
+  hasEditorElement: boolean,
+  hasLiveDomSelection: boolean,
+  domSelection: { start: number; end: number } | null,
+  fromPaste: boolean,
+  savedSelection: { start: number; end: number },
+): { start: number; end: number } | null {
+  if (hasLiveDomSelection && domSelection) return domSelection;
+  if (!fromPaste && hasEditorElement) return savedSelection;
+  return null;
+}
+
+/**
  * Inserts one or more queued image Markdown snippets atomically in FIFO order.
  * The first item honors `resolveNoteImageInsertRange`; subsequent items with matching sourceBody shift past
- * earlier non-overlapping inserts, while coinciding/overlapping ranges chain right after the previous insert.
+ * earlier non-overlapping inserts, while coinciding/overlapping ranges (or fallback inserts) chain at the caret.
  */
 export function insertNoteImageMarkdownBatch(
   body: string,
@@ -145,6 +162,7 @@ export function insertNoteImageMarkdownBatch(
   const origLen = body.length;
   const clampOrig = (n: number) => Math.max(0, Math.min(n, origLen));
   const applied: Array<{ origStart: number; origEnd: number; curStart: number; curEnd: number }> = [];
+  let lastAppliedIdx = -1;
   let currentValue = body;
   let caret = liveSelection?.end ?? body.length;
   let inserted = false;
@@ -196,7 +214,9 @@ export function insertNoteImageMarkdownBatch(
       break;
     }
     const delta = next.value.length - currentValue.length;
-    for (const prev of applied) {
+    for (let j = 0; j < applied.length; j++) {
+      if (trackedOrig === null && j === lastAppliedIdx) continue;
+      const prev = applied[j]!;
       if (prev.curStart >= atEnd && !(trackedOrig !== null && prev.curEnd <= atStart)) {
         prev.curStart += delta;
         prev.curEnd += delta;
@@ -209,6 +229,9 @@ export function insertNoteImageMarkdownBatch(
         curStart: atStart,
         curEnd: next.caret,
       });
+      lastAppliedIdx = applied.length - 1;
+    } else if (lastAppliedIdx >= 0) {
+      applied[lastAppliedIdx]!.curEnd = next.caret;
     }
     currentValue = next.value;
     caret = next.caret;

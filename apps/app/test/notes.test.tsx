@@ -9,6 +9,7 @@ import {
   insertNoteImageMarkdownBatch,
   parseBlocks,
   parseSafeNoteImageUrl,
+  resolveManualImageSelection,
   resolveNoteImageFocusAction,
   resolveNoteImageInsertRange,
   type MarkdownImage,
@@ -347,6 +348,26 @@ describe('note Markdown (#1671)', () => {
     expect(resolveNoteImageFocusAction(true, true)).toBe('select-only');
     expect(resolveNoteImageFocusAction(false, false)).toBe('focus-and-select');
     expect(resolveNoteImageFocusAction(false, true)).toBe('focus-and-select');
+
+    // Manual insert in Preview mode (no mounted textarea) ignores stale non-collapsed saved selection.
+    expect(resolveManualImageSelection(false, false, null, false, { start: 2, end: 9 })).toBeNull();
+    // Manual insert in unfocused Write mode preserves saved selection.
+    expect(resolveManualImageSelection(true, false, null, false, { start: 4, end: 4 })).toEqual({ start: 4, end: 4 });
+    // Focused editor uses live DOM selection.
+    expect(resolveManualImageSelection(true, true, { start: 1, end: 3 }, false, { start: 4, end: 4 })).toEqual({
+      start: 1,
+      end: 3,
+    });
+    // Async paste never uses saved selection when unfocused.
+    expect(resolveManualImageSelection(true, false, null, true, { start: 4, end: 8 })).toBeNull();
+
+    const previewInsert = insertNoteImageMarkdownBatch(
+      'alpha beta',
+      [{ markdown: '![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)' }],
+      resolveManualImageSelection(false, false, null, false, { start: 0, end: 5 }),
+      500,
+    );
+    expect(previewInsert.value).toBe('alpha beta\n![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)');
   });
 
   it('drains queued pending image pastes atomically in FIFO order and stops cleanly on overflow (#13881)', () => {
@@ -394,6 +415,22 @@ describe('note Markdown (#1671)', () => {
       500,
     );
     expect(reverseOffsets.value).toBe(`alpha\n${secondMd}\n beta gamma\n${firstMd}`);
+
+    // Mixed sourceBody values: fallback item's inserted length extends the previous tracked entry so item 3 stays uncorrupted.
+    const thirdMd = '![three.png](/api/notes/attachments/33333333-3333-4333-8333-333333333333)';
+    const mixedSource = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha' } },
+        { markdown: thirdMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(mixedSource.inserted).toBe(true);
+    expect(mixedSource.overflowed).toBe(false);
+    expect(mixedSource.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma\n${thirdMd}`);
 
     // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
     const partial = insertNoteImageMarkdownBatch(

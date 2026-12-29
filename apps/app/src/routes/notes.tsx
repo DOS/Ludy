@@ -177,6 +177,7 @@ import {
   Markdown,
   formatNoteImageMarkdown,
   insertNoteImageMarkdownBatch,
+  resolveManualImageSelection,
   resolveNoteImageFocusAction,
   toggleMarkdownTaskLine,
   type CalloutVariant,
@@ -823,13 +824,16 @@ function Editor({
     const body = latestBodyRef.current;
     const el = bodyRef.current;
     const hasLiveDomSelection = el !== null && (typeof document === 'undefined' || document.activeElement === el);
-    // When the textarea is unfocused, browsers may reset DOM selectionStart to the end after value changes;
-    // manual inserts fall back to the saved React selection state instead.
-    const liveSelection = hasLiveDomSelection
+    const domSelection = hasLiveDomSelection
       ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
-      : !fromPaste
-        ? selection
-        : null;
+      : null;
+    const liveSelection = resolveManualImageSelection(
+      el !== null,
+      hasLiveDomSelection,
+      domSelection,
+      fromPaste,
+      selection,
+    );
     const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX);
     if (result.overflowed) {
       toast(t('embeds.bodyTooLong'), 'error');
