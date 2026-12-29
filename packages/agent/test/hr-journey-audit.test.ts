@@ -520,9 +520,74 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(wordRatioAtDay1Out.usedAi).toBe(true);
     expect(wordRatioAtDay1Out.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const proposalAtDay30Out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Đề xuất 2 bước ở ngày 30.',
+          proposedTemplateKeys: ['onb_d30_training_basics', 'onb_d30_goals_probation'],
+        },
+      }),
+    });
+    expect(proposalAtDay30Out.usedAi).toBe(true);
+    expect(proposalAtDay30Out.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const remainingRatioOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: '2/3 bước chưa hoàn thành.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(remainingRatioOut.usedAi).toBe(true);
+    expect(remainingRatioOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const overdueRatioValidOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: '5/6 bước quá hạn.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(overdueRatioValidOut.usedAi).toBe(true);
+    expect(overdueRatioValidOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const msFirstBreakdownValidOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Ngày 1 có 1 bước quá hạn, ngày 30 có 4 bước quá hạn.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(msFirstBreakdownValidOut.usedAi).toBe(true);
+    expect(msFirstBreakdownValidOut.ai).toEqual({ ok: true, reason: 'ok' });
+
     const swappedBreakdownCases = [
       'Đã hoàn thành 1/6 bước, 5 quá hạn (4 ở ngày 1, 1 ở ngày 30).',
       'Đã hoàn thành 1/6 bước, 5 quá hạn (4 bước quá hạn ở ngày 1, 1 bước quá hạn ở ngày 30).',
+      'Đã hoàn thành 1/6 bước, 5 quá hạn (4 bước hội nhập quá hạn ở ngày 1, 1 bước quá hạn ở ngày 30).',
+      'Ngày 1 có 4 bước quá hạn, ngày 30 có 1 bước quá hạn.',
+      'Day 1: 4 overdue, day 30: 1 overdue.',
       'Completed 1/6 steps, 5 overdue (4 steps overdue on day 1, 1 step overdue on day 30).',
       'Completed 1/6 steps, 5 overdue (4 overdue steps on day 1, 1 overdue step on day 30).',
     ];
@@ -577,6 +642,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Not yet completed 5 steps.',
       '1 bước trễ 30 ngày.',
       '1 step is 30 days late.',
+      '1/3 bước chưa hoàn thành.',
+      '1 of 3 steps remain.',
+      '3 buoc qua han.',
+      'Chin buoc qua han.',
       'Còn 3 bước đang quá hạn.',
       '3 bước hội nhập quá hạn.',
       '3 steps are overdue.',
@@ -625,6 +694,26 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       expect(out.ai, `expected refused for: ${summary}`).toEqual({ ok: false, reason: 'refused' });
       expect(out.summary).toBeNull();
     }
+
+    const overdueRatioRefusedOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: '1/6 bước quá hạn.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(overdueRatioRefusedOut.usedAi).toBe(false);
+    expect(overdueRatioRefusedOut.ai).toEqual({ ok: false, reason: 'refused' });
 
     const exitFact: HrJourneyAuditFactInput = {
       language: 'en',
