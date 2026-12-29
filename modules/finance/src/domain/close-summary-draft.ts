@@ -295,7 +295,7 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
     pnlVi.push(`- Doanh thu thuần: ${fmtVi(financials.revenueTotal)}`);
     pnlEn.push(`- Net revenue: ${fmtEn(financials.revenueTotal)}`);
   }
-  if (financials.otherIncomeTotal !== null && financials.otherIncomeTotal !== '0') {
+  if (financials.otherIncomeTotal !== null && financials.otherIncomeTotal !== undefined && financials.otherIncomeTotal !== '0') {
     pnlVi.push(`- Thu nhập tài chính & khác (515/711): ${fmtVi(financials.otherIncomeTotal)}`);
     pnlEn.push(`- Financial & other income (515/711): ${fmtEn(financials.otherIncomeTotal)}`);
   }

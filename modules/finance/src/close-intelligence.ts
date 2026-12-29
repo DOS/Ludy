@@ -739,7 +739,8 @@ export async function computeCashflowTaxTrends(
   ]);
   const map = accountMapFor(effBooks.regime);
 
-  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover, seedVatReport] = await Promise.all([
+  const windowStartDate = monthBounds(windowPeriods[0]!).from;
+  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover, seedVatReport, openingVatRow] = await Promise.all([
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
     readMonthlyClosingBalances(ctx, entity, windowPeriods, map),
@@ -749,13 +750,35 @@ export async function computeCashflowTaxTrends(
     isInternationalRegime(effBooks.regime)
       ? Promise.resolve(null)
       : loadVatReport(ctx, windowPeriods[0]!, entity),
+    isInternationalRegime(effBooks.regime)
+      ? Promise.resolve(null)
+      : sql<{ input: string; output: string }>`
+          SELECT
+            COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.debit - l.credit ELSE l.debit END) FILTER (WHERE l.account_code LIKE '133%'), 0)::text AS input,
+            COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.credit - l.debit ELSE l.credit END) FILTER (WHERE l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'), 0)::text AS output
+          FROM ludy_finance.journal_line l
+          JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.legal_entity_id = ${entity}::uuid
+            AND e.entry_date < ${windowStartDate}::date
+            AND (l.account_code LIKE '133%' OR l.account_code LIKE '3331%')
+            AND e.reverses_entry_id IS NULL
+            AND ${latestRevision('e')}
+            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(ctx.trx),
   ]);
 
-  // Roll excess input VAT credit forward month-to-month across the window, seeded with credit brought into period 0.
-  let runningVatCredit =
+  // Seed opening VAT credit from the greater of filed carry-forward and prior ledger turnover credit
+  // so changing lookback window length (3 vs 6 months) keeps monthly vatPayable consistent.
+  const filedCredit =
     seedVatReport && money(seedVatReport.carryForward.amount).greaterThan(0)
       ? money(seedVatReport.carryForward.amount)
       : money('0');
+  const openRow = openingVatRow?.rows[0];
+  const openLedgerNetCredit = openRow
+    ? money(openRow.input).minus(money(openRow.output))
+    : money('0');
+  const openLedgerCredit = openLedgerNetCredit.greaterThan(0) ? openLedgerNetCredit : money('0');
+  let runningVatCredit = filedCredit.greaterThan(openLedgerCredit) ? filedCredit : openLedgerCredit;
 
   const points: CashflowTaxPeriodPointInput[] = windowPeriods.map((period) => {
     const mov = movements.get(period);
@@ -868,7 +891,6 @@ export async function computeCloseSummaryDraft(
   const hasReturnBothSides =
     hasVatActivity && vatReport.output.available && vatReport.input.available;
   const outVat = money(vatReport.output.totals.vat);
-  const inVat = money(vatReport.input.totals.vat);
   const deductible = money(vatReport.paymentChecks.suggested25);
   const carriedIn = money(vatReport.carryForward.amount);
   const vatPayable = hasData

@@ -20,12 +20,12 @@ import { CardSkeleton, LoadError } from '../ui.tsx';
 
 export interface CloseSummaryDraftCardContentProps {
   draft: CloseSummaryDraftOut;
-  channel?: 'email' | 'zalo';
-  onChannelChange?: (next: 'email' | 'zalo') => void;
-  copyNotice?: string | null;
-  copyOk?: boolean;
-  onCopy?: (kind: 'email_subject' | 'email_body' | 'zalo', text: string) => void;
-  className?: string;
+  channel?: 'email' | 'zalo' | undefined;
+  onChannelChange?: ((next: 'email' | 'zalo') => void) | undefined;
+  copyNotice?: string | null | undefined;
+  copyOk?: boolean | undefined;
+  onCopy?: ((kind: 'email_subject' | 'email_body' | 'zalo', text: string) => void) | undefined;
+  className?: string | undefined;
 }
 
 export function CloseSummaryDraftCardContent({
@@ -64,7 +64,7 @@ export function CloseSummaryDraftCardContent({
                 {t('draftBadge')}
               </Badge>
               <Badge variant={draft.dataCompleteness === 'no_data' ? 'secondary' : draft.dataCompleteness === 'partial' ? 'warning' : 'success'}>
-                {t(`completeness.${draft.dataCompleteness}` as Parameters<typeof t>[0])}
+                {t(`completeness.${draft.dataCompleteness}`)}
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">{t('subtitle', { period: draft.period })}</p>
@@ -259,7 +259,7 @@ export function CloseSummaryDraftCard({
       copyNotice={copyNotice}
       copyOk={copyOk}
       onCopy={(kind, text) => void handleCopy(kind, text)}
-      className={className}
+      {...(className !== undefined ? { className } : {})}
     />
   );
 }

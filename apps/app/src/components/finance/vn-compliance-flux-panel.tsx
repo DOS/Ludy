@@ -1227,18 +1227,20 @@ export function VnComplianceFluxPanel({
         )}
       </div>
 
-      {/* Wave 39-3: Variance explanation memo & multi-period (3-6 month) cashflow/tax trend alerts */}
-      {isVnOrg && (
+      {/* Wave 39-3: Variance explanation memo (VN tax forms) & multi-period (3-6 month) cashflow/tax trend alerts (all orgs) */}
+      {orgMatchesSlug && (
         <div className="space-y-4">
-          <VarianceMemoCard
-            period={month}
-            legalEntityId={entity.legalEntityId}
-            enabled={entity.ready && isVnOrg}
-          />
+          {isVnOrg && (
+            <VarianceMemoCard
+              period={month}
+              legalEntityId={entity.legalEntityId}
+              enabled={entity.ready && isVnOrg}
+            />
+          )}
           <CashflowTaxTrendsCard
             period={month}
             legalEntityId={entity.legalEntityId}
-            enabled={entity.ready && isVnOrg}
+            enabled={entity.ready && orgMatchesSlug}
           />
         </div>
       )}

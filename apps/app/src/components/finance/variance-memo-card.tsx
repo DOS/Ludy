@@ -36,7 +36,7 @@ function materialityBadgeVariant(
   return 'secondary';
 }
 
-function aiStateBadgeKey(state: VarianceMemoOut['aiState']): string {
+function aiStateBadgeKey(state: VarianceMemoOut['aiState']): 'ai.badgeUsed' | 'ai.badgeOff' | 'ai.badgeBusy' | 'ai.badgeBudget' | 'ai.badgeFailed' | 'ai.badgeFallback' {
   switch (state) {
     case 'used':
       return 'ai.badgeUsed';
@@ -55,9 +55,9 @@ function aiStateBadgeKey(state: VarianceMemoOut['aiState']): string {
 
 export interface VarianceMemoCardContentProps {
   memo: VarianceMemoOut;
-  copyStatus?: 'idle' | 'copied' | 'failed';
-  onCopy?: () => void;
-  className?: string;
+  copyStatus?: 'idle' | 'copied' | 'failed' | undefined;
+  onCopy?: (() => void) | undefined;
+  className?: string | undefined;
 }
 
 export function VarianceMemoCardContent({
@@ -165,7 +165,7 @@ export function VarianceMemoCardContent({
                   coworker="finance"
                   title={t('ai.title')}
                   titleAs="p"
-                  badgeLabel={t(aiStateBadgeKey(memo.aiState) as Parameters<typeof t>[0])}
+                  badgeLabel={t(aiStateBadgeKey(memo.aiState))}
                   badgeVariant={aiUsed ? 'proposal' : 'secondary'}
                   source={aiUsed ? t('ai.sourceAi') : t('ai.sourceRule')}
                   tag={aiUsed ? 'ai' : 'rule'}
@@ -250,7 +250,7 @@ export function VarianceMemoCardContent({
                       </TableCell>
                       <TableCell>
                         <Badge variant={materialityBadgeVariant(item.materiality)}>
-                          {t(`materiality.${item.materiality}` as Parameters<typeof t>[0])}
+                          {t(`materiality.${item.materiality}`)}
                         </Badge>
                       </TableCell>
                     </TableRow>
@@ -269,7 +269,7 @@ export function VarianceMemoCardContent({
                         {locale === 'en' ? item.labelEn : item.labelVi}
                       </p>
                       <Badge variant={materialityBadgeVariant(item.materiality)}>
-                        {t(`materiality.${item.materiality}` as Parameters<typeof t>[0])}
+                        {t(`materiality.${item.materiality}`)}
                       </Badge>
                     </div>
                     <dl className="grid grid-cols-2 gap-2 text-xs">
@@ -389,7 +389,7 @@ export function VarianceMemoCard({
       memo={query.data}
       copyStatus={copyStatus}
       onCopy={() => void handleCopy()}
-      className={className}
+      {...(className !== undefined ? { className } : {})}
     />
   );
 }

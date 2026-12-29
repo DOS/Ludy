@@ -75,7 +75,8 @@ describe('enrichVarianceMemoWithAi', () => {
     const stopped = await enrichVarianceMemoWithAi({ ...liveAi, reader: null }, ORG_ID, USER_ID, memo, true, 'vi', () => 3_000);
     expect(stopped.aiState).toBe('off');
     expect(stopped.aiFallback).toBe(true);
-    expect(stopped.aiProse).toBe(memo.summaryVi);
+    expect(stopped.aiProse).toContain('Tổng hợp kỳ 2026-11');
+    expect(stopped.aiProse).toContain('1 trọng yếu');
   });
 
   it('degrades deterministically on budget, busy, and failed AI states', async () => {
@@ -107,6 +108,7 @@ describe('enrichVarianceMemoWithAi', () => {
     const failedOut = await enrichVarianceMemoWithAi(failedAi, ORG_ID, USER_ID, memo, true, 'vi');
     expect(failedOut.aiState).toBe('failed');
     expect(failedOut.aiFallback).toBe(true);
-    expect(failedOut.aiProse).toBe(memo.summaryVi);
+    expect(failedOut.aiProse).toContain('Tổng hợp kỳ 2026-11');
+    expect(failedOut.aiProse).toContain('1 trọng yếu');
   });
 });

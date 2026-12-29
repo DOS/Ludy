@@ -64688,6 +64688,11 @@ export const en = {
       cfo_flash: {
         draft: 'Draft a 5-line Vietnamese CFO flash report from ledger data',
       },
+      close_intelligence: {
+        variance_memo: 'Generate tax and GL variance explanation memo',
+        cashflow_tax_trends: 'Analyze 3 to 6 month cashflow and tax trend alerts',
+        close_summary_draft: 'Draft Email and Zalo monthly close summary',
+      },
       bank: {
         import: 'Import a bank statement',
         ingest: 'Store the lines of a bank feed',

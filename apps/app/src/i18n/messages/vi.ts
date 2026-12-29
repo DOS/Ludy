@@ -64721,6 +64721,11 @@ export const vi = {
       cfo_flash: {
         draft: 'Soạn bản nháp báo cáo nhanh CFO 5 dòng từ sổ kế toán',
       },
+      close_intelligence: {
+        variance_memo: 'Tạo bản giải trình chênh lệch thuế và sổ cái cuối kỳ',
+        cashflow_tax_trends: 'Phân tích cảnh báo xu hướng dòng tiền và thuế 3 đến 6 tháng',
+        close_summary_draft: 'Soạn bản nháp Email và Zalo tóm tắt đóng sổ cuối tháng',
+      },
       bank: {
         import: 'Nhập sao kê ngân hàng',
         ingest: 'Lưu các dòng từ nguồn giao dịch ngân hàng',

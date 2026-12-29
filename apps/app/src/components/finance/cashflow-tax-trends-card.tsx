@@ -37,8 +37,8 @@ function alertSeverityVariant(
 export interface CashflowTaxTrendsCardContentProps {
   trends: CashflowTaxTrendsOut;
   lookback: Lookback;
-  onLookbackChange?: (next: Lookback) => void;
-  className?: string;
+  onLookbackChange?: ((next: Lookback) => void) | undefined;
+  className?: string | undefined;
 }
 
 export function CashflowTaxTrendsCardContent({
@@ -174,7 +174,7 @@ export function CashflowTaxTrendsCardContent({
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant={alertSeverityVariant(alert.severity)}>
-                        {t(`severity.${alert.severity}` as Parameters<typeof t>[0])}
+                        {t(`severity.${alert.severity}`)}
                       </Badge>
                       <span className="text-sm font-medium text-foreground">
                         {locale === 'en' ? alert.titleEn : alert.titleVi}
@@ -372,7 +372,7 @@ export function CashflowTaxTrendsCard({
       trends={query.data}
       lookback={lookback}
       onLookbackChange={setLookback}
-      className={className}
+      {...(className !== undefined ? { className } : {})}
     />
   );
 }

@@ -28,9 +28,9 @@ const FACTS: VarianceMemoDraftFacts = {
 describe('variance-memo-draft AI helper', () => {
   it('masks emails, phones, UUIDs, and leading-zero MSTs while preserving monetary amounts and %', () => {
     const raw =
-      'Lien he abc@company.vn sdt 090 123 4567 landline 028-3822-1234 MST: 3123456789 va 0312345678 id 00000000-0000-4000-8000-000000000001 lech 6.000.000 VND (+60%), 1.035.000.000 VND, 84.500.000.000 VND va -15.500.000 VND.';
+      'Lien he user@example.com sdt 090 123 4567 landline 028-3822-1234 MST: 3123456789 va 0312345678 id 00000000-0000-4000-8000-000000000001 lech 6.000.000 VND (+60%), 1.035.000.000 VND, 84.500.000.000 VND va -15.500.000 VND.';
     const masked = maskPiiPreservingTrendAmounts(raw);
-    expect(masked).not.toContain('abc@company.vn');
+    expect(masked).not.toContain('user@example.com');
     expect(masked).not.toContain('090 123 4567');
     expect(masked).not.toContain('028-3822-1234');
     expect(masked).not.toContain('3123456789');

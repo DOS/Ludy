@@ -3,6 +3,7 @@
 // - VarianceMemoCardContent (no_data, populated, deterministic fallback badge, zero chat buttons)
 // - CashflowTaxTrendsCardContent (no_data, populated alerts & series)
 // - CloseSummaryDraftCardContent (Email/Zalo draft, no auto-send notice, internal warning isolation)
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
@@ -44,9 +45,11 @@ const SHA = 'b'.repeat(64);
 
 function render(locale: 'vi' | 'en', node: React.ReactElement): string {
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
-      {node}
-    </IntlProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 

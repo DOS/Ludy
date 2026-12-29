@@ -740,6 +740,7 @@ function TaxRiskExplanationDrawer({
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.tbSupportingRollForward.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeClosingDossier.preview.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeCloseIntelligence.closeSummaryDraft.key() });
     },
   });
 
@@ -1983,6 +1984,7 @@ export function TaxFilingReceiptsPanel({
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeClosingDossier.preview.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeCloseIntelligence.closeSummaryDraft.key() });
     },
   });
 
