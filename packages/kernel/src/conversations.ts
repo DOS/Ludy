@@ -59,6 +59,12 @@ import {
   formatLeadBody,
   googleBusinessPollDelayMinutes,
   conversationRules,
+  conversationOutboundMediaRules,
+  type ConversationOutboundMediaKind,
+  type ConversationOutboundType,
+  CONVERSATION_OUTBOUND_MEDIA_KINDS,
+  CONVERSATION_OUTBOUND_TYPES,
+  CONVERSATION_VIDEO_MAX_BYTES,
   zConversationAssign,
   zConversationAvatars,
   type ConversationAvatarsResult,
@@ -5458,6 +5464,39 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       if (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) {
         throw new DomainError('TIKTOK_SHOP_WRITE_SCOPE_MISSING', 409, 'Kết nối TikTok Shop này chưa có quyền trả lời tin nhắn khách hàng; hãy cấp quyền lại');
       }
+      const requestedAttachmentIds = input.attachmentIds ?? [];
+      if (requestedAttachmentIds.length > 0) {
+        const mediaRules = conversationOutboundMediaRules(connection.provider, conversation.kind);
+        if (!mediaRules.supported) {
+          throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+        }
+        const stagedRows = await sql<{ id: string; media_kind: string; size_bytes: number }>`
+          SELECT s.id, s.media_kind, s.size_bytes
+          FROM ludy_kernel.conversation_outbound_staging s
+          WHERE s.org_id = ${ctx.orgId}::uuid
+            AND s.conversation_id = ${conversation.id}::uuid
+            AND s.channel_connection_id = ${conversation.channel_connection_id}::uuid
+            AND s.kind = ${conversation.kind}
+            AND s.uploaded_by = ${me}::uuid
+            AND s.id = ANY(${requestedAttachmentIds}::uuid[])
+            AND s.claimed_message_id IS NULL
+            AND s.expires_at > ${ctx.now}
+          ORDER BY s.created_at, s.id
+          FOR UPDATE`.execute(ctx.trx);
+        if (stagedRows.rows.length !== requestedAttachmentIds.length) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm hoặc tệp đã hết hạn');
+        }
+        for (const row of stagedRows.rows) {
+          const mediaKind = row.media_kind as ConversationOutboundMediaKind;
+          if (!mediaRules.kinds.includes(mediaKind)) {
+            throw new DomainError('ATTACHMENT_KIND_NOT_SUPPORTED', 422, 'Kênh này không hỗ trợ loại tệp đã chọn', { mediaKind });
+          }
+          const maxBytes = mediaRules.maxBytes[mediaKind];
+          if (row.size_bytes > maxBytes) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp đính kèm vượt quá giới hạn dung lượng của kênh này', { maxBytes: String(maxBytes) });
+          }
+        }
+      }
       const replyMax =
         connection.provider === 'facebook_page' && conversation.kind === 'direct'
           ? CONVERSATION_FACEBOOK_DIRECT_MAX
@@ -5556,6 +5595,22 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (requestedAttachmentIds.length > 0) {
+      try {
+        await sql`
+          SELECT * FROM ludy_kernel.conversation_outbound_attachment_attach(
+            ${conversation.id}::uuid,
+            ${message.id}::uuid,
+            ${requestedAttachmentIds}::uuid[]
+          )`.execute(ctx.trx);
+      } catch (error) {
+        const pgCode = (error as { code?: string } | null)?.code;
+        if (pgCode === 'P0002') throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm hoặc tệp đã hết hạn');
+        if (pgCode === '42501') throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gửi tệp đính kèm trong hội thoại này');
+        if (pgCode === '22023') throw new DomainError('VALIDATION', 422, 'Danh sách tệp đính kèm không hợp lệ');
+        throw error;
+      }
+    }
     const isMcpWrite = await inMcpEngageWrite(ctx);
     await ctx.trx
       .updateTable('ludy_kernel.conversation')
@@ -5586,6 +5641,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       conversation_id: conversation.id,
       message_id: message.id,
       length: input.body.length,
+      ...(requestedAttachmentIds.length > 0 ? { attachment_count: requestedAttachmentIds.length } : {}),
       assist_mode: replyAssistMode,
       ...(usedLiveDraft ? { draft_id: usedLiveDraft.id, edit_band: editBand } : {}),
     });
@@ -5823,6 +5879,17 @@ async function queueEmailReply(ctx: CommandContext, conversation: ConversationRo
     .execute();
 }
 
+export interface ReplyWorkAttachment {
+  id: string;
+  mediaKind: ConversationOutboundMediaKind;
+  contentType: ConversationOutboundType;
+  fileName: string | null;
+  sizeBytes: number;
+  sha256: string;
+  generation: string;
+  storageKey: string;
+}
+
 export interface ReplyWork {
   action: 'none' | 'call';
   reason?: 'in_flight' | 'settled' | 'channel_inactive' | 'quota_blocked' | 'quota_org_budget';
@@ -5837,6 +5904,7 @@ export interface ReplyWork {
   contactId?: string;
   lastInboundAt?: string | null;
   text?: string;
+  attachments?: ReplyWorkAttachment[];
   isAutoReply?: boolean;
   shareInfoCard?: { title: string; subtitle: string };
 }
@@ -6033,6 +6101,29 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
       }
     }
+    const storedAttachments = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_attachment')
+      .select(['id', 'media_kind', 'content_type', 'file_name', 'size_bytes', 'sha256', 'generation', 'storage_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', message.id)
+      .where('state', '=', 'stored')
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    const attachments: ReplyWorkAttachment[] = storedAttachments
+      .filter((a): a is typeof a & { content_type: string; size_bytes: number; sha256: string; generation: string } =>
+        Boolean(a.content_type && a.size_bytes !== null && a.sha256 && a.generation && (a.media_kind === 'image' || a.media_kind === 'file' || a.media_kind === 'video')),
+      )
+      .map((a) => ({
+        id: a.id,
+        mediaKind: a.media_kind as ConversationOutboundMediaKind,
+        contentType: a.content_type as ConversationOutboundType,
+        fileName: a.file_name,
+        sizeBytes: a.size_bytes,
+        sha256: a.sha256,
+        generation: a.generation,
+        storageKey: a.storage_key,
+      }));
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -6056,6 +6147,7 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       contactId: conversation.contact,
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
       text: message.body,
+      ...(attachments.length > 0 ? { attachments } : {}),
       ...(message.is_auto_reply ? { isAutoReply: true } : {}),
       ...(shareInfoCard ? { shareInfoCard } : {}),
     };
@@ -11233,6 +11325,147 @@ export const flowConversationAddNote = defineCommand({
 });
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
+export interface OutboundMediaContext {
+  conversationId: string;
+  channelConnectionId: string;
+  kind: ConversationKind;
+  provider: string;
+  pendingCount: number;
+}
+
+// Verifies the caller may upload an outbound attachment for this conversation (#13812) and returns provider/kind metadata.
+export const conversationOutboundMediaContext = defineQuery({
+  name: 'kernel.conversation.outbound_media_context',
+  input: z.strictObject({ conversationId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<OutboundMediaContext> => {
+    const me = requireUser(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'channel_connection_id', 'kind', 'external_thread_id', 'last_inbound_at', 'reply_window_until'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    await requireConversationWriteAccess(ctx, row.kind as ConversationKind, row.channel_connection_id);
+    const connection = await connectionOf(ctx, row.channel_connection_id);
+    if (!connection || connection.status !== 'active') {
+      throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+    }
+    if (row.kind === 'lead' || (row.external_thread_id.startsWith('private:') && row.last_inbound_at === null)) {
+      throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+    }
+    const rules = conversationOutboundMediaRules(connection.provider, row.kind as ConversationKind);
+    if (!rules.supported) {
+      throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+    }
+    if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, row.external_thread_id, row.reply_window_until, row.last_inbound_at, ctx.now.getTime())) {
+      throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    }
+    const { rows: countRows } = await sql<{ n: string }>`
+      SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_kernel.conversation_outbound_staging
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND conversation_id = ${row.id}::uuid
+        AND uploaded_by = ${me}::uuid
+        AND claimed_message_id IS NULL
+        AND expires_at > ${ctx.now}`.execute(ctx.trx);
+    return {
+      conversationId: row.id,
+      channelConnectionId: row.channel_connection_id,
+      kind: row.kind as ConversationKind,
+      provider: connection.provider,
+      pendingCount: Number(countRows[0]?.n ?? 0),
+    };
+  },
+});
+
+const zOutboundStagingInsert = z.strictObject({
+  conversationId: zId,
+  channelConnectionId: zId,
+  kind: z.enum(['comment_thread', 'direct', 'email']),
+  uploadedBy: zId,
+  mediaKind: z.enum(CONVERSATION_OUTBOUND_MEDIA_KINDS),
+  fileName: z.string().trim().min(1).max(255).nullable(),
+  storageKey: z.string().regex(/^conversation\/[0-9a-f-]{36}\/[0-9a-f]{64}$/),
+  generation: z.string().min(1).max(1030),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  contentType: z.enum(CONVERSATION_OUTBOUND_TYPES),
+  sizeBytes: z.number().int().min(1).max(CONVERSATION_VIDEO_MAX_BYTES),
+  width: z.number().int().min(1).max(100_000).nullable(),
+  height: z.number().int().min(1).max(100_000).nullable(),
+});
+
+// Records a verified staged outbound upload (system context only; HTTP route verifies member access & magic bytes first).
+export const conversationOutboundStagingInsert = defineCommand({
+  name: 'kernel.conversation.outbound_staging_insert',
+  input: zOutboundStagingInsert,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ id: string }> => {
+    requireSystem(ctx);
+    const expiresAt = new Date(ctx.now.getTime() + 24 * HOUR_MS);
+    const { rows } = await sql<{ id: string }>`
+      INSERT INTO ludy_kernel.conversation_outbound_staging (
+        org_id, conversation_id, channel_connection_id, kind, uploaded_by,
+        media_kind, file_name, storage_key, generation, sha256,
+        content_type, size_bytes, width, height, created_at, expires_at
+      ) VALUES (
+        ${ctx.orgId}::uuid, ${input.conversationId}::uuid, ${input.channelConnectionId}::uuid, ${input.kind}, ${input.uploadedBy}::uuid,
+        ${input.mediaKind}, ${input.fileName}, ${input.storageKey}, ${input.generation}, ${input.sha256},
+        ${input.contentType}, ${input.sizeBytes}::int, ${input.width}::int, ${input.height}::int, ${ctx.now}, ${expiresAt}
+      )
+      RETURNING id`.execute(ctx.trx);
+    const id = rows[0]?.id;
+    if (!id) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    ctx.audit({ conversation_id: input.conversationId, attachment_id: id, media_kind: input.mediaKind, size_bytes: input.sizeBytes });
+    return { id };
+  },
+});
+
+export const conversationOutboundStagingGet = defineQuery({
+  name: 'kernel.conversation.outbound_staging_get',
+  input: z.strictObject({ conversationId: zId, attachmentId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<{ id: string } | null> => {
+    const me = requireUser(ctx);
+    const { rows } = await sql<{ id: string; channel_connection_id: string; kind: string }>`
+      SELECT id, channel_connection_id, kind
+      FROM ludy_kernel.conversation_outbound_staging
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.attachmentId}::uuid
+        AND conversation_id = ${input.conversationId}::uuid
+        AND uploaded_by = ${me}::uuid
+        AND claimed_message_id IS NULL`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) return null;
+    await requireConversationWriteAccess(ctx, row.kind as ConversationKind, row.channel_connection_id);
+    return { id: row.id };
+  },
+});
+
+export const conversationOutboundStagingDelete = defineCommand({
+  name: 'kernel.conversation.outbound_staging_delete',
+  input: z.strictObject({ conversationId: zId, attachmentId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ deleted: boolean }> => {
+    requireSystem(ctx);
+    const { rows } = await sql<{ id: string }>`
+      DELETE FROM ludy_kernel.conversation_outbound_staging
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.attachmentId}::uuid
+        AND conversation_id = ${input.conversationId}::uuid
+        AND claimed_message_id IS NULL
+      RETURNING id`.execute(ctx.trx);
+    return { deleted: rows.length > 0 };
+  },
+});
+
 export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
@@ -11283,6 +11516,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationSyncRequest,
     conversationAttachmentRequest,
     conversationAttachmentRecord,
+    conversationOutboundStagingInsert,
+    conversationOutboundStagingDelete,
     conversationAttachmentAiRequest,
     conversationAttachmentAiEnqueue,
     conversationAttachmentAiBegin,
@@ -11331,6 +11566,8 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationChannelCounts,
     conversationAttachmentSource,
     conversationAttachmentGet,
+    conversationOutboundMediaContext,
+    conversationOutboundStagingGet,
     conversationSavedReplyList,
     conversationAutoDraft,
     conversationAutoAttachmentAi,

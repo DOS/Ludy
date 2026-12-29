@@ -366,14 +366,14 @@ const PUBLIC: Record<string, string> = {
     'external Social REST API v1 post status lookup (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
   '/api/mail/message-preview':
     'Ludy Mail Slice 2b (#13487, graduated from Step 0 #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default and https: data: only with explicit allowRemoteImages opt-in, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks active session standing and mail.message.preview_source RLS on every GET',
+  '/api/web-chat/attachments/:id':
+    'outbound media attachment download for the website live chat widget (#13812, graduated from Step 0 #13839): capability-gated by X-Ludy-Web-Chat-Token + ludy_kernel.web_chat_attachment_get + publicPageAllowed(social) -> opaque 404, nosniff + sandbox CSP + private no-store',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/web-chat/attachments/:id':
-    'outbound media attachment download for the website live chat widget (#13812, Step 0): capability-gated by X-Ludy-Web-Chat-Token + ludy_kernel.web_chat_attachment_get + publicPageAllowed(social) -> opaque 404',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -626,8 +626,9 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
       '/api/web-chat/sessions',
       '/api/web-chat/messages',
       '/api/web-chat/read',
+      '/api/web-chat/attachments/:id',
     ]);
-    const optionalPendingPaths = new Set(['/api/web-chat/attachments/:id']);
+    const optionalPendingPaths = new Set<string>();
     const presentPaths = new Set(webChatRoutes.map((r) => r.path));
     for (const p of requiredPaths) expect(presentPaths.has(p), `missing required route ${p}`).toBe(true);
     for (const p of presentPaths) {

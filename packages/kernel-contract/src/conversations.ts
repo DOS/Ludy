@@ -136,6 +136,13 @@ export const CONVERSATION_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const CONVERSATION_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
 export const CONVERSATION_FILE_MAX_BYTES = 15 * 1024 * 1024;
 export const CONVERSATION_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+export const CONVERSATION_WHATSAPP_VIDEO_MAX_BYTES = 16 * 1024 * 1024;
+export const CONVERSATION_ZALO_IMAGE_MAX_BYTES = 1 * 1024 * 1024;
+export const CONVERSATION_ZALO_FILE_MAX_BYTES = 5 * 1024 * 1024;
+export const CONVERSATION_OUTBOUND_MEDIA_KINDS = ['image', 'file', 'video'] as const;
+export type ConversationOutboundMediaKind = (typeof CONVERSATION_OUTBOUND_MEDIA_KINDS)[number];
+export const CONVERSATION_OUTBOUND_FILE_TYPES = ['application/pdf'] as const;
+export type ConversationOutboundFileType = (typeof CONVERSATION_OUTBOUND_FILE_TYPES)[number];
 const CONVERSATION_ATTACHMENT_MAX_BYTES = CONVERSATION_VIDEO_MAX_BYTES;
 export const CONVERSATION_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
 export type ConversationImageType = (typeof CONVERSATION_IMAGE_TYPES)[number];
@@ -150,6 +157,12 @@ export const CONVERSATION_FILE_TYPES = [
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ] as const;
 export type ConversationFileType = (typeof CONVERSATION_FILE_TYPES)[number];
+export const CONVERSATION_OUTBOUND_TYPES = [
+  ...CONVERSATION_IMAGE_TYPES,
+  ...CONVERSATION_OUTBOUND_FILE_TYPES,
+  ...CONVERSATION_VIDEO_TYPES,
+] as const;
+export type ConversationOutboundType = (typeof CONVERSATION_OUTBOUND_TYPES)[number];
 export const CONVERSATION_ATTACHMENT_TYPES = [
   ...CONVERSATION_IMAGE_TYPES,
   ...CONVERSATION_AUDIO_TYPES,
@@ -157,6 +170,59 @@ export const CONVERSATION_ATTACHMENT_TYPES = [
   ...CONVERSATION_FILE_TYPES,
 ] as const;
 export type ConversationAttachmentType = (typeof CONVERSATION_ATTACHMENT_TYPES)[number];
+
+export type ConversationOutboundMediaUnsupportedReason = 'comment_thread' | 'lead' | 'unsupported_channel';
+export interface ConversationOutboundMediaRules {
+  readonly supported: boolean;
+  readonly kinds: readonly ConversationOutboundMediaKind[];
+  readonly maxBytes: Readonly<Record<ConversationOutboundMediaKind, number>>;
+  readonly reason: ConversationOutboundMediaUnsupportedReason | null;
+}
+const DEFAULT_OUTBOUND_MAX_BYTES: Readonly<Record<ConversationOutboundMediaKind, number>> = {
+  image: CONVERSATION_IMAGE_MAX_BYTES,
+  file: CONVERSATION_FILE_MAX_BYTES,
+  video: CONVERSATION_VIDEO_MAX_BYTES,
+};
+const NO_OUTBOUND_MAX_BYTES: Readonly<Record<ConversationOutboundMediaKind, number>> = {
+  image: 0,
+  file: 0,
+  video: 0,
+};
+const OUTBOUND_MEDIA_BY_PROVIDER: Readonly<Record<string, Omit<ConversationOutboundMediaRules, 'reason'>>> = {
+  sandbox: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
+  web_chat: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
+  facebook_page: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
+  instagram: {
+    supported: true,
+    kinds: ['image', 'video'],
+    maxBytes: { image: CONVERSATION_IMAGE_MAX_BYTES, file: 0, video: CONVERSATION_VIDEO_MAX_BYTES },
+  },
+  whatsapp: {
+    supported: true,
+    kinds: ['image', 'file', 'video'],
+    maxBytes: { image: CONVERSATION_IMAGE_MAX_BYTES, file: CONVERSATION_FILE_MAX_BYTES, video: CONVERSATION_WHATSAPP_VIDEO_MAX_BYTES },
+  },
+  telegram: { supported: true, kinds: ['image', 'file', 'video'], maxBytes: DEFAULT_OUTBOUND_MAX_BYTES },
+  zalo_oa: {
+    supported: true,
+    kinds: ['image', 'file'],
+    maxBytes: { image: CONVERSATION_ZALO_IMAGE_MAX_BYTES, file: CONVERSATION_ZALO_FILE_MAX_BYTES, video: 0 },
+  },
+};
+
+export function conversationOutboundMediaRules(provider: string, kind: ConversationKind): ConversationOutboundMediaRules {
+  if (kind === 'lead') return { supported: false, kinds: [], maxBytes: NO_OUTBOUND_MAX_BYTES, reason: 'lead' };
+  if (kind === 'comment_thread' && provider !== 'sandbox') {
+    return { supported: false, kinds: [], maxBytes: NO_OUTBOUND_MAX_BYTES, reason: 'comment_thread' };
+  }
+  const rules = Object.hasOwn(OUTBOUND_MEDIA_BY_PROVIDER, provider) ? OUTBOUND_MEDIA_BY_PROVIDER[provider] : undefined;
+  if (!rules) return { supported: false, kinds: [], maxBytes: NO_OUTBOUND_MAX_BYTES, reason: 'unsupported_channel' };
+  return { ...rules, reason: null };
+}
+
+export function isConversationOutboundType(contentType: string): contentType is ConversationOutboundType {
+  return (CONVERSATION_OUTBOUND_TYPES as readonly string[]).includes(contentType);
+}
 
 export function conversationAttachmentMaxBytes(kind: ConversationAttachmentKind): number {
   if (kind === 'image') return CONVERSATION_IMAGE_MAX_BYTES;
@@ -1259,7 +1325,14 @@ export const zConversationGet = z.strictObject({
 export const zConversationReply = z
   .strictObject({
     conversationId: zId,
-    body: z.string().trim().min(1).max(CONVERSATION_REPLY_MAX).refine(noNul, 'NUL character'),
+    body: z.string().trim().max(CONVERSATION_REPLY_MAX).refine(noNul, 'NUL character'),
+    // Optional staged outbound attachments uploaded via POST /api/conversations/:id/outbound-attachments (#13812).
+    attachmentIds: z
+      .array(zId)
+      .min(1)
+      .max(CONVERSATION_ATTACHMENTS_MAX)
+      .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, 'each attachment once')
+      .optional(),
     // The last message the sender saw: a newer one refuses the reply (CONVERSATION_MOVED).
     lastSeenSeq: z.number().int().min(0),
     // The draft this reply began from (CV8): it is marked used, with the lengths, coarse edit band and bounded timing, never the text.
@@ -1273,10 +1346,24 @@ export const zConversationReply = z
     activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
     elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),
   })
+  .refine((v) => v.body.length > 0 || (v.attachmentIds?.length ?? 0) > 0, {
+    message: 'reply body or attachment is required',
+    path: ['body'],
+  })
   .refine((v) => v.activeMs === undefined || v.elapsedMs === undefined || v.activeMs <= v.elapsedMs, {
     message: 'activeMs must not exceed elapsedMs',
     path: ['activeMs'],
   });
+export const zConversationOutboundAttachment = z.strictObject({
+  id: zId,
+  mediaKind: z.enum(CONVERSATION_OUTBOUND_MEDIA_KINDS),
+  contentType: z.enum(CONVERSATION_OUTBOUND_TYPES),
+  fileName: z.string().nullable(),
+  sizeBytes: z.number().int().min(1).max(CONVERSATION_VIDEO_MAX_BYTES),
+  width: z.number().int().min(1).max(100_000).nullable(),
+  height: z.number().int().min(1).max(100_000).nullable(),
+});
+export type ConversationOutboundAttachment = z.infer<typeof zConversationOutboundAttachment>;
 export const zConversationReplied = z.strictObject({ messageId: zId, seq: z.number().int() });
 // A private reply in Messenger to a customer's comment on a Facebook Page post (CV4, #2308, plan section 7): opens a `direct` conversation
 // linked to the comment thread (`parent_conversation_id`) and sends one message to `recipient: { comment_id }` within seven days of the comment.

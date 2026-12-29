@@ -407,19 +407,65 @@ export class TelegramConversations implements ConversationAdapter {
     const business = BUSINESS_THREAD.exec(input.threadId);
     const chatId = business ? (business[1] as string) : input.threadId;
     if (!business && !/^-?\d{1,20}$/.test(input.threadId)) return { kind: 'rejected', error: 'bad_request', code: 'TELEGRAM_BAD_CHAT' };
-    if (input.text.length === 0 || input.text.length > TELEGRAM_TEXT_MAX) return { kind: 'rejected', error: 'bad_request', code: 'TELEGRAM_TEXT_LENGTH' };
-    // Under about one message a second to one chat: wait out what is left of the second since the last one to this chat.
-    const wait = (this.lastSent.get(input.threadId) ?? 0) + CHAT_GAP_MS - this.now();
-    if (wait > 0) await this.sleep(Math.min(wait, CHAT_GAP_MS));
-    this.lastSent.set(input.threadId, this.now());
-    if (this.lastSent.size > 5000) this.lastSent.delete(this.lastSent.keys().next().value as string);
-    try {
-      const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, 'sendMessage', { chat_id: chatId, text: input.text, ...(business ? { business_connection_id: business[2] } : {}) });
-      const id = idText(sent?.message_id);
-      return id ? { kind: 'accepted', externalId: messageKey(input.threadId, id) } : { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
-    } catch (error) {
-      return replyFailure(error);
+    const attachments = input.attachments ?? [];
+    const hasText = input.text.length > 0;
+    if ((!hasText && attachments.length === 0) || input.text.length > TELEGRAM_TEXT_MAX) {
+      return { kind: 'rejected', error: 'bad_request', code: 'TELEGRAM_TEXT_LENGTH' };
     }
+    const pace = async (): Promise<void> => {
+      // Under about one message a second to one chat: wait out what is left of the second since the last one to this chat.
+      const wait = (this.lastSent.get(input.threadId) ?? 0) + CHAT_GAP_MS - this.now();
+      if (wait > 0) await this.sleep(Math.min(wait, CHAT_GAP_MS));
+      this.lastSent.set(input.threadId, this.now());
+      if (this.lastSent.size > 5000) this.lastSent.delete(this.lastSent.keys().next().value as string);
+    };
+    const bizArgs = business ? { business_connection_id: business[2] } : {};
+    if (attachments.length === 0) {
+      await pace();
+      try {
+        const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, 'sendMessage', { chat_id: chatId, text: input.text, ...bizArgs });
+        const id = idText(sent?.message_id);
+        return id ? { kind: 'accepted', externalId: messageKey(input.threadId, id) } : { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
+      } catch (error) {
+        return replyFailure(error);
+      }
+    }
+    let firstExternalId: string | null = null;
+    const textAsCaption = hasText && input.text.length <= 1024;
+    if (hasText && !textAsCaption) {
+      await pace();
+      try {
+        const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, 'sendMessage', { chat_id: chatId, text: input.text, ...bizArgs });
+        const id = idText(sent?.message_id);
+        if (!id) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
+        firstExternalId = messageKey(input.threadId, id);
+      } catch (error) {
+        return replyFailure(error);
+      }
+    }
+    for (let i = 0; i < attachments.length; i++) {
+      const att = attachments[i]!;
+      const method = att.kind === 'image' ? 'sendPhoto' : att.kind === 'video' ? 'sendVideo' : 'sendDocument';
+      const field = att.kind === 'image' ? 'photo' : att.kind === 'video' ? 'video' : 'document';
+      const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+      const args: Record<string, unknown> = {
+        chat_id: chatId,
+        ...(i === 0 && textAsCaption ? { caption: input.text } : {}),
+        ...bizArgs,
+      };
+      const files = new Map([[field, { bytes: att.bytes, mime: att.contentType, fileName: safeName }]]);
+      await pace();
+      try {
+        const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, method, args, files);
+        const id = idText(sent?.message_id);
+        if (!id) return { kind: 'unknown', code: firstExternalId ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
+        if (!firstExternalId) firstExternalId = messageKey(input.threadId, id);
+      } catch (error) {
+        return firstExternalId ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' } : replyFailure(error);
+      }
+    }
+    if (!firstExternalId) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: firstExternalId };
   }
 
   // The bytes of a customer's photo, by its file id (#3192), in the two calls the Bot API asks for [O]: `getFile` answers the file's path, and

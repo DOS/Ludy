@@ -5521,7 +5521,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[conversations] attachment ${job.data.attachmentId}: ${outcome}`);
         return;
       }
-      const sendDeps = { runtime: deps.runtime, broker: conversationBroker, adapter: adapterOf };
+      const sendDeps = { runtime: deps.runtime, broker: conversationBroker, adapter: adapterOf, store: deps.store };
       // A history read or a name lookup (CV5b) shares the queue of a reply: ids only in the job, and only the action and ids in the log.
       if (job.data.action === 'history' || job.data.action === 'profile') {
         const outcome = await runConversationSync(sendDeps, job.data);

@@ -795,6 +795,7 @@ import {
   resolveWebChatCors,
   toPublicConfigResponse,
   webChatCorsHeaders,
+  webChatAttachmentGet,
   webChatMarkRead,
   webChatMessageSend,
   webChatMessagesPoll,
@@ -967,6 +968,7 @@ import type { PortalSync } from './portal-sync.ts';
 import { createVideoStreamProbe, hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { matchesConversationAttachmentSignature, sniffConversationAttachment } from './conversation-media.ts';
+import { handleConversationOutboundAttachmentDelete, handleConversationOutboundAttachmentUpload } from './conversation-outbound-media.ts';
 import { formatAttachmentContentDisposition, sanitizeAttachmentFilename } from './attachment-helpers.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
 import {
@@ -10991,6 +10993,60 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+    app.options('/api/web-chat/attachments/:id', (c) => webChatHandlePreflight(c, 'GET, OPTIONS'));
+    app.get('/api/web-chat/attachments/:id', async (c) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, OPTIONS');
+      let corsOrigin: string | null = null;
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        corsOrigin = cors.corsOrigin;
+        if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        const meta = await webChatAttachmentGet(runtime, widgetKey, token, c.req.param('id'));
+        if (!meta) return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        const maxCap = conversationAttachmentMaxBytes(meta.mediaKind);
+        if (!Number.isSafeInteger(meta.sizeBytes) || meta.sizeBytes <= 0 || meta.sizeBytes > maxCap) {
+          return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        }
+        const releaseLarge = meta.sizeBytes > 2 * 1024 * 1024 ? large.tryAcquire(widgetKey) : () => undefined;
+        if (!releaseLarge) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'));
+          throw busy(c);
+        }
+        let bytes: Uint8Array;
+        try {
+          bytes = await readVerified(store, { key: meta.storageKey, generation: meta.generation, sha256: meta.sha256 }, meta.sizeBytes);
+        } finally {
+          releaseLarge();
+        }
+        if (sniffConversationAttachment(bytes, meta.mediaKind) !== meta.contentType) {
+          return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        }
+        const disp = meta.mediaKind === 'image' ? 'inline' : 'attachment';
+        const safeName = sanitizeAttachmentFilename(meta.fileName ?? `${meta.mediaKind}.bin`, meta.contentType);
+        const headers: Record<string, string> = {
+          ...webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'),
+          'content-type': meta.contentType,
+          'content-disposition': formatAttachmentContentDisposition(safeName, disp),
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'cross-origin',
+          'cache-control': 'private, no-store',
+          'content-length': String(bytes.byteLength),
+        };
+        if (c.req.method === 'HEAD') return new Response(null, { status: 200, headers });
+        return new Response(body(bytes), { status: 200, headers });
+      } catch (error) {
+        webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'));
+        return problem(c, error);
+      }
+    });
     app.options('/api/web-chat/read', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
     app.post(
       '/api/web-chat/read',
@@ -14645,6 +14701,41 @@ export function createHttpApp(deps: HttpDeps) {
     }
     return { start, end: Math.min(rawEnd, totalSize - 1) };
   };
+
+  app.post('/api/conversations/:id/outbound-attachments', async (c) => {
+    try {
+      const user = c.get('user');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const created = await handleConversationOutboundAttachmentUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        conversationId: c.req.param('id'),
+        req: c.req.raw,
+      });
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.delete('/api/conversations/:id/outbound-attachments/:attachmentId', async (c) => {
+    try {
+      const user = c.get('user');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const result = await handleConversationOutboundAttachmentDelete({
+        runtime,
+        user,
+        orgId,
+        conversationId: c.req.param('id'),
+        attachmentId: c.req.param('attachmentId'),
+      });
+      return c.json(result, 200);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
 
   app.get('/api/conversations/attachments/:id', async (c) => {
     try {

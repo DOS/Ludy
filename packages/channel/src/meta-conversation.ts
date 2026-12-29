@@ -745,12 +745,15 @@ export class FacebookPageConversations implements ConversationAdapter {
     const token = pageToken(input.secret);
     if (!token) return { kind: 'rejected', error: 'token_expired', code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_PAGE_ID' };
-    if (input.text.trim().length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
+    const attachments = input.attachments ?? [];
+    const hasText = input.text.trim().length > 0;
+    if (!hasText && attachments.length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
     if (input.kind === 'direct') {
       if (input.text.length > FACEBOOK_DIRECT_TEXT_MAX) {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_TEXT_LENGTH' };
       }
       if (input.threadId.startsWith('private:')) {
+        if (attachments.length > 0) return { kind: 'rejected', error: 'bad_request', code: 'FB_PRIVATE_REPLY_MEDIA_UNSUPPORTED' };
         const commentId = input.threadId.slice('private:'.length);
         if (!COMMENT_TARGET_ID.test(commentId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_COMMENT_ID' };
         try {
@@ -783,23 +786,50 @@ export class FacebookPageConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
-      try {
-        const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
-          token,
-          json: {
-            recipient: { id: input.threadId },
-            messaging_type: useHumanAgent ? 'MESSAGE_TAG' : 'RESPONSE',
-            ...(useHumanAgent ? { tag: 'HUMAN_AGENT' } : {}),
-            message: { text: input.text },
-          },
-        });
-        const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-        if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
-        return { kind: 'accepted', externalId: msgId.slice(0, MESSAGE_ID_MAX) };
-      } catch (error) {
-        return messengerCallError(error);
+      const messagingMeta = {
+        recipient: { id: input.threadId },
+        messaging_type: useHumanAgent ? 'MESSAGE_TAG' : 'RESPONSE',
+        ...(useHumanAgent ? { tag: 'HUMAN_AGENT' } : {}),
+      };
+      let firstExternalId: string | null = null;
+      if (hasText) {
+        try {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+            token,
+            json: { ...messagingMeta, message: { text: input.text } },
+          });
+          const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
+          if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+          firstExternalId = msgId.slice(0, MESSAGE_ID_MAX);
+        } catch (error) {
+          return messengerCallError(error);
+        }
       }
+      for (const att of attachments) {
+        const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+        const form = new FormData();
+        form.append('recipient', JSON.stringify(messagingMeta.recipient));
+        form.append('messaging_type', messagingMeta.messaging_type);
+        if (useHumanAgent) form.append('tag', 'HUMAN_AGENT');
+        form.append('message', JSON.stringify({ attachment: { type: att.kind, payload: { is_reusable: false } } }));
+        form.append('filedata', new Blob([att.bytes as Uint8Array<ArrayBuffer>], { type: att.contentType }), safeName);
+        try {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+            token,
+            multipart: form,
+            timeoutMs: 60_000,
+          });
+          const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
+          if (!msgId) return { kind: 'unknown', code: firstExternalId ? 'FB_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
+          if (!firstExternalId) firstExternalId = msgId.slice(0, MESSAGE_ID_MAX);
+        } catch (error) {
+          return firstExternalId ? { kind: 'unknown', code: 'FB_PARTIAL_MEDIA' } : messengerCallError(error);
+        }
+      }
+      if (!firstExternalId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+      return { kind: 'accepted', externalId: firstExternalId };
     }
+    if (attachments.length > 0) return { kind: 'rejected', error: 'bad_request', code: 'FB_COMMENT_MEDIA_UNSUPPORTED' };
     if (!COMMENT_TARGET_ID.test(input.threadId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_COMMENT_ID' };
     try {
       const answer = await this.graph.call<{ id?: unknown }>('POST', `${input.threadId}/comments`, {
@@ -1132,12 +1162,21 @@ export class InstagramConversations implements ConversationAdapter {
     const s = instagramSecret(input.secret);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_IG_ID' };
-    if (input.text.trim().length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
+    const attachments = input.attachments ?? [];
+    const hasText = input.text.trim().length > 0;
+    if (!hasText && attachments.length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
     if (input.kind === 'direct') {
       if (input.text.length > INSTAGRAM_DIRECT_TEXT_MAX) {
         return { kind: 'rejected', error: 'bad_request', code: 'IG_TEXT_LENGTH' };
       }
+      if (attachments.some((att) => att.kind === 'file')) {
+        return { kind: 'rejected', error: 'bad_request', code: 'IG_FILE_NOT_SUPPORTED' };
+      }
+      if (attachments.length > 0 && !s.pageId) {
+        return { kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_NO_PAGE_ID' };
+      }
       if (input.threadId.startsWith('private:')) {
+        if (attachments.length > 0) return { kind: 'rejected', error: 'bad_request', code: 'IG_PRIVATE_REPLY_MEDIA_UNSUPPORTED' };
         const commentId = input.threadId.slice('private:'.length);
         if (!COMMENT_TARGET_ID.test(commentId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_COMMENT_ID' };
         try {
@@ -1170,23 +1209,61 @@ export class InstagramConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
-      try {
-        const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
-          token: s.accessToken,
-          json: {
-            recipient: { id: input.threadId },
-            messaging_type: useHumanAgent ? 'MESSAGE_TAG' : 'RESPONSE',
-            ...(useHumanAgent ? { tag: 'HUMAN_AGENT' } : {}),
-            message: { text: input.text },
-          },
-        });
-        const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-        if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
-        return { kind: 'accepted', externalId: msgId.slice(0, MESSAGE_ID_MAX) };
-      } catch (error) {
-        return messengerCallError(error);
+      const messagingMeta = {
+        recipient: { id: input.threadId },
+        messaging_type: useHumanAgent ? 'MESSAGE_TAG' : 'RESPONSE',
+        ...(useHumanAgent ? { tag: 'HUMAN_AGENT' } : {}),
+      };
+      let firstExternalId: string | null = null;
+      if (hasText) {
+        try {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+            token: s.accessToken,
+            json: { ...messagingMeta, message: { text: input.text } },
+          });
+          const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
+          if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+          firstExternalId = msgId.slice(0, MESSAGE_ID_MAX);
+        } catch (error) {
+          return messengerCallError(error);
+        }
       }
+      for (const att of attachments) {
+        const safeName = (att.fileName ?? `${att.kind}`).replace(/[/\\]/g, '_').slice(0, 120) || att.kind;
+        const form = new FormData();
+        form.append('platform', 'instagram');
+        form.append('message', JSON.stringify({ attachment: { type: att.kind, payload: { is_reusable: false } } }));
+        form.append('filedata', new Blob([att.bytes as Uint8Array<ArrayBuffer>], { type: att.contentType }), safeName);
+        let attachmentId: string | null = null;
+        try {
+          const uploaded = await this.graph.call<{ attachment_id?: unknown }>('POST', `${s.pageId}/message_attachments`, {
+            token: s.accessToken,
+            multipart: form,
+            timeoutMs: 60_000,
+          });
+          attachmentId = typeof uploaded.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
+        } catch (error) {
+          return firstExternalId ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : messengerCallError(error);
+        }
+        if (!attachmentId) {
+          return firstExternalId ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_UPLOAD_FAILED' };
+        }
+        try {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+            token: s.accessToken,
+            json: { ...messagingMeta, message: { attachment: { type: att.kind, payload: { attachment_id: attachmentId } } } },
+          });
+          const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
+          if (!msgId) return { kind: 'unknown', code: firstExternalId ? 'IG_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
+          if (!firstExternalId) firstExternalId = msgId.slice(0, MESSAGE_ID_MAX);
+        } catch (error) {
+          return firstExternalId ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : messengerCallError(error);
+        }
+      }
+      if (!firstExternalId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+      return { kind: 'accepted', externalId: firstExternalId };
     }
+    if (attachments.length > 0) return { kind: 'rejected', error: 'bad_request', code: 'IG_COMMENT_MEDIA_UNSUPPORTED' };
     if (input.text.length > INSTAGRAM_COMMENT_TEXT_MAX) {
       return { kind: 'rejected', error: 'bad_request', code: 'IG_COMMENT_LENGTH' };
     }

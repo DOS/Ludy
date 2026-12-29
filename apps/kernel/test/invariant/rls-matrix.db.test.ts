@@ -323,8 +323,7 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send; lands before its migration.
-  'ludy_kernel.conversation_outbound_staging',
+  // #13812 (graduated from Step 0 #13839): ludy_kernel.conversation_outbound_staging graduated to active RLS checks.
   // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
@@ -565,7 +564,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
-  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (Step 1 adds dedicated tests for non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents).
+  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents tested in mcp-grant-read.db.test.ts and conversations-outbound-attachments.db.test.ts).
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
   ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
@@ -10392,9 +10391,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
+  // #13812 (graduated from Step 0 #13839): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
   // Written and deleted only by the system context (upload/delete HTTP routes after access checks, or worker sweep);
-  // MEMBER_VY_READS checks member_vy only (Step 1 adds dedicated tests for non-uploader member, lost access, MCP, and org-chart agents).
+  // dedicated tests cover non-uploader member, lost access, MCP, and org-chart agents.
   'ludy_kernel.conversation_outbound_staging': {
     systemWritesOnly: 'staged outbound attachments are written and deleted only by the system context',
     make: (o) => {

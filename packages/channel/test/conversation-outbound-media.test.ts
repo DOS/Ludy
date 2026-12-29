@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for outbound media sending across conversation channel adapters (#13812).
+import { describe, expect, it, vi } from 'vitest';
+import { SandboxConversations, type OutboundConversationAttachment } from '../src/conversation.ts';
+import { FacebookPageConversations, InstagramConversations } from '../src/meta-conversation.ts';
+import { TelegramConversations } from '../src/telegram-conversation.ts';
+import { WhatsAppConversations } from '../src/whatsapp-conversation.ts';
+import { ZaloConversations } from '../src/zalo.ts';
+
+const PNG: OutboundConversationAttachment = {
+  kind: 'image',
+  contentType: 'image/png',
+  fileName: 'photo.png',
+  bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+};
+const PDF: OutboundConversationAttachment = {
+  kind: 'file',
+  contentType: 'application/pdf',
+  fileName: 'quote.pdf',
+  bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]),
+};
+const VIDEO: OutboundConversationAttachment = {
+  kind: 'video',
+  contentType: 'video/mp4',
+  fileName: 'clip.mp4',
+  bytes: new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),
+};
+const RECENT = new Date().toISOString();
+
+describe('outbound media reply adapters (#13812)', () => {
+  it('SandboxConversations accepts media-only replies and records attachmentCount', async () => {
+    const sbx = new SandboxConversations();
+    const res = await sbx.reply({
+      externalAccountId: 'sbx-1',
+      secret: JSON.stringify({ accessToken: 'sbx_token_1' }),
+      kind: 'direct',
+      threadId: 't1',
+      postId: null,
+      contactId: 'c1',
+      text: '',
+      attachments: [PNG, PDF],
+      callKey: 'k1',
+    });
+    expect(res.kind).toBe('accepted');
+    expect(sbx.replies[0]?.attachmentCount).toBe(2);
+  });
+
+  it('FacebookPageConversations sends Messenger multipart attachment and rejects comment media', async () => {
+    const call = vi.fn(async () => ({ message_id: 'mid.1' }));
+    const fb = new FacebookPageConversations({ call } as never);
+    const commentRes = await fb.reply({
+      externalAccountId: '123456',
+      secret: JSON.stringify({ accessToken: 'tok_fb' }),
+      kind: 'comment_thread',
+      threadId: '123456_789',
+      postId: '123456_111',
+      contactId: '999',
+      text: 'hi',
+      attachments: [PNG],
+      callKey: 'k-fb-c',
+    });
+    expect(commentRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'FB_COMMENT_MEDIA_UNSUPPORTED' });
+    expect(call).not.toHaveBeenCalled();
+
+    const dmRes = await fb.reply({
+      externalAccountId: '123456',
+      secret: JSON.stringify({ accessToken: 'tok_fb' }),
+      kind: 'direct',
+      threadId: '555666',
+      postId: null,
+      contactId: '555666',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PDF],
+      callKey: 'k-fb-dm',
+    });
+    expect(dmRes).toEqual({ kind: 'accepted', externalId: 'mid.1' });
+    expect(call).toHaveBeenCalledTimes(1);
+    const firstCall = call.mock.calls[0] as unknown as [string, string, { multipart?: FormData }];
+    expect(firstCall[1]).toBe('123456/messages');
+    expect(firstCall[2].multipart).toBeInstanceOf(FormData);
+  });
+
+  it('FacebookPageConversations reports unknown FB_PARTIAL_MEDIA when text succeeded and media fails', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ message_id: 'mid.text' })
+      .mockRejectedValueOnce(new Error('network drop'));
+    const fb = new FacebookPageConversations({ call } as never);
+    const res = await fb.reply({
+      externalAccountId: '123456',
+      secret: JSON.stringify({ accessToken: 'tok_fb' }),
+      kind: 'direct',
+      threadId: '555666',
+      postId: null,
+      contactId: '555666',
+      lastInboundAt: RECENT,
+      text: 'Here is your photo',
+      attachments: [PNG],
+      callKey: 'k-fb-partial',
+    });
+    expect(res).toEqual({ kind: 'unknown', code: 'FB_PARTIAL_MEDIA' });
+  });
+
+  it('InstagramConversations rejects PDF, requires pageId, and uploads image via message_attachments', async () => {
+    const call = vi.fn(async (_m: string, path: string) =>
+      path.endsWith('/message_attachments') ? { attachment_id: 'att_1' } : { message_id: 'ig_mid_1' },
+    );
+    const ig = new InstagramConversations({ call } as never);
+    const pdfRes = await ig.reply({
+      externalAccountId: '17841400',
+      secret: JSON.stringify({ accessToken: 'tok_ig', pageId: '123456' }),
+      kind: 'direct',
+      threadId: '98765',
+      postId: null,
+      contactId: '98765',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PDF],
+      callKey: 'k-ig-pdf',
+    });
+    expect(pdfRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'IG_FILE_NOT_SUPPORTED' });
+
+    const noPageRes = await ig.reply({
+      externalAccountId: '17841400',
+      secret: JSON.stringify({ accessToken: 'tok_ig' }),
+      kind: 'direct',
+      threadId: '98765',
+      postId: null,
+      contactId: '98765',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PNG],
+      callKey: 'k-ig-nopage',
+    });
+    expect(noPageRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_NO_PAGE_ID' });
+
+    const okRes = await ig.reply({
+      externalAccountId: '17841400',
+      secret: JSON.stringify({ accessToken: 'tok_ig', pageId: '123456' }),
+      kind: 'direct',
+      threadId: '98765',
+      postId: null,
+      contactId: '98765',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [PNG],
+      callKey: 'k-ig-ok',
+    });
+    expect(okRes).toEqual({ kind: 'accepted', externalId: 'ig_mid_1' });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('WhatsAppConversations uploads media then sends document and enforces 16MB video limit', async () => {
+    const call = vi.fn(async (_m: string, path: string) =>
+      path.endsWith('/media') ? { id: 'wa_media_1' } : { messages: [{ id: 'wamid.1' }] },
+    );
+    const wa = new WhatsAppConversations({ call } as never);
+    const bigVideo: OutboundConversationAttachment = {
+      ...VIDEO,
+      bytes: new Uint8Array(16 * 1024 * 1024 + 1),
+    };
+    const bigRes = await wa.reply({
+      externalAccountId: '100200300',
+      secret: JSON.stringify({ accessToken: 'a'.repeat(30), wabaId: '400500600' }),
+      kind: 'direct',
+      threadId: '84901234567',
+      postId: null,
+      contactId: '84901234567',
+      lastInboundAt: RECENT,
+      text: '',
+      attachments: [bigVideo],
+      callKey: 'k-wa-big',
+    });
+    expect(bigRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'WA_VIDEO_TOO_LARGE' });
+    expect(call).not.toHaveBeenCalled();
+
+    const okRes = await wa.reply({
+      externalAccountId: '100200300',
+      secret: JSON.stringify({ accessToken: 'a'.repeat(30), wabaId: '400500600' }),
+      kind: 'direct',
+      threadId: '84901234567',
+      postId: null,
+      contactId: '84901234567',
+      lastInboundAt: RECENT,
+      text: 'Quote attached',
+      attachments: [PDF],
+      callKey: 'k-wa-ok',
+    });
+    expect(okRes).toEqual({ kind: 'accepted', externalId: 'wamid.1' });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('TelegramConversations sends photo/video/document with caption', async () => {
+    const call = vi.fn(async () => ({ message_id: 42 }));
+    const tg = new TelegramConversations({ client: { call } as never, sleep: async () => undefined });
+    const res = await tg.reply({
+      externalAccountId: '100',
+      secret: JSON.stringify({ botToken: '12345:abcDEF_ghijKLMnopqRSTuvw' }),
+      kind: 'direct',
+      threadId: '999888',
+      postId: null,
+      contactId: '999888',
+      text: 'Caption text',
+      attachments: [PDF],
+      callKey: 'k-tg-ok',
+    });
+    expect(res).toEqual({ kind: 'accepted', externalId: '999888:42' });
+    const callArgs = call.mock.calls[0] as unknown as [string, string, Record<string, unknown>, Map<string, { fileName?: string }>];
+    expect(callArgs[1]).toBe('sendDocument');
+    expect(callArgs[2].caption).toBe('Caption text');
+    expect(callArgs[3].get('document')?.fileName).toBe('quote.pdf');
+  });
+
+  it('ZaloConversations rejects video, uploads image/file, and sends CS attachment', async () => {
+    const api = vi.fn(async (_m: string, path: string) => {
+      if (path === 'oa/upload/image') return { attachment_id: 'zalo_img_1' };
+      if (path === 'oa/upload/file') return { token: 'zalo_file_tok' };
+      return { message_id: 'zalo_msg_1' };
+    });
+    const zalo = new ZaloConversations({ client: { api } as never, allowAccessToken: true });
+    const videoRes = await zalo.reply({
+      externalAccountId: 'oa_1',
+      secret: JSON.stringify({ accessToken: 'z'.repeat(20) }),
+      kind: 'direct',
+      threadId: 'u_1',
+      postId: null,
+      contactId: 'u_1',
+      text: '',
+      attachments: [VIDEO],
+      callKey: 'k-zalo-video',
+    });
+    expect(videoRes).toEqual({ kind: 'rejected', error: 'bad_request', code: 'ZALO_VIDEO_NOT_SUPPORTED' });
+    expect(api).not.toHaveBeenCalled();
+
+    const okRes = await zalo.reply({
+      externalAccountId: 'oa_1',
+      secret: JSON.stringify({ accessToken: 'z'.repeat(20) }),
+      kind: 'direct',
+      threadId: 'u_1',
+      postId: null,
+      contactId: 'u_1',
+      text: '',
+      attachments: [PNG, PDF],
+      callKey: 'k-zalo-ok',
+    });
+    expect(okRes).toEqual({ kind: 'accepted', externalId: 'zalo_msg_1' });
+    expect(api).toHaveBeenCalledTimes(4);
+  });
+});

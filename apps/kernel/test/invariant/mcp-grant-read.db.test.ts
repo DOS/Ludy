@@ -145,6 +145,11 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
       await sqlAdmin(`INSERT INTO ludy_kernel.conversation_draft (org_id, conversation_id, channel_connection_id, kind, basis_seq, source) VALUES ($1, $2, $3, $4, 1, 'asked')`, [org, conv[key], ch, kind]);
       await sqlAdmin(`INSERT INTO ludy_kernel.conversation_composing (org_id, conversation_id, channel_connection_id, kind, user_id, expires_at) VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour')`, [org, conv[key], ch, kind, author]);
       await sqlAdmin(`INSERT INTO ludy_kernel.conversation_attachment (org_id, message_id, channel_connection_id, kind, storage_key) VALUES ($1, $2, $3, $4, $5)`, [org, message, ch, kind, `conversation/${org}/${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`]);
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.conversation_outbound_staging (org_id, conversation_id, channel_connection_id, kind, uploaded_by, media_kind, storage_key, generation, sha256, content_type, size_bytes, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'image', $6, $7, $8, 'image/png', 128, now() + interval '1 day')`,
+        [org, conv[key], ch, kind, author, `conversation/${org}/${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`, `content:${'b'.repeat(64)}`, 'b'.repeat(64)],
+      );
     };
     await seedConversation('a1c', orgA, channel.a1 as string, 'comment_thread', users.owner as string);
     await seedConversation('a1d', orgA, channel.a1 as string, 'direct', users.owner as string);
@@ -185,7 +190,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
   });
 
   const CONVERSATION_TABLES = ['ludy_kernel.conversation', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_identity'];
-  const CLOSED_TABLES = ['ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_draft', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_read'];
+  const CLOSED_TABLES = ['ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_outbound_staging', 'ludy_kernel.conversation_draft', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_read'];
   // The row of each table that belongs to a conversation key.
   const rowsOfKeys = (table: string, keys: string[]): string[] => {
     const prefix: Record<string, string> = { 'ludy_kernel.conversation': '', 'ludy_kernel.conversation_message': 'message:', 'ludy_kernel.conversation_note': 'note:', 'ludy_kernel.conversation_identity': 'identity:' };
@@ -208,8 +213,11 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
     for (const ctx of [company(orgA), member(orgA, 'admin'), member(orgA, 'owner')]) {
       for (const table of CLOSED_TABLES) expect(await ids(ctx, table), table).toEqual([]);
     }
-    // Control: they hold rows for a person who may read the thread (an owner reads the attachments).
+    // Control: they hold rows for a person who may read the thread (an owner reads the attachments and their own staged uploads).
     expect((await ids(person(orgA, 'owner'), 'ludy_kernel.conversation_attachment')).length).toBe(5);
+    expect((await ids(person(orgA, 'owner'), 'ludy_kernel.conversation_outbound_staging')).length).toBe(5);
+    // A non-uploader member (admin) reads zero rows of the owner's staged outbound uploads.
+    expect((await ids(person(orgA, 'admin'), 'ludy_kernel.conversation_outbound_staging')).length).toBe(0);
   });
 
   it('reads for a member-bound grant exactly what its member reads as a person, for every role, channel limit and the direct-message permission', async () => {

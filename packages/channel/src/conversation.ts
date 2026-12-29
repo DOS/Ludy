@@ -116,6 +116,13 @@ export type ConversationCallResult =
   | { kind: 'rejected'; error: ConversationErrorKind; code?: string; retryAt?: Date }
   | { kind: 'unknown'; code?: string };
 
+export interface OutboundConversationAttachment {
+  kind: 'image' | 'file' | 'video';
+  contentType: string;
+  fileName: string | null;
+  bytes: Uint8Array;
+}
+
 export interface ConversationReplyInput {
   externalAccountId: string;
   // The opened credential (the provider's own JSON); never logged or stored by the adapter.
@@ -126,6 +133,8 @@ export interface ConversationReplyInput {
   postId: string | null;
   contactId: string;
   text: string;
+  // Validated outbound attachments uploaded and stored in ludy_kernel.conversation_attachment (#13812).
+  attachments?: readonly OutboundConversationAttachment[] | undefined;
   // When the customer last sent a message in this thread (ISO 8601), so a direct-message adapter can pick standard vs human-agent messaging.
   lastInboundAt?: string | null | undefined;
   // The deterministic key of the call, for the platform's own record and the tests.
@@ -368,6 +377,7 @@ export interface SandboxReply {
   externalAccountId: string;
   threadId: string;
   text: string;
+  attachmentCount?: number;
   id: string;
 }
 
@@ -380,9 +390,10 @@ export class SandboxConversations implements ConversationAdapter {
 
   async reply(input: ConversationReplyInput): Promise<ConversationCallResult> {
     if (!sandboxToken(input.secret)) return { kind: 'rejected', error: 'token_expired', code: 'SANDBOX_TOKEN' };
-    if (input.text.length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
+    const attachmentCount = input.attachments?.length ?? 0;
+    if (input.text.length === 0 && attachmentCount === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
     const id = `sbx_reply_${randomBytes(9).toString('base64url')}`;
-    this.replies.push({ callKey: input.callKey, externalAccountId: input.externalAccountId, threadId: input.threadId, text: input.text, id });
+    this.replies.push({ callKey: input.callKey, externalAccountId: input.externalAccountId, threadId: input.threadId, text: input.text, ...(attachmentCount > 0 ? { attachmentCount } : {}), id });
     // A sandbox that runs for weeks keeps only the latest thousand.
     if (this.replies.length > 1000) this.replies.splice(0, this.replies.length - 1000);
     return { kind: 'accepted', externalId: id };
