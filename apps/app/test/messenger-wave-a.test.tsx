@@ -482,8 +482,11 @@ describe('Messenger reading ergonomics helpers (#13802)', () => {
     expect(findFirstUnreadMessageId(list, 5, USER_ME, '2026-12-29T10:03:00.000Z')).toBeNull();
     // Cursor is at m1 -> m2 is self-authored so divider lands on m3.
     expect(findFirstUnreadMessageId(list, 3, USER_ME, '2026-12-29T10:00:00.000Z')).toBe(MSG_3);
-    // Never read channel (lastReadAt === null) with unreadCount > 0 -> oldest eligible message.
+    // Never read channel (lastReadAt === null) with unreadCount > 0 -> oldest eligible message (unless older pages exist).
     expect(findFirstUnreadMessageId(list, 2, USER_ME, null)).toBe(MSG_1);
+    expect(findFirstUnreadMessageId(list, 2, USER_ME, null, true)).toBeNull();
+    // All loaded messages newer than cursor while older pages exist -> wait until boundary loads.
+    expect(findFirstUnreadMessageId(list, 2, USER_ME, '2026-12-29T09:00:00.000Z', true)).toBeNull();
     // Backwards-compatible fallback when lastReadAt is omitted.
     expect(findFirstUnreadMessageId(list, 0, USER_ME)).toBeNull();
     expect(findFirstUnreadMessageId(list, 2, USER_ME)).toBe(MSG_3);
@@ -1074,5 +1077,72 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       await flushAsync();
     });
     expect(timeline.scrollTop).toBe(900);
+  });
+
+  it('defers same-channel mobile jump scroll until hidden 0x0 chat pane becomes visible', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Jump target', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Newest msg', createdAt: '2026-12-29T10:05:00.000Z' });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [m2, m1];
+    state.search = {};
+
+    let resolveMessages!: (v: { items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }) => void;
+    state.pendingMessageList = {
+      promise: new Promise((resolve) => {
+        resolveMessages = resolve;
+      }),
+      resolve: (v) => resolveMessages(v),
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="messenger-timeline"]') !== null,
+      'timeline mounted while hidden on mobile',
+    );
+
+    const timeline = container.querySelector('[data-testid="messenger-timeline"]') as FakeDomNode;
+    timeline.scrollHeight = 0;
+    timeline.clientHeight = 0;
+    timeline.scrollTop = 0;
+
+    await act(async () => {
+      resolveMessages({ items: [m2, m1], nextCursor: null, hasMore: false });
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`) !== null,
+      'messages loaded while chat pane is 0x0',
+    );
+
+    // Same-channel deep link arrives while pane is still 0x0 -> must NOT consume jump key yet.
+    state.search = { channel: CHANNEL_ID, message: MSG_1 };
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(0);
+
+    // Once pane becomes visible (e.g. mobilePane switched to 'chat'), jump executes and highlights!
+    timeline.scrollHeight = 900;
+    timeline.clientHeight = 500;
+    state.search = { channel: CHANNEL_ID, thread: undefined, message: MSG_1 };
+    const chBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_ID}"]`);
+    await act(async () => {
+      chBtn?.click();
+      await flushAsync();
+    });
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
+    expect(
+      container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`)?.getAttribute('data-highlighted'),
+    ).toBe('true');
   });
 });

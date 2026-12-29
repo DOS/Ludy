@@ -639,6 +639,7 @@ export function findFirstUnreadMessageId(
   unreadCount: number,
   currentUserId: string | undefined,
   lastReadAt?: string | null | undefined,
+  hasMoreOlder = false,
 ): string | null {
   if (!Number.isFinite(unreadCount) || unreadCount <= 0 || messages.length === 0) {
     return null;
@@ -658,12 +659,15 @@ export function findFirstUnreadMessageId(
 
   if (lastReadAt !== undefined) {
     if (lastReadAt === null) {
-      return eligible[0]?.id ?? null;
+      return hasMoreOlder ? null : (eligible[0]?.id ?? null);
     }
     const cursorMs = Date.parse(lastReadAt);
     if (!Number.isNaN(cursorMs)) {
-      const firstUnread = eligible.find((m) => Date.parse(m.createdAt) > cursorMs);
-      return firstUnread?.id ?? null;
+      const firstIndex = eligible.findIndex((m) => Date.parse(m.createdAt) > cursorMs);
+      if (firstIndex === -1) return null;
+      // If every loaded message is already newer than the cursor and older pages exist, wait until the true boundary loads.
+      if (firstIndex === 0 && hasMoreOlder) return null;
+      return eligible[firstIndex]?.id ?? null;
     }
   }
 

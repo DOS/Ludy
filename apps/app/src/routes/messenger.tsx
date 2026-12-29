@@ -206,8 +206,8 @@ export function MessengerPage() {
     channelId: string | null;
     captured: boolean;
     unreadCount: number;
-    firstUnreadMessageId: string | null;
-  }>({ channelId: null, captured: false, unreadCount: 0, firstUnreadMessageId: null });
+    lastReadAt: string | null | undefined;
+  }>({ channelId: null, captured: false, unreadCount: 0, lastReadAt: undefined });
 
   const scheduleHighlightClear = useCallback((messageId: string, delayMs = 3500) => {
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
@@ -280,7 +280,7 @@ export function MessengerPage() {
       setJumpTarget(null);
       setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
       setHasNewMessagesBelow(false);
-      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, firstUnreadMessageId: null });
+      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, lastReadAt: undefined });
       didInitialScrollChannelRef.current = null;
       lastSeenNewestMessageIdRef.current = null;
       isNearBottomRef.current = true;
@@ -613,6 +613,8 @@ export function MessengerPage() {
   }, [activeChannel, activeThreadParent, rightPanelMode]);
 
   const vyPanelOpen = activeRightPanel?.kind === 'vy';
+  const effectiveMobilePane: MobilePane =
+    mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
   const aiMeterQuery = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: vyPanelOpen,
@@ -667,7 +669,7 @@ export function MessengerPage() {
       setHasNewMessagesBelow(false);
       setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
       setJumpTarget(null);
-      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, firstUnreadMessageId: null });
+      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, lastReadAt: undefined });
     }
   }, [activeChannel?.id]);
 
@@ -766,7 +768,9 @@ export function MessengerPage() {
     const jumpKey = `${activeChannel.id}:${activeJumpMessageId}:${jumpSeq}`;
     if (handledJumpKeyRef.current === jumpKey) return;
     const container = timelineRef.current;
-    const target = container?.querySelector(`[data-testid="messenger-message-${activeJumpMessageId}"]`);
+    // Wait until the chat timeline is visible (e.g. mobile starts on 'channels' pane with display:none / 0x0).
+    if (!container || (container.scrollHeight === 0 && container.clientHeight === 0)) return;
+    const target = container.querySelector(`[data-testid="messenger-message-${activeJumpMessageId}"]`);
     if (target && typeof target.scrollIntoView === 'function') {
       handledJumpKeyRef.current = jumpKey;
       const reduced =
@@ -776,7 +780,7 @@ export function MessengerPage() {
       target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
       triggerHighlight(activeJumpMessageId);
     }
-  }, [activeJumpMessageId, jumpSeq, activeChannel, messages, triggerHighlight]);
+  }, [activeJumpMessageId, jumpSeq, activeChannel, messages, effectiveMobilePane, triggerHighlight]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -871,49 +875,60 @@ export function MessengerPage() {
     }
   }, []);
 
-  // Snapshot unread boundary BEFORE readMark clears activeChannel.unreadCount to 0.
+  // Snapshot unread cursor BEFORE readMark clears activeChannel.unreadCount to 0.
   // When reopening a cached channel with unread messages, wait for the background refetch to finish first.
   useEffect(() => {
     if (!activeChannel || messagesQuery.isPending || messagesQuery.isError) return;
     if (unreadSnapshot.channelId === activeChannel.id && unreadSnapshot.captured) return;
     if (activeChannel.unreadCount > 0 && messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
-    const firstUnreadMessageId = findFirstUnreadMessageId(
-      messages,
-      activeChannel.unreadCount,
-      currentUserId,
-      activeChannel.lastReadAt,
-    );
     setUnreadSnapshot({
       channelId: activeChannel.id,
       captured: true,
       unreadCount: activeChannel.unreadCount,
-      firstUnreadMessageId,
+      lastReadAt: activeChannel.lastReadAt,
     });
   }, [
     activeChannel,
-    messages,
     messagesQuery.isPending,
     messagesQuery.isError,
     messagesQuery.isFetching,
     messagesQuery.isFetchingNextPage,
-    currentUserId,
     unreadSnapshot.channelId,
     unreadSnapshot.captured,
   ]);
 
-  const effectiveMobilePane: MobilePane =
-    mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
+  const firstUnreadMessageId = useMemo(() => {
+    if (!activeChannel || unreadSnapshot.channelId !== activeChannel.id || !unreadSnapshot.captured) {
+      return null;
+    }
+    return findFirstUnreadMessageId(
+      messages,
+      unreadSnapshot.unreadCount,
+      currentUserId,
+      unreadSnapshot.lastReadAt,
+      Boolean(messagesQuery.hasNextPage),
+    );
+  }, [
+    activeChannel,
+    unreadSnapshot.channelId,
+    unreadSnapshot.captured,
+    unreadSnapshot.unreadCount,
+    unreadSnapshot.lastReadAt,
+    messages,
+    currentUserId,
+    messagesQuery.hasNextPage,
+  ]);
 
   // Auto-scroll to latest message on channel open, and on new messages ONLY when near bottom (or own send).
   useEffect(() => {
     if (!activeChannel || messagesQuery.isPending || messages.length === 0) return;
+    const el = timelineRef.current;
+    // Wait until the chat timeline is actually visible (e.g. mobile 'channels' pane is display:none / 0x0).
+    if (!el || (el.scrollHeight === 0 && el.clientHeight === 0)) return;
     const latest = findLatestMessage(messages);
     if (!latest) return;
 
     if (didInitialScrollChannelRef.current !== activeChannel.id) {
-      const el = timelineRef.current;
-      // Wait until the chat timeline is actually visible (e.g. mobile starts on 'channels' pane with display:none / 0x0).
-      if (!el || (el.scrollHeight === 0 && el.clientHeight === 0)) return;
       didInitialScrollChannelRef.current = activeChannel.id;
       lastSeenNewestMessageIdRef.current = latest.id;
       if (!activeJumpMessageId) {
@@ -1180,6 +1195,13 @@ export function MessengerPage() {
 
   const handleOpenThread = (message: MessengerMessageView) => {
     setRightPanelMode(null);
+    if (highlightedMessageId && highlightedMessageId !== message.id) {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
+    }
     setActiveThreadId(message.id);
     setMobilePane('thread');
     setLiveAnnouncement(t('live.threadOpened'));
@@ -1567,7 +1589,7 @@ export function MessengerPage() {
                           {group.messages.map((msg, idx) => {
                             const showUnreadDivider =
                               unreadSnapshot.channelId === activeChannel.id &&
-                              unreadSnapshot.firstUnreadMessageId === msg.id;
+                              firstUnreadMessageId === msg.id;
                             return (
                               <div key={msg.id}>
                                 {showUnreadDivider ? (
