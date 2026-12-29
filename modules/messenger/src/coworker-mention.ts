@@ -306,7 +306,7 @@ const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
 const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
-  /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
+  /^(?:(?:(?:xin\s+)?(?:chào|chao)|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
   /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà|bên|công ty|shop|cửa hàng))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
@@ -318,7 +318,7 @@ const COMPLETED_GOVERNED_RISK_NFC_RE =
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|đảm bảo|bảo đảm|chắc chắn|yêu cầu|đề nghị|ensure|make sure|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
-  /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear|(?:mọi người|moi nguoi|team|các bạn|cac ban|cả nhà|ca nha)(?:\s+(?:ơi|oi))?)(?!\p{L})/iu;
+  /^(?:(?:xin\s+)?(?:chào|chao)|alo|hi|hello|hey|good morning|good afternoon|good evening|dear|(?:mọi người|moi nguoi|team|các bạn|cac ban|cả nhà|ca nha)(?:\s+(?:ơi|oi))?)(?!\p{L})/iu;
 const NON_DEFERRABLE_TAIL_NFC_RE =
   /^(?:(?:báo|báo cáo|thông báo|nhắn|gửi)(?:\s+(?:lại|cho|với)){0,2}|cảm ơn|thanks|thank you|xin ý kiến|tham khảo|gửi tham khảo|fyi|cc|bcc)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*[.!,\s]*$/iu;
 const POLITE_TAIL_NFC_TOKEN_SET = new Set([
@@ -444,6 +444,14 @@ function isContinuationTail(text: string): boolean {
   const norm = normalizeTailForMatch(text);
   if (norm.length === 0) return false;
   return MODIFIER_ONLY_TAIL_NFC_RE.test(norm) || RESTRICTED_TAIL_NFC_RE.test(norm);
+}
+
+function isTaskWithObject(text: string): boolean {
+  const noPolite = normalizeTailForMatch(text).replace(POLITE_LEAD_IN_NFC_RE, '').trim();
+  if (noPolite.length === 0) return false;
+  const match = noPolite.match(SEPARATE_TASK_LEAD_NFC_RE);
+  if (!match) return false;
+  return !isTrivialTrailingText(noPolite.slice(match[0].length).trim());
 }
 
 function isSeparateTaskTail(text: string): boolean {
@@ -723,8 +731,13 @@ export function extractCoworkerSegmentInfo(
       lastAny = i;
     }
 
-    if (lastHard >= 0 && tailIsSeparate && (runLeadingIsAction || runLeadingIsTask)) {
-      return lastHard;
+    if (lastHard >= 0 && tailIsSeparate) {
+      const hardGap = nfc.slice(allSpans[lastHard]!.end, allSpans[lastHard + 1]!.start);
+      // Always split on explicit ';' when leading is non-greeting (already gated by caller) and tail is a separate task,
+      // while keeping newline splits gated on a recognized action/task lead.
+      if (hardGap.includes(';') || runLeadingIsAction || runLeadingIsTask) {
+        return lastHard;
+      }
     }
     if (lastExplicit >= 0 && tailIsSeparate && (runLeadingIsAction || runLeadingIsTask)) {
       return lastExplicit;
@@ -767,7 +780,9 @@ export function extractCoworkerSegmentInfo(
         .trim();
       if (!startsWithHardBreak && !startsWithComma && !softConnMatch) break;
       if (isTrivialOrClosingRemark(cleanedBetween)) break;
-      if ((startsWithComma || softConnMatch) && !isLeadingInstruction(cleanedBetween)) break;
+      if ((startsWithComma || softConnMatch) && !isLeadingInstruction(cleanedBetween) && !isTaskWithObject(cleanedBetween)) {
+        break;
+      }
       // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
       if (endsWithNonInstructionClause(cleanedBetween)) break;
 
@@ -825,10 +840,17 @@ export function extractCoworkerSegmentInfo(
     const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
     const leadingEndsSentence =
       groupStartIdx === 0 && (leadingFollowedByNewline || /[.!?]$/.test(rawLeading));
-    // For a leading sentence ending in '.', '!', '?' or a newline, require an imperative start so
-    // completed-event statements like "Khách ABC đã thanh toán." are treated as context, not R3 commands.
+    const leadingIsCompletedContext =
+      hasLeading &&
+      !hadDeferredLeading &&
+      (leadingEndsSentence || (groupStartIdx === 0 && /[:,]$/.test(rawLeading))) &&
+      !leadingStartsWithImperative(leadingText) &&
+      isCompletedEventContext(leadingText);
+    // For a leading sentence ending in '.', '!', '?', newline, or completed-event context ending in ',',
+    // require an imperative start so statements like "Khách ABC đã thanh toán," stay context, not R3 commands.
     const leadingIsAction =
       hasLeading &&
+      !leadingIsCompletedContext &&
       isLeadingInstruction(leadingText) &&
       (!leadingEndsSentence || hadDeferredLeading || leadingStartsWithImperative(leadingText));
     const leadingIsNonGreeting =
@@ -844,14 +866,8 @@ export function extractCoworkerSegmentInfo(
     const runEnd = runEndFrom[groupStartIdx]!;
     const runAfter = allSpans[runEnd + 1];
     const rawRunTrailing = nfc.slice(allSpans[runEnd]!.end, runAfter ? runAfter.start : nfc.length);
-    const leadingNoPolite = hasLeading
-      ? normalizeTailForMatch(leadingText).replace(POLITE_LEAD_IN_NFC_RE, '').trim()
-      : '';
-    const leadingTaskMatch = leadingNoPolite.length > 0 ? leadingNoPolite.match(SEPARATE_TASK_LEAD_NFC_RE) : null;
     // Require an object after the verb so bare verbs like "Gửi" in "Gửi @Dy và @Vy báo giá" stay merged.
-    const leadingIsTask =
-      leadingTaskMatch !== null &&
-      !isTrivialTrailingText(leadingNoPolite.slice(leadingTaskMatch[0].length).trim());
+    const leadingIsTask = hasLeading && isTaskWithObject(leadingText);
     let groupEndIdx = runEnd;
     if (leadingIsNonGreeting && !leadingIsSharedContext && groupEndIdx > groupStartIdx) {
       groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing, leadingIsTask);
@@ -919,11 +935,7 @@ export function extractCoworkerSegmentInfo(
             ? spaceJoined
             : semiJoined;
         segments.push(chosen);
-        const omitForClassification =
-          leadingIsSharedContext &&
-          leadingEndsSentence &&
-          !leadingIsAction &&
-          isCompletedEventContext(effectiveLeading);
+        const omitForClassification = leadingIsCompletedContext;
         // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
         // (e.g. "các giao dịch chuyển khoản"); conditional/mixed risky tails always keep '; '.
         const chosenForClassification =

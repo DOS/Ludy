@@ -1366,5 +1366,53 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'outbound',
       });
     }
+
+    // Comma-terminated completed-event context stays in prompt and is excluded from classificationText.
+    const commaPaidSplitMsg = 'Khách ABC đã thanh toán, @Ly kiểm tra công nợ, @Dy gửi email cảm ơn';
+    const commaPaidFinance = extractCoworkerSegmentInfo(commaPaidSplitMsg, 'finance');
+    expect(commaPaidFinance.prompt).toBe('Khách ABC đã thanh toán; kiểm tra công nợ');
+    expect(detectR2R3ActionIntent(commaPaidFinance.classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(commaPaidSplitMsg, 'sales').classificationText),
+    ).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const commaPaidSharedMsg = 'Khách ABC đã thanh toán, @Ly và @Dy kiểm tra công nợ';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(commaPaidSharedMsg, key);
+      expect(info.prompt).toBe('Khách ABC đã thanh toán; kiểm tra công nợ');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
+    }
+
+    // Suffix clauses with ordinary tasks ("cập nhật CRM") after ',', 'và', 'rồi' route to the next coworker.
+    for (const sep of [', ', ' và ', ' rồi ']) {
+      const suffixTaskMsg = `Tóm tắt doanh thu @Vy${sep}cập nhật CRM @Dy`;
+      expect(extractCoworkerSegment(suffixTaskMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(suffixTaskMsg, 'sales')).toBe('cập nhật CRM');
+    }
+
+    // Explicit ';' splits a non-greeting lead with an unlisted verb from a following separate task.
+    const unlistedSemiMsg = 'Thiết kế banner @Uy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(unlistedSemiMsg, 'marketing')).toBe('Thiết kế banner');
+    expect(extractCoworkerSegment(unlistedSemiMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(unlistedSemiMsg, 'marketing').classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(unlistedSemiMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // "Xin chào" acts as a greeting just like "Chào" and never defers an R3 transfer to a referenced coworker.
+    const xinChaoMsg = 'Xin chào @Ly, chuyển khoản 5 triệu cho ABC @Dy';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(xinChaoMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(xinChaoMsg, 'sales').classificationText)).toBeNull();
   });
 });
