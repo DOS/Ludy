@@ -4,7 +4,7 @@
 // - Dispatch-time re-verification skips a member removed from a private project before the worker runs.
 // - Non-author non-admin member cannot attach a file to someone else's comment (403 + blob rollback).
 // - Cross-org, cross-task, and invalid UUID commentId are rejected (404/400 + blob rollback).
-// - task_attachment_comment_fk uses ON DELETE SET NULL (comment_id) for org_purge safety.
+// - No FK references ludy_kernel.task_comment from task_attachment (keeps append-only TRUNCATE guard intact).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -302,14 +302,15 @@ suite('invariant: task comment @mentions and comment attachment authorization (#
 
     expect(store.blobs.size).toBe(blobsBefore);
 
-    // Verify task_attachment_comment_fk uses ON DELETE SET NULL (comment_id) for org_purge safety.
-    const [fkRow] = await rows<{ confdeltype: string; def: string }>(
-      `SELECT confdeltype, pg_catalog.pg_get_constraintdef(oid) AS def
+    // Verify no FK references ludy_kernel.task_comment from ludy_projects.task_attachment,
+    // so task_comment's BEFORE TRUNCATE append-only trigger keeps firing first (purge-append-only.db.test.ts).
+    const fkRows = await rows<{ conname: string }>(
+      `SELECT conname
          FROM pg_catalog.pg_constraint
-        WHERE conname = 'task_attachment_comment_fk'
-          AND conrelid = 'ludy_projects.task_attachment'::regclass`,
+        WHERE conrelid = 'ludy_projects.task_attachment'::regclass
+          AND confrelid = 'ludy_kernel.task_comment'::regclass
+          AND contype = 'f'`,
     );
-    expect(fkRow?.confdeltype).toBe('n');
-    expect(fkRow?.def).toContain('ON DELETE SET NULL (comment_id)');
+    expect(fkRows).toEqual([]);
   });
 });

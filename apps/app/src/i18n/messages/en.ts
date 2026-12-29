@@ -62542,6 +62542,8 @@ export const en = {
       AGENT_ALREADY_PLACED: 'This AI coworker already holds another position',
       AGENT_RETIRED: 'This AI coworker is retired and cannot be turned back on',
       INVALID_TARGET: 'Invalid scope',
+      TASK_COMMENT_INVALID_MENTION: 'One or more mentioned members cannot access this organization or project.',
+      TASK_COMMENT_NOT_FOUND: 'Comment not found on this task.',
       TASK_NOT_FOUND: 'Task not found',
       TASK_CHECKED_OUT: 'An AI agent is working on this task, so it cannot be edited right now',
       TASK_STALE_REVISION: 'Someone else updated this task. Reload to see the latest version.',

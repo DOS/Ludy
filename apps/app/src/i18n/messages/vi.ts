@@ -62575,6 +62575,8 @@ export const vi = {
       AGENT_ALREADY_PLACED: 'Đồng nghiệp AI này đang giữ một vị trí khác',
       AGENT_RETIRED: 'Đồng nghiệp AI đã ngừng hẳn, không bật lại được',
       INVALID_TARGET: 'Phạm vi không hợp lệ',
+      TASK_COMMENT_INVALID_MENTION: 'Một số thành viên được nhắc tên không thuộc tổ chức hoặc dự án này',
+      TASK_COMMENT_NOT_FOUND: 'Không tìm thấy bình luận trên công việc này',
       TASK_NOT_FOUND: 'Không tìm thấy việc này',
       TASK_CHECKED_OUT: 'Đồng nghiệp AI đang xử lý việc này nên chưa sửa được',
       TASK_STALE_REVISION: 'Việc này vừa được người khác cập nhật; hãy tải lại để xem bản mới',
