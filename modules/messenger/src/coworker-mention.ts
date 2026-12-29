@@ -536,8 +536,14 @@ function leadingStartsWithImperative(text: string): boolean {
 }
 
 function isCompletedEventContext(text: string): boolean {
-  const clauses = text
-    .normalize('NFC')
+  const nfc = text.normalize('NFC');
+  // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); check per sentence
+  // before splitting on commas, sequence connectors, or "và".
+  for (const sentence of nfc.split(/[.!?\n]+/)) {
+    const vuaMatches = sentence.match(/(?<!\p{L})vừa(?!\p{L})/giu);
+    if (vuaMatches && vuaMatches.length >= 2) return false;
+  }
+  const clauses = nfc
     .split(/[.!?;,\n]+/)
     .flatMap((c) => c.split(STRICT_SEQ_CONNECTOR_NFC_RE))
     .flatMap((c) => c.split(COORD_CONJ_NFC_RE))
@@ -548,9 +554,6 @@ function isCompletedEventContext(text: string): boolean {
     if (detectR2R3ActionIntent(clause) === null) continue;
     sawRiskClause = true;
     if (NON_COMPLETED_GUARD_NFC_RE.test(clause)) return false;
-    // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); fail closed.
-    const vuaMatches = clause.match(/(?<!\p{L})vừa(?!\p{L})/giu);
-    if (vuaMatches && vuaMatches.length >= 2) return false;
     // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
     // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
     const remainder = clause.replace(COMPLETED_GOVERNED_RISK_NFC_RE, ' ');
@@ -793,6 +796,7 @@ export function extractCoworkerSegmentInfo(
     const visited: number[] = [];
     let curEnd = fromEndIdx;
     let curIsAction = fromIsAction;
+    let prevLinkEndedWithBreak = false;
     let result = false;
     while (curEnd + 1 < nSpans) {
       const curKey = curEnd * 2 + (curIsAction ? 1 : 0);
@@ -822,11 +826,11 @@ export function extractCoworkerSegmentInfo(
       }
       // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
       if (endsWithNonInstructionClause(cleanedBetween)) {
-        // Keep earlier valid links deferable; only this failing link caches false.
+        // Keep earlier valid links deferable only when the link entering curEnd did not end with a clause break.
         if (curEnd > fromEndIdx) {
           visited.pop();
           canDeferCache.set(curKey, false);
-          result = true;
+          result = !prevLinkEndedWithBreak;
         }
         break;
       }
@@ -867,6 +871,7 @@ export function extractCoworkerSegmentInfo(
         break;
       }
       if (!nextAfter) break;
+      prevLinkEndedWithBreak = rawBetweenEndsWithBreak;
       curEnd = nextEnd;
       curIsAction = betweenIsAction;
     }

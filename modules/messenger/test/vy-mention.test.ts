@@ -1191,6 +1191,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     for (const pendingDirectiveMsg of [
       'Đảm bảo đã thanh toán hóa đơn ABC trước 17h. @Ly và @Dy xử lý nhé',
       'Vừa chuyển khoản cho ABC vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
+      'Vừa chuyển khoản cho ABC, vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
+      'Vừa chuyển khoản cho ABC và vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
     ]) {
       for (const key of ['finance', 'sales'] as const) {
         const info = extractCoworkerSegmentInfo(pendingDirectiveMsg, key);
@@ -1576,5 +1578,23 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(newlineOwnerRefMsg, 'sales').classificationText)).toBeNull();
+
+    // A failing cc link after a hard break MUST NOT retroactively defer an earlier R3 transfer onto the next coworker.
+    for (const sep of [', ', '\n']) {
+      const breakThenCcMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC; @Dy${sep}gửi báo giá cho khách, cc @Vy`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(breakThenCcMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(breakThenCcMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(breakThenCcMsg, 'gm').classificationText)).toBeNull();
+    }
   });
 });
