@@ -11,6 +11,7 @@ import {
   type AiMeter as AiMeterData,
   type MessengerChannelView,
   type MessengerMentionCandidatesResult,
+  type MessengerMessageSearchHit,
   type MessengerMessageView,
   type ProjectMessengerCardPreviewCard,
   type TodayItem,
@@ -21,6 +22,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
@@ -44,6 +46,7 @@ import { UserAvatar } from './user-avatar.tsx';
 export type MessengerRightPanelState =
   | { readonly kind: 'profile'; readonly subject: MessengerProfileSubject }
   | { readonly kind: 'settings' }
+  | { readonly kind: 'search' }
   | { readonly kind: 'files' }
   | { readonly kind: 'pins' }
   | { readonly kind: 'thread'; readonly parentMessage: MessengerMessageView }
@@ -268,6 +271,7 @@ function ChannelSettingsPanelBody({
   onOpenProfile,
   onOpenWebhooks,
   onLeftChannel,
+  onChannelArchived,
 }: {
   channel: MessengerChannelView;
   members: readonly MessengerOrgMember[];
@@ -279,6 +283,7 @@ function ChannelSettingsPanelBody({
   onOpenProfile: (subject: MessengerProfileSubject) => void;
   onOpenWebhooks?: (() => void) | undefined;
   onLeftChannel: (channelId: string) => void;
+  onChannelArchived?: ((channelId: string) => void) | undefined;
 }) {
   const t = useTranslations('messenger.settings');
   const tCh = useTranslations('messenger.channel');
@@ -286,9 +291,24 @@ function ChannelSettingsPanelBody({
   const [addingOpen, setAddingOpen] = useState(false);
   const [addSearch, setAddSearch] = useState('');
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState(channel.name);
+  const [draftDescription, setDraftDescription] = useState(channel.description);
+  const [confirmArchive, setConfirmArchive] = useState(false);
+  const cancelArchiveRef = useRef<HTMLButtonElement>(null);
+  const archiveTriggerRef = useRef<HTMLButtonElement>(null);
+  const editTriggerRef = useRef<HTMLButtonElement>(null);
+  const editNameInputRef = useRef<HTMLInputElement>(null);
+  const archiveConfirmDescId = `messenger-archive-confirm-desc-${channel.id}`;
 
   const isDm = channel.kind === 'dm';
+  const isArchived = channel.archivedAt !== null;
   const isChannelOwner = channel.memberRole === 'owner';
+  // Matches backend rule in modules/messenger/src/channels.ts (update & archive).
+  const canManageChannel =
+    !isDm &&
+    canParticipate &&
+    (isChannelOwner || (channel.kind === 'public' && isOrgAdmin));
   const canAddMembers =
     !isDm &&
     canParticipate &&
@@ -298,6 +318,25 @@ function ChannelSettingsPanelBody({
     canParticipate &&
     (isChannelOwner || (channel.kind === 'public' && isOrgAdmin));
   const canLeave = !isDm && canParticipate && channel.isMember && Boolean(currentUserId);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraftName(channel.name);
+      setDraftDescription(channel.description);
+    }
+  }, [channel.name, channel.description, editing]);
+
+  useEffect(() => {
+    if (editing) {
+      editNameInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [editing]);
+
+  useEffect(() => {
+    if (confirmArchive) {
+      cancelArchiveRef.current?.focus({ preventScroll: true });
+    }
+  }, [confirmArchive]);
 
   const memberListQueryKey = orpc.messenger.memberList.queryOptions({
     input: { channelId: channel.id, limit: 200 },
@@ -311,11 +350,115 @@ function ChannelSettingsPanelBody({
     staleTime: 15_000,
   });
 
+  const invalidateChannelQueries = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelList',
+      }),
+      queryClient.invalidateQueries({
+        predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelGet',
+      }),
+    ]);
+  };
+
   const invalidateMembers = async () => {
     await queryClient.invalidateQueries({ queryKey: memberListQueryKey });
     await queryClient.invalidateQueries({
       predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelList',
     });
+  };
+
+  const updateChannel = useMutation(
+    orpc.messenger.channelUpdate.mutationOptions({
+      onMutate: () => ({
+        originOrg: captureCurrentOrg(),
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, _vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        setEditing(false);
+        toast(t('channelUpdated'), 'success');
+        await invalidateChannelQueries();
+      },
+      onError: (err, _vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        toast(errorMessage(err), 'error');
+      },
+    }),
+  );
+
+  const archiveChannel = useMutation(
+    orpc.messenger.channelArchive.mutationOptions({
+      onMutate: () => ({
+        originOrg: captureCurrentOrg(),
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        setConfirmArchive(false);
+        if (vars.archived) {
+          queryClient.removeQueries({ queryKey: memberListQueryKey });
+          toast(t('channelArchived'), 'success');
+          if (onChannelArchived) {
+            onChannelArchived(vars.channelId);
+          } else {
+            onLeftChannel(vars.channelId);
+          }
+          void invalidateChannelQueries();
+        } else {
+          toast(t('channelUnarchived'), 'success');
+          await invalidateChannelQueries();
+        }
+      },
+      onError: (err, _vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        setConfirmArchive(false);
+        toast(errorMessage(err), 'error');
+        requestAnimationFrame(() => archiveTriggerRef.current?.focus({ preventScroll: true }));
+      },
+    }),
+  );
+
+  const trimmedDraftName = draftName.trim();
+  const hasChannelChanges =
+    trimmedDraftName !== channel.name || draftDescription !== channel.description;
+  const canSaveChannelEdit =
+    trimmedDraftName.length >= 1 &&
+    trimmedDraftName.length <= 120 &&
+    draftDescription.length <= 500 &&
+    hasChannelChanges &&
+    !updateChannel.isPending;
+
+  const handleCancelEdit = () => {
+    setDraftName(channel.name);
+    setDraftDescription(channel.description);
+    setEditing(false);
+    requestAnimationFrame(() => editTriggerRef.current?.focus({ preventScroll: true }));
+  };
+
+  const handleCancelArchive = () => {
+    setConfirmArchive(false);
+    requestAnimationFrame(() => archiveTriggerRef.current?.focus({ preventScroll: true }));
   };
 
   const addMember = useMutation(
@@ -395,30 +538,139 @@ function ChannelSettingsPanelBody({
 
   return (
     <div className="space-y-4 p-4 text-xs" data-testid="messenger-settings-panel">
-      <div className="flex items-center gap-3 border-b border-border/60 pb-3">
-        <span
-          aria-hidden="true"
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-primary/30 bg-primary/15 text-base font-bold text-primary"
-        >
-          {channel.kind === 'dm' ? '@' : '#'}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-semibold text-foreground">{channel.name}</h3>
-          <p className="text-muted-foreground">
-            {channelKindLabel}
-            {!isDm && channelMembers.length > 0
-              ? ` · ${tCh('memberCount', { count: String(channelMembers.length) })}`
-              : ''}
-          </p>
+      <div className="space-y-3 border-b border-border/60 pb-3">
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden="true"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-primary/30 bg-primary/15 text-base font-bold text-primary"
+          >
+            {channel.kind === 'dm' ? '@' : '#'}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-sm font-semibold text-foreground">{channel.name}</h3>
+              {isArchived ? (
+                <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-xs">
+                  {tCh('archivedBadge')}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="text-muted-foreground">
+              {channelKindLabel}
+              {!isDm && channelMembers.length > 0
+                ? ` · ${tCh('memberCount', { count: String(channelMembers.length) })}`
+                : ''}
+            </p>
+          </div>
+          {canManageChannel && !editing ? (
+            <Button
+              ref={editTriggerRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setDraftName(channel.name);
+                setDraftDescription(channel.description);
+                setEditing(true);
+              }}
+              className="min-h-11 shrink-0 gap-1 px-2 text-xs md:min-h-8"
+              data-testid="messenger-settings-edit-btn"
+            >
+              <ProjectIcon name="edit" className="size-3.5" />
+              <span>{t('editChannel')}</span>
+            </Button>
+          ) : null}
         </div>
-      </div>
 
-      {channel.description ? (
-        <div className="space-y-1">
-          <div className="font-semibold text-foreground">{t('descriptionHeading')}</div>
-          <p className="leading-relaxed text-muted-foreground">{channel.description}</p>
-        </div>
-      ) : null}
+        {editing && canManageChannel ? (
+          <form
+            className="space-y-2.5 rounded-lg border border-border/70 bg-background/80 p-3"
+            data-testid="messenger-settings-edit-form"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.stopPropagation();
+                handleCancelEdit();
+              }
+            }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canSaveChannelEdit) return;
+              updateChannel.mutate({
+                channelId: channel.id,
+                ...(trimmedDraftName !== channel.name ? { name: trimmedDraftName } : {}),
+                ...(draftDescription !== channel.description ? { description: draftDescription } : {}),
+              });
+            }}
+          >
+            <div className="space-y-1">
+              <label htmlFor={`messenger-edit-name-${channel.id}`} className="block text-xs font-medium text-foreground">
+                {t('nameLabel')}
+              </label>
+              <Input
+                ref={editNameInputRef}
+                id={`messenger-edit-name-${channel.id}`}
+                value={draftName}
+                maxLength={120}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder={t('namePlaceholder')}
+                className="min-h-11 text-xs md:min-h-8"
+                data-testid="messenger-settings-name-input"
+              />
+              {trimmedDraftName.length === 0 ? (
+                <p className="text-xs text-destructive">{t('nameRequired')}</p>
+              ) : null}
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label htmlFor={`messenger-edit-desc-${channel.id}`} className="text-xs font-medium text-foreground">
+                  {t('descriptionLabel')}
+                </label>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {t('descriptionCount', { count: String(draftDescription.length) })}
+                </span>
+              </div>
+              <Textarea
+                id={`messenger-edit-desc-${channel.id}`}
+                value={draftDescription}
+                maxLength={500}
+                rows={3}
+                onChange={(e) => setDraftDescription(e.target.value)}
+                placeholder={t('descriptionPlaceholder')}
+                className="resize-none text-xs"
+                data-testid="messenger-settings-description-input"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleCancelEdit}
+                className="min-h-11 text-xs md:min-h-8"
+                data-testid="messenger-settings-edit-cancel"
+              >
+                {t('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!canSaveChannelEdit}
+                className="min-h-11 text-xs md:min-h-8"
+                data-testid="messenger-settings-edit-save"
+              >
+                {updateChannel.isPending ? t('saving') : t('saveChanges')}
+              </Button>
+            </div>
+          </form>
+        ) : channel.description ? (
+          <div className="space-y-1">
+            <div className="font-semibold text-foreground">{t('descriptionHeading')}</div>
+            <p className="leading-relaxed text-muted-foreground">{channel.description}</p>
+          </div>
+        ) : canManageChannel ? (
+          <p className="text-muted-foreground">{t('noDescription')}</p>
+        ) : null}
+      </div>
 
       {!isDm ? (
         <div className="space-y-2.5">
@@ -585,7 +837,7 @@ function ChannelSettingsPanelBody({
         </div>
       ) : null}
 
-      {(!isDm && onOpenWebhooks && isOrgAdmin) || canLeave ? (
+      {(!isDm && onOpenWebhooks && isOrgAdmin) || canManageChannel || canLeave ? (
         <div className="space-y-2 border-t border-border/60 pt-3">
           {!isDm && onOpenWebhooks && isOrgAdmin ? (
             <Button
@@ -598,6 +850,78 @@ function ChannelSettingsPanelBody({
               <span>{tCh('webhooks')}</span>
               <ProjectIcon name="chevronRight" className="size-3.5 text-muted-foreground" />
             </Button>
+          ) : null}
+
+          {canManageChannel ? (
+            isArchived ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={archiveChannel.isPending}
+                onClick={() => archiveChannel.mutate({ channelId: channel.id, archived: false })}
+                className="min-h-11 w-full gap-1.5 text-xs md:min-h-8"
+                data-testid="messenger-settings-unarchive-btn"
+              >
+                <ProjectIcon name="archive" className="size-3.5" />
+                <span>{t('unarchiveChannel')}</span>
+              </Button>
+            ) : confirmArchive ? (
+              <div
+                role="alertdialog"
+                aria-label={t('archiveChannel')}
+                aria-describedby={archiveConfirmDescId}
+                className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5"
+                data-testid="messenger-settings-archive-confirm-box"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                    event.stopPropagation();
+                    handleCancelArchive();
+                  }
+                }}
+              >
+                <p id={archiveConfirmDescId} className="text-xs leading-relaxed font-medium text-destructive">
+                  {t('archiveConfirm')}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    ref={cancelArchiveRef}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleCancelArchive}
+                    className="min-h-11 flex-1 text-xs md:min-h-8"
+                    data-testid="messenger-settings-archive-cancel"
+                  >
+                    {t('cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    disabled={archiveChannel.isPending}
+                    onClick={() => archiveChannel.mutate({ channelId: channel.id, archived: true })}
+                    className="min-h-11 flex-1 text-xs md:min-h-8"
+                    data-testid="messenger-settings-archive-confirm"
+                  >
+                    {t('archiveChannel')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                ref={archiveTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmArchive(true)}
+                className="min-h-11 w-full gap-1.5 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive md:min-h-8"
+                data-testid="messenger-settings-archive-btn"
+              >
+                <ProjectIcon name="archive" className="size-3.5" />
+                <span>{t('archiveChannel')}</span>
+              </Button>
+            )
           ) : null}
 
           {canLeave ? (
@@ -645,6 +969,226 @@ function ChannelSettingsPanelBody({
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function ChannelSearchPanelBody({
+  channel,
+  memberNames,
+  gmName,
+  onSelectHit,
+}: {
+  channel: MessengerChannelView;
+  memberNames: ReadonlyMap<string, string>;
+  gmName: string;
+  onSelectHit: (hit: MessengerMessageSearchHit) => void;
+}) {
+  const t = useTranslations('messenger.search');
+  const f = useFormat();
+  const [queryText, setQueryText] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const isArchived = channel.archivedAt !== null;
+
+  useEffect(() => {
+    if (!isArchived) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [isArchived]);
+
+  useEffect(() => {
+    const trimmed = queryText.trim();
+    if (trimmed.length < 2) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [queryText]);
+
+  const searchEnabled = !isArchived && debouncedQuery.length >= 2;
+  const searchQuery = useQuery({
+    ...orpc.messenger.messageSearch.queryOptions({
+      input: {
+        q: debouncedQuery.slice(0, 100),
+        channelId: channel.id,
+        limit: 20,
+      },
+    }),
+    enabled: searchEnabled,
+    staleTime: 15_000,
+  });
+
+  if (isArchived) {
+    return (
+      <div
+        className="flex flex-col items-center justify-center space-y-2 p-6 text-center"
+        data-testid="messenger-search-panel"
+      >
+        <ProjectIcon name="archive" className="size-7 text-muted-foreground/60" />
+        <p className="text-xs text-muted-foreground" data-testid="messenger-search-archived">
+          {t('archivedDisabled')}
+        </p>
+      </div>
+    );
+  }
+
+  const hits = searchQuery.data?.hits ?? [];
+  const trimmedCurrent = queryText.trim();
+
+  return (
+    <div className="flex h-full flex-col" data-testid="messenger-search-panel">
+      <div className="shrink-0 border-b border-border/60 p-3">
+        <div className="relative flex items-center">
+          <NavIcon
+            name="search"
+            className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground"
+          />
+          <Input
+            ref={inputRef}
+            type="search"
+            value={queryText}
+            maxLength={100}
+            onChange={(e) => setQueryText(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing && queryText.length > 0) {
+                event.stopPropagation();
+                setQueryText('');
+                setDebouncedQuery('');
+              }
+            }}
+            placeholder={t('placeholder')}
+            aria-label={t('inputLabel')}
+            className="min-h-11 pr-9 pl-8 text-xs md:min-h-9"
+            data-testid="messenger-search-input"
+          />
+          {queryText.length > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('clearLabel')}
+              onClick={() => {
+                setQueryText('');
+                setDebouncedQuery('');
+                inputRef.current?.focus({ preventScroll: true });
+              }}
+              className="absolute right-0.5 min-h-11 min-w-11 text-muted-foreground hover:text-foreground md:min-h-7 md:min-w-7"
+              data-testid="messenger-search-clear"
+            >
+              <NavIcon name="close" className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {trimmedCurrent.length < 2 ? (
+          <p className="py-6 text-center text-xs text-muted-foreground" data-testid="messenger-search-hint">
+            {t('minCharsHint')}
+          </p>
+        ) : searchQuery.isPending || debouncedQuery !== trimmedCurrent ? (
+          <div aria-busy="true" className="space-y-2.5">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="space-y-1.5 rounded-lg border border-border/50 p-2.5">
+                <Skeleton className="h-3 w-28" />
+                <Skeleton className="h-3.5 w-full" />
+              </div>
+            ))}
+          </div>
+        ) : searchQuery.error ? (
+          <div className="space-y-2 py-2">
+            <ErrorText>{errorMessage(searchQuery.error)}</ErrorText>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void searchQuery.refetch()}
+              className="min-h-11 text-xs md:min-h-8"
+            >
+              {t('retry')}
+            </Button>
+          </div>
+        ) : hits.length === 0 ? (
+          <div
+            className="flex flex-col items-center justify-center space-y-1.5 py-8 text-center"
+            data-testid="messenger-search-empty"
+          >
+            <NavIcon name="search" className="size-6 text-muted-foreground/60" />
+            <p className="text-xs font-medium text-foreground">{t('emptyTitle')}</p>
+            <p className="max-w-60 text-xs text-muted-foreground">
+              {t('emptyBody', { query: debouncedQuery })}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t('resultCount', { count: String(hits.length) })}
+            </p>
+            <ul className="space-y-1.5" data-testid="messenger-search-results">
+              {hits.map((hit) => {
+                const authorLabel =
+                  hit.senderKind === 'vy'
+                    ? gmName
+                    : hit.senderKind === 'system'
+                      ? t('systemSender')
+                      : hit.senderKind === 'app'
+                        ? t('appSender')
+                        : hit.authorUserId
+                          ? memberNames.get(hit.authorUserId) ??
+                            memberNames.get(hit.authorUserId.toLowerCase()) ??
+                            t('unknownSender')
+                          : t('unknownSender');
+                return (
+                  <li key={hit.messageId}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectHit(hit)}
+                      className="flex min-h-11 w-full flex-col gap-1 rounded-lg border border-border/70 bg-background/70 p-2.5 text-left transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none"
+                      data-testid={`messenger-search-hit-${hit.messageId}`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <UserAvatar
+                            name={authorLabel}
+                            seed={hit.authorUserId ?? hit.senderKind}
+                            size="xs"
+                            rounded="md"
+                            isAi={hit.senderKind === 'vy'}
+                            isApp={hit.senderKind === 'app'}
+                            isSystem={hit.senderKind === 'system'}
+                          />
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {authorLabel}
+                          </span>
+                        </div>
+                        <time
+                          dateTime={hit.createdAt}
+                          className="shrink-0 text-xs tabular-nums text-muted-foreground"
+                        >
+                          {f.date(hit.createdAt)}
+                        </time>
+                      </div>
+                      <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                        {hit.excerpt}
+                      </p>
+                      {hit.parentMessageId ? (
+                        <Badge variant="outline" className="w-fit px-1.5 py-0 text-xs">
+                          {t('threadReplyBadge')}
+                        </Badge>
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -833,11 +1377,16 @@ export interface MessengerChatRightPanelProps {
   projectsEnabled: boolean;
   cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null> | undefined;
   live: boolean;
+  highlightedMessageId?: string | null | undefined;
+  highlightSeq?: number | undefined;
+  onHighlightTargetRendered?: ((messageId: string) => void) | undefined;
   onClose: () => void;
   onOpenProfile: (subject: MessengerProfileSubject) => void;
   onStartDm: (userId: string) => void;
   onOpenWebhooks?: (() => void) | undefined;
   onLeftChannel: (channelId: string) => void;
+  onChannelArchived?: ((channelId: string) => void) | undefined;
+  onSelectSearchHit?: ((hit: MessengerMessageSearchHit) => void) | undefined;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
   onSaveThreadNote?: ((rootMessageId: string) => void) | undefined;
@@ -882,11 +1431,16 @@ export function MessengerChatRightPanel({
   projectsEnabled,
   cardPreviews,
   live,
+  highlightedMessageId = null,
+  highlightSeq = 0,
+  onHighlightTargetRendered,
   onClose,
   onOpenProfile,
   onStartDm,
   onOpenWebhooks,
   onLeftChannel,
+  onChannelArchived,
+  onSelectSearchHit,
   onToggleReaction,
   onCreateTask,
   onSaveThreadNote,
@@ -969,13 +1523,15 @@ export function MessengerChatRightPanel({
       ? t('profileTitle')
       : panel.kind === 'settings'
         ? t('settingsTitle')
-        : panel.kind === 'files'
-          ? t('filesTitle')
-          : panel.kind === 'pins'
-            ? t('pinsTitle')
-            : panel.kind === 'thread'
-              ? t('threadTitle')
-              : gmName;
+        : panel.kind === 'search'
+          ? t('searchTitle')
+          : panel.kind === 'files'
+            ? t('filesTitle')
+            : panel.kind === 'pins'
+              ? t('pinsTitle')
+              : panel.kind === 'thread'
+                ? t('threadTitle')
+                : gmName;
 
   return (
     <>
@@ -1032,6 +1588,9 @@ export function MessengerChatRightPanel({
             permissionsLoaded={permissionsLoaded}
             aiStatus={aiStatus}
             live={live}
+            highlightedMessageId={highlightedMessageId}
+            highlightSeq={highlightSeq}
+            onHighlightTargetRendered={onHighlightTargetRendered}
             onClose={onClose}
             onOpenProfile={onOpenProfile}
             onStartDm={onStartDm}
@@ -1114,6 +1673,15 @@ export function MessengerChatRightPanel({
                   onOpenProfile={onOpenProfile}
                   onOpenWebhooks={onOpenWebhooks}
                   onLeftChannel={onLeftChannel}
+                  onChannelArchived={onChannelArchived}
+                />
+              ) : panel.kind === 'search' ? (
+                <ChannelSearchPanelBody
+                  key={channel.id}
+                  channel={channel}
+                  memberNames={memberNames}
+                  gmName={gmName}
+                  onSelectHit={(hit) => onSelectSearchHit?.(hit)}
                 />
               ) : panel.kind === 'files' ? (
                 <FilesLinksPanelBody

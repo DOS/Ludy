@@ -589,3 +589,65 @@ export function buildMessengerMessagePermalink(
   if (parentMessageId) params.set('thread', parentMessageId);
   return `${base}?${params.toString()}`;
 }
+
+export const MESSENGER_NEAR_BOTTOM_THRESHOLD_PX = 120;
+
+/** Returns true when a scrollable timeline is already near its bottom edge. */
+export function isNearTimelineBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx = MESSENGER_NEAR_BOTTOM_THRESHOLD_PX,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= thresholdPx;
+}
+
+function compareMessagesChronological(a: MessengerMessageView, b: MessengerMessageView): number {
+  const byTime = a.createdAt.localeCompare(b.createdAt);
+  if (byTime !== 0) return byTime;
+  return a.id.localeCompare(b.id);
+}
+
+/** Returns the chronologically latest message in a list, or null when empty. */
+export function findLatestMessage(
+  messages: readonly MessengerMessageView[],
+): MessengerMessageView | null {
+  if (messages.length === 0) return null;
+  let latest = messages[0]!;
+  for (let i = 1; i < messages.length; i += 1) {
+    const candidate = messages[i]!;
+    if (compareMessagesChronological(candidate, latest) > 0) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves the ID of the first unread message for the "Unread messages" divider,
+ * matching backend unread accounting (non-deleted messages not authored by currentUserId).
+ * If unreadCount exceeds the loaded window, returns the oldest eligible loaded message.
+ */
+export function findFirstUnreadMessageId(
+  messages: readonly MessengerMessageView[],
+  unreadCount: number,
+  currentUserId: string | undefined,
+): string | null {
+  if (!Number.isFinite(unreadCount) || unreadCount <= 0 || messages.length === 0) {
+    return null;
+  }
+  const currentLower = currentUserId?.toLowerCase() ?? null;
+  const eligible = messages
+    .filter((m) => {
+      if (m.deletedAt !== null) return false;
+      if (isOptimisticMessageId(m.id)) return false;
+      if (currentLower && m.authorUserId && m.authorUserId.toLowerCase() === currentLower) {
+        return false;
+      }
+      return true;
+    })
+    .toSorted(compareMessagesChronological);
+  if (eligible.length === 0) return null;
+  const idx = Math.max(0, eligible.length - Math.floor(unreadCount));
+  return eligible[idx]?.id ?? null;
+}

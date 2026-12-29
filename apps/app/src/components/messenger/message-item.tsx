@@ -268,6 +268,7 @@ export interface MessengerMessageItemProps {
   memberProfiles?: ReadonlyMap<string, MessengerProfileSubject> | undefined;
   coworkers?: readonly MessengerMentionCandidateCoworker[] | undefined;
   compact?: boolean | undefined;
+  highlighted?: boolean | undefined;
   canApprove: boolean;
   isOrgAdmin?: boolean | undefined;
   canManageCoworkers?: boolean | undefined;
@@ -298,6 +299,7 @@ export function MessengerMessageItem({
   memberProfiles,
   coworkers,
   compact = false,
+  highlighted = false,
   canApprove,
   isOrgAdmin,
   canManageCoworkers = false,
@@ -485,10 +487,12 @@ export function MessengerMessageItem({
         compact ? 'py-1' : 'pt-2.5 pb-1.5',
         isVy && 'bg-proposal/5',
         toolbarPinned && 'bg-muted/40',
+        highlighted && 'bg-primary/10 ring-2 ring-primary/50',
         optimistic && 'opacity-70',
       )}
       data-testid={`messenger-message-${message.id}`}
       data-compact={compact ? 'true' : undefined}
+      data-highlighted={highlighted ? 'true' : undefined}
       data-menu-open={toolbarPinned ? 'true' : undefined}
     >
       <div className="flex items-start gap-3">
