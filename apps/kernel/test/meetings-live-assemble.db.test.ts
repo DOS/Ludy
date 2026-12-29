@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import { BlobNotFoundError, DomainError, Runtime, fileKey, sha256Hex, type BlobStore, type CredentialBroker, type UserActor } from '@ludy/kernel-runtime';
+import { BlobNotFoundError, DomainError, Runtime, fileKey, memberVyRuntime, sha256Hex, type BlobStore, type CredentialBroker, type UserActor } from '@ludy/kernel-runtime';
 import { hashExtensionSecret } from '../src/auth-extension.ts';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -21,7 +21,7 @@ import { createHttpApp, type HttpDeps } from '../src/http.ts';
 import { assembleLivePieces } from '../src/meetings-live-assemble.ts';
 import type { MediaMeasurer } from '../src/meetings-measure.ts';
 import { runMeetingsRetention, sweepMeetingMedia } from '../src/meetings-retention.ts';
-import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia } from '../src/meetings-transcribe.ts';
+import { meetingsTranscribeBusyDeferral, runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia } from '../src/meetings-transcribe.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -977,18 +977,245 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       recorderUserId: userIds.get('recorder'),
     });
 
-    const privateResults = await rows<{ feature: string; status: string; private_read: boolean }>(
-      `SELECT feature, status, private_read FROM ludy_kernel.member_vy_result
+    const privateResults = await rows<{ id: string; feature: string; status: string; private_read: boolean; source_result_id: string | null }>(
+      `SELECT id, feature, status, private_read, source_result_id FROM ludy_kernel.member_vy_result
        WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2
        ORDER BY feature`,
       [orgId, meetingId],
     );
-    expect(privateResults).toEqual([
+    const transcribeRes = privateResults.find((r) => r.feature === 'meetings.transcribe');
+    const summaryRes = privateResults.find((r) => r.feature === 'meetings.summary');
+    expect(privateResults.map(({ feature, status, private_read }) => ({ feature, status, private_read }))).toEqual([
       { feature: 'meetings.summary', status: 'ready', private_read: true },
       { feature: 'meetings.transcribe', status: 'ready', private_read: true },
     ]);
+    // Chained post-call summary is bound directly to the exact source transcript result row (#13488).
+    expect(transcribeRes?.id).toBeTruthy();
+    expect(summaryRes?.source_result_id).toBe(transcribeRes?.id);
     // Strictly zero org-visible transcript or summary rows until the recorder explicitly clicks publish/copy.
     expect(await count('SELECT 1 FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);
     expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);
+  });
+
+  it('hardens post-call auto-summary redaction race under meeting lock and supports bounded VY_RUN_BUSY deferral on PostgreSQL (#13488)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'meetings.transcribe' };
+    const recorderId = userIds.get('recorder')!;
+    const extBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    await rows(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Ext HardeningTest', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
+      [orgId, randomUUID(), recorderId, hashExtensionSecret(extBearer)],
+    );
+
+    const createFinalizedMeeting = async (title: string): Promise<string> => {
+      const createdRes = await app.request('/api/rpc/meetings/create', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+        body: JSON.stringify({ json: { title, visibility: 'attendees', consentMethod: 'told_at_start', keepVideo: false, liveNotes: false } }),
+      });
+      expect(createdRes.status).toBe(200);
+      const id = String(((await createdRes.json()) as { json?: { meetingId?: string } }).json?.meetingId);
+      expect((await sendChunk('recorder', id, 0, piece('h0', 0), { bearer: extBearer })).status).toBe(200);
+      expect((await sendChunk('recorder', id, 1, piece('h1', 1), { bearer: extBearer })).status).toBe(200);
+      sandbox.seconds = 30;
+      const done = await click('recorder', id, extBearer, { finalize: true, expectedLengthSeconds: 30 });
+      expect(done.status).toBe(200);
+      return id;
+    };
+
+    const meetingA = await createFinalizedMeeting('Hop khoa redaction 13488');
+
+    // 1. Worker-only SECURITY DEFINER guard on ludy_meetings.meeting_post_call_lock:
+    //    ludy_app and cross-org system context fail with 42501; valid worker system context returns true/false accurately.
+    const appLockDenied = await pool
+      .query('SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid)', [orgId, meetingA, recorderId])
+      .then(() => null, (e: unknown) => e);
+    expect((appLockDenied as { code?: string })?.code).toBe('42501');
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      await wc.query('SAVEPOINT cross_org');
+      const crossOrgErr = await wc
+        .query('SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid)', [randomUUID(), meetingA, recorderId])
+        .then(() => null, (e: unknown) => e);
+      expect((crossOrgErr as { code?: string })?.code).toBe('42501');
+      await wc.query('ROLLBACK TO SAVEPOINT cross_org');
+      const okTrue = await wc.query<{ ok: boolean }>('SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid) AS ok', [orgId, meetingA, recorderId]);
+      expect(okTrue.rows[0]?.ok).toBe(true);
+      const wrongRecorder = await wc.query<{ ok: boolean }>('SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid) AS ok', [orgId, meetingA, randomUUID()]);
+      expect(wrongRecorder.rows[0]?.ok).toBe(false);
+    } finally {
+      await wc.query('ROLLBACK').catch(() => undefined);
+      wc.release();
+    }
+
+    // 2. Concurrent redaction lock test: start and finish meetings.transcribe (leaving ready source result),
+    //    then hold FOR NO KEY UPDATE on ludy_meetings.meeting (as meetings.transcript.redact does), launch
+    //    start_daily(..., sourceResultId) concurrently, drop private results while holding the lock, commit,
+    //    and assert start_daily wakes up and rejects with SOURCE_RESULT_GONE (zero meetings.summary rows created).
+    const trStart = await worker.execute<{ runId: string; resultId: string; agentId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: recorderId, feature: 'meetings.transcribe', subjectId: meetingA },
+      { actor: SYSTEM, orgId },
+    );
+    await memberVyRuntime(worker, orgId, { agentId: trStart.agentId, runId: trStart.runId }).execute('kernel.member_vy.result.store', {
+      runId: trStart.runId,
+      outcome: { status: 'ready', body: JSON.stringify([{ startSeconds: 0, endSeconds: 10, speakerLabel: 'S1', text: 'So dien thoai bi mat' }]) },
+    });
+    await worker.execute('kernel.member_vy.run.finish', { runId: trStart.runId, errorCode: null }, { actor: SYSTEM, orgId });
+
+    const lockHolder = new pg.Client({ connectionString: adminUrl });
+    await lockHolder.connect();
+    try {
+      await lockHolder.query('BEGIN');
+      await lockHolder.query('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, meetingA]);
+      const racingStart = worker.execute(
+        'kernel.member_vy.run.start_daily',
+        { userId: recorderId, feature: 'meetings.summary', subjectId: meetingA, sourceResultId: trStart.resultId },
+        { actor: SYSTEM, orgId },
+      );
+      // Wait for racingStart to block on the meeting FOR SHARE lock inside meeting_post_call_lock.
+      let blocked = false;
+      for (let i = 0; i < 40; i++) {
+        const waits = await rows<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%meeting_post_call_lock%'`,
+        );
+        if (Number(waits[0]?.n ?? 0) > 0) {
+          blocked = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(blocked).toBe(true);
+      // Simulate redaction deleting the source transcript result row under the meeting lock, then commit.
+      await lockHolder.query('DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2', [orgId, trStart.resultId]);
+      await lockHolder.query('COMMIT');
+      await refusedWith(() => racingStart, 'SOURCE_RESULT_GONE');
+    } finally {
+      await lockHolder.query('ROLLBACK').catch(() => undefined);
+      await lockHolder.end();
+    }
+    expect(
+      await count("SELECT 1 FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2 AND feature = 'meetings.summary'", [orgId, meetingA]),
+    ).toBe(0);
+
+    // 3. Mid-summary source deletion guard & source_result_id immutability:
+    //    Re-create a ready transcribe result, bind a running summary run to it, confirm UPDATE of source_result_id is blocked,
+    //    then delete the source transcript result and confirm storing ready summary fails with SOURCE_RESULT_GONE while failing the run succeeds.
+    const tr2 = await worker.execute<{ runId: string; resultId: string; agentId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: recorderId, feature: 'meetings.transcribe', subjectId: meetingA },
+      { actor: SYSTEM, orgId },
+    );
+    await memberVyRuntime(worker, orgId, { agentId: tr2.agentId, runId: tr2.runId }).execute('kernel.member_vy.result.store', {
+      runId: tr2.runId,
+      outcome: { status: 'ready', body: JSON.stringify([{ startSeconds: 0, endSeconds: 10, speakerLabel: 'S1', text: 'Noi dung 2' }]) },
+    });
+    await worker.execute('kernel.member_vy.run.finish', { runId: tr2.runId, errorCode: null }, { actor: SYSTEM, orgId });
+
+    const sumBound = await worker.execute<{ runId: string; resultId: string; agentId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: recorderId, feature: 'meetings.summary', subjectId: meetingA, sourceResultId: tr2.resultId },
+      { actor: SYSTEM, orgId },
+    );
+    const mutateSource = await admin((c) =>
+      c.query('UPDATE ludy_kernel.member_vy_result SET source_result_id = $3 WHERE org_id = $1 AND id = $2', [orgId, sumBound.resultId, randomUUID()]).then(
+        () => null,
+        (e: unknown) => e,
+      ),
+    );
+    expect((mutateSource as { code?: string })?.code).toBe('42501');
+
+    // Delete source transcript result mid-summary; storing status='ready' must fail with SOURCE_RESULT_GONE.
+    await rows('DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2', [orgId, tr2.resultId]);
+    const sumVy = memberVyRuntime(worker, orgId, { agentId: sumBound.agentId, runId: sumBound.runId });
+    await refusedWith(
+      () =>
+        sumVy.execute('kernel.member_vy.result.store', {
+          runId: sumBound.runId,
+          outcome: { status: 'ready', body: JSON.stringify({ summary: 'Stale', decisions: [], actionItems: [] }) },
+        }),
+      'SOURCE_RESULT_GONE',
+    );
+    // Closing the bound summary run as failed remains allowed after source deletion.
+    await sumVy.execute('kernel.member_vy.result.store', {
+      runId: sumBound.runId,
+      outcome: { status: 'failed', errorCode: 'RUN_CANCELLED' },
+    });
+    await worker.execute('kernel.member_vy.run.finish', { runId: sumBound.runId, errorCode: 'RUN_CANCELLED' }, { actor: SYSTEM, orgId });
+
+    // 4. VY_RUN_BUSY deferral flow on PostgreSQL: while another meetings.transcribe run is active for the recorder,
+    //    a second finalized meeting returns 'busy' with audio_used_at untouched and produces a bounded deferral;
+    //    once the first run finishes, executing the deferred job succeeds and binds summary -> transcribe cleanly.
+    const meetingB = await createFinalizedMeeting('Hop bi VY_RUN_BUSY 13488');
+    const busyBlocker = await worker.execute<{ runId: string; resultId: string; agentId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: recorderId, feature: 'meetings.transcribe', subjectId: meetingA },
+      { actor: SYSTEM, orgId },
+    );
+    const transcribeDeps = {
+      runtime: worker,
+      store,
+      broker,
+      measurer,
+      provider: {
+        baseURL: 'https://stt.test/v1',
+        apiKey: 'test-key',
+        model: 'whisper-1',
+        fetch: (async () =>
+          new Response(JSON.stringify({ segments: [{ start: 0, end: 12, text: 'Noi dung cuoc hop B' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })) as typeof fetch,
+      },
+      summaryWriter: {
+        writePostCallSummary: vi.fn(async () => ({
+          body: JSON.stringify({ summary: 'Tom tat cuoc hop B', decisions: [], actionItems: [] }),
+        })),
+      },
+      price: { inputPerMTok: '0.10', outputPerMTok: '0.40', audioPerMinute: '0.006' },
+    };
+
+    const initialJob = { orgId, meetingId: meetingB, autoStart: true as const };
+    expect(await runMeetingsTranscribe(transcribeDeps, initialJob)).toBe('busy');
+    const beforeDefer = (await rows<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingB]))[0];
+    expect(beforeDefer?.audio_used_at).toBeNull();
+
+    const deferred = meetingsTranscribeBusyDeferral(initialJob);
+    expect(deferred).not.toBeNull();
+    expect(deferred!.data.deferAttempt).toBe(1);
+
+    // Finish the blocking run, then execute the deferred job: succeeds with zero duplicate runs and bound source_result_id.
+    await memberVyRuntime(worker, orgId, { agentId: busyBlocker.agentId, runId: busyBlocker.runId }).execute('kernel.member_vy.result.store', {
+      runId: busyBlocker.runId,
+      outcome: { status: 'failed', errorCode: 'RUN_CANCELLED' },
+    });
+    await worker.execute('kernel.member_vy.run.finish', { runId: busyBlocker.runId, errorCode: 'RUN_CANCELLED' }, { actor: SYSTEM, orgId });
+
+    expect(await runMeetingsTranscribe(transcribeDeps, deferred!.data)).toBe('succeeded');
+    const afterDefer = (await rows<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingB]))[0];
+    expect(afterDefer?.audio_used_at).not.toBeNull();
+    const bResults = await rows<{ id: string; feature: string; status: string; source_result_id: string | null }>(
+      `SELECT id, feature, status, source_result_id FROM ludy_kernel.member_vy_result
+       WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2
+       ORDER BY feature`,
+      [orgId, meetingB],
+    );
+    expect(bResults.map(({ feature, status }) => ({ feature, status }))).toEqual([
+      { feature: 'meetings.summary', status: 'ready' },
+      { feature: 'meetings.transcribe', status: 'ready' },
+    ]);
+    expect(bResults.find((r) => r.feature === 'meetings.summary')?.source_result_id).toBe(
+      bResults.find((r) => r.feature === 'meetings.transcribe')?.id,
+    );
+    // Re-running a stale deferred attempt after audio_used_at is stamped skips cleanly with zero duplicate billing,
+    // and calling meetings.post_call.mark_used a second time returns marked=false atomically.
+    expect(await runMeetingsTranscribe(transcribeDeps, deferred!.data)).toBe('skipped');
+    expect(await worker.execute<{ meetingId: string; marked: boolean }>('meetings.post_call.mark_used', { meetingId: meetingB }, { actor: SYSTEM, orgId })).toEqual({
+      meetingId: meetingB,
+      marked: false,
+    });
   });
 });
