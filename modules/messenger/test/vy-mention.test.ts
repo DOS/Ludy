@@ -191,4 +191,61 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       ),
     ).toBe('tóm tắt doanh thu rồi gửi cho @Ly Nguyễn xem nhé');
   });
+
+  it('bounds shared prompt segments for adjacent multi-coworker mentions at the next coworker boundary (#13435)', () => {
+    const leadingGroupMsg = '@Vy @Ly tom tat doanh thu; @Dy gui bao gia';
+    expect(extractCoworkerSegment(leadingGroupMsg, 'gm')).toBe('tom tat doanh thu');
+    expect(extractCoworkerSegment(leadingGroupMsg, 'finance')).toBe('tom tat doanh thu');
+    expect(extractCoworkerSegment(leadingGroupMsg, 'sales')).toBe('gui bao gia');
+
+    // Bounded shared segment prevents R2/R3 bleed from @Dy's clause into @Vy and @Ly.
+    const diacriticsMsg = '@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(diacriticsMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(diacriticsMsg, 'finance'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(diacriticsMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Connector-separated adjacent mentions share only their own clause.
+    const connectorMsg = '@Vy và @Ly tóm tắt doanh thu; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(connectorMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(connectorMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(connectorMsg, 'sales')).toBe('gửi báo giá');
+
+    // Three adjacent mentions stop at a fourth non-adjacent coworker mention.
+    const trioMsg = '@Vy @Ly @Uy tóm tắt doanh thu; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(trioMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(trioMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(trioMsg, 'marketing')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(trioMsg, 'sales')).toBe('gửi báo giá');
+
+    // Middle adjacent group is bounded on both sides.
+    const middleGroupMsg = '@Dy gửi báo giá; @Vy @Ly tóm tắt doanh thu; @Uy chạy quảng cáo';
+    expect(extractCoworkerSegment(middleGroupMsg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(middleGroupMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(middleGroupMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(middleGroupMsg, 'marketing')).toBe('chạy quảng cáo');
+
+    // Repeated coworker across separate groups collects only its own groups' segments and preserves clause boundaries for R2/R3 gating.
+    const repeatedMsg = '@Vy @Ly kiểm tra doanh thu; @Vy chuyển khoản 5 triệu; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(repeatedMsg, 'gm')).toBe('kiểm tra doanh thu; chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(repeatedMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(extractCoworkerSegment(repeatedMsg, 'finance')).toBe('kiểm tra doanh thu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(repeatedMsg, 'finance'))).toBeNull();
+    expect(extractCoworkerSegment(repeatedMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(repeatedMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Newline-separated adjacent mentions stay scoped to their own block.
+    const newlineMsg = '@Vy\n@Ly\ntóm tắt doanh thu\n@Dy gửi báo giá';
+    expect(extractCoworkerSegment(newlineMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(newlineMsg, 'finance')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(newlineMsg, 'sales')).toBe('gửi báo giá');
+  });
 });

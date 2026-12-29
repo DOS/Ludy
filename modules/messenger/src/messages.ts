@@ -80,7 +80,7 @@ const COWORKER_KILL_SWITCH_MODULES: Readonly<Record<MessengerCoworkerKey, readon
   gm: ['kernel', 'messenger'],
   finance: ['kernel', 'messenger', 'finance', 'hr'],
   marketing: ['kernel', 'messenger', 'social', 'ads', 'email'],
-  sales: ['kernel', 'messenger', 'crm'],
+  sales: ['kernel', 'messenger', 'crm', 'conversations'],
 };
 
 interface ResolvedCoworkerState {

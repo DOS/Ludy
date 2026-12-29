@@ -304,11 +304,28 @@ export function extractCoworkerPrompt(
 
 const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
 
+function cleanSegmentText(text: string): string {
+  return text
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim()
+    .replace(/^[,;:\-\s]+/, '')
+    .replace(/[,;:\-\s]+$/, '')
+    .trim();
+}
+
+function isConnectorOnlySegment(cleaned: string): boolean {
+  if (cleaned.length === 0) return true;
+  const normCheck = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+  return CONNECTOR_ONLY_RE.test(normCheck);
+}
+
 /**
  * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
  * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
- * When only one coworker is mentioned or adjacent mentions share a single instruction ("@Vy @Ly tóm tắt tuần này"),
- * returns the shared cleaned prompt.
+ * Adjacent mentions sharing a single instruction (e.g. "@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá") receive only
+ * their shared clause, bounded by the next non-adjacent coworker mention.
  */
 export function extractCoworkerSegment(
   body: string,
@@ -324,30 +341,53 @@ export function extractCoworkerSegment(
     return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
   }
 
+  interface MentionGroup {
+    keys: Set<MessengerCoworkerKey>;
+    lastSpanEnd: number;
+    nextGroupStart: number;
+  }
+
+  const groups: MentionGroup[] = [];
+  let groupStartIdx = 0;
+  while (groupStartIdx < allSpans.length) {
+    const keys = new Set<MessengerCoworkerKey>([allSpans[groupStartIdx]!.key]);
+    let groupEndIdx = groupStartIdx;
+    while (groupEndIdx + 1 < allSpans.length) {
+      const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
+      if (isConnectorOnlySegment(cleanSegmentText(gap))) {
+        groupEndIdx += 1;
+        keys.add(allSpans[groupEndIdx]!.key);
+        continue;
+      }
+      break;
+    }
+    const lastSpan = allSpans[groupEndIdx]!;
+    const nextSpan = allSpans[groupEndIdx + 1];
+    groups.push({
+      keys,
+      lastSpanEnd: lastSpan.end,
+      nextGroupStart: nextSpan ? nextSpan.start : nfc.length,
+    });
+    groupStartIdx = groupEndIdx + 1;
+  }
+
   const segments: string[] = [];
-  for (let idx = 0; idx < allSpans.length; idx += 1) {
-    const span = allSpans[idx]!;
-    if (span.key !== coworkerKey) continue;
-    const nextOther = allSpans.slice(idx + 1).find((s) => s.key !== coworkerKey);
-    const endPos = nextOther ? nextOther.start : nfc.length;
-    const rawSlice = nfc.slice(span.end, endPos);
-    const localStripped = stripMarkdownCode(rawSlice);
-    const localSelfSpans = scanCoworkerMentions(localStripped, [coworkerKey], customNames, excludeNames);
-    const cleaned = removeSpansPreservingText(rawSlice, localSelfSpans)
-      .replace(/^[,;:\-\s]+/, '')
-      .replace(/[,;:\-\s]+$/, '')
-      .trim();
-    const normCheck = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
-    if (cleaned.length > 0 && !CONNECTOR_ONLY_RE.test(normCheck)) {
+  for (const group of groups) {
+    if (!group.keys.has(coworkerKey)) continue;
+    const rawSlice = nfc.slice(group.lastSpanEnd, group.nextGroupStart);
+    const cleaned = cleanSegmentText(rawSlice);
+    if (!isConnectorOnlySegment(cleaned)) {
       segments.push(cleaned);
     }
   }
 
   if (segments.length > 0) {
-    return segments.join(' ').trim();
+    // Preserve clause boundaries between separate mention groups so downstream R2/R3 intent
+    // classification cannot let a leading read-only clause mask a later imperative.
+    return segments.join('; ').trim();
   }
 
-  // Adjacent mentions sharing one instruction (e.g. "@Vy @Ly tóm tắt doanh thu"): strip all coworker mentions.
+  // No clause followed any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.
   const shared = removeSpansPreservingText(nfc, allSpans);
   return shared.length > 0 ? shared : body.trim();
 }

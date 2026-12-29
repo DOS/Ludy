@@ -755,4 +755,110 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect((humanPlusVy.coworkerDispatches ?? []).map((d) => d.coworkerKey)).toEqual(['gm']);
     expect(humanPlusVy.vyDispatch.status).toBe('queued');
   });
+
+  it('pauses @Dy in Messenger when the conversations module kill switch alone is engaged (#13435)', async () => {
+    const ch = await appRt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Dy Conversations Kill Switch Test' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const prevSales = await withAdmin(async (c) => {
+      const existing = await c.query<{ status: string; billing_entitled: boolean }>(
+        `SELECT status, billing_entitled FROM ludy_kernel.org_coworker_entitlement
+         WHERE org_id = $1 AND coworker_key = 'sales'`,
+        [orgA],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, billing_entitled)
+         VALUES ($1, 'sales', 'active', true)
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = EXCLUDED.status, billing_entitled = EXCLUDED.billing_entitled`,
+        [orgA],
+      );
+      return existing.rows[0] ?? null;
+    });
+
+    const killSwitchId = await withAdmin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'conversations', 'Pause conversations module', $2)
+         RETURNING id`,
+        [orgA, ownerA],
+      );
+      return res.rows[0]!.id;
+    });
+
+    try {
+      const sentDy = await appRt.execute<MessengerMessageSendResult>(
+        'messenger.message.send',
+        { channelId: ch.id, body: '@Dy tóm tắt hội thoại khách hàng hôm nay' },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+
+      const salesStatus = await appRt.query<{ killSwitched?: boolean }>(
+        'messenger.message.vy_reply_status',
+        { channelId: ch.id, triggerMessageId: sentDy.message.id, coworkerKey: 'sales' },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      expect(salesStatus.killSwitched).toBe(true);
+
+      const gmStatus = await appRt.query<{ killSwitched?: boolean }>(
+        'messenger.message.vy_reply_status',
+        { channelId: ch.id, triggerMessageId: sentDy.message.id },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      expect(gmStatus.killSwitched).toBe(false);
+
+      const responder = vi.fn(async () => ({ text: 'Should never be called while conversations is paused.' }));
+      const dyRes = await dispatchMessengerCoworkerMention({
+        runtime: appRt,
+        orgId: orgA,
+        actor: asUser(ownerA),
+        channelId: ch.id,
+        parentMessageId: sentDy.message.parentMessageId,
+        triggerMessageId: sentDy.message.id,
+        body: sentDy.message.body,
+        coworkerKey: 'sales',
+        aiEnabled: true,
+        responder,
+        budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+      });
+      expect(dyRes.status).toBe('kill_switched');
+      expect(dyRes.replyMessageId).toBeNull();
+      expect(responder).not.toHaveBeenCalled();
+    } finally {
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3`,
+          [orgA, ownerA, killSwitchId],
+        );
+        if (prevSales) {
+          await c.query(
+            `UPDATE ludy_kernel.org_coworker_entitlement
+             SET status = $2, billing_entitled = $3
+             WHERE org_id = $1 AND coworker_key = 'sales'`,
+            [orgA, prevSales.status, prevSales.billing_entitled],
+          );
+        } else {
+          await c.query(
+            `DELETE FROM ludy_kernel.org_coworker_entitlement
+             WHERE org_id = $1 AND coworker_key = 'sales'`,
+            [orgA],
+          );
+        }
+      });
+    }
+
+    const sentAfterRelease = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: ch.id, body: '@Dy kiểm tra lại hội thoại' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const afterReleaseStatus = await appRt.query<{ killSwitched?: boolean }>(
+      'messenger.message.vy_reply_status',
+      { channelId: ch.id, triggerMessageId: sentAfterRelease.message.id, coworkerKey: 'sales' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(afterReleaseStatus.killSwitched).toBe(false);
+  });
 });
