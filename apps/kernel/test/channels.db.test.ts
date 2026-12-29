@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { AD_PROVIDERS } from '@ludy/kernel-contract';
-import { hubGrantLockKey, kernelCommands, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
+import { buildKernelCommands, hubGrantLockKey, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import {
   ConnectorError,
@@ -263,7 +263,6 @@ suite('channel connections through the API (ADR-0025)', () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
-    await root.query(`ALTER DATABASE ${dbName} SET ludy.org_create_limit_per_day = '50'`);
     await root.end();
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -280,7 +279,7 @@ suite('channel connections through the API (ADR-0025)', () => {
     pool = createPool({ connectionString: appUrl, max: 4 });
     db = createDb(pool);
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
-    const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    const defs = { commands: buildKernelCommands({ orgCreateLimits: { perDay: 50, total: 50 } }), queries: kernelQueries({ inboundDomain: null }) };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(defs);
     workerDb = createDb(workerPool);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
