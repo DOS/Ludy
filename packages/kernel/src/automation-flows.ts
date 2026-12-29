@@ -2922,7 +2922,14 @@ export interface FlowDispatchResult {
   readonly stepsExecuted: number;
   readonly proposalsEnqueued: string[];
   readonly pendingAiStep?: FlowPendingAiStep;
+  readonly deferredConcurrency?: boolean;
 }
+
+type FlowRateCap = 'flow_hour' | 'flow_day' | 'org_hour' | 'org_day' | 'org_active';
+type FlowRateCapCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly kind: 'quota'; readonly cap: 'flow_hour' | 'flow_day' | 'org_hour' | 'org_day' }
+  | { readonly ok: false; readonly kind: 'concurrency'; readonly cap: 'org_active' };
 
 async function autoPauseAndAlert(
   ctx: CommandContext,
@@ -2951,6 +2958,25 @@ async function autoPauseAndAlert(
       required: true,
     });
   }
+}
+
+async function alertFlowRateLimited(
+  ctx: CommandContext,
+  flowId: string,
+  legalEntityId: string | null,
+  cap: FlowRateCap,
+): Promise<void> {
+  const recipients = await ownersAndAdmins(ctx);
+  if (recipients.length === 0) return;
+  await notifyMembers(ctx, {
+    kind: 'kernel.flow_rate_limited',
+    users: recipients,
+    key: `flow_rate_limited:${flowId}:${vietnamDateIso(ctx.now)}`,
+    subject: { type: 'kernel.automation_flow', id: flowId },
+    legalEntityId,
+    detail: { cap },
+    required: true,
+  });
 }
 
 async function resolveLineage(
@@ -3039,7 +3065,7 @@ async function checkRateCaps(
   orgId: string,
   flowId: string,
   now: Date,
-): Promise<boolean> {
+): Promise<FlowRateCapCheck> {
   const oneHourAgo = new Date(now.getTime() - 3_600_000);
   const oneDayAgo = new Date(now.getTime() - 86_400_000);
   const { rows } = await sql<{
@@ -3050,22 +3076,43 @@ async function checkRateCaps(
     org_active: number;
   }>`
     SELECT
-      count(*) FILTER (WHERE flow_id = ${flowId}::uuid AND started_at >= ${oneHourAgo}::timestamptz)::int AS flow_hour,
-      count(*) FILTER (WHERE flow_id = ${flowId}::uuid AND started_at >= ${oneDayAgo}::timestamptz)::int AS flow_day,
-      count(*) FILTER (WHERE started_at >= ${oneHourAgo}::timestamptz)::int AS org_hour,
-      count(*) FILTER (WHERE started_at >= ${oneDayAgo}::timestamptz)::int AS org_day,
-      count(*) FILTER (WHERE status IN ('queued', 'running', 'waiting_ai') AND lease_expires_at > ${now}::timestamptz)::int AS org_active
+      count(*) FILTER (
+        WHERE flow_id = ${flowId}::uuid
+          AND started_at >= ${oneHourAgo}::timestamptz
+          AND (reason_code IS NULL OR reason_code NOT IN ('RATE_LIMITED', 'CONDITIONS_NOT_MET'))
+      )::int AS flow_hour,
+      count(*) FILTER (
+        WHERE flow_id = ${flowId}::uuid
+          AND started_at >= ${oneDayAgo}::timestamptz
+          AND (reason_code IS NULL OR reason_code NOT IN ('RATE_LIMITED', 'CONDITIONS_NOT_MET'))
+      )::int AS flow_day,
+      count(*) FILTER (
+        WHERE started_at >= ${oneHourAgo}::timestamptz
+          AND (reason_code IS NULL OR reason_code NOT IN ('RATE_LIMITED', 'CONDITIONS_NOT_MET'))
+      )::int AS org_hour,
+      count(*) FILTER (
+        WHERE started_at >= ${oneDayAgo}::timestamptz
+          AND (reason_code IS NULL OR reason_code NOT IN ('RATE_LIMITED', 'CONDITIONS_NOT_MET'))
+      )::int AS org_day,
+      count(*) FILTER (
+        WHERE status IN ('queued', 'running', 'waiting_ai')
+          AND lease_expires_at > ${now}::timestamptz
+      )::int AS org_active
     FROM ludy_kernel.automation_flow_run
     WHERE org_id = ${orgId}::uuid
       AND started_at >= ${oneDayAgo}::timestamptz`.execute(trx);
   const c = rows[0];
-  if (!c) return true;
-  if (c.flow_hour >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_HOUR) return false;
-  if (c.flow_day >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_DAY) return false;
-  if (c.org_hour >= FLOW_LIMITS.MAX_RUNS_PER_ORG_HOUR) return false;
-  if (c.org_day >= FLOW_LIMITS.MAX_RUNS_PER_ORG_DAY) return false;
-  if (c.org_active >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) return false;
-  return true;
+  if (!c) return { ok: true };
+  // Evaluate hourly and daily quota caps BEFORE concurrency so quota-exhausted flows
+  // fail closed immediately instead of entering deferral loops (#13610).
+  if (c.flow_hour >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_HOUR) return { ok: false, kind: 'quota', cap: 'flow_hour' };
+  if (c.flow_day >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_DAY) return { ok: false, kind: 'quota', cap: 'flow_day' };
+  if (c.org_hour >= FLOW_LIMITS.MAX_RUNS_PER_ORG_HOUR) return { ok: false, kind: 'quota', cap: 'org_hour' };
+  if (c.org_day >= FLOW_LIMITS.MAX_RUNS_PER_ORG_DAY) return { ok: false, kind: 'quota', cap: 'org_day' };
+  if (c.org_active >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) {
+    return { ok: false, kind: 'concurrency', cap: 'org_active' };
+  }
+  return { ok: true };
 }
 
 export const flowDispatch = defineCommand({
@@ -3469,9 +3516,24 @@ export const flowDispatch = defineCommand({
       }
 
       // 4. Rate caps (checked under the org advisory lock BEFORE inserting a running row).
-      const withinCaps = await checkRateCaps(ctx.trx, ctx.orgId, flow.id, ctx.now);
-      if (!withinCaps) {
-        return insertTerminalRun('blocked', 'RATE_LIMITED');
+      const capCheck = await checkRateCaps(ctx.trx, ctx.orgId, flow.id, ctx.now);
+      if (!capCheck.ok) {
+        if (capCheck.kind === 'concurrency' && input.deferOnConcurrencyCap === true) {
+          return {
+            runId: null,
+            status: 'queued',
+            reasonCode: 'CONCURRENCY_BUSY',
+            deduplicated: false,
+            stepsExecuted: 0,
+            proposalsEnqueued: [],
+            deferredConcurrency: true,
+          };
+        }
+        const dropped = await insertTerminalRun('blocked', 'RATE_LIMITED');
+        if (!dropped.deduplicated) {
+          await alertFlowRateLimited(ctx, flow.id, flow.legal_entity_id, capCheck.cap);
+        }
+        return dropped;
       }
 
       const createdRun = await ctx.trx

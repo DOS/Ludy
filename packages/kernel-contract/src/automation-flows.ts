@@ -387,6 +387,7 @@ export const zFlowDispatchInput = z.strictObject({
   idempotencyKey: z.string().min(1).max(160).optional(),
   resumeRunId: zId.optional(),
   deferAiSteps: z.boolean().optional(),
+  deferOnConcurrencyCap: z.boolean().optional(),
 });
 export type FlowDispatchInput = z.infer<typeof zFlowDispatchInput>;
 

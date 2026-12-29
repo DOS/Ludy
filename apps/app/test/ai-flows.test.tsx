@@ -851,7 +851,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(normalized[1]?.config.legalEntityId).toBe(FLOW_A_ID);
     expect((normalized[1]?.config.payload as Record<string, unknown> | undefined)?.quoteId).toBe('{{trigger.quote.id}}');
 
-    // Flow notifications (kernel.flow_notice and kernel.flow_paused) render cleanly and link to /$slug/ai-flows.
+    // Flow notifications (kernel.flow_notice, kernel.flow_paused, and kernel.flow_rate_limited) render cleanly and link to /$slug/ai-flows.
     const noticeHtml = renderNode(
       <NotificationDetailPane
         slug="demo"
@@ -903,6 +903,32 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(pausedHtml).toContain(en.notifications.detail.titles.kernel_flow_paused);
     expect(pausedHtml).toContain(en.notifications.text.flow_paused_consecutive_failures);
     expect(pausedHtml).toContain('href="/demo/ai-flows"');
+
+    const rateLimitedHtml = renderNode(
+      <NotificationDetailPane
+        slug="demo"
+        row={{
+          type: 'one',
+          item: {
+            id: '01900000-0000-7000-8000-000000000703',
+            kind: 'kernel.flow_rate_limited',
+            subjectType: 'kernel.automation_flow',
+            subjectId: FLOW_C_ID,
+            detail: { cap: 'org_active' },
+            read: false,
+            tainted: false,
+            createdAt: '2026-12-28T09:10:00Z',
+          },
+        }}
+        onMarkSingleRead={vi.fn()}
+        onMarkGroupRead={vi.fn()}
+        markPending={false}
+      />,
+      'vi',
+    );
+    expect(rateLimitedHtml).toContain(viMessages.notifications.detail.titles.kernel_flow_rate_limited);
+    expect(rateLimitedHtml).toContain(viMessages.notifications.text.flow_rate_limited_concurrency);
+    expect(rateLimitedHtml).toContain('href="/demo/ai-flows"');
 
     // Deep-linked flow filter remains clearable even when Finance is uninstalled and zero flow items match.
     state.modules = ['kernel', 'crm'];

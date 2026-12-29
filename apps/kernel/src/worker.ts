@@ -79,6 +79,7 @@ import {
 import {
   AUTOMATION_FLOW_SCHEDULE_CRON,
   AUTOMATION_FLOW_SCHEDULE_TZ,
+  nextAutomationFlowDeferral,
   runAutomationFlowJob,
   sweepAutomationFlowRetention,
   sweepAutomationFlowSchedules,
@@ -4431,6 +4432,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     async ([job]) => {
       if (!job) return;
       const res = await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+      const deferral = nextAutomationFlowDeferral(job.data, res);
+      if (deferral) {
+        // Round-specific singletonKey: pg-boss drops sends reusing the active job's singletonKey (#13610).
+        await boss.send(QUEUES.automationFlowRun, deferral.data satisfies AutomationFlowRunJob, {
+          singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowRun, deferral.keyTail),
+          startAfter: deferral.startAfterSeconds,
+          retryLimit: AGENT_RETRY_LIMIT,
+          retryDelay: 10,
+          retryBackoff: true,
+        });
+        return;
+      }
       if (res.status === 'waiting_ai' && res.pendingAiStep) {
         const pending = res.pendingAiStep;
         await boss.send(
