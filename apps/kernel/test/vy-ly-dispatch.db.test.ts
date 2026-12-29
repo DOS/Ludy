@@ -1249,4 +1249,211 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(taxDetail.vyLyDraft.riskBand).not.toBe('no_data');
     }
   });
+
+  it('Wave 38-5: dispatches vat_tie_audit_brief and bank_unmatched_triage_pack with exact decimals, no_data gating, zero PII, RBAC, and zero side effects (#13798)', async () => {
+    const owner = await person('w38-owner');
+    const member = await person('w38-member');
+    const { orgId } = await createOrg(rt, asUser(owner), `W38Org ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+        orgId,
+        member,
+      ]),
+    );
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'vat_tie_audit_brief',
+          period: '2026-10',
+          legalEntityId: entityId,
+          idempotencyKey: 'w38-vat-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Ordinary member rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bank_unmatched_triage_pack',
+          legalEntityId: entityId,
+          idempotencyKey: 'w38-bnk-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Empty org returns 'empty' (no_data semantics) for both kinds with zero proposals.
+    const emptyVat = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'vat_tie_audit_brief',
+        period: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'vat-empty-000001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyVat.status).toBe('empty');
+    expect(emptyVat.createdProposalIds).toEqual([]);
+    expect(emptyVat.totalAmount).toBe('0');
+
+    const emptyBank = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bank_unmatched_triage_pack',
+        legalEntityId: entityId,
+        asOfDate: '2026-10-31',
+        idempotencyKey: 'bank-empty-000001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyBank.status).toBe('empty');
+    expect(emptyBank.createdProposalIds).toEqual([]);
+    expect(emptyBank.totalAmount).toBe('0');
+
+    // Seed a manual debit on 1331 so vat.ledger_tie shows an exact 250000 input difference, plus zero PII.
+    const vatEntryId = randomUUID();
+    const secretMemo = 'Secret VAT Vendor Nguyen Thi B 0987654321';
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-12'::date, $3, 'finance.manual', $4, $5)`,
+        [orgId, vatEntryId, secretMemo, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1331', 250000::numeric, 0, $3),
+                ($1, $2, 2, '1121', 0, 250000::numeric, $3)`,
+        [orgId, vatEntryId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+
+    const vatRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'vat_tie_audit_brief',
+        period: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'w38-vat-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(vatRes.status).toBe('prepared');
+    expect(vatRes.totalAmount).toBe('250000');
+    expect(vatRes.createdProposalIds).toHaveLength(1);
+    expect(vatRes.postedEntriesCreated).toBe(0);
+    expect(vatRes.outboundSendsCreated).toBe(0);
+    expect(vatRes.bankTransfersCreated).toBe(0);
+
+    const vatDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: vatRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(vatDetail.vyLyDraft?.draftType).toBe('vat_tie_audit_brief');
+    expect(JSON.stringify(vatDetail.vyLyDraft)).not.toContain(secretMemo);
+    if (vatDetail.vyLyDraft?.draftType === 'vat_tie_audit_brief') {
+      expect(vatDetail.vyLyDraft.hasData).toBe(true);
+      expect(vatDetail.vyLyDraft.hasMismatch).toBe(true);
+      expect(vatDetail.vyLyDraft.inputTie).toEqual({
+        working: '0',
+        ledger: '250000',
+        difference: '250000',
+      });
+      expect(vatDetail.vyLyDraft.indicator24).toBe('0');
+      expect(vatDetail.vyLyDraft.indicator35).toBe('0');
+    }
+
+    // Member cannot inspect vyLyDraft preview.
+    const vatDetailMember = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: vatRes.createdProposalIds[0]! },
+      { actor: asUser(member), orgId },
+    );
+    expect(vatDetailMember.vyLyDraft).toBeNull();
+
+    // Idempotent replay reuses the existing VAT proposal.
+    const vatReplay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'vat_tie_audit_brief',
+        period: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'w38-vat-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(vatReplay.status).toBe('reused');
+    expect(vatReplay.reusedProposalIds).toEqual(vatRes.createdProposalIds);
+
+    // Seed an unmatched bank line with a TT133 keyword description that must NOT leak raw text into the proposal.
+    const rawBankDesc = 'PHI CHUYEN KHOAN SECRET REF 9988776655';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
+         VALUES ($1, '1121', $2, 1, '2026-10-18'::date, $3, -55000::numeric, $4)`,
+        [orgId, randomUUID(), rawBankDesc, entityId],
+      ),
+    );
+
+    const bankRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bank_unmatched_triage_pack',
+        legalEntityId: entityId,
+        asOfDate: '2026-10-31',
+        maxLines: 25,
+        idempotencyKey: 'w38-bnk-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(bankRes.status).toBe('prepared');
+    expect(bankRes.itemCount).toBe(1);
+    expect(bankRes.totalAmount).toBe('55000');
+    expect(bankRes.postedEntriesCreated).toBe(0);
+    expect(bankRes.outboundSendsCreated).toBe(0);
+    expect(bankRes.bankTransfersCreated).toBe(0);
+
+    const bankDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: bankRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(bankDetail.vyLyDraft?.draftType).toBe('bank_unmatched_triage_pack');
+    expect(JSON.stringify(bankDetail.vyLyDraft)).not.toContain(rawBankDesc);
+    if (bankDetail.vyLyDraft?.draftType === 'bank_unmatched_triage_pack') {
+      expect(bankDetail.vyLyDraft.suggestedCount).toBe(1);
+      expect(bankDetail.vyLyDraft.items[0]?.suggestionSource).toBe('keyword');
+      expect(bankDetail.vyLyDraft.items[0]?.suggestedAccountCode).toBe('6422');
+      expect(bankDetail.vyLyDraft.items[0]?.amount).toBe('55000');
+      expect(bankDetail.vyLyDraft.items[0]?.direction).toBe('out');
+    }
+
+    // Zero auto-posting or voucher creation occurred.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+  });
 });

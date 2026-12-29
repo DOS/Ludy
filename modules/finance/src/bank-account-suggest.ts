@@ -16,65 +16,67 @@ import {
   bankLineAccountCodes,
   bankLineKeywordAccount,
   evaluateBankAccountSuggestionConfidence,
+  type BankLineRegime,
 } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { bankLineRegimeFor, learnedAccount } from './bank-account-rules.ts';
-import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
+import { bankLineStates, findBankLine, lineMatchFor, readParties, type StoredBankLine } from './bank-match.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { booksOn } from './books.ts';
+import type { BankLineVoucher } from '@ludy/kernel-contract';
+import type { QueryContext } from '@ludy/kernel-runtime';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const NOTHING: BankAccountSuggestRead = { eligible: false, direction: 'out', description: '', options: [], learned: null, keyword: null };
 
-export const bankAccountSuggestion = defineQuery({
-  name: 'finance.bank.account_suggestion',
-  input: z.object({ bankLineId: zId }),
-  access: REQUESTERS,
-  handler: async (ctx, input): Promise<BankAccountSuggestRead> => {
-    const line = await findBankLine(ctx, input.bankLineId);
-    if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
-    const state = (await bankLineStates(ctx, [line.id])).get(line.id) ?? { status: 'open' as const };
-    if (state.status !== 'open') return NOTHING;
-    const bookCurrency = await orgBookCurrency(ctx);
-    const amount = new Decimal(line.amount);
-    if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) return NOTHING;
-    const direction = amount.isNegative() ? 'out' : 'in';
-    // The same matcher the voucher form reads, without its costliest reason (the open-balance aggregate over journal_line, which the form's own finance.bank.line_voucher has just run): a line that names a party, or has
-    // candidates by the text, an invoice or a learned rule, is a settlement, not an account to guess. A line whose only candidate is a balance has been shown with it by the form, which then does not ask here.
-    const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx), false);
-    if (made.suggested !== null || made.candidates.length > 0) return NOTHING;
-    const books = await booksOn(ctx, line.legalEntityId, line.date);
-    const regime = bankLineRegimeFor(books);
-    if (regime === null) return NOTHING;
-    const codes = bankLineAccountCodes(regime, direction);
-    const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });
-    const options: BankAccountSuggestRead['options'] = [];
-    for (const code of codes) {
-      const account = chart.get(code);
-      if (account && account.active && !account.custom) options.push({ code, name: account.name });
-    }
-    if (options.length === 0) return NOTHING;
-    const learned = await learnedAccount(ctx, line, options);
-    const word = bankLineKeywordAccount(line.description, direction, regime);
-    const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
-    const absAmount = amount.abs().toFixed();
-    const confidence = learned
+export async function suggestBankLineAccountFromMatch(
+  ctx: QueryContext,
+  line: StoredBankLine,
+  bookCurrency: string,
+  made: Pick<BankLineVoucher, 'suggested' | 'candidates'>,
+): Promise<{ regime: BankLineRegime | null; read: BankAccountSuggestRead }> {
+  const amount = new Decimal(line.amount);
+  if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) {
+    return { regime: null, read: NOTHING };
+  }
+  const direction = amount.isNegative() ? 'out' : 'in';
+  if (made.suggested !== null || made.candidates.length > 0) {
+    return { regime: null, read: NOTHING };
+  }
+  const books = await booksOn(ctx, line.legalEntityId, line.date);
+  const regime = bankLineRegimeFor(books);
+  if (regime === null) return { regime: null, read: NOTHING };
+  const codes = bankLineAccountCodes(regime, direction);
+  const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });
+  const options: BankAccountSuggestRead['options'] = [];
+  for (const code of codes) {
+    const account = chart.get(code);
+    if (account && account.active && !account.custom) options.push({ code, name: account.name });
+  }
+  if (options.length === 0) return { regime, read: NOTHING };
+  const learned = await learnedAccount(ctx, line, options);
+  const word = bankLineKeywordAccount(line.description, direction, regime);
+  const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
+  const absAmount = amount.abs().toFixed();
+  const confidence = learned
+    ? evaluateBankAccountSuggestionConfidence({
+        source: 'learned',
+        amount: absAmount,
+        bookCurrency,
+        isAmbiguous: line.ambiguous,
+      })
+    : keyword
       ? evaluateBankAccountSuggestionConfidence({
-          source: 'learned',
+          source: 'keyword',
           amount: absAmount,
           bookCurrency,
           isAmbiguous: line.ambiguous,
         })
-      : keyword
-        ? evaluateBankAccountSuggestionConfidence({
-            source: 'keyword',
-            amount: absAmount,
-            bookCurrency,
-            isAmbiguous: line.ambiguous,
-          })
-        : null;
-    return {
+      : null;
+  return {
+    regime,
+    read: {
       eligible: true,
       direction,
       description: line.description,
@@ -91,6 +93,25 @@ export const bankAccountSuggestion = defineQuery({
             confidenceReasons: confidence.reasons,
           }
         : {}),
-    };
+    },
+  };
+}
+
+export const bankAccountSuggestion = defineQuery({
+  name: 'finance.bank.account_suggestion',
+  input: z.object({ bankLineId: zId }),
+  access: REQUESTERS,
+  handler: async (ctx, input): Promise<BankAccountSuggestRead> => {
+    const line = await findBankLine(ctx, input.bankLineId);
+    if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
+    const state = (await bankLineStates(ctx, [line.id])).get(line.id) ?? { status: 'open' as const };
+    if (state.status !== 'open') return NOTHING;
+    const bookCurrency = await orgBookCurrency(ctx);
+    const amount = new Decimal(line.amount);
+    if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) return NOTHING;
+    // The same matcher the voucher form reads, without its costliest reason (the open-balance aggregate over journal_line, which the form's own finance.bank.line_voucher has just run): a line that names a party, or has
+    // candidates by the text, an invoice or a learned rule, is a settlement, not an account to guess. A line whose only candidate is a balance has been shown with it by the form, which then does not ask here.
+    const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx), false);
+    return (await suggestBankLineAccountFromMatch(ctx, line, bookCurrency, made)).read;
   },
 });

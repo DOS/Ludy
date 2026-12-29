@@ -612,4 +612,85 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(safeTaxDraft).toHaveBeenCalledTimes(1);
     expect(explainCashForecast).not.toHaveBeenCalled();
   });
+
+  it('Wave 38-5: routes vat_tie_audit_brief (month & quarter) and bank_unmatched_triage_pack deterministically with AI off (#13798)', async () => {
+    const vatMonth = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Nho Ly doi chieu thue GTGT thang 2026-10',
+    });
+    expect(vatMonth.kind).toBe('vat_tie_audit_brief');
+    expect(vatMonth.month).toBe('2026-10');
+    expect(vatMonth.readTools).toEqual(['ly_vat_position']);
+
+    const vatQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Reconcile VAT for 2026-Q4',
+      language: 'en',
+    });
+    expect(vatQuarter.kind).toBe('vat_tie_audit_brief');
+    expect(vatQuarter.month).toBe('2026-Q4');
+
+    const bankTriage = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Nho Ly phan loai cac dong sao ke chua khop',
+    });
+    expect(bankTriage.kind).toBe('bank_unmatched_triage_pack');
+    expect(bankTriage.month).toBeNull();
+    expect(bankTriage.readTools).toEqual(['ly_finance_overview']);
+
+    const bankTriageEn = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Triage unmatched bank lines for review',
+      language: 'en',
+    });
+    expect(bankTriageEn.kind).toBe('bank_unmatched_triage_pack');
+
+    // Orchestrator maps vat_tie_audit_brief quarter period and runs read precheck cleanly.
+    const execute = vi.fn(async () => ({
+      kind: 'vat_tie_audit_brief',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'vat-tie-key-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '100000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: false,
+    }));
+    const executeReadTool = vi.fn(async () => ({ ok: true }));
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(async () => ACTIVE_READINESS, execute),
+        config: null,
+        executeReadTool,
+      },
+      {
+        taskText: 'Doi chieu GTGT 2026-Q4',
+        idempotencyKey: 'vat-tie-key-0001',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+        runReadPrecheck: true,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(executeReadTool).toHaveBeenCalledWith('ly_vat_position', { period: '2026-Q4' });
+    expect(execute).toHaveBeenCalledWith(
+      VY_LY_AGENT_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'vat_tie_audit_brief',
+        period: '2026-Q4',
+        idempotencyKey: 'vat-tie-key-0001',
+      }),
+      'vat-tie-key-0001',
+    );
+  });
 });
