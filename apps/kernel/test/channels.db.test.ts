@@ -1576,14 +1576,15 @@ suite('channel connections through the API (ADR-0025)', () => {
       }
 
       // 9. Kernel query refuses MCP, extension, system, and non-admin actors directly.
-      for (const badActor of [
-        { type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, mcp: { kind: 'company' as const, grantId: randomUUID(), scopes: ['ludy.read'] } },
-        { type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, extension: { tokenId: randomUUID() } },
-        { type: 'system' as const, component: 'agent.test' },
-      ]) {
+      // Runtime validates fake MCP grants and extension tokens before handler dispatch, refusing them closed.
+      for (const [badActor, expectedCode] of [
+        [{ type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, mcp: { kind: 'company' as const, grantId: randomUUID(), scopes: ['ludy.read'] } }, 'MCP_GRANT_INVALID'],
+        [{ type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, extension: { tokenId: randomUUID(), scopes: ['meetings'] } }, 'EXTENSION_TOKEN_INVALID'],
+        [{ type: 'system' as const, component: 'agent.test' }, 'FORBIDDEN'],
+      ] as const) {
         await expect(
           runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: badActor as never, orgId: orgA.orgId }),
-        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        ).rejects.toMatchObject({ code: expectedCode });
       }
       await expect(
         runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(memberUser), orgId: orgA.orgId }),
