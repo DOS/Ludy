@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { LOYALTY_TIERS_MAX, zLoyaltyAmount, zLoyaltyTierCode } from './crm-loyalty.ts';
 import { EMAIL_UTM_MAX_LENGTH, EMAIL_UTM_PARAM_PATTERN } from './email-utm.ts';
+import { isMailAddress } from './mail-address.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zId } from './schemas.ts';
 
@@ -1576,9 +1577,16 @@ export const zEmailCampaignScheduleCall = z.strictObject({
 });
 export type EmailCampaignScheduleCall = z.infer<typeof zEmailCampaignScheduleCall>;
 
+export const EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL = 5 as const;
+export const EMAIL_CAMPAIGN_TEST_SEND_HOURLY_CAP = 20 as const;
+
 export const zEmailCampaignTestSendCall = z.strictObject({
   id: zId,
-  memberUserIds: z.array(zId).min(1).max(10),
+  memberUserIds: z.array(zId).max(10).default([]),
+  emails: z
+    .array(z.string().trim().toLowerCase().min(3).max(254).refine(isMailAddress, 'Invalid email address'))
+    .max(EMAIL_CAMPAIGN_TEST_SEND_MAX_EXTERNAL)
+    .optional(),
   abVariant: z.enum(EMAIL_AB_WINNERS).optional(),
   idempotencyKey: zId,
 });
@@ -1588,6 +1596,7 @@ export const zEmailCampaignTestSendResult = z.strictObject({
   queuedCount: z.number().int().min(0),
   skippedCount: z.number().int().min(0),
   mailedUserIds: z.array(zId),
+  mailedEmails: z.array(z.string()).optional(),
 });
 export type EmailCampaignTestSendResult = z.infer<typeof zEmailCampaignTestSendResult>;
 
