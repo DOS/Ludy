@@ -19924,6 +19924,7 @@ export const en = {
       fileTooLarge: '{name} exceeds the 25 MB per-file limit',
       download: 'Download',
       delete: 'Delete file',
+      insertImage: 'Insert in note',
       previewPdf: 'Preview PDF',
       hidePdf: 'Hide PDF',
       openImage: 'Open full image {name}',

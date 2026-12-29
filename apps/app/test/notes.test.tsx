@@ -2,8 +2,16 @@
 // with rel set, raw HTML stays text; tags parse as the server keeps them; a password line warns; the address parses.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Markdown, parseBlocks } from '../src/lib/markdown.tsx';
-import { looksLikePassword, parseNotesSearch, parseTags } from '../src/lib/notes.ts';
+import {
+  Markdown,
+  formatNoteImageMarkdown,
+  insertNoteImageMarkdown,
+  parseBlocks,
+  parseSafeNoteImageUrl,
+  resolveNoteImageInsertRange,
+  type MarkdownImage,
+} from '../src/lib/markdown.tsx';
+import { cleanNoteLineText, looksLikePassword, parseNotesSearch, parseTags } from '../src/lib/notes.ts';
 
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
 
@@ -34,6 +42,292 @@ describe('note Markdown (#1671)', () => {
     expect(out).not.toContain('<script');
     expect(out).not.toContain('<img');
     expect(out).toContain('&lt;script&gt;');
+  });
+
+  it('renders tables with horizontal scroll wrapper, scope="col", alignment, and safe inline formatting (#13800)', () => {
+    const md = [
+      '| Cột 1 | `a \\| b` | Số tiền |',
+      '| :--- | :---: | ---: |',
+      '| **A** | [Link](https://ludy.vn) | 100 |',
+      '| <script>x</script> | `code | pipe` |  |',
+    ].join('\n');
+
+    const blocks = parseBlocks(md);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toEqual({
+      kind: 'table',
+      headers: ['Cột 1', '`a | b`', 'Số tiền'],
+      alignments: ['left', 'center', 'right'],
+      rows: [
+        ['**A**', '[Link](https://ludy.vn)', '100'],
+        ['<script>x</script>', '`code | pipe`', ''],
+      ],
+    });
+
+    const out = html(md);
+    expect(out).toContain('data-testid="note-table-wrapper"');
+    expect(out).toContain('overflow-x-auto');
+    expect(out).toContain('data-testid="note-table"');
+    expect(out).toContain('<thead');
+    expect(out).toContain('<tbody');
+    expect(out).toContain('scope="col"');
+    expect(out).toContain('text-left');
+    expect(out).toContain('text-center');
+    expect(out).toContain('text-right');
+    expect(out).toContain('<strong>A</strong>');
+    expect(out).toContain('href="https://ludy.vn"');
+    expect(out).toContain('code | pipe</code>');
+    expect(out).not.toContain('<script');
+    expect(out).toContain('&lt;script&gt;x&lt;/script&gt;');
+  });
+
+  it('handles slash-menu empty table rows and single-column pipe tables without false positives on dividers (#13800)', () => {
+    const slashTable = '| Cột 1 | Cột 2 |\n| --- | --- |\n|  |  |';
+    expect(parseBlocks(slashTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['Cột 1', 'Cột 2'],
+        alignments: ['left', 'left'],
+        rows: [['', '']],
+      },
+    ]);
+
+    const oneCol = '| Tên |\n| --- |\n| An |';
+    expect(parseBlocks(oneCol).map((b) => b.kind)).toEqual(['table']);
+
+    const loneDash = 'Dòng 1\n---\nDòng 2';
+    expect(parseBlocks(loneDash).map((b) => b.kind)).toEqual(['paragraph', 'hr', 'paragraph']);
+
+    const headerOnly = '| A | B |\n| --- | --- |';
+    const out = html(headerOnly);
+    expect(out).toContain('<thead');
+    expect(out).not.toContain('<tbody');
+  });
+
+  it('renders horizontal dividers (---, ***, ___) as hr blocks (#13800)', () => {
+    const md = 'Trên\n\n---\n\n***\n\n___\n\n- - -\n\nDưới';
+    const blocks = parseBlocks(md);
+    expect(blocks.map((b) => b.kind)).toEqual(['paragraph', 'hr', 'hr', 'hr', 'hr', 'paragraph']);
+    const out = html(md);
+    expect(out.match(/<hr[^>]*data-testid="note-divider"/g)).toHaveLength(4);
+  });
+
+  it('renders plain blockquotes while preserving callouts (#13800)', () => {
+    const md = [
+      '> Dòng trích dẫn 1',
+      '> **Dòng trích dẫn 2**',
+      '> [!NOTE]',
+      '> Nội dung lưu ý',
+      '> [!WARNING]',
+      '> Cảnh báo bảo mật',
+    ].join('\n');
+    const blocks = parseBlocks(md);
+    expect(blocks.map((b) => b.kind)).toEqual(['blockquote', 'callout', 'callout']);
+    const out = html(md);
+    expect(out).toContain('data-testid="note-blockquote"');
+    expect(out).toContain('<blockquote');
+    expect(out).toContain('<strong>Dòng trích dẫn 2</strong>');
+    expect(out).toContain('data-testid="note-callout"');
+    expect(out).toContain('data-callout-variant="note"');
+    expect(out).toContain('data-callout-variant="warning"');
+  });
+
+  it('renders h4, h5, and h6 cleanly while keeping ToC heading anchors aligned with h1-h3 (#13800)', () => {
+    const md = '# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6';
+    const blocks = parseBlocks(md);
+    expect(blocks.map((b) => (b.kind === 'heading' ? b.level : null))).toEqual([1, 2, 3, 4, 5, 6]);
+    const out = renderToStaticMarkup(<Markdown text={md} headingIdPrefix="note-h" />);
+    expect(out).not.toContain('####');
+    expect(out).toContain('id="note-h-0"');
+    expect(out).toContain('id="note-h-1"');
+    expect(out).toContain('id="note-h-2"');
+    expect(out).not.toContain('id="note-h-3"');
+    expect(out).toContain('data-heading-level="4"');
+    expect(out).toContain('data-heading-level="5"');
+    expect(out).toContain('data-heading-level="6"');
+    expect(cleanNoteLineText('#### Đầu mục phụ')).toBe('Đầu mục phụ');
+    expect(cleanNoteLineText('###### Nhỏ nhất')).toBe('Nhỏ nhất');
+  });
+
+  it('renders only canonical note-attachment images and fails closed on unsafe URLs (#13800)', () => {
+    const id = '11111111-1111-4111-8111-11111111111A';
+    expect(parseSafeNoteImageUrl(`/api/notes/attachments/${id}`)).toEqual({
+      attachmentId: id.toLowerCase(),
+    });
+    expect(parseSafeNoteImageUrl(`/api/notes/attachments/${id}?x=1`)).toBeNull();
+    expect(parseSafeNoteImageUrl(`/api/notes/attachments/${id}/evil.svg`)).toBeNull();
+    expect(parseSafeNoteImageUrl(`//evil.com/api/notes/attachments/${id}`)).toBeNull();
+    expect(parseSafeNoteImageUrl('/api/notes/attachments/not-a-uuid')).toBeNull();
+    expect(parseSafeNoteImageUrl('javascript:alert(1)')).toBeNull();
+    expect(parseSafeNoteImageUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
+    expect(parseSafeNoteImageUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(parseSafeNoteImageUrl('https://evil.example/tracker.gif')).toBeNull();
+    expect(parseSafeNoteImageUrl('http://evil.example/a.png')).toBeNull();
+    expect(parseSafeNoteImageUrl('/images/logo.svg')).toBeNull();
+
+    const seen: MarkdownImage[] = [];
+    const safeMd = [
+      `![Biểu đồ](/api/notes/attachments/${id})`,
+      '![js](javascript:alert(1))',
+      '![svg](data:image/svg+xml;base64,PHN2Zz4=)',
+      '![html](data:text/html,<script>alert(1)</script>)',
+      '![svgspace](data:image/svg+xml,<svg onload=alert(1)>)',
+      '![pixel](https://evil.example/t.gif)',
+      '![traversal](/api/notes/attachments/11111111-1111-4111-8111-111111111111/../secret)',
+      `\`![in-code](/api/notes/attachments/${id})\``,
+    ].join('\n');
+
+    const withRenderer = renderToStaticMarkup(
+      <Markdown
+        text={safeMd}
+        renderImage={(image) => {
+          seen.push(image);
+          return <img src={`blob:safe/${image.attachmentId}`} alt={image.alt} data-testid="rendered-img" />;
+        }}
+      />,
+    );
+    expect(seen).toEqual([{ attachmentId: id.toLowerCase(), alt: 'Biểu đồ' }]);
+    expect(withRenderer.match(/<img\b/g)).toHaveLength(1);
+    expect(withRenderer).toContain('data-testid="rendered-img"');
+    expect(withRenderer).not.toContain('href="https://evil.example/t.gif"');
+    expect(withRenderer).not.toContain('href="javascript');
+    expect(withRenderer).toContain('![pixel](https://evil.example/t.gif)');
+    expect(withRenderer).toContain('![js](javascript:alert(1))');
+    expect(withRenderer).toContain('![svg](data:image/svg+xml;base64,PHN2Zz4=)');
+
+    // Without a resolver (e.g. public note view), even canonical attachment URLs render no <img>.
+    const withoutRenderer = html(`![Biểu đồ](/api/notes/attachments/${id})`);
+    expect(withoutRenderer).not.toContain('<img');
+    expect(withoutRenderer).toContain('data-testid="note-image-fallback"');
+  });
+
+  it('formats and inserts note image markdown safely at the cursor position (#13800)', () => {
+    const att = { id: '22222222-2222-4222-8222-22222222222B', filename: 'ảnh [báo\ncáo].png' };
+    const formatted = formatNoteImageMarkdown(att);
+    expect(formatted).toBe('![ảnh báo cáo .png](/api/notes/attachments/22222222-2222-4222-8222-22222222222b)');
+
+    expect(insertNoteImageMarkdown('Trên\n\nDưới', 5, 5, formatted)).toEqual({
+      value: `Trên\n${formatted}\nDưới`,
+      caret: 5 + formatted.length,
+    });
+    expect(insertNoteImageMarkdown('Trước sau', 6, 6, formatted)).toEqual({
+      value: `Trước \n${formatted}\nsau`,
+      caret: 6 + 1 + formatted.length + 1,
+    });
+  });
+
+  it('keeps headings above separator lines, handles escaped backslashes before pipes, and strips image syntax in cleanNoteLineText (#13800)', () => {
+    const headingAndSep = '# A | B\n| --- | --- |';
+    expect(parseBlocks(headingAndSep)[0]).toEqual({ kind: 'heading', level: 1, text: 'A | B' });
+
+    const escapedBackslashTable = '| Cột 1 | Cột 2 |\n| --- | --- |\n| path\\\\| value |';
+    expect(parseBlocks(escapedBackslashTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['Cột 1', 'Cột 2'],
+        alignments: ['left', 'left'],
+        rows: [['path\\\\', 'value']],
+      },
+    ]);
+
+    expect(cleanNoteLineText('![Biểu đồ](/api/notes/attachments/11111111-1111-4111-8111-111111111111)')).toBe('Biểu đồ');
+
+    const repeatedOpen = '![a'.repeat(500);
+    expect(html(repeatedOpen)).toContain('![a');
+
+    // Wiki-links with `|` inside table headers and body rows must not split columns.
+    const wikiTable = [
+      '| Tài liệu | [[11111111-1111-4111-8111-111111111111|SOP Thuế]] |',
+      '| --- | --- |',
+      '| [[22222222-2222-4222-8222-222222222222|Kế hoạch]] | 100 |',
+    ].join('\n');
+    expect(parseBlocks(wikiTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['Tài liệu', '[[11111111-1111-4111-8111-111111111111|SOP Thuế]]'],
+        alignments: ['left', 'left'],
+        rows: [['[[22222222-2222-4222-8222-222222222222|Kế hoạch]]', '100']],
+      },
+    ]);
+
+    // Unmatched backtick must not swallow later pipe separators.
+    const unmatchedBacktickTable = '| it`s | 100 |\n| --- | --- |\n| can`t | 200 |';
+    expect(parseBlocks(unmatchedBacktickTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['it`s', '100'],
+        alignments: ['left', 'left'],
+        rows: [['can`t', '200']],
+      },
+    ]);
+
+    // Repeated `![a](` without closing parens and oversized image URLs stay linear and never degrade into <a>.
+    const repeatedUnclosedUrl = '![a]('.repeat(2_000);
+    expect(html(repeatedUnclosedUrl)).toContain('![a](');
+    expect(html(repeatedUnclosedUrl)).not.toContain('<img');
+    const oversizedExternalImg = `![tracker](https://evil.example/${'x'.repeat(400)}.png)`;
+    const oversizedHtml = html(oversizedExternalImg);
+    expect(oversizedHtml).not.toContain('<img');
+    expect(oversizedHtml).not.toContain('<a ');
+  });
+
+  it('never replaces edited or newly selected text when an async image paste finishes (#13800)', () => {
+    // Unchanged body and selection: replace the paste-time selection.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        { start: 6, end: 11 },
+      ),
+    ).toEqual({ start: 6, end: 11 });
+
+    // User selected different text while upload ran: insert at collapsed caret instead of deleting it.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world',
+        { start: 0, end: 0, sourceBody: 'hello world' },
+        { start: 6, end: 11 },
+      ),
+    ).toEqual({ start: 11, end: 11 });
+
+    // User typed and blurred while upload ran: collapse to clamped paste end instead of overwriting new text.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello brave new world',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        null,
+      ),
+    ).toEqual({ start: 11, end: 11 });
+
+    // User typed while focused: insert at live collapsed selection end.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world!',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        { start: 12, end: 12 },
+      ),
+    ).toEqual({ start: 12, end: 12 });
+
+    // Manual insert with no preferred range uses live selection.
+    expect(resolveNoteImageInsertRange('abc def', undefined, { start: 4, end: 7 })).toEqual({ start: 4, end: 7 });
+  });
+
+  it('caps table columns and total padded cells to prevent quadratic expansion (#13800)', () => {
+    const wideCols = Array.from({ length: 100 }, (_, i) => `C${i}`).join('|');
+    const wideSep = Array.from({ length: 100 }, () => '---').join('|');
+    const wideBlocks = parseBlocks(`|${wideCols}|\n|${wideSep}|\n||`);
+    expect(wideBlocks.some((b) => b.kind === 'table')).toBe(false);
+
+    const sixtyCols = Array.from({ length: 64 }, (_, i) => `C${i}`).join('|');
+    const sixtySep = Array.from({ length: 64 }, () => '---').join('|');
+    const manyRows = Array.from({ length: 200 }, () => '||').join('\n');
+    const cappedBlocks = parseBlocks(`|${sixtyCols}|\n|${sixtySep}|\n${manyRows}`);
+    const tableBlock = cappedBlocks.find((b) => b.kind === 'table');
+    expect(tableBlock).toBeDefined();
+    if (tableBlock && tableBlock.kind === 'table') {
+      // 1 header + 155 body rows = 156 * 64 = 9,984 <= 10,000 total cells.
+      expect(tableBlock.rows.length).toBeLessThanOrEqual(155);
+    }
   });
 });
 
