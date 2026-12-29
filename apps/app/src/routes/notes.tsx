@@ -176,10 +176,12 @@ import {
   Markdown,
   formatNoteImageMarkdown,
   insertNoteImageMarkdown,
+  resolveNoteImageInsertRange,
   toggleMarkdownTaskLine,
   type CalloutVariant,
   type MarkdownEmbedBlock,
   type MarkdownImage,
+  type NoteImageInsertRange,
   type WikiLinkResolver,
 } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
@@ -665,10 +667,10 @@ function Editor({
     setUploadedImages({});
   }, [note.id]);
   const onImagesUploadedRef = useRef<
-    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: { start: number; end: number }) => void
+    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: NoteImageInsertRange) => void
   >(() => undefined);
   const handleImageUploaded = useCallback(
-    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: { start: number; end: number }) => {
+    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: NoteImageInsertRange) => {
       onImagesUploadedRef.current(attachments, source, range);
     },
     [],
@@ -784,13 +786,15 @@ function Editor({
     setValues(next);
     saver.edit(next);
   };
-  const insertImageMarkdownAt = (markdown: string, preferredRange?: { start: number; end: number }) => {
+  const insertImageMarkdownAt = (markdown: string, preferredRange?: NoteImageInsertRange) => {
     if (!editable || locked) return;
     const body = latestBodyRef.current;
     const el = bodyRef.current;
     const useLiveSelection = el !== null && (typeof document === 'undefined' || document.activeElement === el);
-    const start = useLiveSelection ? (el.selectionStart ?? body.length) : (preferredRange?.start ?? el?.selectionStart ?? body.length);
-    const end = useLiveSelection ? (el.selectionEnd ?? start) : (preferredRange?.end ?? start);
+    const liveSelection = useLiveSelection
+      ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
+      : null;
+    const { start, end } = resolveNoteImageInsertRange(body, preferredRange, liveSelection);
     const next = insertNoteImageMarkdown(body, start, end, markdown);
     if (next.value.length > NOTE_BODY_MAX) {
       toast(t('embeds.bodyTooLong'), 'error');

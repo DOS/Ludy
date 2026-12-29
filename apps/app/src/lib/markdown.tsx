@@ -18,6 +18,7 @@ import {
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 const NOTE_ATTACHMENT_IMAGE_URL_RE = /^\/api\/notes\/attachments\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const NOTE_IMAGE_ALT_MAX = 120;
+const NOTE_IMAGE_URL_SCAN_MAX = 256;
 
 export interface ResolvedWikiLink {
   href?: string;
@@ -34,6 +35,43 @@ export interface MarkdownImage {
 }
 
 export type MarkdownImageRenderer = (image: MarkdownImage) => ReactNode;
+
+export interface NoteImageInsertRange {
+  start: number;
+  end: number;
+  sourceBody?: string | undefined;
+}
+
+/**
+ * Resolves a safe insertion range for an image Markdown snippet.
+ * For async paste completions, never replaces text that changed or was selected after paste.
+ */
+export function resolveNoteImageInsertRange(
+  currentBody: string,
+  preferred?: NoteImageInsertRange,
+  liveSelection?: { start: number; end: number } | null,
+): { start: number; end: number } {
+  const len = currentBody.length;
+  const clamp = (n: number) => Math.max(0, Math.min(n, len));
+  if (!preferred) {
+    const start = clamp(liveSelection?.start ?? len);
+    const end = clamp(liveSelection?.end ?? start);
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  }
+  const sameBody = preferred.sourceBody === undefined || preferred.sourceBody === currentBody;
+  const pStart = clamp(Math.min(preferred.start, preferred.end));
+  const pEnd = clamp(Math.max(preferred.start, preferred.end));
+  const sameSelection =
+    !liveSelection ||
+    (clamp(Math.min(liveSelection.start, liveSelection.end)) === pStart &&
+      clamp(Math.max(liveSelection.start, liveSelection.end)) === pEnd);
+  if (sameBody && sameSelection) {
+    return { start: pStart, end: pEnd };
+  }
+  // Body or selection changed while upload was in flight: insert at collapsed caret to avoid deleting text.
+  const caret = liveSelection ? clamp(Math.max(liveSelection.start, liveSelection.end)) : pEnd;
+  return { start: caret, end: caret };
+}
 
 /** Accepts only canonical same-origin note attachment URLs (`/api/notes/attachments/<uuid>`). */
 export function parseSafeNoteImageUrl(raw: string): { attachmentId: string } | null {
@@ -85,23 +123,28 @@ function renderFormattedSpan(text: string, keyPrefix: string, startIndex: number
     if (m[1] !== undefined) nodes.push(<strong key={key}>{m[1]}</strong>);
     else if (m[2] !== undefined) nodes.push(<code key={key} className="rounded bg-muted px-1 font-mono text-[0.9em]">{m[2]}</code>);
     else if (m[3] !== undefined && m[4] !== undefined) {
-      nodes.push(
-        SAFE_URL.test(m[4]) ? (
-          <a
-            key={key}
-            href={m[4]}
-            target="_blank"
-            rel="noopener noreferrer nofollow"
-            referrerPolicy="no-referrer"
-            onClick={(e) => e.stopPropagation()}
-            className="text-link underline"
-          >
-            {m[3]}
-          </a>
-        ) : (
-          m[0]
-        ),
-      );
+      if (at > 0 && text[at - 1] === '!') {
+        // Oversized or rejected image syntax must never degrade into a clickable link.
+        nodes.push(m[0]);
+      } else {
+        nodes.push(
+          SAFE_URL.test(m[4]) ? (
+            <a
+              key={key}
+              href={m[4]}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="text-link underline"
+            >
+              {m[3]}
+            </a>
+          ) : (
+            m[0]
+          ),
+        );
+      }
     } else nodes.push(<em key={key}>{m[5] ?? m[6]}</em>);
     last = at + m[0].length;
   }
@@ -122,10 +165,11 @@ export function renderInline(
   let plainStart = 0;
   let i = 0;
   let n = 0;
-  // Monotonic lookahead caches keep repeated `![` scanning strictly O(n).
+  // Monotonic lookahead caches plus bounded URL scan keep repeated `![` scanning strictly O(n).
   let nextNl = -2;
   let nextOpen = -2;
   let nextClose = -2;
+  let nextCloseParen = -2;
 
   const flushPlain = (to: number) => {
     if (to <= plainStart) return;
@@ -169,44 +213,51 @@ export function renderInline(
         text[nextClose + 1] === '('
       ) {
         const alt = text.slice(from, nextClose);
-        let urlEnd = nextClose + 2;
-        let depth = 0;
-        while (urlEnd < text.length && text[urlEnd] !== '\n') {
-          const c = text[urlEnd];
-          if (c === '(') depth++;
-          else if (c === ')') {
-            if (depth === 0) break;
-            depth--;
-          } else if (c === ' ' || c === '\t') {
-            break;
-          }
-          urlEnd++;
+        const urlStart = nextClose + 2;
+        if (nextCloseParen !== -1 && nextCloseParen < urlStart) {
+          nextCloseParen = text.indexOf(')', urlStart);
         }
-        if (urlEnd < text.length && text[urlEnd] === ')') {
-          const rawUrl = text.slice(nextClose + 2, urlEnd);
-          const fullToken = text.slice(i, urlEnd + 1);
-          flushPlain(i);
-          const parsed = parseSafeNoteImageUrl(rawUrl);
-          const key = `${keyPrefix}-${n++}`;
-          if (parsed === null) {
-            // Fail closed: reject javascript:, data:, SVG, external URLs, and path traversal.
-            out.push(fullToken);
-          } else if (renderImage) {
-            out.push(<Fragment key={key}>{renderImage({ attachmentId: parsed.attachmentId, alt })}</Fragment>);
-          } else {
-            out.push(
-              <span
-                key={key}
-                data-testid="note-image-fallback"
-                className="rounded bg-muted px-1 text-muted-foreground"
-              >
-                {alt || parsed.attachmentId}
-              </span>,
-            );
+        if (nextCloseParen !== -1 && nextCloseParen - urlStart <= NOTE_IMAGE_URL_SCAN_MAX) {
+          let urlEnd = urlStart;
+          const maxUrlEnd = Math.min(text.length, urlStart + NOTE_IMAGE_URL_SCAN_MAX);
+          let depth = 0;
+          while (urlEnd < maxUrlEnd && text[urlEnd] !== '\n') {
+            const c = text[urlEnd];
+            if (c === '(') depth++;
+            else if (c === ')') {
+              if (depth === 0) break;
+              depth--;
+            } else if (c === ' ' || c === '\t') {
+              break;
+            }
+            urlEnd++;
           }
-          i = urlEnd + 1;
-          plainStart = i;
-          continue;
+          if (urlEnd < text.length && text[urlEnd] === ')') {
+            const rawUrl = text.slice(urlStart, urlEnd);
+            const fullToken = text.slice(i, urlEnd + 1);
+            flushPlain(i);
+            const parsed = parseSafeNoteImageUrl(rawUrl);
+            const key = `${keyPrefix}-${n++}`;
+            if (parsed === null) {
+              // Fail closed: reject javascript:, data:, SVG, external URLs, and path traversal.
+              out.push(fullToken);
+            } else if (renderImage) {
+              out.push(<Fragment key={key}>{renderImage({ attachmentId: parsed.attachmentId, alt })}</Fragment>);
+            } else {
+              out.push(
+                <span
+                  key={key}
+                  data-testid="note-image-fallback"
+                  className="rounded bg-muted px-1 text-muted-foreground"
+                >
+                  {alt || parsed.attachmentId}
+                </span>,
+              );
+            }
+            i = urlEnd + 1;
+            plainStart = i;
+            continue;
+          }
         }
       }
     }
@@ -287,6 +338,21 @@ const CALLOUT_START = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING)\]\s*(.*)$/i;
 const BLOCKQUOTE_LINE = /^\s*>\s?(.*)$/;
 const TABLE_SEP_CELL = /^:?-{1,}:?$/;
 
+function hasClosingBacktickRun(text: string, from: number, len: number): boolean {
+  let p = from;
+  while (p < text.length) {
+    if (text[p] === '`') {
+      let run = 1;
+      while (p + run < text.length && text[p + run] === '`') run++;
+      if (run === len) return true;
+      p += run;
+      continue;
+    }
+    p++;
+  }
+  return false;
+}
+
 function splitTableRow(line: string): string[] | null {
   const trimmed = line.trim();
   if (!trimmed.includes('|')) return null;
@@ -310,11 +376,29 @@ function splitTableRow(line: string): string[] | null {
     if (ch === '`') {
       let ticks = 1;
       while (i + ticks < trimmed.length && trimmed[i + ticks] === '`') ticks++;
-      if (inCodeTicks === 0) inCodeTicks = ticks;
-      else if (inCodeTicks === ticks) inCodeTicks = 0;
+      if (inCodeTicks === 0) {
+        if (hasClosingBacktickRun(trimmed, i + ticks, ticks)) {
+          inCodeTicks = ticks;
+        }
+      } else if (inCodeTicks === ticks) {
+        inCodeTicks = 0;
+      }
       current += trimmed.slice(i, i + ticks);
       i += ticks;
       continue;
+    }
+    if (ch === '[' && trimmed[i + 1] === '[' && inCodeTicks === 0) {
+      // Keep `|` inside `[[id|Title]]` wiki-links intact within the cell.
+      const closeOffset = trimmed.slice(i + 2, i + 2 + 262).indexOf(']]');
+      if (closeOffset !== -1) {
+        const close = i + 2 + closeOffset;
+        const inner = trimmed.slice(i + 2, close);
+        if (!inner.includes('[')) {
+          current += trimmed.slice(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      }
     }
     if (ch === '|' && inCodeTicks === 0) {
       cells.push(current);

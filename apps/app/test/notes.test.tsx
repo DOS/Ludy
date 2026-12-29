@@ -8,6 +8,7 @@ import {
   insertNoteImageMarkdown,
   parseBlocks,
   parseSafeNoteImageUrl,
+  resolveNoteImageInsertRange,
   type MarkdownImage,
 } from '../src/lib/markdown.tsx';
 import { cleanNoteLineText, looksLikePassword, parseNotesSearch, parseTags } from '../src/lib/notes.ts';
@@ -233,6 +234,82 @@ describe('note Markdown (#1671)', () => {
 
     const repeatedOpen = '![a'.repeat(500);
     expect(html(repeatedOpen)).toContain('![a');
+
+    // Wiki-links with `|` inside table headers and body rows must not split columns.
+    const wikiTable = [
+      '| Tài liệu | [[11111111-1111-4111-8111-111111111111|SOP Thuế]] |',
+      '| --- | --- |',
+      '| [[22222222-2222-4222-8222-222222222222|Kế hoạch]] | 100 |',
+    ].join('\n');
+    expect(parseBlocks(wikiTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['Tài liệu', '[[11111111-1111-4111-8111-111111111111|SOP Thuế]]'],
+        alignments: ['left', 'left'],
+        rows: [['[[22222222-2222-4222-8222-222222222222|Kế hoạch]]', '100']],
+      },
+    ]);
+
+    // Unmatched backtick must not swallow later pipe separators.
+    const unmatchedBacktickTable = '| it`s | 100 |\n| --- | --- |\n| can`t | 200 |';
+    expect(parseBlocks(unmatchedBacktickTable)).toEqual([
+      {
+        kind: 'table',
+        headers: ['it`s', '100'],
+        alignments: ['left', 'left'],
+        rows: [['can`t', '200']],
+      },
+    ]);
+
+    // Repeated `![a](` without closing parens and oversized image URLs stay linear and never degrade into <a>.
+    const repeatedUnclosedUrl = '![a]('.repeat(2_000);
+    expect(html(repeatedUnclosedUrl)).toContain('![a](');
+    expect(html(repeatedUnclosedUrl)).not.toContain('<img');
+    const oversizedExternalImg = `![tracker](https://evil.example/${'x'.repeat(400)}.png)`;
+    const oversizedHtml = html(oversizedExternalImg);
+    expect(oversizedHtml).not.toContain('<img');
+    expect(oversizedHtml).not.toContain('<a ');
+  });
+
+  it('never replaces edited or newly selected text when an async image paste finishes (#13800)', () => {
+    // Unchanged body and selection: replace the paste-time selection.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        { start: 6, end: 11 },
+      ),
+    ).toEqual({ start: 6, end: 11 });
+
+    // User selected different text while upload ran: insert at collapsed caret instead of deleting it.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world',
+        { start: 0, end: 0, sourceBody: 'hello world' },
+        { start: 6, end: 11 },
+      ),
+    ).toEqual({ start: 11, end: 11 });
+
+    // User typed and blurred while upload ran: collapse to clamped paste end instead of overwriting new text.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello brave new world',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        null,
+      ),
+    ).toEqual({ start: 11, end: 11 });
+
+    // User typed while focused: insert at live collapsed selection end.
+    expect(
+      resolveNoteImageInsertRange(
+        'hello world!',
+        { start: 6, end: 11, sourceBody: 'hello world' },
+        { start: 12, end: 12 },
+      ),
+    ).toEqual({ start: 12, end: 12 });
+
+    // Manual insert with no preferred range uses live selection.
+    expect(resolveNoteImageInsertRange('abc def', undefined, { start: 4, end: 7 })).toEqual({ start: 4, end: 7 });
   });
 });
 

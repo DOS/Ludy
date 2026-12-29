@@ -76,6 +76,12 @@ export function validateNoteAttachmentFile(file: File): ClientError | null {
   return null;
 }
 
+export interface NoteAttachmentPasteRange {
+  start: number;
+  end: number;
+  sourceBody?: string | undefined;
+}
+
 export interface NoteAttachmentUploader {
   uploadingName: string | null;
   uploadError: unknown;
@@ -83,7 +89,7 @@ export interface NoteAttachmentUploader {
   uploadFiles: (
     files: readonly File[],
     source: 'picker' | 'paste',
-    range?: { start: number; end: number },
+    range?: NoteAttachmentPasteRange,
   ) => Promise<void>;
   onEditorPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
@@ -100,7 +106,7 @@ export function useNoteAttachmentUploader({
   onImageUploaded?: (
     attachments: readonly NoteAttachment[],
     source: 'picker' | 'paste',
-    range?: { start: number; end: number },
+    range?: NoteAttachmentPasteRange,
   ) => void;
 }): NoteAttachmentUploader {
   const t = useTranslations('notes.attachments');
@@ -116,7 +122,7 @@ export function useNoteAttachmentUploader({
   }, []);
 
   const uploadFiles = useCallback(
-    async (files: readonly File[], source: 'picker' | 'paste', range?: { start: number; end: number }) => {
+    async (files: readonly File[], source: 'picker' | 'paste', range?: NoteAttachmentPasteRange) => {
       if (!enabled || files.length === 0) return;
       setUploadError(null);
       for (const file of files) {
@@ -170,9 +176,10 @@ export function useNoteAttachmentUploader({
       if (!enabled) return;
       const files = extractClipboardFiles(event.clipboardData);
       if (files.length === 0) return;
-      const range = {
+      const range: NoteAttachmentPasteRange = {
         start: event.currentTarget.selectionStart ?? 0,
         end: event.currentTarget.selectionEnd ?? 0,
+        sourceBody: event.currentTarget.value,
       };
       event.preventDefault();
       void uploadFiles(files, 'paste', range);
