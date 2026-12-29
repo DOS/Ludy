@@ -609,7 +609,7 @@ export function MailPage() {
   }, [previewUrls, threadDetailQuery.data]);
 
   // What the reader shows on top of the list (a thread id, or the attachment finder), and the same value when this page
-  // added its history entry straight over that list, so closing it can step back.
+  // added its history entry straight over that list (or, for the finder, over an open thread), so closing it steps back.
   const openedOverList = search.view ?? search.thread ?? null;
   const steppableRef = useRef<string | null>(null);
   useEffect(() => {
@@ -630,8 +630,11 @@ export function MailPage() {
           { ...search, mailbox: activeMailboxId ?? undefined, folder: activeFolderId ?? undefined },
           {
             mailbox: nextMailbox,
-            // An address without a folder, or with a folder kind, stands for the active folder.
-            folder: nextFolder === search.folder ? (activeFolderId ?? undefined) : nextFolder,
+            // The current address, whatever form its folder has, stands for the active folder; no folder is the inbox.
+            folder:
+              nextFolder === search.folder
+                ? (activeFolderId ?? undefined)
+                : (nextFolder ?? rawFolders.find((f) => f.kind === 'inbox')?.id),
             thread: nextThread,
             filter: nextFilter,
             view: nextView,
@@ -643,7 +646,8 @@ export function MailPage() {
           nextMailbox === (activeMailboxId ?? undefined) &&
           nextFolder === search.folder &&
           nextFilter === search.filter;
-        steppableRef.current = !openedOverList && sameList ? nextOpened : null;
+        const overCurrent = nextView ? !search.view : !openedOverList;
+        steppableRef.current = overCurrent && sameList ? nextOpened : null;
       } else if (nextOpened !== openedOverList) {
         steppableRef.current = null;
       }
@@ -660,7 +664,7 @@ export function MailPage() {
         replace,
       });
     },
-    [activeFolderId, activeMailboxId, navigate, openedOverList, search, slug],
+    [activeFolderId, activeMailboxId, navigate, openedOverList, rawFolders, search, slug],
   );
 
   // Closes the open thread or the attachment finder. Without stepping back, every email read and closed on a phone would
@@ -995,6 +999,7 @@ export function MailPage() {
       applySignature = false,
       explicit = false,
       skipQueue = false,
+      origin,
     }: {
       draft: MailComposerDraft;
       sessionId: number;
@@ -1003,9 +1008,12 @@ export function MailPage() {
       explicit?: boolean;
       background?: boolean;
       skipQueue?: boolean;
+      /** Where the draft was written, when the mailbox on screen has already changed. */
+      origin?: { mailboxId: string; reply: typeof composerReplyContextRef.current };
     }) => {
-      if (!activeMailboxId) throw new Error('No active mailbox');
-      const capturedReplyAtEnqueue = composerReplyContextRef.current;
+      const mailboxId = origin?.mailboxId ?? activeMailboxId;
+      if (!mailboxId) throw new Error('No active mailbox');
+      const capturedReplyAtEnqueue = origin ? origin.reply : composerReplyContextRef.current;
       const activeThreadAtEnqueue = activeThreadId;
       const loadedDetailAtEnqueue = threadDetailQuery.data;
       let releaseQueue: () => void = () => undefined;
@@ -1091,7 +1099,7 @@ export function MailPage() {
           }));
 
         const saved = await client.mail.draftSave({
-          mailboxId: activeMailboxId,
+          mailboxId,
           ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
           ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
           toAddresses: effectiveDraft.to.map((email) => ({ email })),
@@ -1333,12 +1341,23 @@ export function MailPage() {
   }, [flushComposerDraftEdits, search.folder, search.thread, search.view]);
 
   // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), close the composer before
-  // an autosave or a send could use the other mailbox.
+  // an autosave or a send could use the other mailbox, and save edits still waiting for the autosave where they belong.
+  const { mutate: saveDraft } = saveDraftMutation;
   const composerMailboxIdRef = useRef(activeMailboxId);
   useLayoutEffect(() => {
     const previous = composerMailboxIdRef.current;
     composerMailboxIdRef.current = activeMailboxId;
     if (previous === null || previous === activeMailboxId) return;
+    const unsaved = autosaveTimerRef.current !== null || pendingAutosaveSessionAfterUploadRef.current !== null;
+    if (unsaved && latestDraftRef.current && !composerConflictRef.current && !sendInFlightRef.current) {
+      saveDraft({
+        draft: latestDraftRef.current,
+        sessionId: composerSessionIdRef.current,
+        explicit: true,
+        background: true,
+        origin: { mailboxId: previous, reply: composerReplyContextRef.current },
+      });
+    }
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
@@ -1354,7 +1373,7 @@ export function MailPage() {
     setComposerDraft(null);
     latestDraftRef.current = null;
     setComposerConflict(null);
-  }, [activeMailboxId]);
+  }, [activeMailboxId, saveDraft]);
 
   const handleComposerFieldChange = useCallback(
     (nextDraft: MailComposerDraft) => {
@@ -1697,8 +1716,9 @@ export function MailPage() {
   }, [activeThreadDetail?.aiSummary, activeThreadDetail?.lastMessageAt, activeThreadId, aiSummaryByThreadId]);
 
   // Shown only while the thread in the address has nothing to display. A thread of another mailbox is never displayed.
+  // `isError` alone is reset by each background retry, so a dead link would flicker back to loading.
   const threadUnavailable =
-    threadDetailQuery.isError ||
+    (threadDetailQuery.data === undefined && threadDetailQuery.errorUpdateCount > 0) ||
     (threadDetailQuery.data !== undefined && threadDetailQuery.data.thread.mailboxId !== activeMailboxId);
   const pendingThreadState = !search.thread ? undefined : threadUnavailable ? 'unavailable' : 'loading';
 

@@ -672,10 +672,12 @@ export function MailWorkspace({
   const handleCloseComposer = useCallback(() => {
     setDraft(null);
     if (mobilePane === 'compose') {
-      setMobilePane(selectedThreadSummary ? 'reader' : 'list');
+      // With an address, the first thread can be selected without having been opened: go back to the list then.
+      const openThread = addressThreadId === undefined ? selectedThreadSummary : addressThreadId;
+      setMobilePane(openThread ? 'reader' : 'list');
     }
     setAnnouncement('Đã đóng khung soạn thư.');
-  }, [mobilePane, selectedThreadSummary, setDraft]);
+  }, [addressThreadId, mobilePane, selectedThreadSummary, setDraft]);
 
   const handleBackToList = useCallback(() => {
     focusRowThreadIdRef.current = activeThreadId;
@@ -744,6 +746,10 @@ export function MailWorkspace({
     if (!syncStatus?.message) return;
     setAnnouncement(syncStatus.message);
   }, [syncStatus?.message]);
+
+  useEffect(() => {
+    if (pendingThreadState === 'unavailable' && !resolvedThreadDetail) setAnnouncement('Không mở được email này.');
+  }, [pendingThreadState, resolvedThreadDetail]);
 
   useEffect(() => {
     if (composerConflict?.code === 'DRAFT_CONFLICT') {

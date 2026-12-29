@@ -971,6 +971,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     await rerender(<MailWorkspace {...props} pendingThreadState="unavailable" />);
     expect(container.querySelector('[data-testid="mail-reader-unavailable"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mail-reader-subject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Không mở được email này');
   });
 
   it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {
