@@ -159,6 +159,7 @@ export function MailPage() {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [attachmentSearch, setAttachmentSearch] = useState('');
+  const [debouncedAttachmentSearch, setDebouncedAttachmentSearch] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
   const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
@@ -290,6 +291,11 @@ export function MailPage() {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedAttachmentSearch(attachmentSearch.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [attachmentSearch]);
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const orgQuery = useQuery({
@@ -478,7 +484,7 @@ export function MailPage() {
     ...orpc.mail.attachmentList.queryOptions({
       input: {
         mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000',
-        ...(attachmentSearch.trim() ? { search: attachmentSearch.trim() } : {}),
+        ...(debouncedAttachmentSearch ? { search: debouncedAttachmentSearch } : {}),
         limit: 50,
       },
     }),
