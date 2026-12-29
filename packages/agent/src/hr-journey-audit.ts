@@ -197,15 +197,16 @@ const RATIO_RE =
 // Reject spelled-out counts in Vietnamese/English next to journey count nouns (0 to 2 intervening words).
 // Omits bare "không"/"no" and excludes "một số" ("some") so ordinary phrasing stays allowed.
 const SPELLED_COUNT_NOUN_RE =
-  /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|đề\s+xuất|quá\s+hạn|overdue|steps?|items?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 
 const ONB_MS = '(?:1|30|60|90)';
 const ONB_MS_RANGE_SEP = '\\s*[-/\u2013]\\s*';
 const ONB_MS_LIST_SEP =
   '(?:\\s*[-/\u2013]\\s*|\\s*,\\s*(?:(?:và|va|and|or|hoặc|hoac)\\s+)?|\\s+(?:đến|den|to|và|va|and|or|hoặc|hoac)\\s+)';
-// Safe trailing boundary for comma/conjunction milestone lists so "Day 1, 30 tasks are overdue" is never stripped.
+// Safe trailing boundary for comma/conjunction milestone lists so "Day 1, 30 tasks are overdue" is never stripped,
+// while "Day 30, 60, and 90 milestones are missing." stays intact without backtracking to a partial list.
 const SAFE_LIST_TAIL =
-  '(?=$|[,.;:()!?\\]"\']|\\s+(?:ở|o|tại|tai|của|cua|để|de|cho|in|at|for|to|of)(?![\\p{L}\\p{N}]))';
+  `(?!(?:${ONB_MS_LIST_SEP}${ONB_MS}))(?=$|[,.;:()!?\\]"']|\\s+(?:ở|o|tại|tai|của|cua|để|de|cho|in|at|for|to|of|mốc\\s+(?:còn\\s+)?thiếu|milestones?\\s+(?:are\\s+)?missing|milestones?\\s+chưa\\s+có|còn\\s+thiếu|chưa\\s+có)(?![\\p{L}\\p{N}]))`;
 
 const ONBOARDING_MILESTONE_SINGLE_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:mốc\\s+ngày|mốc|ngày|days?)\\s+${ONB_MS}(?![\\p{L}\\p{N}])(?!\\s+(?:bước|mục|nhóm|việc|đề\\s+xuất|steps?|items?|tasks?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))`,
@@ -233,21 +234,22 @@ function stripSafeOnboardingSuffixMilestones(text: string): string {
     if (SUFFIX_OVERDUE_BEFORE_RE.test(before) || SUFFIX_OVERDUE_AFTER_RE.test(after)) {
       return match;
     }
-    return ' ';
+    return ' ; ';
   });
 }
 
 const NUM_TOKEN = '(\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d+)?)';
+const GAP_WORD = '(?!(?:và|va|and|nhưng|but|or|hoặc|hoac|còn|với|with)(?![\\p{L}\\p{N}]))[\\p{L}-]+';
 const OVERDUE_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,3}\\s+(?:quá\\s+hạn|overdue)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:quá\\s+hạn|overdue)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const OVERDUE_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:quá\\s+hạn|overdue)(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:quá\\s+hạn|overdue)(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const PROPOSAL_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+(?!(?:nhóm|việc|categor(?:y|ies)|mốc|milestones?)(?![\\p{L}\\p{N}]))[\\p{L}-]+){0,3}\\s+(?:đề\\s+xuất|proposals?|proposed)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+(?!(?:nhóm|việc|categor(?:y|ies)|mốc|milestones?)(?![\\p{L}\\p{N}]))${GAP_WORD}){0,3}\\s+(?:đề\\s+xuất|proposals?|proposed)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const PROPOSAL_AFTER_RE = new RegExp(
@@ -255,7 +257,7 @@ const PROPOSAL_AFTER_RE = new RegExp(
   'giu',
 );
 const COMPLETED_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?<!chưa\\s)(?<!không\\s)(?<!not\\s)(?:hoàn\\s+thành|completed)(?:\\s+[\\p{L}-]+){0,1}\\s+${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?<!chưa\\s)(?<!không\\s)(?<!not\\s)(?:hoàn\\s+thành|completed)(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const COMPLETED_BEFORE_RE = new RegExp(
@@ -264,11 +266,15 @@ const COMPLETED_BEFORE_RE = new RegExp(
 );
 const NEGATION_WORD_RE = /(?<![\p{L}\p{N}])(?:chưa|không|not|no|uncompleted|incomplete)(?![\p{L}\p{N}])/iu;
 const REMAINING_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,3}\\s+(?:chưa\\s+hoàn\\s+thành|not\\s+completed|incomplete|uncompleted|remaining)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,3}\\s+(?:chưa(?:\\s+được)?\\s+hoàn\\s+thành|not(?:\\s+yet)?\\s+completed|incomplete|uncompleted|remaining|remains?|còn\\s+lại)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const REMAINING_BEFORE_NOUN_RE = new RegExp(
-  `${NUM_TOKEN}\\s+(?:remaining|incomplete|uncompleted)\\s+(?:bước|mục|steps?|items?|tasks?)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}\\s+(?:remaining|incomplete|uncompleted)\\s+(?:bước|mục|việc|steps?|items?|tasks?)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+const REMAINING_AFTER_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])còn(?:\\s+lại)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:bước|mục|việc|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:quá\\s+hạn|overdue|đề\\s+xuất|proposals?|đã\\s+hoàn\\s+thành|completed)(?![\\p{L}\\p{N}]))`,
   'giu',
 );
 const MISSING_CATEGORY_AFTER_RE = new RegExp(
@@ -352,10 +358,10 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
     // Strip ranges and safe-terminated lists before single milestone literals so "ngày 1-90" or "days 30, 60, and 90." stay intact
     // while "Day 1, 30 tasks are overdue" and "30-60 days overdue" are preserved for validation.
     rest = rest
-      .replace(ONBOARDING_MILESTONE_RANGE_PREFIX_RE, ' ')
-      .replace(ONBOARDING_MILESTONE_LIST_PREFIX_RE, ' ');
+      .replace(ONBOARDING_MILESTONE_RANGE_PREFIX_RE, ' ; ')
+      .replace(ONBOARDING_MILESTONE_LIST_PREFIX_RE, ' ; ');
     rest = stripSafeOnboardingSuffixMilestones(rest);
-    rest = rest.replace(ONBOARDING_MILESTONE_SINGLE_RE, ' ');
+    rest = rest.replace(ONBOARDING_MILESTONE_SINGLE_RE, ' ; ');
   }
 
   // Every ratio ("a/b", "a of b", "a out of b", "a trên b", "a trong (tổng) số b") must match completedItems/totalItems exactly.
@@ -367,27 +373,33 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
       return true;
     }
   }
-  rest = rest.replace(RATIO_RE, ' ');
+  // Use clause delimiter ";" so wider gap regexes never bridge across stripped ratios.
+  rest = rest.replace(RATIO_RE, ' ; ');
 
-  // Explicit remaining counts ("2 bước chưa hoàn thành", "2 remaining steps") must equal totalItems - completedItems.
+  // Explicit remaining counts ("Còn 2 bước.", "2 bước chưa được hoàn thành.", "2 steps remain.") must equal totalItems - completedItems.
   const expectedRemaining = String(grounding.remainingItems);
   for (const match of rest.matchAll(REMAINING_BEFORE_RE)) {
     if (match[1] !== expectedRemaining) return true;
   }
-  rest = rest.replace(REMAINING_BEFORE_RE, ' ');
+  rest = rest.replace(REMAINING_BEFORE_RE, ' ; ');
   for (const match of rest.matchAll(REMAINING_BEFORE_NOUN_RE)) {
     if (match[1] !== expectedRemaining) return true;
   }
-  rest = rest.replace(REMAINING_BEFORE_NOUN_RE, ' ');
+  rest = rest.replace(REMAINING_BEFORE_NOUN_RE, ' ; ');
+  for (const match of rest.matchAll(REMAINING_AFTER_RE)) {
+    if (match[1] !== expectedRemaining) return true;
+  }
+  rest = rest.replace(REMAINING_AFTER_RE, ' ; ');
 
-  // Non-ratio numbers bound to "hoàn thành" / "completed" (either side, excluding negated forms) must match completedItems.
+  // Non-ratio numbers bound to "hoàn thành" / "completed" (either side) must match completedItems,
+  // except negated forms which must match remainingItems.
   for (const match of rest.matchAll(COMPLETED_AFTER_RE)) {
     if (match[1] !== expectedCompleted) return true;
   }
   for (const match of rest.matchAll(COMPLETED_BEFORE_RE)) {
     const gap = match[2] ?? '';
-    if (NEGATION_WORD_RE.test(gap)) continue;
-    if (match[1] !== expectedCompleted) return true;
+    const expected = NEGATION_WORD_RE.test(gap) ? expectedRemaining : expectedCompleted;
+    if (match[1] !== expected) return true;
   }
 
   // Numbers in "thiếu/missing <n> nhóm/category" or "<n> nhóm/category ... thiếu/missing" (and milestones) must match exact missing counts.

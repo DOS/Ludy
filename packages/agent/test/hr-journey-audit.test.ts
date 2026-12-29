@@ -349,6 +349,20 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(enFirst90DaysOut.usedAi).toBe(true);
     expect(enFirst90DaysOut.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const enDaysListMissingOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Day 30, 60, and 90 milestones are missing.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(enDaysListMissingOut.usedAi).toBe(true);
+    expect(enDaysListMissingOut.ai).toEqual({ ok: true, reason: 'ok' });
+
     const remainingStepsOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
         output: {
@@ -359,6 +373,31 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     });
     expect(remainingStepsOut.usedAi).toBe(true);
     expect(remainingStepsOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const shortRemainingViOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Còn 2 bước.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(shortRemainingViOut.usedAi).toBe(true);
+    expect(shortRemainingViOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const shortRemainingEnOut = await runHrJourneyAudit(
+      { ...SAMPLE_ONBOARDING_FACT, language: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: '2 steps remain.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(shortRemainingEnOut.usedAi).toBe(true);
+    expect(shortRemainingEnOut.ai).toEqual({ ok: true, reason: 'ok' });
 
     const slashMilestoneListOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
@@ -440,6 +479,15 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Đã hoàn thành 1/3 bước, còn 9 bước cần thêm.',
       'Đã hoàn thành 3/3 bước hội nhập.',
       'Đã hoàn thành 3 bước hội nhập.',
+      'Đã hoàn thành tất cả 3 bước hội nhập.',
+      'Completed steps: 3',
+      'Overdue steps: 3',
+      'Số bước quá hạn là 3',
+      'Còn 3 bước.',
+      '3 steps remain.',
+      '3 bước chưa được hoàn thành.',
+      'Chín việc cần làm.',
+      'Nine tasks remain.',
       '3 bước hội nhập đã hoàn thành, 1 bước quá hạn.',
       'All 3 steps are completed.',
       'Completed 1 of 5 steps.',
