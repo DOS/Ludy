@@ -332,6 +332,59 @@ suite('Ludy Flows hardening: enable target checks, duplicate template guard & lo
     expect(reinstalled.id).not.toBe(firstId);
     expect(reinstalled.templateKey).toBe(templateKey);
     expect(reinstalled.status).toBe('draft');
+
+    // kernel.flow.create with the same templateKey as an installed flow is also refused (gallery quick-create / customize path).
+    await expect(
+      app.execute(
+        'kernel.flow.create',
+        {
+          name: 'Duplicate via create',
+          templateKey,
+          triggerType: 'event',
+          triggerEvent: 'hr.leave.approved',
+          steps: [{ id: 's1', kind: 'action', actionType: 'kernel.notification.dispatch', config: {} }],
+        },
+        { orgId, actor: asUser(owner) },
+      ),
+    ).rejects.toMatchObject({
+      code: 'FLOW_TEMPLATE_ALREADY_INSTALLED',
+      status: 409,
+    });
+
+    // Concurrent kernel.flow.create calls with the same templateKey also serialize and allow only 1 copy.
+    const createKey = 'booking_scheduled_prep_brief';
+    const createResults = await Promise.allSettled([
+      app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name: 'Booking prep A',
+          templateKey: createKey,
+          triggerType: 'event',
+          triggerEvent: 'crm.booking.scheduled',
+          steps: [{ id: 's1', kind: 'action', actionType: 'kernel.notification.dispatch', config: {} }],
+        },
+        { orgId, actor: asUser(owner) },
+      ),
+      app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name: 'Booking prep B',
+          templateKey: createKey,
+          triggerType: 'event',
+          triggerEvent: 'crm.booking.scheduled',
+          steps: [{ id: 's1', kind: 'action', actionType: 'kernel.notification.dispatch', config: {} }],
+        },
+        { orgId, actor: asUser(secondAdmin) },
+      ),
+    ]);
+    const createdOk = createResults.filter((r): r is PromiseFulfilledResult<FlowView> => r.status === 'fulfilled');
+    const createdErr = createResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(createdOk).toHaveLength(1);
+    expect(createdErr).toHaveLength(1);
+    expect(createdErr[0]!.reason).toMatchObject({
+      code: 'FLOW_TEMPLATE_ALREADY_INSTALLED',
+      status: 409,
+    });
   });
 
   it('stores English title and description when locale is en, and Vietnamese by default', async () => {

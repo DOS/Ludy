@@ -1110,6 +1110,17 @@ export const en = {
         crmOff: 'CRM app is turned off',
         selectMember: 'Select a team member...',
         noMembers: 'No assignable members found',
+        fromTriggerGroup: 'From trigger event',
+        workspaceGroup: 'Workspace options',
+        truncatedNotice: 'Showing the first {count, number} active projects.',
+        triggerTokens: {
+          taskProject: 'Triggering task project',
+          budgetProject: 'Triggering budget project',
+          dealStage: 'Triggering deal stage',
+          dealOwner: 'Deal owner (from trigger)',
+          bookingHost: 'Booking host (from trigger)',
+          leaveEmployee: 'Leave employee (from trigger)',
+        },
       },
       errors: {
         nameRequired: 'Please enter a flow name.',

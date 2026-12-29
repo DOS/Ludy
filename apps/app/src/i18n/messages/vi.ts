@@ -1140,6 +1140,17 @@ export const vi = {
         crmOff: 'Ứng dụng CRM đang tắt',
         selectMember: 'Chọn thành viên...',
         noMembers: 'Chưa có thành viên phù hợp',
+        fromTriggerGroup: 'Từ sự kiện kích hoạt',
+        workspaceGroup: 'Danh sách trong không gian làm việc',
+        truncatedNotice: 'Đang hiển thị {count, number} dự án đầu tiên đang hoạt động.',
+        triggerTokens: {
+          taskProject: 'Dự án của công việc kích hoạt',
+          budgetProject: 'Dự án của ngân sách kích hoạt',
+          dealStage: 'Giai đoạn của cơ hội kích hoạt',
+          dealOwner: 'Người phụ trách cơ hội (từ sự kiện)',
+          bookingHost: 'Người tiếp lịch hẹn (từ sự kiện)',
+          leaveEmployee: 'Nhân viên nghỉ phép (từ sự kiện)',
+        },
       },
       errors: {
         nameRequired: 'Vui lòng nhập tên luồng.',

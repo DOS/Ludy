@@ -251,6 +251,35 @@ function findMissingFlowStepTargets(steps: readonly FlowStep[]): MissingFlowTarg
   return missing;
 }
 
+// Serializes creation/installation of the same templateKey within an org so concurrent tabs or admins
+// cannot insert two non-archived copies through either kernel.flow.create or kernel.flow.install_template.
+async function assertTemplateNotAlreadyInstalled(
+  trx: CommandContext['trx'],
+  orgId: string,
+  templateKey: string,
+): Promise<void> {
+  await acquireAdvisoryXactLock(
+    trx,
+    advisoryLockKey('ludy.automation_flow_template', orgId.toLowerCase(), templateKey),
+  );
+  const existing = await trx
+    .selectFrom('ludy_kernel.automation_flow')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('template_key', '=', templateKey)
+    .where('status', '!=', 'archived')
+    .limit(1)
+    .executeTakeFirst();
+  if (existing) {
+    throw new DomainError(
+      'FLOW_TEMPLATE_ALREADY_INSTALLED',
+      409,
+      `Flow template ${templateKey} is already installed in this organization`,
+      { templateKey, existingFlowId: existing.id },
+    );
+  }
+}
+
 export function computeFlowDerivedMeta(
   triggerEvent: FlowTriggerEvent,
   steps: readonly FlowStep[],
@@ -2592,6 +2621,9 @@ export const flowCreate = defineCommand({
     const legalEntityId = input.legalEntityId ?? null;
     if (legalEntityId) {
       await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, legalEntityId);
+    }
+    if (input.templateKey) {
+      await assertTemplateNotAlreadyInstalled(ctx.trx, ctx.orgId, input.templateKey);
     }
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.automation_flow')
@@ -6375,26 +6407,7 @@ export const flowInstallTemplate = defineCommand({
     }
 
     // Serialize installs of the same template within an org so concurrent tabs or admins cannot insert duplicates.
-    await acquireAdvisoryXactLock(
-      ctx.trx,
-      advisoryLockKey('ludy.automation_flow_template', ctx.orgId.toLowerCase(), spec.templateKey),
-    );
-    const existingTemplateFlow = await ctx.trx
-      .selectFrom('ludy_kernel.automation_flow')
-      .select(['id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('template_key', '=', spec.templateKey)
-      .where('status', '!=', 'archived')
-      .limit(1)
-      .executeTakeFirst();
-    if (existingTemplateFlow) {
-      throw new DomainError(
-        'FLOW_TEMPLATE_ALREADY_INSTALLED',
-        409,
-        `Flow template ${spec.templateKey} is already installed in this organization`,
-        { templateKey: spec.templateKey, existingFlowId: existingTemplateFlow.id },
-      );
-    }
+    await assertTemplateNotAlreadyInstalled(ctx.trx, ctx.orgId, spec.templateKey);
 
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId) {

@@ -1015,7 +1015,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(channelHtml).toContain('#Chung');
     expect(channelHtml).not.toContain('(UUID)');
 
-    // 2. Project picker
+    // 2. Project picker (with trigger-event token option and truncation hint)
     const projectHtml = renderNode(
       <StepConfigFields
         step={{
@@ -1025,7 +1025,11 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
           config: { projectId, title: 'Kickoff' },
         }}
         index={1}
-        pickers={pickers}
+        triggerEvent="projects.budget.threshold_crossed"
+        pickers={{
+          ...pickers,
+          projects: { ...pickers.projects, truncated: true },
+        }}
         onConfigChange={vi.fn()}
       />,
       'vi',
@@ -1033,6 +1037,9 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(projectHtml).toContain('data-testid="step-1-project-picker"');
     expect(projectHtml).toContain(`value="${projectId}"`);
     expect(projectHtml).toContain('Triển khai Q1');
+    expect(projectHtml).toContain('value="{{trigger.budget.projectId}}"');
+    expect(projectHtml).toContain(viMessages.aiFlowsPage.builder.pickers.triggerTokens.budgetProject);
+    expect(projectHtml).toContain('data-testid="step-1-project-picker-truncated"');
 
     // 3. Deal stage picker with unknown/custom ID preservation
     const stageHtml = renderNode(
@@ -1098,7 +1105,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       { id: channelId, name: 'Chung', kind: 'public', archivedAt: null, isMember: true },
     ]);
     state.qc.setQueryData(['messenger', 'channelList', { kind: 'private', limit: 100 }], []);
-    state.qc.setQueryData(['projects', 'list', { status: ['active', 'on_hold'], limit: 100 }], {
+    state.qc.setQueryData(['projects', 'list', { status: ['active', 'on_hold'], limit: 200 }], {
       projects: [{ id: projectId, name: 'Triển khai Q1' }],
       canWrite: true,
       truncated: false,

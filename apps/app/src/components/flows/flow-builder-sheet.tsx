@@ -466,6 +466,7 @@ export interface FlowPickerGroup {
   readonly loading: boolean;
   readonly moduleOff?: boolean | undefined;
   readonly hasError?: boolean | undefined;
+  readonly truncated?: boolean | undefined;
 }
 
 export interface FlowBuilderPickerData {
@@ -483,10 +484,46 @@ const EMPTY_PICKER_DATA: FlowBuilderPickerData = {
   members: EMPTY_PICKER_GROUP,
 };
 
+const TRIGGER_TARGET_FIELDS: Readonly<
+  Record<'project' | 'stage' | 'member', ReadonlyArray<{ field: string; labelKey: string }>>
+> = {
+  project: [
+    { field: 'task.projectId', labelKey: 'taskProject' },
+    { field: 'budget.projectId', labelKey: 'budgetProject' },
+  ],
+  stage: [{ field: 'deal.stageId', labelKey: 'dealStage' }],
+  member: [
+    { field: 'deal.ownerUserId', labelKey: 'dealOwner' },
+    { field: 'booking.hostUserId', labelKey: 'bookingHost' },
+    { field: 'leave.employeeUserId', labelKey: 'leaveEmployee' },
+  ],
+};
+
+function getTriggerTargetOptions(
+  triggerEvent: FlowTriggerEvent | undefined,
+  kind: 'project' | 'stage' | 'member',
+  t: ReturnType<typeof useTranslations<'aiFlowsPage'>>,
+): FlowPickerOption[] {
+  if (!triggerEvent) return [];
+  const meta = FLOW_TRIGGER_CATALOG[triggerEvent];
+  if (!meta) return [];
+  const available = new Set(meta.fields.map((f) => f.key));
+  const result: FlowPickerOption[] = [];
+  for (const item of TRIGGER_TARGET_FIELDS[kind]) {
+    if (!available.has(item.field)) continue;
+    result.push({
+      id: `{{trigger.${item.field}}}`,
+      label: t(`builder.pickers.triggerTokens.${item.labelKey}` as never),
+    });
+  }
+  return result;
+}
+
 export function FlowTargetPicker({
   ctrl,
   value,
   group,
+  triggerOptions = [],
   placeholder,
   emptyLabel,
   moduleOffLabel,
@@ -496,6 +533,7 @@ export function FlowTargetPicker({
   ctrl: FieldControl;
   value: string;
   group: FlowPickerGroup;
+  triggerOptions?: readonly FlowPickerOption[] | undefined;
   placeholder: string;
   emptyLabel: string;
   moduleOffLabel?: string | undefined;
@@ -505,52 +543,83 @@ export function FlowTargetPicker({
   const t = useTranslations('aiFlowsPage');
   const trimmed = value.trim();
   const matched = trimmed
-    ? group.options.find((opt) => opt.id.toLowerCase() === trimmed.toLowerCase())
+    ? [...triggerOptions, ...group.options].find((opt) => opt.id.toLowerCase() === trimmed.toLowerCase())
     : undefined;
   const selectValue = matched ? matched.id : trimmed;
   const hasCustomValue = trimmed.length > 0 && !matched;
+  const hasAnyOptions = triggerOptions.length > 0 || group.options.length > 0;
 
   const blankLabel = group.loading
     ? t('builder.pickers.loading')
-    : group.moduleOff && moduleOffLabel
+    : group.moduleOff && moduleOffLabel && triggerOptions.length === 0
       ? moduleOffLabel
-      : group.hasError
+      : group.hasError && triggerOptions.length === 0
         ? t('builder.pickers.loadFailed')
-        : group.options.length === 0
+        : !hasAnyOptions
           ? emptyLabel
           : placeholder;
 
   return (
-    <NativeSelect
-      {...ctrl}
-      className="w-full"
-      value={selectValue}
-      data-testid={testId}
-      onChange={(e) => onChange(e.target.value)}
-    >
-      <NativeSelectOption value="">{blankLabel}</NativeSelectOption>
-      {hasCustomValue && (
-        <NativeSelectOption value={trimmed}>
-          {t('builder.pickers.customValue', { value: trimmed })}
-        </NativeSelectOption>
+    <div>
+      <NativeSelect
+        {...ctrl}
+        className="w-full"
+        value={selectValue}
+        data-testid={testId}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <NativeSelectOption value="">{blankLabel}</NativeSelectOption>
+        {hasCustomValue && (
+          <NativeSelectOption value={trimmed}>
+            {t('builder.pickers.customValue', { value: trimmed })}
+          </NativeSelectOption>
+        )}
+        {triggerOptions.length > 0 ? (
+          <>
+            <NativeSelectOptGroup label={t('builder.pickers.fromTriggerGroup')}>
+              {triggerOptions.map((opt) => (
+                <NativeSelectOption key={opt.id} value={opt.id}>
+                  {opt.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
+            {group.options.length > 0 && (
+              <NativeSelectOptGroup label={t('builder.pickers.workspaceGroup')}>
+                {group.options.map((opt) => (
+                  <NativeSelectOption key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelectOptGroup>
+            )}
+          </>
+        ) : (
+          group.options.map((opt) => (
+            <NativeSelectOption key={opt.id} value={opt.id}>
+              {opt.label}
+            </NativeSelectOption>
+          ))
+        )}
+      </NativeSelect>
+      {group.truncated && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid={`${testId}-truncated`}>
+          {t('builder.pickers.truncatedNotice', { count: group.options.length })}
+        </p>
       )}
-      {group.options.map((opt) => (
-        <NativeSelectOption key={opt.id} value={opt.id}>
-          {opt.label}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
+    </div>
   );
 }
 
 export function StepConfigFields({
   step,
   index,
+  triggerEvent,
   pickers = EMPTY_PICKER_DATA,
   onConfigChange,
 }: {
   step: FlowStep;
   index: number;
+  triggerEvent?: FlowTriggerEvent | undefined;
   pickers?: FlowBuilderPickerData | undefined;
   onConfigChange: (nextConfig: Record<string, unknown>) => void;
 }) {
@@ -594,6 +663,7 @@ export function StepConfigFields({
                 ctrl={ctrl}
                 value={readStr('projectId')}
                 group={pickers.projects}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'project', t)}
                 placeholder={t('builder.pickers.selectProject')}
                 emptyLabel={t('builder.pickers.noProjects')}
                 moduleOffLabel={t('builder.pickers.projectsOff')}
@@ -968,6 +1038,7 @@ export function StepConfigFields({
                 ctrl={ctrl}
                 value={readStr('stageId')}
                 group={pickers.stages}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'stage', t)}
                 placeholder={t('builder.pickers.selectStage')}
                 emptyLabel={t('builder.pickers.noStages')}
                 moduleOffLabel={t('builder.pickers.crmOff')}
@@ -998,6 +1069,7 @@ export function StepConfigFields({
                 ctrl={ctrl}
                 value={readStr('assigneeUserId')}
                 group={pickers.members}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'member', t)}
                 placeholder={t('builder.pickers.selectMember')}
                 emptyLabel={t('builder.pickers.noMembers')}
                 testId={`step-${index}-member-picker`}
@@ -1100,7 +1172,7 @@ export function FlowBuilderSheet({
     enabled: open && messengerOn && hasChannelStep,
   });
   const projectsQuery = useQuery({
-    ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } }),
+    ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 200 } }),
     enabled: open && projectsOn && hasProjectStep,
   });
   const pipelinesQuery = useQuery({
@@ -1160,6 +1232,7 @@ export function FlowBuilderSheet({
         loading: projectsQuery.isLoading,
         moduleOff: !projectsOn,
         hasError: projectsQuery.isError,
+        truncated: projectsQuery.data?.truncated === true,
       },
       stages: {
         options: stageOptions,
@@ -1854,6 +1927,7 @@ export function FlowBuilderSheet({
                     <StepConfigFields
                       step={step}
                       index={idx}
+                      triggerEvent={triggerEvent}
                       pickers={pickerData}
                       onConfigChange={(nextConfig) =>
                         setSteps((prev) =>
