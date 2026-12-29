@@ -63197,6 +63197,10 @@ export const en = {
       },
     },
     analytics: {
+      alert: {
+        list: 'List analytics anomaly alerts',
+        acknowledge: 'Acknowledge an analytics anomaly alert',
+      },
       metric: {
         import_csv: 'Import daily analytics metrics from CSV',
       },

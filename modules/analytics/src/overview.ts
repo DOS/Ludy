@@ -5,7 +5,6 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
-  ADS_SUMMARY_MAX_DAYS,
   ANALYTICS_SERIES_MAX_DAYS,
   zAnalyticsOverviewGetInput,
   zAnalyticsOverviewSeriesInput,
@@ -206,10 +205,6 @@ interface AdsSpendSummaryShape {
   total?: {
     spend?: string;
   };
-  days?: Array<{
-    day: string;
-    spend?: string;
-  }>;
 }
 
 interface CrossAppKpis {
@@ -441,39 +436,24 @@ async function loadCrossAppKpis(
     .slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
   const adSpendParts: string[] = [];
   const prevAdSpendParts: string[] = [];
-  const canFetchCombinedAdsRange = inclusiveDayCount(prevRange.from, range.to) <= ADS_SUMMARY_MAX_DAYS;
+  // Fetch each period separately via total.spend (summed unrounded in SQL/decimal.js and rounded once per currency)
+  // so fractional spend across multiple days never drifts from the Ads screen total.
   for (const account of matchingAdAccounts) {
-    if (canFetchCombinedAdsRange) {
-      const combinedRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
-        adAccountId: account.id,
-        from: prevRange.from,
-        to: range.to,
-      });
-      for (const entry of combinedRes?.days ?? []) {
-        if (!entry.spend) continue;
-        if (entry.day >= range.from && entry.day <= range.to) {
-          adSpendParts.push(entry.spend);
-        } else if (entry.day >= prevRange.from && entry.day <= prevRange.to) {
-          prevAdSpendParts.push(entry.spend);
-        }
-      }
-    } else {
-      const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
-        adAccountId: account.id,
-        from: range.from,
-        to: range.to,
-      });
-      if (spendRes?.total?.spend) {
-        adSpendParts.push(spendRes.total.spend);
-      }
-      const prevSpendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
-        adAccountId: account.id,
-        from: prevRange.from,
-        to: prevRange.to,
-      });
-      if (prevSpendRes?.total?.spend) {
-        prevAdSpendParts.push(prevSpendRes.total.spend);
-      }
+    const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+      adAccountId: account.id,
+      from: range.from,
+      to: range.to,
+    });
+    if (spendRes?.total?.spend) {
+      adSpendParts.push(spendRes.total.spend);
+    }
+    const prevSpendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+      adAccountId: account.id,
+      from: prevRange.from,
+      to: prevRange.to,
+    });
+    if (prevSpendRes?.total?.spend) {
+      prevAdSpendParts.push(prevSpendRes.total.spend);
     }
   }
   const adSpend = toMoney(sum(adSpendParts));

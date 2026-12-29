@@ -761,6 +761,26 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         await c.query('ROLLBACK');
         throw err;
       }
+      // Seed fractional VND ad spend across 3 days (0.4 each -> 1 total via total.spend, not 0 via rounded days[].spend).
+      const connVnd = randomUUID();
+      const adAccountVnd = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'frac-ext-vnd', 'Meta Frac VND', $3)`,
+        [org.orgId, connVnd, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $3, 'sandbox_ads', 'frac-act-vnd', 'Meta Frac VND', '2026-01-01', 'VND', 'UTC')`,
+        [org.orgId, adAccountVnd, connVnd],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-10', 'VND', '0.4', 10, 1, '{}'::jsonb),
+                ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-11', 'VND', '0.4', 10, 1, '{}'::jsonb),
+                ($1, $2, 'account', 'frac-act-vnd', 'Meta Frac VND', '2026-10-12', 'VND', '0.4', 10, 1, '{}'::jsonb)`,
+        [org.orgId, adAccountVnd],
+      );
     });
 
     const overview = await rt.execute<AnalyticsOverviewView>(
@@ -773,6 +793,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     expect(overview.comparison?.finance.revenue.previous).toBe('500');
     expect(overview.comparison?.finance.profit.previous).toBe('500');
     expect(overview.comparison?.finance.cash.previous).toBe('500');
+    expect(overview.comparison?.marketing.adSpend.previous).toBe('1');
 
     // Pin Date mid-December so non-zero Nov revenue (300) and expenses (100) prove incomplete-month deltaPct is withheld.
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
