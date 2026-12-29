@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 37-3 (#13753): Strictly read-only, PDPL-safe HRM MCP queries (Stage 15 PDPL boundary).
 // Exposes aggregate counts, masked aliases (E1..En), and day buckets ONLY for owner/admin company grants.
-// Delegates reads to narrow STABLE SECURITY DEFINER functions in ludy_hr (20270613140000_ludy_hr_mcp_pdpl_readers.sql)
+// Delegates reads to narrow STABLE SECURITY DEFINER functions in ludy_hr (20270613150000_ludy_hr_mcp_pdpl_readers.sql)
 // so 100% of ludy_hr.* table RLS policies remain sealed (`owner_admin`, `mcp_sealed_closed`, `member_vy_sealed_closed`).
 // Never returns: employee names, raw employee UUIDs, salaries/wages/rates, CCCD/BHXH/tax IDs,
 // bank account numbers/codes, emails, phones, addresses, job titles, confidential notes,

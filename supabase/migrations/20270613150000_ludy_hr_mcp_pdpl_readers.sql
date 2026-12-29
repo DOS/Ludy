@@ -46,7 +46,7 @@ BEGIN
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
      OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
      OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
-     OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
+     OR coalesce(v_ctx ->> 'role', '') NOT IN ('owner', 'admin') THEN
     RAISE EXCEPTION 'hr_mcp_pending_approvals: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
@@ -178,7 +178,7 @@ BEGIN
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
      OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
      OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
-     OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
+     OR coalesce(v_ctx ->> 'role', '') NOT IN ('owner', 'admin') THEN
     RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
@@ -212,13 +212,28 @@ BEGIN
 
   v_cutoff := p_as_of + p_horizon_days;
 
-  WITH latest_emp AS (
+  WITH latest_probation_review AS (
+    SELECT DISTINCT ON (pr.employee_id)
+      pr.employee_id,
+      pr.decision,
+      pr.extended_until
+    FROM ludy_hr.probation_review pr
+    WHERE pr.org_id = v_org
+      AND ('*' = ANY (v_scope) OR pr.legal_entity_id::text = ANY (v_scope))
+      AND (p_legal_entity_id IS NULL OR pr.legal_entity_id = p_legal_entity_id)
+    ORDER BY pr.employee_id ASC, pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+  ),
+  latest_emp AS (
     SELECT DISTINCT ON (pe.employee_id)
       pe.employee_id,
       pe.effective_from,
       pe.contract_type,
       pe.term_months,
-      pe.probation_end_on,
+      CASE
+        WHEN lpr.decision IN ('pass', 'terminate') THEN NULL
+        WHEN lpr.decision = 'extend' THEN coalesce(lpr.extended_until, pe.probation_end_on)
+        ELSE pe.probation_end_on
+      END AS effective_probation_end_on,
       pe.contract_end_on AS raw_contract_end_on,
       CASE
         WHEN pe.contract_type = 'fixed_term' THEN
@@ -230,6 +245,8 @@ BEGIN
               ELSE NULL
             END
           )
+        WHEN pe.contract_type = 'none' AND pe.probation_end_on IS NULL AND pe.contract_end_on IS NOT NULL
+          THEN pe.contract_end_on
         ELSE NULL
       END AS effective_contract_end_on
     FROM ludy_hr.payroll_employment pe
@@ -237,6 +254,8 @@ BEGIN
       ON e.org_id = pe.org_id
      AND e.id = pe.employee_id
      AND e.legal_entity_id = pe.legal_entity_id
+    LEFT JOIN latest_probation_review lpr
+      ON lpr.employee_id = pe.employee_id
     WHERE pe.org_id = v_org
       AND e.org_id = v_org
       AND e.status = 'active'
@@ -251,16 +270,16 @@ BEGIN
     SELECT
       le.employee_id,
       'probation_ending'::text AS kind,
-      (le.probation_end_on - p_as_of)::integer AS days_until
+      (le.effective_probation_end_on - p_as_of)::integer AS days_until
     FROM latest_emp le
-    WHERE le.probation_end_on IS NOT NULL
-      AND le.probation_end_on <= v_cutoff
+    WHERE le.effective_probation_end_on IS NOT NULL
+      AND le.effective_probation_end_on <= v_cutoff
       AND NOT EXISTS (
         SELECT 1
           FROM ludy_hr.payroll_employment fut
          WHERE fut.org_id = v_org
            AND fut.employee_id = le.employee_id
-           AND fut.effective_from > GREATEST(p_as_of, le.probation_end_on)
+           AND fut.effective_from > GREATEST(p_as_of, le.effective_probation_end_on)
            AND fut.probation_end_on IS NULL
       )
     UNION ALL
@@ -269,8 +288,7 @@ BEGIN
       'contract_expiring'::text AS kind,
       (le.effective_contract_end_on - p_as_of)::integer AS days_until
     FROM latest_emp le
-    WHERE le.contract_type = 'fixed_term'
-      AND le.effective_contract_end_on IS NOT NULL
+    WHERE le.effective_contract_end_on IS NOT NULL
       AND le.effective_contract_end_on <= v_cutoff
       AND NOT EXISTS (
         SELECT 1
@@ -375,7 +393,7 @@ BEGIN
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
      OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
      OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
-     OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
+     OR coalesce(v_ctx ->> 'role', '') NOT IN ('owner', 'admin') THEN
     RAISE EXCEPTION 'hr_mcp_journey_gaps: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
@@ -544,22 +562,37 @@ BEGIN
     + (SELECT pg_catalog.count(*) FROM ludy_hr.employee_profile_change_request p
         INNER JOIN ludy_hr.payroll_employee e ON e.org_id = p.org_id AND e.id = p.employee_id
       WHERE p.org_id = v_org AND p.status = 'pending' AND e.erased_at IS NULL
-        AND (p_legal_entity_ids IS NULL OR p.legal_entity_id = ANY (p_legal_entity_ids))
+        AND (p_legal_entity_ids IS NULL OR (p.legal_entity_id = ANY (p_legal_entity_ids) AND e.legal_entity_id = ANY (p_legal_entity_ids)))
         AND (v_actor = 'system' OR (('*' = ANY (v_scope) OR p.legal_entity_id::text = ANY (v_scope)) AND ('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope)))))
     + (SELECT pg_catalog.count(*) FROM ludy_hr.employment_letter_request l
         INNER JOIN ludy_hr.payroll_employee e ON e.org_id = l.org_id AND e.id = l.employee_id
       WHERE l.org_id = v_org AND l.status = 'pending' AND e.erased_at IS NULL
-        AND (p_legal_entity_ids IS NULL OR l.legal_entity_id = ANY (p_legal_entity_ids))
+        AND (p_legal_entity_ids IS NULL OR (l.legal_entity_id = ANY (p_legal_entity_ids) AND e.legal_entity_id = ANY (p_legal_entity_ids)))
         AND (v_actor = 'system' OR (('*' = ANY (v_scope) OR l.legal_entity_id::text = ANY (v_scope)) AND ('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope)))))
   INTO v_pending;
 
-  WITH latest_emp AS (
+  WITH latest_probation_review AS (
+    SELECT DISTINCT ON (pr.employee_id)
+      pr.employee_id,
+      pr.decision,
+      pr.extended_until
+    FROM ludy_hr.probation_review pr
+    WHERE pr.org_id = v_org
+      AND (p_legal_entity_ids IS NULL OR pr.legal_entity_id = ANY (p_legal_entity_ids))
+      AND (v_actor = 'system' OR '*' = ANY (v_scope) OR pr.legal_entity_id::text = ANY (v_scope))
+    ORDER BY pr.employee_id ASC, pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+  ),
+  latest_emp AS (
     SELECT DISTINCT ON (pe.employee_id)
       pe.employee_id,
       pe.effective_from,
       pe.contract_type,
       pe.term_months,
-      pe.probation_end_on,
+      CASE
+        WHEN lpr.decision IN ('pass', 'terminate') THEN NULL
+        WHEN lpr.decision = 'extend' THEN coalesce(lpr.extended_until, pe.probation_end_on)
+        ELSE pe.probation_end_on
+      END AS effective_probation_end_on,
       pe.contract_end_on AS raw_contract_end_on,
       CASE
         WHEN pe.contract_type = 'fixed_term' THEN
@@ -571,6 +604,8 @@ BEGIN
               ELSE NULL
             END
           )
+        WHEN pe.contract_type = 'none' AND pe.probation_end_on IS NULL AND pe.contract_end_on IS NOT NULL
+          THEN pe.contract_end_on
         ELSE NULL
       END AS effective_contract_end_on
     FROM ludy_hr.payroll_employment pe
@@ -578,6 +613,8 @@ BEGIN
       ON e.org_id = pe.org_id
      AND e.id = pe.employee_id
      AND e.legal_entity_id = pe.legal_entity_id
+    LEFT JOIN latest_probation_review lpr
+      ON lpr.employee_id = pe.employee_id
     WHERE pe.org_id = v_org
       AND e.org_id = v_org
       AND e.status = 'active'
@@ -589,20 +626,19 @@ BEGIN
   )
   SELECT
     pg_catalog.count(*) FILTER (
-      WHERE le.probation_end_on IS NOT NULL
-        AND le.probation_end_on BETWEEN p_as_of AND v_cutoff
+      WHERE le.effective_probation_end_on IS NOT NULL
+        AND le.effective_probation_end_on BETWEEN p_as_of AND v_cutoff
         AND NOT EXISTS (
           SELECT 1
             FROM ludy_hr.payroll_employment fut
            WHERE fut.org_id = v_org
              AND fut.employee_id = le.employee_id
-             AND fut.effective_from > GREATEST(p_as_of, le.probation_end_on)
+             AND fut.effective_from > GREATEST(p_as_of, le.effective_probation_end_on)
              AND fut.probation_end_on IS NULL
         )
     ),
     pg_catalog.count(*) FILTER (
-      WHERE le.contract_type = 'fixed_term'
-        AND le.effective_contract_end_on IS NOT NULL
+      WHERE le.effective_contract_end_on IS NOT NULL
         AND le.effective_contract_end_on BETWEEN p_as_of AND v_cutoff
         AND NOT EXISTS (
           SELECT 1

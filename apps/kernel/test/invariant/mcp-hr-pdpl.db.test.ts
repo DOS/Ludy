@@ -54,7 +54,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
   let memberGrantA = '';
 
   const privateNameA = 'Nguyen Van Private 13753';
-  const privatePhoneA = '0909888777';
+  const privatePhoneA = '0000111222';
   const privateAddressA = '123 Duong Bao Mat Q1';
   const privateJobTitleA = 'Private Principal Architect';
   const privateSalaryA = '88776655';
