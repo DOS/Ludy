@@ -120,6 +120,8 @@ export function AiFlowsPage() {
     orpc.flows.archive.mutationOptions({
       onSuccess: async () => {
         setArchiveTarget(null);
+        // A kept key would replay the answer of the archived flow instead of adding the template again.
+        installKeysRef.current.clear();
         toast(t('toast.archived'));
         await invalidateFlows();
       },
