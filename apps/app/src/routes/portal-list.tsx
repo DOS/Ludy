@@ -1,18 +1,28 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
-import type { PortalDocCategory, PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  PORTAL_PASSWORD_MAX,
+  type PortalDocCategory,
+  type PortalListDirection,
+  type PortalThreeWayBriefSeverity,
+  type ReconcileOutcome,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { EinvoicePullPreviewPanel } from '../components/finance/einvoice-pull-preview-panel.tsx';
@@ -56,6 +66,242 @@ const DOC_CATEGORY_BADGE_VARIANT: Readonly<Record<PortalDocCategory, 'outline' |
   C: 'secondary',
   D: 'outline',
 };
+
+const THREE_WAY_SEVERITY_VARIANT: Readonly<Record<PortalThreeWayBriefSeverity, 'success' | 'outline' | 'warning' | 'destructive'>> = {
+  clean: 'success',
+  info: 'outline',
+  warning: 'warning',
+  critical: 'destructive',
+};
+
+// Opt-in encrypted GDT portal password card (Wave 36-2, #13684): owner/admin only, strictly org + legal entity scoped.
+// Never displays plaintext password; human always solves every CAPTCHA on every portal sync session.
+function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | undefined }) {
+  const t = useTranslations('portalList.vault');
+  const f = useFormat();
+  const [editing, setEditing] = useState(false);
+  const [password, setPassword] = useState('');
+  const [consent, setConsent] = useState(false);
+  const statusInput = legalEntityId ? { legalEntityId } : {};
+  const status = useQuery(orpc.portalSync.credentialStatus.queryOptions({ input: statusInput }));
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.portalSync.credentialStatus.key() });
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const secret = password;
+      setPassword('');
+      return client.portalSync.saveCredential({ ...statusInput, password: secret, consent: true });
+    },
+    onSuccess: () => {
+      setEditing(false);
+      setConsent(false);
+      refresh();
+    },
+    gcTime: 0,
+  });
+
+  const clear = useMutation({
+    mutationFn: () => client.portalSync.clearCredential(statusInput),
+    onSuccess: () => {
+      setEditing(false);
+      setPassword('');
+      setConsent(false);
+      refresh();
+    },
+  });
+
+  useEffect(() => {
+    setPassword('');
+    setConsent(false);
+    setEditing(false);
+  }, [legalEntityId]);
+
+  const data = status.data;
+
+  return (
+    <Card className="block p-4" role="region" aria-label={t('title')} data-testid="portal-credential-vault">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+            {data && (
+              <Badge variant={data.configured ? 'success' : data.ownerLeft ? 'warning' : 'outline'} data-testid="portal-credential-status-badge">
+                {data.configured ? t('statusSaved') : data.ownerLeft ? t('statusOwnerLeft') : t('statusNotSaved')}
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">{t('description')}</p>
+          <p className="text-xs font-medium text-foreground">{t('captchaNotice')}</p>
+          {data?.updatedAt && (
+            <p className="text-xs text-subtle-foreground">{t('updatedAt', { time: f.dateTime(data.updatedAt) })}</p>
+          )}
+        </div>
+        {!editing && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11"
+              onClick={() => {
+                save.reset();
+                clear.reset();
+                setEditing(true);
+              }}
+              data-testid="portal-credential-edit"
+            >
+              {data?.configured ? t('replace') : t('enable')}
+            </Button>
+            {(data?.configured || data?.ownerLeft) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11 text-destructive hover:text-destructive"
+                loading={clear.isPending}
+                disabled={clear.isPending}
+                onClick={() => clear.mutate()}
+                data-testid="portal-credential-clear"
+              >
+                {t('clear')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {status.error && (
+        <div className="mt-2">
+          <ErrorText>{errorMessage(status.error)}</ErrorText>
+        </div>
+      )}
+
+      {editing && (
+        <form
+          className="mt-3 space-y-3 border-t border-border pt-3"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!password || !consent) return;
+            save.mutate();
+          }}
+        >
+          <div className="max-w-sm space-y-1">
+            <Label htmlFor="portal-vault-password" className="text-xs">
+              {t('passwordLabel')}
+            </Label>
+            <Input
+              id="portal-vault-password"
+              name="portal-vault-secret"
+              type="password"
+              className="min-h-11"
+              autoComplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              maxLength={PORTAL_PASSWORD_MAX}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          <label className="flex items-start gap-2 text-xs text-foreground">
+            <Checkbox
+              className="mt-0.5"
+              checked={consent}
+              onCheckedChange={(on) => setConsent(on === true)}
+              aria-label={t('consent')}
+            />
+            <span>{t('consent')}</span>
+          </label>
+          {(save.error || clear.error) && <ErrorText>{errorMessage(save.error ?? clear.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" className="min-h-11" loading={save.isPending} disabled={!password || !consent || save.isPending} data-testid="portal-credential-save">
+              {t('save')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              disabled={save.isPending}
+              onClick={() => {
+                setPassword('');
+                setConsent(false);
+                setEditing(false);
+                save.reset();
+              }}
+            >
+              {t('cancel')}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+// Ly's metered, strictly zero-PII 3-way reconciliation brief card (Wave 36-2, #13684).
+// Deterministic bucket counts & severity table work 100% with AI off; NO "Ask Ly" button or coworker chat drawer per Vy sole-interface rule.
+function PortalThreeWayBriefCard({
+  period,
+  legalEntityId,
+  direction,
+  enabled,
+}: {
+  period: string;
+  legalEntityId: string | undefined;
+  direction: PortalListDirection;
+  enabled: boolean;
+}) {
+  const t = useTranslations('portalList.threeWayBrief');
+  const f = useFormat();
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
+  const brief = useQuery({
+    ...orpc.portalList.threeWayBrief.queryOptions({
+      input: { period, legalEntityId, direction, lang },
+    }),
+    enabled,
+  });
+
+  if (brief.isLoading) return <CardSkeleton />;
+  if (brief.error) return <LoadError error={brief.error} refetch={brief.refetch} isFetching={brief.isFetching} />;
+  const data = brief.data;
+  if (!data) return null;
+
+  return (
+    <ProposalSurface as="section" proposed={data.tainted} aria-label={t('title')} data-testid="portal-three-way-brief">
+      <div className="space-y-3">
+        <CoworkerAttribution
+          coworker="finance"
+          title={t('title')}
+          titleAs="h3"
+          badgeLabel={data.ai === 'used' ? t('badgeAi') : t('badgeDeterministic')}
+          badgeVariant={data.ai === 'used' ? 'proposal' : 'outline'}
+          showRole={false}
+          aside={
+            <Badge variant={THREE_WAY_SEVERITY_VARIANT[data.severity]} data-testid="portal-three-way-brief-severity">
+              {t(`severity.${data.severity}`)}
+            </Badge>
+          }
+        />
+        <p className="text-sm leading-relaxed text-foreground" data-testid="portal-three-way-brief-summary">
+          {data.summary}
+        </p>
+        <DataTable numeric={[1]} head={[t('columns.bucket'), t('columns.count'), t('columns.severity')]}>
+          {data.buckets.map((row) => (
+            <TableRow key={row.bucket}>
+              <TableCell className="text-foreground">{t(`buckets.${row.bucket}`)}</TableCell>
+              <TableCell className="text-right font-mono tabular-nums text-foreground">{f.number(row.count)}</TableCell>
+              <TableCell>
+                <Badge variant={THREE_WAY_SEVERITY_VARIANT[row.severity]}>{t(`severity.${row.severity}`)}</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+        <p className="text-xs text-subtle-foreground">{t('privacyNote')}</p>
+      </div>
+    </ProposalSurface>
+  );
+}
 
 function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string; direction: PortalListDirection }) {
   const t = useTranslations('portalList');
@@ -469,6 +715,12 @@ export function PortalListPage() {
         </div>
       )}
 
+      {canSync && !sales && (org.data?.role === 'owner' || org.data?.role === 'admin') && entity.ready && (
+        <div className="mb-6">
+          <PortalCredentialVaultCard legalEntityId={activeEntityId} />
+        </div>
+      )}
+
       {data && (
         <div className="mb-6">
           <DisclosureCard title={`${tPull('title')} · ${t(`tabs.${direction}`)} (${formatPeriod(period)})`} keepMounted data-testid="portal-einvoice-pull-disclosure">
@@ -717,6 +969,12 @@ export function PortalListPage() {
                     </Card>
                   ))}
                 </div>
+                <PortalThreeWayBriefCard
+                  period={period}
+                  legalEntityId={activeEntityId}
+                  direction={direction}
+                  enabled={entity.ready && doneLists.length > 0}
+                />
               </section>
               <div className="space-y-1 text-sm text-muted-foreground">
                 <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>

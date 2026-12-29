@@ -123,6 +123,7 @@ import type {
   ExpenseCatRuleOut,
   FinanceCloseAutopilotPrepareResult,
   FinanceCloseAutopilotPreviewResult,
+  PortalThreeWayReconciliation,
 } from '@ludy/kernel-contract';
 import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
@@ -886,6 +887,7 @@ import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { closeAutopilotBriefAi, explainCloseAutopilotBrief } from './finance-close-autopilot-ai.ts';
+import { explainPortalThreeWayBrief, portalThreeWayBriefAi } from './portal-three-way-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
@@ -1909,6 +1911,12 @@ export function createRpcHandler(
   const financeCloseAutopilotBriefAi = closeAutopilotBriefAi(
     conversationReader?.closeAutopilotBrief
       ? { closeAutopilotBrief: conversationReader.closeAutopilotBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financePortalThreeWayBriefAi = portalThreeWayBriefAi(
+    conversationReader?.portalThreeWayBrief
+      ? { portalThreeWayBrief: conversationReader.portalThreeWayBrief.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -15366,6 +15374,26 @@ export function createRpcHandler(
       reconcileThreeWay: os.portalList.reconcileThreeWay.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_reconcile.three_way', input, { actor, orgId })),
       ),
+      threeWayBrief: os.portalList.threeWayBrief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...threeWayInput } = input;
+          const reconciliation = await runtime.query<PortalThreeWayReconciliation>(
+            'finance.portal_reconcile.three_way',
+            threeWayInput,
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financePortalThreeWayBriefAi);
+          return explainPortalThreeWayBrief(
+            ai,
+            orgId,
+            actor.userId,
+            reconciliation,
+            input.legalEntityId ?? null,
+            lang ?? 'vi',
+            Date.now,
+          );
+        }),
+      ),
       import: os.portalList.import.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.portal_list.import', input, { actor, orgId })),
       ),
@@ -15381,6 +15409,25 @@ export function createRpcHandler(
         inPortalSync(context, async (orgId, actor, sync) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được đăng nhập cổng thuế');
           return sync.testLogin(orgId, actor, input);
+        }),
+      ),
+      // Opt-in sealed GDT portal password (Wave 36-2, #13684): owner/admin only, strictly org_id + legal_entity_id scoped.
+      credentialStatus: os.portalSync.credentialStatus.handler(({ context, input }) =>
+        inPortalSync(context, async (orgId, actor, sync) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được trạng thái mật khẩu cổng thuế');
+          return sync.credentialStatus(orgId, actor, input);
+        }),
+      ),
+      saveCredential: os.portalSync.saveCredential.handler(({ context, input }) =>
+        inPortalSync(context, async (orgId, actor, sync) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới lưu được mật khẩu cổng thuế');
+          return sync.saveCredential(orgId, actor, input);
+        }),
+      ),
+      clearCredential: os.portalSync.clearCredential.handler(({ context, input }) =>
+        inPortalSync(context, async (orgId, actor, sync) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mật khẩu cổng thuế');
+          return sync.clearCredential(orgId, actor, input);
         }),
       ),
       // The request's signal: a browser that went away stops the step before its next portal request.
