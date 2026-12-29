@@ -359,5 +359,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(afterClaimedClauseMsg, 'sales')).toBe('gửi báo giá');
     expect(extractCoworkerSegment(afterClaimedClauseMsg, 'gm')).toBe('tóm tắt doanh thu');
     expect(extractCoworkerSegment(afterClaimedClauseMsg, 'finance')).toBe('tóm tắt doanh thu');
+
+    // Middle and trailing suffix-style clauses bind strictly to their own coworker without bleeding into adjacent clauses.
+    const middleSuffixMsg = '@Dy gửi báo giá; chuyển khoản 5 triệu cho ABC @Ly; @Uy chạy quảng cáo';
+    expect(extractCoworkerSegment(middleSuffixMsg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(middleSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(middleSuffixMsg, 'marketing')).toBe('chạy quảng cáo');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(middleSuffixMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(middleSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(middleSuffixMsg, 'marketing'))).toMatchObject({
+      risk: 'R3',
+      category: 'spend',
+    });
+
+    const allSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu cho ABC @Ly';
+    expect(extractCoworkerSegment(allSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(allSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(allSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(allSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Comma and "và" connectors between a leading money instruction and a trailing independent R2/R3 action split cleanly.
+    for (const sep of [', ', ' và ']) {
+      const splitActionMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy gửi báo giá`;
+      expect(extractCoworkerSegment(splitActionMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(splitActionMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(splitActionMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(splitActionMsg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
   });
 });

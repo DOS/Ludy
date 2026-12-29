@@ -348,12 +348,82 @@ function isTrivialTrailingText(cleaned: string): boolean {
   return tokens.length === 0 || tokens.every((tok) => TAIL_PARTICLE_SET.has(tok));
 }
 
+function splitClausesOutsideCode(nfc: string): Array<{ start: number; end: number }> {
+  const len = nfc.length;
+  const clauses: Array<{ start: number; end: number }> = [];
+  let clauseStart = 0;
+  let i = 0;
+
+  while (i < len) {
+    const atLineStart = i === 0 || nfc[i - 1] === '\n';
+    if (atLineStart) {
+      let lead = i;
+      while (lead < len && lead - i < 3 && nfc[lead] === ' ') lead += 1;
+      const ch = nfc[lead];
+      if (ch === '`' || ch === '~') {
+        let fenceLen = 0;
+        while (lead + fenceLen < len && nfc[lead + fenceLen] === ch) fenceLen += 1;
+        if (fenceLen >= 3) {
+          let cursor = lead + fenceLen;
+          while (cursor < len && nfc[cursor] !== '\n') cursor += 1;
+          if (cursor < len) cursor += 1;
+          while (cursor < len) {
+            let closeLead = cursor;
+            while (closeLead < len && closeLead - cursor < 3 && nfc[closeLead] === ' ') closeLead += 1;
+            let closeLen = 0;
+            while (closeLead + closeLen < len && nfc[closeLead + closeLen] === ch) closeLen += 1;
+            let lineEnd = closeLead + closeLen;
+            while (lineEnd < len && nfc[lineEnd] !== '\n') lineEnd += 1;
+            const trailingOnlySpace =
+              closeLen >= fenceLen &&
+              nfc.slice(closeLead + closeLen, lineEnd).trim().length === 0;
+            cursor = lineEnd < len ? lineEnd + 1 : len;
+            if (trailingOnlySpace) break;
+          }
+          if (cursor > clauseStart) clauses.push({ start: clauseStart, end: cursor });
+          clauseStart = cursor;
+          i = cursor;
+          continue;
+        }
+      }
+    }
+
+    if (nfc[i] === '`') {
+      let tickLen = 0;
+      while (i + tickLen < len && nfc[i + tickLen] === '`') tickLen += 1;
+      const needle = '`'.repeat(tickLen);
+      let closePos = nfc.indexOf(needle, i + tickLen);
+      while (closePos !== -1) {
+        const beforeIsTick = closePos > 0 && nfc[closePos - 1] === '`';
+        const afterIsTick = closePos + tickLen < len && nfc[closePos + tickLen] === '`';
+        if (!beforeIsTick && !afterIsTick) break;
+        closePos = nfc.indexOf(needle, closePos + tickLen);
+      }
+      if (closePos !== -1) {
+        i = closePos + tickLen;
+        continue;
+      }
+      i += tickLen;
+      continue;
+    }
+
+    if (nfc[i] === ';' || nfc[i] === '\n') {
+      if (i > clauseStart) clauses.push({ start: clauseStart, end: i });
+      clauseStart = i + 1;
+    }
+    i += 1;
+  }
+
+  if (len > clauseStart) clauses.push({ start: clauseStart, end: len });
+  return clauses;
+}
+
 /**
  * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
  * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
- * Adjacent mentions sharing a single instruction (e.g. "@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá") receive only
- * their shared clause, bounded by the next non-adjacent coworker mention. When a group has no real trailing clause
- * (empty, punctuation-only, or polite closing particles), falls back to the unclaimed leading text before the group.
+ * Splits clauses at ';' and newlines outside markdown code blocks so each clause binds strictly to its own coworker
+ * mention group, supports prefix/suffix/mention-only lines, and splits leading-action + trailing-R2/R3-action groups
+ * separated by ',' or 'và' (e.g. "Chuyển khoản 5 triệu @Ly, @Dy gửi báo giá").
  */
 export function extractCoworkerSegment(
   body: string,
@@ -369,64 +439,130 @@ export function extractCoworkerSegment(
     return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
   }
 
-  const segments: string[] = [];
-  let groupStartIdx = 0;
-  let prevGroupHasTrailing = false;
-  while (groupStartIdx < allSpans.length) {
-    const firstSpan = allSpans[groupStartIdx]!;
-    const prevSpan = groupStartIdx > 0 ? allSpans[groupStartIdx - 1] : undefined;
-    const prevGroupEnd = prevSpan ? prevSpan.end : 0;
-    const leadingCleaned = cleanSegmentText(nfc.slice(prevGroupEnd, firstSpan.start));
-    const hasUnclaimedLeading = !prevGroupHasTrailing && !isTrivialTrailingText(leadingCleaned);
+  const clauses = splitClausesOutsideCode(nfc);
+  const byCoworker = new Map<MessengerCoworkerKey, string[]>();
+  const addFor = (keys: Iterable<MessengerCoworkerKey>, text: string): void => {
+    for (const k of keys) {
+      let arr = byCoworker.get(k);
+      if (!arr) {
+        arr = [];
+        byCoworker.set(k, arr);
+      }
+      arr.push(text);
+    }
+  };
 
-    const keys = new Set<MessengerCoworkerKey>([firstSpan.key]);
-    let groupEndIdx = groupStartIdx;
-    while (groupEndIdx + 1 < allSpans.length) {
-      const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
-      // Do not merge across a clause boundary (semicolon or newline) when this group already has
-      // unclaimed leading text, so the leading instruction cannot bleed into the next mention.
-      if (hasUnclaimedLeading && /[;\n]/.test(gap)) {
+  let pendingMentions = new Set<MessengerCoworkerKey>();
+  let pendingText: string[] = [];
+  let lastActiveKeys = new Set<MessengerCoworkerKey>();
+  let spanIdx = 0;
+
+  for (const clause of clauses) {
+    const clauseSpans: MatchedSpan[] = [];
+    while (spanIdx < allSpans.length && allSpans[spanIdx]!.start < clause.start) {
+      spanIdx += 1;
+    }
+    while (spanIdx < allSpans.length && allSpans[spanIdx]!.end <= clause.end) {
+      clauseSpans.push(allSpans[spanIdx]!);
+      spanIdx += 1;
+    }
+
+    if (clauseSpans.length === 0) {
+      const text = cleanSegmentText(nfc.slice(clause.start, clause.end));
+      if (!isTrivialTrailingText(text)) {
+        if (pendingMentions.size > 0) {
+          addFor(pendingMentions, text);
+          lastActiveKeys = new Set(pendingMentions);
+          pendingMentions = new Set();
+        } else if (lastActiveKeys.size > 0) {
+          addFor(lastActiveKeys, text);
+        } else {
+          pendingText.push(text);
+        }
+      }
+      continue;
+    }
+
+    const firstSpan = clauseSpans[0]!;
+    const clauseLeading = cleanSegmentText(nfc.slice(clause.start, firstSpan.start));
+    const clauseHasLeading = !isTrivialTrailingText(clauseLeading);
+
+    let gStart = 0;
+    let prevHasTrailing = false;
+    while (gStart < clauseSpans.length) {
+      const gFirst = clauseSpans[gStart]!;
+      const gPrev = gStart > 0 ? clauseSpans[gStart - 1] : undefined;
+      const gLeading = cleanSegmentText(nfc.slice(gPrev ? gPrev.end : clause.start, gFirst.start));
+      const gHasUnclaimedLeading =
+        (gStart === 0 && clauseHasLeading) ||
+        (gStart > 0 && !prevHasTrailing && !isTrivialTrailingText(gLeading));
+
+      const groupSpans: MatchedSpan[] = [gFirst];
+      let gEnd = gStart;
+      while (gEnd + 1 < clauseSpans.length) {
+        const gap = nfc.slice(clauseSpans[gEnd]!.end, clauseSpans[gEnd + 1]!.start);
+        if (isConnectorOnlySegment(cleanSegmentText(gap))) {
+          gEnd += 1;
+          groupSpans.push(clauseSpans[gEnd]!);
+          continue;
+        }
         break;
       }
-      if (isConnectorOnlySegment(cleanSegmentText(gap))) {
-        groupEndIdx += 1;
-        keys.add(allSpans[groupEndIdx]!.key);
-        continue;
-      }
-      break;
-    }
 
-    const lastSpan = allSpans[groupEndIdx]!;
-    const nextSpan = allSpans[groupEndIdx + 1];
-    const nextGroupStart = nextSpan ? nextSpan.start : nfc.length;
-    const trailingCleaned = cleanSegmentText(nfc.slice(lastSpan.end, nextGroupStart));
-    const hasTrailing = !isTrivialTrailingText(trailingCleaned);
+      const gLast = groupSpans[groupSpans.length - 1]!;
+      const gNext = clauseSpans[gEnd + 1];
+      const gTrailing = cleanSegmentText(nfc.slice(gLast.end, gNext ? gNext.start : clause.end));
+      const gHasTrailing = !isTrivialTrailingText(gTrailing);
+      const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
-    if (keys.has(coworkerKey)) {
-      if (groupStartIdx === 0) {
-        // Always keep any non-trivial leading instruction before the first mention group even when
-        // trailing text (such as "ngay nhé", "gấp", or "xử lý ngay") follows it.
-        if (hasUnclaimedLeading) {
-          segments.push(leadingCleaned);
+      if (
+        gStart === 0 &&
+        gHasUnclaimedLeading &&
+        gHasTrailing &&
+        groupSpans.length > 1 &&
+        detectR2R3ActionIntent(gTrailing) !== null
+      ) {
+        // Split e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá": leading action goes to earlier
+        // coworkers in the group, trailing independent R2/R3 action goes only to the last coworker.
+        const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, -1).map((s) => s.key));
+        addFor(earlierKeys, gLeading);
+        addFor([gLast.key], gTrailing);
+        lastActiveKeys = new Set([gLast.key]);
+        pendingMentions = new Set();
+        pendingText = [];
+      } else if (gHasUnclaimedLeading || gHasTrailing) {
+        const parts: string[] = [];
+        if (gStart === 0 && pendingText.length > 0 && !gHasUnclaimedLeading) {
+          parts.push(...pendingText);
+          pendingText = [];
         }
-        if (hasTrailing) {
-          segments.push(trailingCleaned);
+        if (gHasUnclaimedLeading) {
+          parts.push(gLeading);
+          pendingText = [];
         }
-      } else if (hasTrailing) {
-        segments.push(trailingCleaned);
-      } else if (hasUnclaimedLeading) {
-        segments.push(leadingCleaned);
+        if (gHasTrailing) parts.push(gTrailing);
+        addFor(groupKeys, parts.join('; '));
+        lastActiveKeys = groupKeys;
+        pendingMentions = new Set();
+      } else if (pendingText.length > 0) {
+        addFor(groupKeys, pendingText.join('; '));
+        lastActiveKeys = groupKeys;
+        pendingMentions = new Set();
+        pendingText = [];
+      } else {
+        for (const k of groupKeys) pendingMentions.add(k);
       }
-    }
 
-    prevGroupHasTrailing = hasTrailing;
-    groupStartIdx = groupEndIdx + 1;
+      prevHasTrailing = gHasTrailing;
+      gStart = gEnd + 1;
+    }
   }
 
-  if (segments.length > 0) {
+  const targetSegments = byCoworker.get(coworkerKey);
+  if (targetSegments && targetSegments.length > 0) {
     // Preserve clause boundaries between separate mention groups so downstream R2/R3 intent
     // classification cannot let a leading read-only clause mask a later imperative.
-    return segments.join('; ').trim();
+    return targetSegments.join('; ').trim();
   }
 
   // No clause matched any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.
