@@ -51,6 +51,7 @@ export const ROUTINE_STEP_PRESETS: readonly RoutineStepPreset[] = Object.freeze(
   { stepKey: 'vy_weekly', coworkerKey: 'gm', domainRead: 'today_weekly', actionKind: 'none' },
   { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
   { stepKey: 'vy_signals', coworkerKey: 'gm', domainRead: 'signals_open', actionKind: 'none' },
+  { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
   { stepKey: 'ly_finance', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
   { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
   { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },

@@ -1020,6 +1020,7 @@ export const vyRoutineRunNow = defineCommand({
     }
 
     const triggerKind: VyRoutineRunTriggerKind = input.dryRun ? 'manual_test' : 'manual_run';
+    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
     let inserted: RawRoutineRunRow;
     try {
       inserted = await ctx.trx
@@ -1033,8 +1034,8 @@ export const vyRoutineRunNow = defineCommand({
           scheduled_for: ctx.now,
           execution_mode: 'open_core_deterministic',
           execution_owner: 'worker',
-          source_scope: 'org',
-          private_read: false,
+          source_scope: hrPrivate ? 'member_private' : 'org',
+          private_read: hrPrivate,
           status: 'queued',
         })
         .returningAll()
@@ -1144,7 +1145,8 @@ export const vyRoutineClaimTick = defineCommand({
       afterBase,
     );
 
-    const modeB = runtimeContext.modeBGrantId !== null;
+    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
+    const modeB = runtimeContext.modeBGrantId !== null && !hrPrivate;
     await sql`SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
     let run: RawRoutineRunRow;
     try {
@@ -1160,8 +1162,8 @@ export const vyRoutineClaimTick = defineCommand({
           execution_mode: modeB ? 'dos_claw_wake' : 'open_core_deterministic',
           execution_owner: modeB ? 'external_mcp' : 'worker',
           external_grant_id: modeB ? runtimeContext.modeBGrantId : null,
-          source_scope: 'org',
-          private_read: false,
+          source_scope: hrPrivate ? 'member_private' : 'org',
+          private_read: hrPrivate,
           status: 'running',
           attempt_count: 1,
           started_at: ctx.now,
@@ -2057,7 +2059,7 @@ export const createTaskFromRoutineRun = defineCommand({
     }
     const routine = await ctx.trx
       .selectFrom('ludy_kernel.vy_routine')
-      .select(['id', 'owner_user_id', 'legal_entity_id', 'status'])
+      .select(['id', 'owner_user_id', 'legal_entity_id', 'status', 'coworker_plan'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', lookup.routine_id)
       .forShare()
@@ -2080,6 +2082,9 @@ export const createTaskFromRoutineRun = defineCommand({
     }
     if (run.private_read) {
       throw new DomainError('FORBIDDEN', 403, 'Không được tạo công việc chung từ lượt chạy có đọc dữ liệu riêng tư');
+    }
+    if (parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse')) {
+      throw new DomainError('FORBIDDEN', 403, 'Không được tạo công việc chung từ lịch chạy có dữ liệu nhân sự tổng hợp');
     }
     if (routine.status === 'archived' || routine.status === 'halted_permission' || routine.status === 'halted_kill_switch') {
       throw new DomainError('ROUTINE_HALTED', 409, 'Lịch chạy đã bị tạm dừng hoặc lưu trữ');
@@ -2374,6 +2379,7 @@ async function executeRoutineDomainReadSql(
   domainRead: VyRoutineDomainReadKey,
   entityFilter: EntityFilter,
   offApps: ReadonlySet<string>,
+  options: { allowHrPulse: boolean } = { allowHrPulse: false },
 ): Promise<VyRoutineDomainReadResult> {
   const targetLe = entityFilter.targetLegalEntityId;
   const restrictedIds = !entityFilter.wholeOrg ? [...entityFilter.allowedEntityIds] : null;
@@ -3296,6 +3302,67 @@ async function executeRoutineDomainReadSql(
         privateRead: false,
       };
     }
+    case 'hr_operations_pulse': {
+      // Mark HR aggregate reads private so org-scoped finance.proposal.approve RLS
+      // on mixed ledger-proposal runs can never expose owner/admin-only HR counts.
+      if (offApps.has('hr')) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            hr_pending_approvals: 0,
+            hr_probation_ending_30d: 0,
+            hr_contract_expiring_30d: 0,
+            hr_journey_gaps_pending: 0,
+            hr_journey_gaps_overdue: 0,
+          },
+          summary: 'Nhịp vận hành nhân sự: ứng dụng Nhân sự đang tắt',
+          privateRead: true,
+        };
+      }
+      if (!options.allowHrPulse) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            hr_pending_approvals: 0,
+            hr_probation_ending_30d: 0,
+            hr_contract_expiring_30d: 0,
+            hr_journey_gaps_pending: 0,
+            hr_journey_gaps_overdue: 0,
+          },
+          summary: 'Nhịp vận hành nhân sự: chỉ chủ sở hữu hoặc quản trị viên mới xem tổng hợp này',
+          privateRead: true,
+        };
+      }
+      const asOfVn = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+      const leIds = targetLe !== null ? [targetLe] : restrictedIds !== null ? restrictedIds : null;
+      const { rows } = await sql<{
+        payload: {
+          pendingApprovals: number;
+          probationEnding30d: number;
+          contractExpiring30d: number;
+          journeyGapsPending: number;
+          journeyGapsOverdue: number;
+        };
+      }>`SELECT ludy_hr.vy_routine_hr_pulse_counts(${orgId}::uuid, ${leIds}::uuid[], ${asOfVn}::date) AS payload`.execute(trx);
+      const payload = rows[0]?.payload;
+      const pendingApprovals = Number(payload?.pendingApprovals ?? 0);
+      const probationEnding30d = Number(payload?.probationEnding30d ?? 0);
+      const contractExpiring30d = Number(payload?.contractExpiring30d ?? 0);
+      const journeyGapsPending = Number(payload?.journeyGapsPending ?? 0);
+      const journeyGapsOverdue = Number(payload?.journeyGapsOverdue ?? 0);
+      return {
+        recordsReadCount: pendingApprovals + probationEnding30d + contractExpiring30d + journeyGapsPending,
+        counts: {
+          hr_pending_approvals: pendingApprovals,
+          hr_probation_ending_30d: probationEnding30d,
+          hr_contract_expiring_30d: contractExpiring30d,
+          hr_journey_gaps_pending: journeyGapsPending,
+          hr_journey_gaps_overdue: journeyGapsOverdue,
+        },
+        summary: `Nhịp vận hành nhân sự: ${pendingApprovals} đề xuất chờ duyệt, ${probationEnding30d} thử việc sắp hết hạn, ${contractExpiring30d} hợp đồng sắp hết hạn, ${journeyGapsPending} bước hành trình chưa xong (${journeyGapsOverdue} quá hạn)`,
+        privateRead: true,
+      };
+    }
     case 'sign_ops_pulse': {
       // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
       // reads or callers so org-wide counts are never surfaced inside a branch-scoped view.
@@ -3369,12 +3436,27 @@ export const vyRoutineDomainRead = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Phạm vi pháp nhân không cho phép đọc dữ liệu này');
     }
     const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+    const { rows: ctxRows } = await sql<{
+      actor: string | null;
+      kind: string | null;
+      role: string | null;
+    }>`SELECT
+         ludy_kernel.ctx_verified() ->> 'actor' AS actor,
+         ludy_kernel.ctx_verified() ->> 'kind' AS kind,
+         ludy_kernel.ctx_verified() ->> 'role' AS role`.execute(ctx.trx);
+    const caller = ctxRows[0];
     return executeRoutineDomainReadSql(
       ctx.trx,
       ctx.orgId,
       input.domainRead,
       { wholeOrg: hasWholeOrg, allowedEntityIds: hasWholeOrg ? [] : scope, targetLegalEntityId: targetLe },
       offApps,
+      {
+        allowHrPulse:
+          caller?.actor === 'agent' &&
+          caller?.kind === 'member_vy' &&
+          (caller?.role === 'owner' || caller?.role === 'admin'),
+      },
     );
   },
 });
@@ -3406,6 +3488,7 @@ export const vyRoutineDomainReadSystem = defineQuery({
         targetLegalEntityId: targetLe,
       },
       offApps,
+      { allowHrPulse: ownerScope.role === 'owner' || ownerScope.role === 'admin' },
     );
   },
 });

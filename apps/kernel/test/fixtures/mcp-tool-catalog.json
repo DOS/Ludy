@@ -723,6 +723,59 @@
       "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
     },
     {
+      "name": "ludy_hr_journey_gaps",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "journeyKind",
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "454390f259446d9581fdbbf6545ac83757dce310dedc2c93ee77c1419ff8adba",
+      "outputSchemaSha256": "6f28b19627c2a25373260d6e0abb87cb103af931121dff56c1398bc302c57895"
+    },
+    {
+      "name": "ludy_hr_lifecycle_alerts",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "horizonDays",
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "41bf791910072d17b89d5e495206a75951ec574ed0baf50312df869b70a300d2",
+      "outputSchemaSha256": "20d9f3bf0d3f9afb97b1cb24288dafdac7698300c5fdcdf01b681833d74b860c"
+    },
+    {
+      "name": "ludy_hr_pending_approvals",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "9fe5d3e5065761e5fca08138a743738e2c034ed41dc30fcfade1c3212ed95f93",
+      "outputSchemaSha256": "428193a9d77928390947bd1643069edf8c31a867bd618849e8bd0e7b57038366"
+    },
+    {
       "name": "ludy_invoices_list",
       "module": "finance",
       "writeScope": null,
@@ -3430,6 +3483,59 @@
       "required": [],
       "inputSchemaSha256": "a9c8a4d1a2e5429ee256e45fe1869ac788069f211b0b3d8ff1cf5d17841a0b39",
       "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
+    },
+    {
+      "name": "ludy_hr_journey_gaps",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "journeyKind",
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "454390f259446d9581fdbbf6545ac83757dce310dedc2c93ee77c1419ff8adba",
+      "outputSchemaSha256": "6f28b19627c2a25373260d6e0abb87cb103af931121dff56c1398bc302c57895"
+    },
+    {
+      "name": "ludy_hr_lifecycle_alerts",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "horizonDays",
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "41bf791910072d17b89d5e495206a75951ec574ed0baf50312df869b70a300d2",
+      "outputSchemaSha256": "20d9f3bf0d3f9afb97b1cb24288dafdac7698300c5fdcdf01b681833d74b860c"
+    },
+    {
+      "name": "ludy_hr_pending_approvals",
+      "module": "hr",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "legalEntityId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "9fe5d3e5065761e5fca08138a743738e2c034ed41dc30fcfade1c3212ed95f93",
+      "outputSchemaSha256": "428193a9d77928390947bd1643069edf8c31a867bd618849e8bd0e7b57038366"
     },
     {
       "name": "ludy_invoices_list",
