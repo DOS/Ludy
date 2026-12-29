@@ -67,12 +67,6 @@ export interface MeetingMediaDropzoneProps {
   resetKey?: string | undefined;
 }
 
-function validationMessageKey(kind: 'audio' | 'video', error: MeetingMediaValidationError, extractAudio: boolean): string {
-  if (error === 'empty') return 'record.mediaUpload.errors.empty';
-  if (error === 'type') return kind === 'audio' ? 'record.mediaUpload.errors.typeAudio' : 'record.mediaUpload.errors.typeVideo';
-  return kind === 'audio' && !extractAudio ? 'record.mediaUpload.errors.tooLargeAudio' : 'record.mediaUpload.errors.tooLargeVideo';
-}
-
 interface ValidationErrorDetail {
   error: MeetingMediaValidationError;
   extractAudio: boolean;
@@ -129,7 +123,8 @@ export function MeetingMediaDropzone({
 
   const resolvedAccept = accept ?? (kind === 'audio' ? MEETING_AUDIO_ACCEPT : MEETING_VIDEO_ACCEPT);
   const isUploading = progress !== null;
-  const isProcessing = progress !== null && progress.percent >= 100;
+  const isRetrying = progress?.retrying === true;
+  const isProcessing = progress !== null && progress.percent >= 100 && !isRetrying;
   const extractAudio = kind === 'audio' && file !== null && needsAudioExtraction(file);
   const mergedDescribedBy = [describedBy, validationError !== null ? errorId : null].filter(Boolean).join(' ') || undefined;
 
@@ -366,7 +361,7 @@ export function MeetingMediaDropzone({
                     aria-valuemax={100}
                     aria-valuenow={progress.percent}
                     aria-valuetext={t('record.mediaUpload.progressValue', {
-                      percent: progress.percent,
+                      percent: String(progress.percent),
                       loaded: loadedText,
                       total: totalText,
                     })}
@@ -389,21 +384,30 @@ export function MeetingMediaDropzone({
                   <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid={`${id}-processing`}>
                     {t('record.mediaUpload.processing')}
                   </p>
-                ) : onCancel ? (
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="max-md:min-h-11 max-md:min-w-11"
-                      aria-label={t('record.mediaUpload.cancelAria', { name: file.name })}
-                      onClick={onCancel}
-                      data-testid={`${id}-cancel`}
-                    >
-                      {t('record.mediaUpload.cancel')}
-                    </Button>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {isRetrying ? (
+                      <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid={`${id}-retrying`}>
+                        {t('record.mediaUpload.retrying')}
+                      </p>
+                    ) : (
+                      <span />
+                    )}
+                    {onCancel && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="max-md:min-h-11 max-md:min-w-11"
+                        aria-label={t('record.mediaUpload.cancelAria', { name: file.name })}
+                        onClick={onCancel}
+                        data-testid={`${id}-cancel`}
+                      >
+                        {t('record.mediaUpload.cancel')}
+                      </Button>
+                    )}
                   </div>
-                ) : null}
+                )}
               </div>
             )}
 
@@ -437,7 +441,15 @@ export function MeetingMediaDropzone({
         <div className="flex flex-wrap items-start justify-between gap-2" data-testid={`${id}-validation-error`}>
           <div className="min-w-0 flex-1">
             <ErrorText id={errorId}>
-              {t(validationMessageKey(kind, validationError.error, validationError.extractAudio))}
+              {validationError.error === 'empty'
+                ? t('record.mediaUpload.errors.empty')
+                : validationError.error === 'type'
+                  ? kind === 'audio'
+                    ? t('record.mediaUpload.errors.typeAudio')
+                    : t('record.mediaUpload.errors.typeVideo')
+                  : kind === 'audio' && !validationError.extractAudio
+                    ? t('record.mediaUpload.errors.tooLargeAudio')
+                    : t('record.mediaUpload.errors.tooLargeVideo')}
             </ErrorText>
           </div>
           {file === null && !disabled && !isUploading && (

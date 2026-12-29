@@ -122,20 +122,23 @@ describe('uploadMeetingMedia XHR transport (#13870)', () => {
     await expect(errored).rejects.toSatisfy(isNetworkFailure);
   });
 
-  it('aborts immediately during UPLOAD_BUSY retry sleep', async () => {
+  it('marks retrying during UPLOAD_BUSY retry sleep even after 100% sent and aborts immediately', async () => {
     const controller = new AbortController();
+    const events: MeetingUploadProgress[] = [];
     const file = new File([new Uint8Array(100)], 'a.mp3', { type: 'audio/mpeg' });
     const promise = uploadMeetingMedia('m-1', 'audio', file, undefined, undefined, {
       orgSlug: 'org-a',
       signal: controller.signal,
+      onProgress: (p) => events.push(p),
     });
     await vi.waitFor(() => expect(FakeXHR.instances).toHaveLength(1));
     const xhr = FakeXHR.instances[0]!;
+    xhr.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 });
     xhr.status = 503;
     xhr.responseText = JSON.stringify({ code: 'UPLOAD_BUSY', message: 'busy' });
     xhr.onload?.();
 
-    await Promise.resolve();
+    await vi.waitFor(() => expect(events.some((e) => e.retrying === true)).toBe(true));
     controller.abort();
     await expect(promise).rejects.toSatisfy(isMeetingUploadAborted);
     expect(FakeXHR.instances).toHaveLength(1);

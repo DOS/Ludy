@@ -2165,7 +2165,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   };
 
   const cancelUpload = () => {
-    if (uploadProgressRef.current !== null && uploadProgressRef.current.progress.percent >= 100) return;
+    const active = uploadProgressRef.current;
+    if (active !== null && active.progress.percent >= 100 && !active.progress.retrying) return;
     uploadAbortRef.current?.abort();
   };
 

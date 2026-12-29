@@ -16,6 +16,7 @@ export interface MeetingUploadProgress {
   loaded: number;
   total: number;
   percent: number;
+  retrying?: boolean | undefined;
 }
 
 export interface MeetingUploadOptions {

@@ -22113,6 +22113,7 @@ export const en = {
         progressLabel: 'Upload progress for {name}',
         progressValue: '{percent}% ({loaded} of {total})',
         processing: 'Processing on server…',
+        retrying: 'Server is busy, retrying…',
         cancel: 'Cancel upload',
         cancelAria: 'Cancel upload of {name}',
         cancelled: 'Upload cancelled. Your file is still selected so you can retry.',

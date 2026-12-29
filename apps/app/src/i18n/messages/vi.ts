@@ -22143,6 +22143,7 @@ export const vi = {
         progressLabel: 'Tiến trình tải lên {name}',
         progressValue: '{percent}% ({loaded} / {total})',
         processing: 'Đang xử lý tệp trên máy chủ…',
+        retrying: 'Máy chủ đang bận, đang thử lại…',
         cancel: 'Hủy tải lên',
         cancelAria: 'Hủy tải lên tệp {name}',
         cancelled: 'Đã hủy tải lên. Tệp vẫn được giữ để bạn thử lại bất cứ lúc nào.',

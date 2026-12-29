@@ -545,7 +545,10 @@ export async function uploadMeetingMedia(
         });
       },
       undefined,
-      (ms) => abortableSleep(ms, signal),
+      (ms) => {
+        options?.onProgress?.({ ...computeUploadProgress(file.size, file.size), retrying: true });
+        return abortableSleep(ms, signal);
+      },
     );
     return (await response.json()) as { fileId: string };
   }
@@ -578,7 +581,10 @@ export async function uploadMeetingMedia(
       return { fileId: payload.fileId };
     },
     undefined,
-    (ms) => abortableSleep(ms, signal),
+    (ms) => {
+      options?.onProgress?.({ ...computeUploadProgress(file.size, file.size), retrying: true });
+      return abortableSleep(ms, signal);
+    },
   );
   options?.onProgress?.(computeUploadProgress(file.size, file.size));
   return result;

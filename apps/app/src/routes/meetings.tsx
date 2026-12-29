@@ -471,7 +471,8 @@ export function NewMeetingFormPanel({
   };
 
   const cancelMediaUpload = () => {
-    if (uploadProgressRef.current !== null && uploadProgressRef.current.progress.percent >= 100) return;
+    const active = uploadProgressRef.current;
+    if (active !== null && active.progress.percent >= 100 && !active.progress.retrying) return;
     uploadAbortRef.current?.abort();
   };
 
@@ -753,7 +754,7 @@ export function NewMeetingFormPanel({
       onSubmit={(e) => void handleCreate(e)}
       footer={(requestClose) => (
         <>
-          {uploadProgress !== null && uploadProgress.progress.percent < 100 ? (
+          {uploadProgress !== null && (uploadProgress.progress.percent < 100 || uploadProgress.progress.retrying === true) ? (
             <Button type="button" variant="outline" onClick={cancelMediaUpload} data-testid="new-meeting-cancel-upload">
               {t('record.mediaUpload.cancel')}
             </Button>
