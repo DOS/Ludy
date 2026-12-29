@@ -305,10 +305,11 @@ export function extractCoworkerPrompt(
 const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
 const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
+const GREETING_OR_PREFACE_RE = /^(?:chao|alo|hi|hello|hey|nho|team|moi nguoi)(?!\p{L})/iu;
 const BARE_READ_VERB_RE =
   /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)$/i;
-const NOUN_OBJECT_LEAD_RE =
-  /^(?:cac|nhung|moi|tat ca|toan bo|so|danh sach|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
+const IMPERATIVE_START_RE =
+  /^(?:roi|sau do|then|va|and|chuyen tien|chuyen khoan|thanh toan|chi tien|lap phieu chi|ghi so|hach toan|xuat hoa don|phat hanh hoa don|tra luong|chi luong|giai ngan|duyet chi|tang ngan sach|chay quang cao|bat chien dich|tang budget|chi quang cao|gui email|gui mail|gui tin nhan|gui bao gia|gui zns|gui zalo|gui sms|gui nhac no|dang bai|xuat ban bai|phat song|transfer|wire|pay|execute|post|issue|run payroll|disburse|launch|raise|increase|resume|send|publish|broadcast)\b/i;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -356,7 +357,12 @@ function isLeadingInstruction(text: string): boolean {
   return !isTrivialTrailingText(norm.replace(READ_OR_DRAFT_ONLY_RE, '').trim());
 }
 
-function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): string {
+function isGreetingOrBareVerb(text: string): boolean {
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  return GREETING_OR_PREFACE_RE.test(norm) || BARE_READ_VERB_RE.test(norm);
+}
+
+function getAdjacentRunEnd(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): number {
   let runEnd = startIdx;
   while (runEnd + 1 < allSpans.length) {
     const gap = nfc.slice(allSpans[runEnd]!.end, allSpans[runEnd + 1]!.start);
@@ -366,8 +372,34 @@ function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], s
     }
     break;
   }
+  return runEnd;
+}
+
+function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): string {
+  const runEnd = getAdjacentRunEnd(nfc, allSpans, startIdx);
   const after = allSpans[runEnd + 1];
   return cleanSegmentText(nfc.slice(allSpans[runEnd]!.end, after ? after.start : nfc.length));
+}
+
+function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], fromEndIdx: number): boolean {
+  let curEnd = fromEndIdx;
+  while (curEnd + 1 < allSpans.length) {
+    const rawBetween = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
+    const cleanedBetween = cleanSegmentText(rawBetween);
+    const startsWithSemiOrNl = /^\s*[;\n]/.test(rawBetween);
+    const startsWithComma = /^\s*,/.test(rawBetween);
+    if (!startsWithSemiOrNl && !startsWithComma) return false;
+    if (isTrivialTrailingText(cleanedBetween)) return false;
+    if (startsWithComma && !isLeadingInstruction(cleanedBetween)) return false;
+
+    const nextEnd = getAdjacentRunEnd(nfc, allSpans, curEnd + 1);
+    const nextAfter = allSpans[nextEnd + 1];
+    const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
+    if (isTrivialTrailingText(nextTrailing)) return true;
+    if (!nextAfter) return false;
+    curEnd = nextEnd;
+  }
+  return false;
 }
 
 /**
@@ -404,6 +436,7 @@ export function extractCoworkerSegment(
     deferredLeading = null;
     const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
     const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
+    const leadingIsNonGreeting = hasLeading && !isGreetingOrBareVerb(leadingText);
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
@@ -413,14 +446,15 @@ export function extractCoworkerSegment(
       if (!isConnectorOnlyGap(cleanedGap)) {
         break;
       }
-      if (leadingIsAction) {
+      if (leadingIsNonGreeting) {
         const runTrailing = getAdjacentRunTrailing(nfc, allSpans, groupEndIdx + 1);
         const runHasText = !isTrivialTrailingText(runTrailing);
-        // Break across ';' or newline only when the following run has its own instruction
-        // (so "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stays shared).
+        // Break across ';' or newline whenever the leading text is not a greeting/bare verb and the following
+        // run has its own instruction (so "Cập nhật CRM @Dy; @Ly chuyển khoản 5 triệu" splits cleanly while
+        // "Chào team\n@Vy\n@Ly\ntóm tắt doanh thu" and "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stay shared).
         if (/[;\n]/.test(gap)) {
           if (runHasText) break;
-        } else {
+        } else if (leadingIsAction) {
           // Break across an explicit ',', 'và', or 'and' separator when the following run carries a
           // non-continuation clause (so "Chuyển khoản 5 triệu @Ly, @Dy cập nhật CRM" and
           // "Chuyển khoản 5 triệu @Ly, @Dy @Uy gửi báo giá" split cleanly).
@@ -441,24 +475,22 @@ export function extractCoworkerSegment(
     let trailingText = cleanSegmentText(rawTrailing);
     let hasTrailing = !isTrivialTrailingText(trailingText);
 
-    // For suffix-style instructions separated by ';' or newline (e.g. "Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly"),
-    // assign the intervening clause to the next group when that next group has no trailing text of its own.
-    if (hasLeading && hasTrailing && nextSpan && /^\s*[;\n]/.test(rawTrailing)) {
-      const nextRunTrailing = getAdjacentRunTrailing(nfc, allSpans, groupEndIdx + 1);
-      if (isTrivialTrailingText(nextRunTrailing)) {
-        deferredLeading = trailingText;
-        trailingText = '';
-        hasTrailing = false;
-      }
+    // For suffix-style instructions and 3+ coworker chains separated by ';', newline, or ',' (when the clause
+    // itself is an instruction), defer each intervening clause to the next mention group.
+    if (leadingIsAction && hasTrailing && nextSpan && canDeferSuffixChain(nfc, allSpans, groupEndIdx)) {
+      deferredLeading = trailingText;
+      trailingText = '';
+      hasTrailing = false;
     }
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
         const semiJoined = `${leadingText}; ${trailingText}`;
         const spaceJoined = `${leadingText} ${trailingText}`;
+        const trailingNorm = stripDiacritics(trailingText).trim();
         const isSplitReadVerbObject =
           BARE_READ_VERB_RE.test(stripDiacritics(leadingText).trim()) &&
-          NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim());
+          !IMPERATIVE_START_RE.test(trailingNorm);
         const chosen =
           isSplitReadVerbObject ||
           actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >

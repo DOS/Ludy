@@ -391,8 +391,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(meetClientMsg, 'sales')).toBe('gặp khách ABC');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(meetClientMsg, 'sales'))).toBeNull();
 
-    // Suffix-style instructions separated by ';' or newline bind to their own coworker.
-    for (const sep of ['; ', '\n']) {
+    // Suffix-style instructions separated by ';', newline, or ',' bind to their own coworker (including 3+ chains).
+    for (const sep of ['; ', '\n', ', ']) {
       const suffixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly`;
       expect(extractCoworkerSegment(suffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
       expect(extractCoworkerSegment(suffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
@@ -402,5 +402,46 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
     }
+
+    const trioSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly; gửi báo giá @Dy';
+    expect(extractCoworkerSegment(trioSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(trioSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(trioSuffixMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Greeting/preface before a newline R3 clause must NOT defer the transfer to a later cc'd coworker.
+    for (const preface of ['Chào', 'Nhờ']) {
+      const greetingThenR3CcMsg = `${preface} @Ly\nchuyển khoản 5 triệu cho ABC, cc @Vy`;
+      expect(extractCoworkerSegment(greetingThenR3CcMsg, 'finance')).toContain('chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingThenR3CcMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Unlisted leading verb separated by ';' splits cleanly from a following R3 action.
+    const unlistedLeadingVerbMsg = 'Cập nhật CRM @Dy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(unlistedLeadingVerbMsg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(unlistedLeadingVerbMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedLeadingVerbMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedLeadingVerbMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Bare read verb split from any non-imperative object (even without "các") stays read-only.
+    const bareReadNoDeterminerMsg = 'Tóm tắt @Vy @Ly giao dịch chuyển khoản tháng này';
+    expect(extractCoworkerSegment(bareReadNoDeterminerMsg, 'gm')).toBe(
+      'Tóm tắt giao dịch chuyển khoản tháng này',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareReadNoDeterminerMsg, 'gm'))).toBeNull();
   });
 });
