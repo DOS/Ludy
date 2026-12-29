@@ -439,7 +439,7 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhac|nhắn|nhan|báo|bao|thông báo|thong bao|tag|bàn giao|ban giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|soan|viết|viet|gợi ý|goi y|dự thảo|du thao|ước tính|uoc tinh|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|rà soát|ra soat|đánh giá|danh gia|so sánh|so sanh|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|sua|tạo|tao|lập|lap|thêm|them|xóa|xoa|lưu|luu|tìm|tim|tra cứu|tra cuu|mở|mo|đóng|dong|gọi|goi|liên hệ|lien he|nhắc|nhac|nhắn|nhan|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|gap|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|chot|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|gui|đăng ký|dang ky|nhập|nhap|ký|ky|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|soan|viết|viet|gợi ý|goi y|dự thảo|du thao|ước tính|uoc tinh|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|rà soát|ra soat|đánh giá|danh gia|so sánh|so sanh|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|sua|tạo|tao|lập|lap|thêm|them|xóa|xoa|lưu|luu|tìm|tim|tra cứu|tra cuu|mở|mo|đóng|dong|gọi|goi|liên hệ|lien he|nhắc|nhac|nhắn|nhan|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|gap|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|chot|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|gui|đăng ký|dang ky|nhập|nhap|ký|ky|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|hẹn|hen|khảo sát|khao sat|trao đổi|trao doi|hủy|huy|điều chỉnh|dieu chinh|xác nhận|xac nhan|kiểm kê|kiem ke|họp|hop|in|đóng gói|dong goi|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase|meet|meeting|survey|discuss|cancel|confirm|adjust|book)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
 const QUOTE_TASK_LEAD_NFC_RE = /^(?:báo giá|bao gia)(?!\p{L})/iu;
 const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L})/iu;
 const QUALIFIER_LEAD_NFC_RE =
@@ -456,7 +456,9 @@ const COMPLETED_GOVERNED_RISK_ASCII_RE =
 const NON_COMPLETED_GUARD_ASCII_RE =
   /\b(?:can|phai|hay|nho|vui long|neu|khi|chua|se|muon|dam bao|bao dam|chac chan|yeu cau|de nghi|ensure|make sure|please|must|should|need|will|if|when)\b/i;
 const BARE_MONEY_VERB_NFC_RE =
-  /(?<!\p{L})(?:(?:chuyển|chuyen)(?!\s+(?:đổi|doi)(?!\p{L}))|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem|phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|(?:hoàn|hoan)(?!\s+(?:thành|thanh|tất|tat|thiện|thien)(?!\p{L}))|bù|nạp|nap|rút|rut|nộp|nop|(?:ứng|ung)(?!\s+(?:dụng|dung|viên|vien)(?!\p{L})))(?!\p{L})/iu;
+  /(?<!\p{L})(?:(?:chuyển|chuyen)(?!\s+(?:đổi|doi)(?!\p{L}))|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:công nợ|cong no|khoản|khoan|nợ|no)\s+(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem)\s+)(?<!(?:công nợ|cong no|khoản|khoan|nợ|no)\s+(?:phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|(?:hoàn|hoan)(?!\s+(?:thành|thanh|tất|tat|thiện|thien)(?!\p{L}))|đặt cọc|dat coc|bù|nạp|nap|rút|rut|nộp|nop|(?:ứng|ung)(?!\s+(?:dụng|dung|viên|vien)(?!\p{L})))(?!\p{L})/iu;
+const MONEY_AMOUNT_NFC_RE =
+  /\d+(?:[.,]\d+)*\s*(?:đ|vnd|vnđ|usd|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|k|m)(?!\p{L})/iu;
 
 function isAsciiOnly(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -475,6 +477,7 @@ function isPureReadOnlyTail(text: string, allowTrivial = true): boolean {
   if (REFERS_BACK_TO_ACTION_NFC_RE.test(trimmed)) return false;
   // Match bare money verbs on NFC text so the pronoun "chị" never collides with the payment verb "chi".
   if (BARE_MONEY_VERB_NFC_RE.test(trimmed)) return false;
+  if (COND_WORD_RE.test(trimmed)) return false;
   const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
   const clauses = norm
     .split(CLAUSE_SPLIT_RE)
@@ -630,8 +633,12 @@ function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'un
           return 'none';
         }
       }
-      // Fail closed on bare money verbs or repeat-action references in ANY clause (even without full R2/R3 phrases).
-      if (BARE_MONEY_VERB_NFC_RE.test(remainder) || REFERS_BACK_TO_ACTION_NFC_RE.test(remainder)) {
+      // Fail closed on bare money verbs, repeat-action references, or standalone money amounts in ANY clause.
+      if (
+        BARE_MONEY_VERB_NFC_RE.test(remainder) ||
+        REFERS_BACK_TO_ACTION_NFC_RE.test(remainder) ||
+        (remainder === clause && MONEY_AMOUNT_NFC_RE.test(remainder))
+      ) {
         return 'none';
       }
     }

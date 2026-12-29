@@ -1927,5 +1927,40 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(detailSentenceMsg, 'sales').classificationText)).toBeNull();
+
+    // New payment instruction ("phải trả", "đặt cọc") in a lead after a completed payment MUST fail closed as R3.
+    for (const secondPayMsg of [
+      'Khách ABC đã thanh toán. Mình phải trả NCC 3 triệu. @Ly và @Dy nhé',
+      'Khách ABC đã thanh toán. Đặt cọc 5 triệu cho NCC. @Ly và @Dy nhé',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(secondPayMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // "hẹn khách XYZ" splits cleanly from an R3 transfer across ', '.
+    const scheduleAfterR3Msg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy hẹn khách XYZ';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(scheduleAfterR3Msg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(scheduleAfterR3Msg, 'sales').classificationText)).toBeNull();
+
+    // Conditional payment after a read verb MUST fail closed as R3 even after a completed lead.
+    const condPayAfterPaidMsg =
+      'Khách ABC đã thanh toán đợt 1. @Ly kiểm tra nếu đủ thì thanh toán đợt 2, @Dy gửi email';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(condPayAfterPaidMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
