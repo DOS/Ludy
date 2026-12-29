@@ -1404,10 +1404,7 @@ export function MailPage() {
       // Back can change the mailbox while this waits: the draft is still saved where it was written.
       const origin = { mailboxId: activeMailboxId, reply: composerReplyContextRef.current };
       const latestAtStart = latestDraftRef.current;
-      const chainState =
-        activeChainTokenRef.current !== null
-          ? draftStateByTokenRef.current.get(activeChainTokenRef.current)
-          : undefined;
+      const sendChainToken = activeChainTokenRef.current;
       pendingAutosaveSessionAfterUploadRef.current = null;
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
@@ -1424,6 +1421,9 @@ export function MailPage() {
         if (abortReason === 'upload_failed') {
           throw new Error(lastUploadErrorRef.current || t('attachmentsUploadError'));
         }
+        // Read chain state after the queue wait so a queued switch-save's draftId/version is picked up (#13694).
+        const chainState =
+          sendChainToken !== null ? draftStateByTokenRef.current.get(sendChainToken) : undefined;
         const rawLatest = abortReason === 'session_changed' ? latestAtStart : latestDraftRef.current;
         const latest =
           rawLatest && chainState && (!rawLatest.draftId || rawLatest.draftId === chainState.draftId)

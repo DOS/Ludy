@@ -1247,6 +1247,17 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         isHistoryPop: true,
       }),
     ).toBe('th-1');
+    // App-driven URL write (e.g. changing quick filter while replying) must not release a held-unread thread.
+    expect(
+      threadIdToReleaseFromHeldUnread({
+        prevSearchThread: undefined,
+        nextSearchThread: 'th-1',
+        prevActiveThreadId: 'th-1',
+        nextActiveThreadId: 'th-1',
+        wideLayout: true,
+        isHistoryPop: false,
+      }),
+    ).toBeNull();
     // Desktop Back from th-2 to unfiltered default th-1 releases th-1; app-driven close (archiving th-2) keeps th-1 held.
     expect(
       threadIdToReleaseFromHeldUnread({

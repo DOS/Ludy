@@ -36,7 +36,12 @@ function freshUuid(): string {
 export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.externalGuestApproval');
   const queryClient = useQueryClient();
-  const [sendOutcome, setSendOutcome] = useState<{ factsKey: string; queued: number; suppressed: number } | null>(null);
+  const [sendOutcome, setSendOutcome] = useState<{
+    factsKey: string;
+    queued: number;
+    suppressed: number;
+    attemptedEmails: readonly string[];
+  } | null>(null);
   const [confirmUnpublished, setConfirmUnpublished] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
   const [staleRefreshed, setStaleRefreshed] = useState(false);
@@ -83,6 +88,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
       if (!draft || recipientEmails.length === 0) return null;
       if (needsUnpublishedTick && !confirmUnpublished) return null;
       const factsKey = draft.factsKey;
+      const attemptedEmails = [...recipientEmails];
       const result = await client.meetings.followup.send({
         meetingId,
         idempotencyKey: getAttemptKey(),
@@ -94,22 +100,22 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
         lead: draft.words.lead,
         closing: draft.words.closing,
         confirmUnpublished: needsUnpublishedTick ? confirmUnpublished : false,
-        recipients: recipientEmails,
+        recipients: attemptedEmails,
         confirmedOutsiders: [],
         confirmRepeat: false,
         fromVy: false,
         reviewed: false,
       });
-      return { result, factsKey };
+      return { result, factsKey, attemptedEmails };
     },
     onSuccess: (payload) => {
       if (!payload) return;
-      const { result: res, factsKey } = payload;
+      const { result: res, factsKey, attemptedEmails } = payload;
       // Rotate key after a completed send so a later retry after a delivery failure creates a fresh mail.
       attemptRef.current = null;
       setStaleRefreshed(false);
       const suppressed = res.suppressed ?? 0;
-      setSendOutcome({ factsKey, queued: res.queued, suppressed });
+      setSendOutcome({ factsKey, queued: res.queued, suppressed, attemptedEmails });
       if (suppressed > 0 && res.queued === 0) {
         toast(t('allSuppressedToast', { suppressed }), 'error');
       } else if (suppressed > 0) {
@@ -135,7 +141,8 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   const blockedBySuppression =
     activeOutcome !== null &&
     activeOutcome.suppressed > 0 &&
-    (activeOutcome.queued === 0 || externalGuests.length <= activeOutcome.suppressed);
+    recipientEmails.length > 0 &&
+    recipientEmails.every((email) => activeOutcome.attemptedEmails.includes(email));
 
   if (draftQuery.isPending || draftQuery.error || !draft) return null;
   if (externalGuests.length === 0 && activeOutcome === null) return null;

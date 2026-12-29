@@ -1004,12 +1004,12 @@ export function threadIdToReleaseFromHeldUnread(input: {
   wideLayout: boolean;
   isHistoryPop: boolean;
 }): string | null {
+  if (!input.isHistoryPop) return null;
   if (input.nextSearchThread && input.nextSearchThread !== input.prevSearchThread) {
     return input.nextSearchThread;
   }
   if (
     input.wideLayout &&
-    input.isHistoryPop &&
     input.prevSearchThread !== undefined &&
     input.nextSearchThread === undefined &&
     input.nextActiveThreadId &&
