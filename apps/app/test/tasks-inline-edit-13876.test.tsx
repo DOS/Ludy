@@ -359,8 +359,8 @@ describe('TasksPage due date, priority, and inline quick-edit SSR (#13876)', () 
       { taskId: T1, project: { id: P1, name: 'Tax Close' } },
       { taskId: T2, project: { id: P2, name: 'Old Archive' } },
     ] satisfies ProjectTaskProjectEntry[]);
-    queryClientState.current.setQueryData(['projects', 'board', { projectId: P1 }], sampleBoard(P1, 'Tax Close', 'active', [{ id: T1, priority: 'urgent' }]));
-    queryClientState.current.setQueryData(['projects', 'board', { projectId: P2 }], sampleBoard(P2, 'Old Archive', 'archived', [{ id: T2, priority: 'high' }]));
+    queryClientState.current.setQueryData(['projects', 'board', { projectId: P1, includeCancelled: true }], sampleBoard(P1, 'Tax Close', 'active', [{ id: T1, priority: 'urgent' }]));
+    queryClientState.current.setQueryData(['projects', 'board', { projectId: P2, includeCancelled: true }], sampleBoard(P2, 'Old Archive', 'archived', [{ id: T2, priority: 'high' }]));
 
     const htmlEn = renderToStaticMarkup(wrap('en', <TasksPage />));
     expect(htmlEn).not.toContain('<form');
@@ -397,7 +397,7 @@ describe('TasksPage due date, priority, and inline quick-edit SSR (#13876)', () 
     queryClientState.current.setQueryData(['projects', 'taskProjects', { taskIds: [T1, T2, T3] }], [
       { taskId: T1, project: { id: P1, name: 'Tax Close' } },
     ] satisfies ProjectTaskProjectEntry[]);
-    queryClientState.current.setQueryData(['projects', 'board', { projectId: P1 }], sampleBoard(P1, 'Tax Close', 'active', [{ id: T1, priority: 'high' }]));
+    queryClientState.current.setQueryData(['projects', 'board', { projectId: P1, includeCancelled: true }], sampleBoard(P1, 'Tax Close', 'active', [{ id: T1, priority: 'high' }]));
 
     const html = renderToStaticMarkup(wrap('en', <TasksPage />));
     expect(html).not.toContain('data-testid="task-inline-status"');

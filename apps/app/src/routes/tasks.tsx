@@ -134,7 +134,7 @@ export function priorityByTaskFromBoards(
     const archived = board.project.status === 'archived';
     for (const task of board.tasks) {
       map.set(task.id, {
-        priority: task.priority,
+        priority: task.priority ?? 'none',
         projectId: board.project.id,
         archived,
       });
@@ -395,7 +395,7 @@ export function TasksPage() {
       params: { slug },
       search: withSearch(search, { project: next === '' ? undefined : (next as TasksSearch['project']) }),
     });
-  const waitingProjectFilter = projectFilter !== '' && taskProjectsPending;
+  const waitingProjectFilter = projectFilter !== '' && (taskProjectsPending || taskProjectsQuery.isPlaceholderData);
   const projectFilterError = projectFilter !== '' ? taskProjectsError : null;
   const visibleTasks = useMemo(
     () => (projectsActive ? filterTasksByProject(tasks.data ?? [], projectByTask, projectFilter) : (tasks.data ?? [])),
@@ -409,7 +409,7 @@ export function TasksPage() {
   );
   const priorityBoardQueries = useQueries({
     queries: priorityBoardIds.map((projectId) => ({
-      ...orpc.projects.board.queryOptions({ input: { projectId } }),
+      ...orpc.projects.board.queryOptions({ input: { projectId, includeCancelled: true } }),
       staleTime: 60_000,
       retry: (count: number, error: unknown) => !isModuleOff(error) && count < 1,
     })),
@@ -472,6 +472,7 @@ export function TasksPage() {
 
   const tasksListRootKey = orpc.tasks.list.key();
   const projectsBoardRootKey = orpc.projects.board.key();
+  const myWorkRootKey = orpc.notes.todos.myWork.key();
   const baseSetStatus = orpc.tasks.setStatus.mutationOptions();
   const inlineStatusMutation = useMutation<
     unknown,
@@ -534,6 +535,7 @@ export function TasksPage() {
         if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) return;
         void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.get.key() });
         void activeQueryClient.invalidateQueries({ queryKey: projectsBoardRootKey });
+        void activeQueryClient.invalidateQueries({ queryKey: myWorkRootKey });
         await activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
       } finally {
         if (!ctx || !isInlineTaskGuardCurrent(activeQueryClient, vars.guard) || isLatestFieldToken('status', vars.payload.id, ctx.token)) {
@@ -613,14 +615,18 @@ export function TasksPage() {
         void activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
       }
     },
-    onSettled: (_data, _err, vars, ctx) => {
-      if (!ctx || !isInlineTaskGuardCurrent(activeQueryClient, vars.guard) || isLatestFieldToken('due', vars.payload.id, ctx.token)) {
-        setPendingFlag(setPendingDueIds, vars.payload.id, false);
+    onSettled: async (_data, _err, vars, ctx) => {
+      try {
+        if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) return;
+        void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.get.key() });
+        void activeQueryClient.invalidateQueries({ queryKey: projectsBoardRootKey });
+        void activeQueryClient.invalidateQueries({ queryKey: myWorkRootKey });
+        await activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
+      } finally {
+        if (!ctx || !isInlineTaskGuardCurrent(activeQueryClient, vars.guard) || isLatestFieldToken('due', vars.payload.id, ctx.token)) {
+          setPendingFlag(setPendingDueIds, vars.payload.id, false);
+        }
       }
-      if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) return;
-      void activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.get.key() });
-      void activeQueryClient.invalidateQueries({ queryKey: projectsBoardRootKey });
     },
   });
 
@@ -641,7 +647,7 @@ export function TasksPage() {
     },
     onMutate: async (vars) => {
       const token = nextFieldToken('priority', vars.payload.taskId);
-      const queryKey = orpc.projects.board.queryOptions({ input: { projectId: vars.payload.projectId } }).queryKey;
+      const queryKey = orpc.projects.board.queryOptions({ input: { projectId: vars.payload.projectId, includeCancelled: true } }).queryKey;
       if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) {
         return { queryKey, previousPriority: undefined, token, guard: vars.guard };
       }
@@ -836,6 +842,7 @@ export function TasksPage() {
             {visibleTasks.map((task) => {
               const title = taskTitleText(task);
               const project = projectsActive ? projectByTask.get(task.id) : undefined;
+              const taskProjectPlaceholderPending = taskProjectsQuery.isPlaceholderData && !project;
               const priorityMeta = projectsActive ? priorityByTask.get(task.id) : undefined;
               const boardStatus = project ? boardStatusByProject.get(project.id) : undefined;
               const dueLabel = formatTaskDueLabel(task.due, viewerTz);
@@ -882,7 +889,7 @@ export function TasksPage() {
                             <span className="truncate">{project.name}</span>
                           </Badge>
                         </Link>
-                      ) : taskProjectsPending || taskProjectsError ? (
+                      ) : taskProjectsPending || taskProjectsError || taskProjectPlaceholderPending ? (
                         <span className="text-xs text-subtle-foreground" aria-hidden="true">
                           ...
                         </span>
@@ -894,7 +901,7 @@ export function TasksPage() {
                   <TableCell data-label={t('colAssignee')} className="text-sm text-muted-foreground">{positionTitle(chart.data, task.assigneePositionId, rootAssignee, t('unknownPosition'))}</TableCell>
                   {projectsActive && (
                     <TableCell data-label={t('colPriority')} data-testid="task-priority-cell">
-                      {taskProjectsPending || taskProjectsError ? (
+                      {taskProjectsPending || taskProjectsError || taskProjectPlaceholderPending ? (
                         <span className="text-xs text-subtle-foreground" aria-hidden="true">
                           ...
                         </span>
@@ -979,8 +986,8 @@ export function TasksPage() {
                         <NativeSelect
                           aria-label={t('statusAria', { title })}
                           data-testid="task-inline-status"
-                          disabled={statusBusy}
-                          aria-busy={statusBusy || undefined}
+                          disabled={statusBusy || dueBusy}
+                          aria-busy={statusBusy || dueBusy || undefined}
                           value={task.status}
                           onChange={(e) => {
                             const nextStatus = e.target.value as TaskStatus;
