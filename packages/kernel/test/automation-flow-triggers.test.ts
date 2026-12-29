@@ -123,6 +123,15 @@ describe('Wave 37-1 finance budget alert & recurring expense triggers (#13751)',
     expect(snake.scalars.month).toBe('2026-11');
     expect(snake.scalars.percentUsed).toBe('112.5');
     expect(snake.scalars.warningPct).toBe(80);
+
+    const numericPct = normalizeTriggerEvent('finance.expense_budget.threshold_crossed', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      category: 'ads',
+      status: 'warning',
+      percentUsed: 85.4,
+    });
+    expect(numericPct.scalars.percentUsed).toBe('85.4');
   });
 
   it('normalizes finance.recurring_expense.due and excludes raw template label from spec', () => {

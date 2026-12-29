@@ -19,7 +19,6 @@ import {
   type FlowAiRunner,
   type FlowAiStepOutputData,
   type FlowAiStepRequest,
-  type InboxReader,
 } from '@ludy/agent';
 import type { FlowTriggerEvent } from '@ludy/kernel-contract';
 import type { FlowAiPreflightResult, FlowRecordAiStepResult } from '@ludy/kernel';
@@ -53,7 +52,9 @@ function buildBudgetAlertFactsFromPreflight(
   const regime: BudgetAlertRegime = BUDGET_ALERT_REGIMES.has(rawRegime)
     ? (rawRegime as BudgetAlertRegime)
     : 'tt133';
-  const currency = typeof f['budget.currency'] === 'string' ? f['budget.currency'] : 'VND';
+  const rawCurrency = f['budget.currency'];
+  const currency =
+    typeof rawCurrency === 'string' && /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : 'VND';
   const rawTotalBudget = f['budget.totalBudget'];
   const rawTotalActual = f['budget.totalActual'];
   const rawRemaining = f['budget.remainingAmount'];
@@ -129,7 +130,6 @@ export async function runAutomationFlowAiJob(
   deps: {
     readonly runtime: Runtime;
     readonly flowAiRunner: FlowAiRunner | null;
-    readonly budgetAlertReader?: Pick<InboxReader, 'budgetAlertSentence'> | null;
     readonly aiMeter: AiMeter;
   },
   job: AutomationFlowAiJob,
@@ -187,7 +187,7 @@ export async function runAutomationFlowAiJob(
           return {
             executionMode: 'ai_fallback',
             status: 'succeeded',
-            taintedOutput: false,
+            taintedOutput: preflight.fallbackTainted,
             outputSummary: { summary: text },
             tokensIn: 0,
             tokensOut: 0,
@@ -241,11 +241,11 @@ export async function runAutomationFlowAiJob(
   } else if (preflight.killSwitchBlocked) {
     outcome = degrade('AI_KILL_SWITCH');
   } else if (budgetAlertFacts) {
-    if (!deps.budgetAlertReader) {
+    const budgetAlertFn = deps.flowAiRunner?.budgetAlertSentence;
+    if (!budgetAlertFn) {
       outcome = degrade('AI_OFF');
     } else {
       try {
-        const reader = deps.budgetAlertReader;
         let tokensIn = 0;
         let tokensOut = 0;
         const alertRes = await withAiScope(
@@ -259,7 +259,7 @@ export async function runAutomationFlowAiJob(
             },
           },
           () =>
-            reader.budgetAlertSentence(budgetAlertFacts, (usage) => {
+            budgetAlertFn(budgetAlertFacts, (usage) => {
               tokensIn = usage.inputTokens ?? 0;
               tokensOut = usage.outputTokens ?? 0;
             }),

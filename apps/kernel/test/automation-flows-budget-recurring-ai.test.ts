@@ -96,7 +96,11 @@ describe('runAutomationFlowAiJob finance.expense_budget.threshold_crossed (#1375
     });
 
     const res = await runAutomationFlowAiJob(
-      { runtime: { execute } as unknown as Runtime, flowAiRunner: null, budgetAlertReader: { budgetAlertSentence }, aiMeter: STUB_METER },
+      {
+        runtime: { execute } as unknown as Runtime,
+        flowAiRunner: { executeStep: vi.fn(), budgetAlertSentence },
+        aiMeter: STUB_METER,
+      },
       BASE_JOB,
     );
 
@@ -180,7 +184,11 @@ describe('runAutomationFlowAiJob finance.expense_budget.threshold_crossed (#1375
         return { resume: true, flowId: FLOW_ID, idempotencyKey: BASE_JOB.idempotencyKey, triggerEventId: EVENT_ID, triggerEventType: BASE_JOB.triggerEventType };
       });
       const res = await runAutomationFlowAiJob(
-        { runtime: { execute } as unknown as Runtime, flowAiRunner: null, budgetAlertReader: tc.reader, aiMeter: STUB_METER },
+        {
+          runtime: { execute } as unknown as Runtime,
+          flowAiRunner: tc.reader ? { executeStep: vi.fn(), budgetAlertSentence: tc.reader.budgetAlertSentence } : null,
+          aiMeter: STUB_METER,
+        },
         BASE_JOB,
       );
       expect(res.executionMode, tc.name).toBe('ai_fallback');

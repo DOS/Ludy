@@ -1722,8 +1722,6 @@ export interface WorkerDeps {
   vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
   // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero AI calls.
   flowAiRunner?: FlowAiRunner | null;
-  // Ly's aggregate-only zero-PII expense budget alert sentence writer (#13751, Wave 37-1); null uses deterministic % threshold fallback.
-  budgetAlertReader?: Pick<InboxReader, 'budgetAlertSentence'> | null;
   // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
   // null skips automated post-call summary chaining while keeping transcription active.
   meetingsSummaryWriter?: MeetingsSummaryWriter | null;
@@ -4512,7 +4510,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         {
           runtime: deps.runtime,
           flowAiRunner: deps.flowAiRunner ?? null,
-          budgetAlertReader: deps.budgetAlertReader ?? null,
           aiMeter,
         },
         job.data,

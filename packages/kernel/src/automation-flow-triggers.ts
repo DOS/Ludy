@@ -424,7 +424,10 @@ export function normalizeTriggerEvent(
       const status = readStr(rawPayload, 'status');
       const threshold = readNum(rawPayload, 'threshold');
       const warningPct = readNum(rawPayload, 'warningPct', 'warning_pct');
-      const percentUsed = readStr(rawPayload, 'percentUsed', 'percent_used');
+      const rawPercentUsedStr = readStr(rawPayload, 'percentUsed', 'percent_used');
+      const rawPercentUsedNum = readNum(rawPayload, 'percentUsed', 'percent_used');
+      const percentUsed =
+        rawPercentUsedStr ?? (rawPercentUsedNum !== null ? String(rawPercentUsedNum) : null);
       const budgetAmount = readStr(rawPayload, 'budgetAmount', 'budget_amount');
       const actualAmount = readStr(rawPayload, 'actualAmount', 'actual_amount');
       const remainingAmount = readStr(rawPayload, 'remainingAmount', 'remaining_amount');

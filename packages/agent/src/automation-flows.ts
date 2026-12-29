@@ -21,7 +21,8 @@ import {
   readsLikeInstruction,
   stripStealthControls,
 } from './injection-guards.ts';
-import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
+import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsage } from './meter.ts';
+import type { BudgetAlertFacts, BudgetAlertSentenceResult } from './budget-alert.ts';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const CLASSIFY_REASON_MAX = 160;
@@ -927,7 +928,12 @@ export class FlowAiWriter {
   }
 }
 
-export type FlowAiRunner = Pick<FlowAiWriter, 'executeStep'>;
+export type FlowAiRunner = Pick<FlowAiWriter, 'executeStep'> & {
+  readonly budgetAlertSentence?: (
+    facts: BudgetAlertFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ) => Promise<BudgetAlertSentenceResult>;
+};
 
 export function createFlowAiWriter(config: AiConfig): FlowAiWriter {
   return new FlowAiWriter(config);

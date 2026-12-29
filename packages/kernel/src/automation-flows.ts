@@ -1771,7 +1771,7 @@ async function prepareFinanceVoucherProposal(
     }
     const tpl = await ctx.trx
       .selectFrom('ludy_finance.recurring_expense_template')
-      .select(['id', 'legal_entity_id', 'active'])
+      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', rawTemplateId)
       .executeTakeFirst();
@@ -1779,6 +1779,17 @@ async function prepareFinanceVoucherProposal(
       throw new DomainError('NOT_FOUND', 404, 'Recurring expense template not found or inactive');
     }
     assertRecordEntityMatchesFlowScope(tpl.legal_entity_id, legalEntityId);
+    if (tpl.cost_object_kind && tpl.cost_object_code && sanitizedPayload.costObject === undefined) {
+      const costObj = { kind: tpl.cost_object_kind, code: tpl.cost_object_code };
+      sanitizedPayload.costObject = costObj;
+      if (Array.isArray(sanitizedPayload.lines)) {
+        sanitizedPayload.lines = sanitizedPayload.lines.map((line) =>
+          line && typeof line === 'object' && !('costObject' in line)
+            ? { ...(line as Record<string, unknown>), costObject: costObj }
+            : line,
+        );
+      }
+    }
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.recurring_expense_generation:${ctx.orgId}:${tpl.legal_entity_id}:${rawMonth}`}, 0))`.execute(
       ctx.trx,
     );
@@ -4941,15 +4952,16 @@ export const flowDispatch = defineCommand({
             input.triggerEventType === 'finance.expense_budget.threshold_crossed' &&
             step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
-          const fallbackText =
+          const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? truncateUtf8Bytes(
-                  resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value,
-                  1500,
-                )
-              : isBudgetAlert
-                ? flowBudgetFallbackSummary(triggerMap, fallbackLang)
-                : 'Ludy Flow deterministic fallback';
+              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500)
+              : null;
+          const fallbackText = customFallback
+            ? truncateUtf8Bytes(customFallback.value, 1500)
+            : isBudgetAlert
+              ? flowBudgetFallbackSummary(triggerMap, fallbackLang)
+              : 'Ludy Flow deterministic fallback';
+          const fallbackTainted = isBudgetAlert ? Boolean(customFallback?.tainted) : true;
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'
               ? { label: 'other', urgency: 'normal', reason: fallbackText }
@@ -4959,7 +4971,7 @@ export const flowDispatch = defineCommand({
                   ? { subject: 'Ludy Flow', body: fallbackText }
                   : { fields: {} };
           stepOutputs.set(step.id, new Map(Object.entries(fallbackOutput)));
-          taintedStepIds.add(step.id);
+          if (fallbackTainted) taintedStepIds.add(step.id);
           await insertStepRun({
             stepIndex,
             step,
@@ -4967,7 +4979,7 @@ export const flowDispatch = defineCommand({
             riskTier: 'R0',
             executionMode: 'ai_fallback',
             status: 'succeeded',
-            taintedOutput: true,
+            taintedOutput: fallbackTainted,
             targetCommand: null,
             proposalId: null,
             inputSummary: { actionType: step.actionType },
