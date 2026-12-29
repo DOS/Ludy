@@ -289,8 +289,14 @@ const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navi
 
 type NoteEditorMode = 'write' | 'split' | 'preview';
 
-// The open editors' savers: a download first saves what they hold (#1678), so the file has what the screen shows.
+// The open editors' savers: a download or a new-note creation first saves what they hold (#1678, #13650).
 const openSavers = new Set<Autosaver>();
+
+function flushOpenNoteSavers(): void {
+  for (const saver of openSavers) {
+    void saver.flush();
+  }
+}
 
 function searchForNotesNavSelection(selection: NotesNavSelection, currentList: NoteListView): NotesSearch {
   if (selection.view === 'notebook' && selection.notebookId) {
@@ -305,6 +311,7 @@ function searchForNotesNavSelection(selection: NotesNavSelection, currentList: N
 function Editor({
   note,
   loadingBody = false,
+  creatingNote = false,
   slug,
   role,
   currentUserId,
@@ -324,6 +331,7 @@ function Editor({
 }: {
   note: Note;
   loadingBody?: boolean | undefined;
+  creatingNote?: boolean | undefined;
   slug: string;
   role: string | undefined;
   currentUserId?: string | undefined;
@@ -393,7 +401,7 @@ function Editor({
     tab: NoteEmbedPickerTab;
     range: { start: number; end: number } | null;
   }>({ open: false, tab: 'task', range: null });
-  const locked = applyingSummary || summarySyncError || loadingBody;
+  const [navigatingToSubpage, setNavigatingToSubpage] = useState(false);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const wikiMenuRef = useRef<HTMLDivElement>(null);
@@ -426,6 +434,37 @@ function Editor({
       },
     }),
   ).current;
+  const createSubpage = useMutation({
+    mutationFn: () =>
+      api.notes.create({
+        title: t('wiki.subpageDefaultTitle'),
+        visibility: note.visibility,
+        ...(note.visibility === 'org' && note.editableByOrg === true ? { editableByOrg: true } : {}),
+        parentNoteId: note.id,
+        ...(note.notebookId ? { notebookId: note.notebookId } : {}),
+      }),
+    onMutate: () => {
+      void saver.flush();
+      return { originOrg: slug };
+    },
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
+      void refreshNotes();
+      toast(t('wiki.subpageCreatedToast'), 'success');
+      const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
+      if (onSubpageCreated) {
+        onSubpageCreated(done.noteId, targetList);
+      } else {
+        setNavigatingToSubpage(true);
+        void navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: { list: targetList, note: done.noteId } }).catch(() => {
+          setNavigatingToSubpage(false);
+        });
+      }
+    },
+  });
+  const creating = creatingNote || createSubpage.isPending || navigatingToSubpage;
+  const locked = applyingSummary || summarySyncError || loadingBody || creating;
   const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: role !== undefined });
   const wholeOrgScope = orgDetail.data?.wholeOrgScope;
   const manager = role === 'owner' || role === 'admin';
@@ -975,26 +1014,6 @@ function Editor({
       el.scrollTop = Math.floor((heading.lineIndex / totalLines) * el.scrollHeight);
     }
   };
-  const createSubpage = useMutation({
-    mutationFn: () =>
-      api.notes.create({
-        title: t('wiki.subpageDefaultTitle'),
-        visibility: note.visibility,
-        ...(note.visibility === 'org' && note.editableByOrg === true ? { editableByOrg: true } : {}),
-        parentNoteId: note.id,
-        ...(note.notebookId ? { notebookId: note.notebookId } : {}),
-      }),
-    onMutate: () => ({ originOrg: slug }),
-    onSuccess: (done, _vars, context) => {
-      const originOrg = context?.originOrg ?? slug;
-      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
-      void refreshNotes();
-      toast(t('wiki.subpageCreatedToast'), 'success');
-      const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
-      if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
-      else void navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: { list: targetList, note: done.noteId } });
-    },
-  });
   const reparentNote = useMutation({
     mutationFn: async (nextParentNoteId: string | null) => {
       if (editable) {
@@ -1808,6 +1827,7 @@ function Editor({
       <section
         data-testid="notes-editor-pane"
         aria-label={t('noteLabel')}
+        aria-busy={creating || undefined}
         className="min-w-0 flex-1 px-4 py-5 md:px-8"
       >
         <div
@@ -1861,7 +1881,7 @@ function Editor({
 
               <div className="flex flex-wrap items-center gap-1">
                 <span className="px-1 text-xs text-subtle-foreground" role="status">
-                  {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
+                  {creating ? t('creating') : state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
                 </span>
                 {editable && !inTrash && (
                   <Button
@@ -2058,6 +2078,7 @@ function Editor({
                         loading={createSubpage.isPending}
                         disabled={blocked || createSubpage.isPending}
                         onClick={() => {
+                          if (blocked || createSubpage.isPending) return;
                           setDocMoreOpen(false);
                           createSubpage.mutate();
                         }}
@@ -2569,7 +2590,7 @@ function Editor({
                             size="sm"
                             className="max-md:min-h-11"
                             loading={makeTodo.isPending}
-                            disabled={makeTodo.isPending}
+                            disabled={locked || makeTodo.isPending}
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={makeTodoFromSelection}
                             data-testid="note-make-todo"
@@ -2677,6 +2698,7 @@ function Editor({
                             syncSelection(e.currentTarget);
                           }}
                           onChange={(e) => {
+                            if (locked) return;
                             const nextPos = e.target.selectionStart ?? e.target.value.length;
                             setCursorPos(nextPos);
                             setSelection({ start: nextPos, end: nextPos });
@@ -3150,10 +3172,61 @@ export function NotesPage() {
     });
   };
   const dailyPendingRef = useRef(false);
+  const createOriginSlugRef = useRef<string | null>(null);
+  const dailyOriginSlugRef = useRef<string | null>(null);
+  const treeSubpageOriginSlugRef = useRef<string | null>(null);
+  const [templateCreatingSlug, setTemplateCreatingSlug] = useState<string | null>(null);
+  const [meetingsHubCreatingSlug, setMeetingsHubCreatingSlug] = useState<string | null>(null);
+  const [pendingCreatedNav, setPendingCreatedNav] = useState<{
+    targetNoteId: string;
+    fromNoteId: string | undefined;
+    originSlug: string;
+  } | null>(null);
+  const activeNoteIdRef = useRef(search.note);
+  activeNoteIdRef.current = search.note;
   const [importOpen, setImportOpen] = useState(false);
   const [archiveImportOpen, setArchiveImportOpen] = useState(false);
   const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/$slug/notes', params: { slug }, search: next });
+  const navigateToCreatedNote = useCallback(
+    (next: NotesSearch, targetNoteId: string) => {
+      const originSlug = activePageSlugRef.current;
+      const fromNoteId = activeNoteIdRef.current;
+      if (targetNoteId && fromNoteId !== targetNoteId) {
+        setPendingCreatedNav({ targetNoteId, fromNoteId, originSlug });
+      }
+      void navigate({ to: '/$slug/notes', params: { slug: originSlug }, search: next }).catch(() => {
+        setPendingCreatedNav((cur) => (cur?.targetNoteId === targetNoteId ? null : cur));
+      });
+    },
+    [navigate],
+  );
+  useEffect(() => {
+    if (pendingCreatedNav === null) return;
+    if (
+      pendingCreatedNav.originSlug !== slug ||
+      search.note !== pendingCreatedNav.fromNoteId ||
+      search.note === pendingCreatedNav.targetNoteId
+    ) {
+      setPendingCreatedNav(null);
+    }
+  }, [pendingCreatedNav, slug, search.note]);
+  const handleTemplateCreatingChange = useCallback((creating: boolean) => {
+    if (creating) {
+      flushOpenNoteSavers();
+      setTemplateCreatingSlug(activePageSlugRef.current);
+    } else {
+      setTemplateCreatingSlug(null);
+    }
+  }, []);
+  const handleMeetingsHubCreatingChange = useCallback((creating: boolean) => {
+    if (creating) {
+      flushOpenNoteSavers();
+      setMeetingsHubCreatingSlug(activePageSlugRef.current);
+    } else {
+      setMeetingsHubCreatingSlug(null);
+    }
+  }, []);
 
   // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
   // Consumes pending selection set by ShellNav from another route and listens to live sidebar clicks.
@@ -3352,7 +3425,11 @@ export function NotesPage() {
       const done = await client.notes.create(payload);
       return { noteId: done.noteId, created: true, list: 'mine' as NoteListView };
     },
-    onMutate: () => ({ originOrg: slug }),
+    onMutate: () => {
+      dailyOriginSlugRef.current = slug;
+      flushOpenNoteSavers();
+      return { originOrg: slug };
+    },
     onSuccess: (result, _vars, context) => {
       const originOrg = context?.originOrg ?? slug;
       if (!result || !isSameOrgContext(originOrg, activePageSlugRef)) return;
@@ -3362,29 +3439,30 @@ export function NotesPage() {
         void refreshNotes();
         toast(t('dailyNote.createdToast'), 'success');
       }
-      go({ list: result.list, ...(bucket ? { bucket } : {}), note: result.noteId });
+      navigateToCreatedNote({ list: result.list, ...(bucket ? { bucket } : {}), note: result.noteId }, result.noteId);
     },
     onSettled: () => {
       dailyPendingRef.current = false;
     },
   });
-  const handleOpenTodayDailyNote = () => {
-    if (dailyPendingRef.current || dailyNote.isPending) return;
-    if (!writer && !existingTodayDailyNote) return;
-    dailyPendingRef.current = true;
-    dailyNote.mutate();
-  };
   const showDailyTodayAction = role !== undefined && (writer || existingTodayDailyNote !== null);
   const create = useMutation({
     mutationFn: () => client.notes.create({ title: t('newTitle'), ...(selectedNotebookObj ? { notebookId: selectedNotebookObj.id } : {}) }),
-    onMutate: () => ({ originOrg: slug }),
+    onMutate: () => {
+      createOriginSlugRef.current = slug;
+      flushOpenNoteSavers();
+      return { originOrg: slug };
+    },
     onSuccess: (done, _vars, context) => {
       const originOrg = context?.originOrg ?? slug;
       if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
       void refreshNotes();
       setFocusBodyNoteId(null);
       setCreated(done.noteId);
-      go({ list: 'mine', ...(selectedNotebookObj ? { notebook: selectedNotebookObj.id } : {}), note: done.noteId });
+      navigateToCreatedNote(
+        { list: 'mine', ...(selectedNotebookObj ? { notebook: selectedNotebookObj.id } : {}), note: done.noteId },
+        done.noteId,
+      );
     },
   });
   const createTreeSubpage = useMutation({
@@ -3396,7 +3474,11 @@ export function NotesPage() {
         parentNoteId: parent.id,
         ...(parent.notebookId ? { notebookId: parent.notebookId } : {}),
       }),
-    onMutate: () => ({ originOrg: slug }),
+    onMutate: () => {
+      treeSubpageOriginSlugRef.current = slug;
+      flushOpenNoteSavers();
+      return { originOrg: slug };
+    },
     onSuccess: (done, parent, context) => {
       const originOrg = context?.originOrg ?? slug;
       if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
@@ -3411,7 +3493,7 @@ export function NotesPage() {
       const targetList: NoteListView = parent.visibility === 'org' ? 'shared' : 'mine';
       setCreated(done.noteId);
       setFocusBodyNoteId(null);
-      go({ list: targetList, ...backScope, note: done.noteId });
+      navigateToCreatedNote({ list: targetList, ...backScope, note: done.noteId }, done.noteId);
     },
     onError: (err, _parent, context) => {
       const originOrg = context?.originOrg ?? slug;
@@ -3419,8 +3501,35 @@ export function NotesPage() {
       toast(errorMessage(err), 'error');
     },
   });
+  const navigatingToCreatedNote =
+    pendingCreatedNav !== null &&
+    pendingCreatedNav.originSlug === slug &&
+    search.note === pendingCreatedNav.fromNoteId &&
+    search.note !== pendingCreatedNav.targetNoteId;
+  const creatingInFlight =
+    (create.isPending && createOriginSlugRef.current === slug) ||
+    (dailyNote.isPending && dailyOriginSlugRef.current === slug) ||
+    (createTreeSubpage.isPending && treeSubpageOriginSlugRef.current === slug) ||
+    templateCreatingSlug === slug ||
+    meetingsHubCreatingSlug === slug;
+  const creatingNote = creatingInFlight || navigatingToCreatedNote;
+  const handleOpenTodayDailyNote = () => {
+    if (dailyPendingRef.current || creatingNote) return;
+    if (!writer && !existingTodayDailyNote) return;
+    dailyPendingRef.current = true;
+    dailyNote.mutate();
+  };
   const newButton = writer ? (
-    <Button size="sm" loading={create.isPending} onClick={() => create.mutate()} className="max-md:min-h-11">
+    <Button
+      size="sm"
+      loading={create.isPending}
+      disabled={creatingNote}
+      onClick={() => {
+        if (creatingNote) return;
+        create.mutate();
+      }}
+      className="max-md:min-h-11"
+    >
       {t('new')}
     </Button>
   ) : undefined;
@@ -3549,7 +3658,8 @@ export function NotesPage() {
                     <Button
                       type="button"
                       size="sm"
-                      loading={create.isPending || dailyNote.isPending}
+                      loading={creatingInFlight}
+                      disabled={creatingNote}
                       data-testid="notes-new-menu-btn"
                       className="gap-1 max-md:min-h-11"
                     />
@@ -3565,7 +3675,11 @@ export function NotesPage() {
                 >
                   {writer && (
                     <DropdownMenuItem
-                      onClick={() => create.mutate()}
+                      disabled={creatingNote}
+                      onClick={() => {
+                        if (creatingNote) return;
+                        create.mutate();
+                      }}
                       data-testid="notes-new-blank-btn"
                       className="max-md:min-h-11"
                     >
@@ -3575,7 +3689,11 @@ export function NotesPage() {
                   )}
                   {writer && (
                     <DropdownMenuItem
-                      onClick={() => setTemplatePickerOpen(true)}
+                      disabled={creatingNote}
+                      onClick={() => {
+                        if (creatingNote) return;
+                        setTemplatePickerOpen(true);
+                      }}
                       data-testid="notes-new-from-template"
                       className="max-md:min-h-11"
                     >
@@ -3585,7 +3703,7 @@ export function NotesPage() {
                   )}
                   {showDailyTodayAction && (
                     <DropdownMenuItem
-                      disabled={dailyNote.isPending}
+                      disabled={creatingNote}
                       onClick={handleOpenTodayDailyNote}
                       data-testid="notes-daily-today-btn"
                       className="max-md:min-h-11"
@@ -3687,9 +3805,10 @@ export function NotesPage() {
           onOpenChange={setTemplatePickerOpen}
           slug={slug}
           role={role}
+          onCreatingChange={handleTemplateCreatingChange}
           onCreated={(noteId) => {
             setCreated(noteId);
-            go({ list: 'mine', note: noteId });
+            navigateToCreatedNote({ list: 'mine', note: noteId }, noteId);
           }}
         />
       )}
@@ -3733,7 +3852,14 @@ export function NotesPage() {
               setFocusBodyNoteId(null);
               go({ list: targetList, note: noteId });
             }}
-            onCreateNote={writer ? () => create.mutate() : undefined}
+            onCreateNote={
+              writer
+                ? () => {
+                    if (creatingNote) return;
+                    create.mutate();
+                  }
+                : undefined
+            }
             onSwitchToDocuments={() => go({ list: view })}
             onboardingAdvisorSlot={
               writer ? (
@@ -3991,7 +4117,7 @@ export function NotesPage() {
                   type="button"
                   size="xs"
                   loading={dailyNote.isPending}
-                  disabled={dailyNote.isPending}
+                  disabled={creatingNote}
                   onClick={handleOpenTodayDailyNote}
                   data-testid="notes-daily-bucket-today-btn"
                   className="shrink-0 max-md:min-h-11"
@@ -4009,19 +4135,26 @@ export function NotesPage() {
                   existingNotes={hubExistingNotes}
                   notebooks={notebooksList}
                   defaultNotebookId={selectedNotebookObj?.id ?? null}
+                  onCreatingChange={handleMeetingsHubCreatingChange}
                   onOpenNote={(noteId, opts) =>
-                    go({
-                      list: opts?.visibility === 'org' ? 'shared' : 'mine',
-                      ...(opts?.notebookId ? { notebook: opts.notebookId } : { bucket: 'meetings' }),
-                      note: noteId,
-                    })
+                    navigateToCreatedNote(
+                      {
+                        list: opts?.visibility === 'org' ? 'shared' : 'mine',
+                        ...(opts?.notebookId ? { notebook: opts.notebookId } : { bucket: 'meetings' }),
+                        note: noteId,
+                      },
+                      noteId,
+                    )
                   }
                   onTranscriptNoteCreated={(created) =>
-                    go({
-                      list: created.visibility === 'org' ? 'shared' : 'mine',
-                      ...(created.notebookId ? { notebook: created.notebookId } : { bucket: 'meetings' }),
-                      note: created.noteId,
-                    })
+                    navigateToCreatedNote(
+                      {
+                        list: created.visibility === 'org' ? 'shared' : 'mine',
+                        ...(created.notebookId ? { notebook: created.notebookId } : { bucket: 'meetings' }),
+                        note: created.noteId,
+                      },
+                      created.noteId,
+                    )
                   }
                 />
               </Suspense>
@@ -4051,7 +4184,7 @@ export function NotesPage() {
                               type="button"
                               size="sm"
                               loading={dailyNote.isPending}
-                              disabled={dailyNote.isPending}
+                              disabled={creatingNote}
                               onClick={handleOpenTodayDailyNote}
                               className="max-md:min-h-11"
                             >
@@ -4074,8 +4207,17 @@ export function NotesPage() {
                     n.deletedAt === null &&
                     (n.mine || (n.visibility === 'org' && (n.editableByOrg === true || role === 'owner' || role === 'admin')))
                   }
-                  creatingParentId={createTreeSubpage.isPending ? (createTreeSubpage.variables?.id ?? null) : null}
-                  onCreateSubpage={(parent) => createTreeSubpage.mutate(parent)}
+                  creatingParentId={
+                    createTreeSubpage.isPending
+                      ? (createTreeSubpage.variables?.id ?? null)
+                      : creatingNote
+                        ? '__creating__'
+                        : null
+                  }
+                  onCreateSubpage={(parent) => {
+                    if (creatingNote) return;
+                    createTreeSubpage.mutate(parent);
+                  }}
                   renderMeta={(n) => {
                     const primaryBadge =
                       n.docKind === 'sop' ? (
@@ -4139,6 +4281,7 @@ export function NotesPage() {
             key={`${slug}:${open.data.id}`}
             note={open.data}
             loadingBody={open.isPlaceholderData}
+            creatingNote={creatingNote}
             slug={slug}
             role={role}
             currentUserId={me.data?.userId}
@@ -4155,7 +4298,7 @@ export function NotesPage() {
             onSubpageCreated={(noteId, targetList) => {
               setCreated(noteId);
               setFocusBodyNoteId(null);
-              go({ list: targetList, ...backScope, note: noteId });
+              navigateToCreatedNote({ list: targetList, ...backScope, note: noteId }, noteId);
             }}
             notebooks={notebooksList}
             linkableNotes={linkableNotes}
@@ -4276,7 +4419,9 @@ export function NotesPage() {
             onImported={(result, meta) => {
               if (!isSameOrgContext(slug, activePageSlugRef)) return;
               void refreshNotes();
-              go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+              const nextSearch = resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null);
+              if (nextSearch.note) navigateToCreatedNote(nextSearch, nextSearch.note);
+              else go(nextSearch);
             }}
           />
         </Suspense>
@@ -4293,7 +4438,9 @@ export function NotesPage() {
             onImported={(result, meta) => {
               if (!isSameOrgContext(slug, activePageSlugRef)) return;
               void refreshNotes();
-              go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+              const nextSearch = resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null);
+              if (nextSearch.note) navigateToCreatedNote(nextSearch, nextSearch.note);
+              else go(nextSearch);
             }}
           />
         </Suspense>
@@ -4335,11 +4482,14 @@ export function NotesPage() {
               if (result.mode === 'create') {
                 setCreated(null);
                 setFocusBodyNoteId(null);
-                go({
-                  list: result.visibility === 'org' ? 'shared' : 'mine',
-                  ...(result.notebookId ? { notebook: result.notebookId } : {}),
-                  note: result.noteId,
-                });
+                navigateToCreatedNote(
+                  {
+                    list: result.visibility === 'org' ? 'shared' : 'mine',
+                    ...(result.notebookId ? { notebook: result.notebookId } : {}),
+                    note: result.noteId,
+                  },
+                  result.noteId,
+                );
               }
             }}
           />

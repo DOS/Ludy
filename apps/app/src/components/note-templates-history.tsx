@@ -261,12 +261,14 @@ function NewFromTemplatePickerContent({
   slug,
   role,
   onCreated,
+  onCreatingChange,
   onClose,
   onOpenPackInstaller,
 }: {
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
+  onCreatingChange?: ((creating: boolean) => void) | undefined;
   onClose: () => void;
   onOpenPackInstaller: () => void;
 }) {
@@ -276,6 +278,8 @@ function NewFromTemplatePickerContent({
   const api = useMemo(() => clientForOrg(slug), [slug]);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
+  const onCreatingChangeRef = useRef(onCreatingChange);
+  onCreatingChangeRef.current = onCreatingChange;
 
   const [categoryFilter, setCategoryFilter] = useState<SopCategoryFilter>('all');
   const [previewKey, setPreviewKey] = useState<BuiltinNoteSopTemplateKey | null>(null);
@@ -332,6 +336,9 @@ function NewFromTemplatePickerContent({
           : {}),
       });
     },
+    onMutate: () => {
+      onCreatingChangeRef.current?.(true);
+    },
     onSuccess: (done, tpl) => {
       if (!isSameOrgContext(tpl.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== tpl.originEpoch) {
         return;
@@ -345,6 +352,9 @@ function NewFromTemplatePickerContent({
         'success',
       );
       onCreated(done.noteId);
+    },
+    onSettled: () => {
+      onCreatingChangeRef.current?.(false);
     },
   });
 
@@ -856,6 +866,7 @@ export function NewFromTemplateButton({
   slug,
   role,
   onCreated,
+  onCreatingChange,
   onPackInstalled,
   open: controlledOpen,
   onOpenChange,
@@ -864,6 +875,7 @@ export function NewFromTemplateButton({
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
+  onCreatingChange?: ((creating: boolean) => void) | undefined;
   onPackInstalled?: ((result: NoteInstallSopPackResult) => void) | undefined;
   open?: boolean | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
@@ -894,6 +906,7 @@ export function NewFromTemplateButton({
           slug={slug}
           role={role}
           onCreated={onCreated}
+          onCreatingChange={onCreatingChange}
           onClose={() => setOpen(false)}
           onOpenPackInstaller={() => {
             setOpen(false);

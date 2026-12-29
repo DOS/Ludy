@@ -19304,6 +19304,7 @@ export const en = {
     makeTodoEmpty: 'Place the cursor on a non-empty line or select text to make a to-do.',
     todoCreated: 'Created private to-do: "{title}"',
     openMyWork: 'Open My work',
+    creating: 'Creating note...',
     saving: 'Saving',
     saved: 'Saved',
     conflict: 'This note was just changed elsewhere. Reload it before editing further.',

@@ -19333,6 +19333,7 @@ export const vi = {
     makeTodoEmpty: 'Hãy đặt con trỏ vào dòng có nội dung hoặc bôi đen đoạn văn bản cần tạo việc.',
     todoCreated: 'Đã tạo việc riêng: "{title}"',
     openMyWork: 'Mở Việc của tôi',
+    creating: 'Đang tạo ghi chú mới...',
     saving: 'Đang lưu',
     saved: 'Đã lưu',
     conflict: 'Ghi chú vừa được sửa ở nơi khác. Hãy tải lại trước khi sửa tiếp.',
