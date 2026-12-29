@@ -112,7 +112,8 @@ describe('Settings Apps', () => {
   it('names the groups and rows with the shell\'s own words, never "Social" as an app (ST-2)', () => {
     const html = render(true, [app('notes'), app('social'), app('crm'), app('ads')], 'vi');
     const escapeHtml = (s: string) => s.replaceAll('&', '&amp;');
-    expect(html).toContain(escapeHtml(viMessages.nav.apps.teamwork));
+    expect(html).toContain('data-testid="org-app-notes"');
+    expect(html).not.toContain('org-app-group-teamwork');
     expect(html).toContain(escapeHtml(viMessages.nav.apps.crm));
     expect(html).toContain(escapeHtml(viMessages.nav.apps.marketing));
     expect(html).toContain(escapeHtml('Ghi chú & Việc của tôi'));
@@ -144,16 +145,15 @@ describe('Settings Apps', () => {
   it('speaks Vietnamese with the app and module names', () => {
     const html = render(true, [app('finance'), app('meetings', { enabled: false }), app('notes'), app('sign')], 'vi');
     const escapeHtml = (s: string) => s.replaceAll('&', '&amp;');
-    const teamworkStart = html.indexOf('data-testid="org-app-group-teamwork"');
+    expect(html).not.toContain('data-testid="org-app-group-teamwork"');
+    const meetingsStart = html.indexOf('data-testid="org-app-meetings"');
+    const notesStart = html.indexOf('data-testid="org-app-notes"');
     const financeStart = html.indexOf('data-testid="org-app-finance"');
-    const teamworkGroup = html.slice(teamworkStart, financeStart);
-    expect(teamworkGroup).toContain('role="group"');
-    expect(teamworkGroup).toContain('aria-labelledby="org-app-group-teamwork-label"');
-    expect(teamworkGroup).toContain(escapeHtml(viMessages.nav.apps.teamwork));
-    expect(teamworkGroup).toContain('org-app-notes');
-    expect(teamworkGroup).toContain('org-app-meetings');
-    expect(teamworkGroup).toContain(escapeHtml(viMessages.modules.meetings));
-    expect(teamworkGroup).toContain(escapeHtml(viMessages.modules.notes));
+    expect(meetingsStart).toBeGreaterThan(-1);
+    expect(notesStart).toBeGreaterThan(meetingsStart);
+    expect(financeStart).toBeGreaterThan(notesStart);
+    expect(html).toContain(escapeHtml(viMessages.modules.meetings));
+    expect(html).toContain(escapeHtml(viMessages.modules.notes));
     expect(html).toContain(escapeHtml(viMessages.modules.finance));
     expect(html).toContain('eSign');
     expect(en.modules.sign).toBe('eSign');

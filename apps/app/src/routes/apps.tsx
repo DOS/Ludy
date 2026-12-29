@@ -27,6 +27,7 @@ import {
 import { aiConnectionsVisible } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
+import { promotedPinPathsForApp } from '../lib/app-rail-pins.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -81,10 +82,14 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
       return { to: '/$slug/hr/employees', search: { tab: 'settings' } };
     case 'sign':
       return { to: '/$slug/sign/settings' };
-    case 'teamwork':
+    case 'meetings':
       return activeModules.includes('meetings')
         ? { to: '/$slug/settings/security', hash: 'meeting-platforms' }
         : { to: '/$slug/settings/apps' };
+    case 'calendar':
+    case 'mail':
+    case 'work':
+    case 'notes':
     case 'messenger':
     case 'analytics':
       return { to: '/$slug/settings/apps' };
@@ -186,26 +191,10 @@ export function AppsPage() {
   );
   const hasCustomPrefs = hasCustomOrder || hasVisibleHiddenApps;
 
-  const { pinnedPaths, togglePin } = useAppRailPinControl();
-  const hasCalendarShortcut = useMemo(
-    () =>
-      activeWorkspaceApps.some(
-        (app) =>
-          app.id === 'teamwork' &&
-          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/calendar')),
-      ),
-    [activeWorkspaceApps],
-  );
+  const { pinnedPaths, togglePin, unpinItem } = useAppRailPinControl();
+  const hasCalendarShortcut = false;
   const calendarPinned = Boolean(pinnedPaths.has('/$slug/calendar'));
-  const hasMailShortcut = useMemo(
-    () =>
-      activeWorkspaceApps.some(
-        (app) =>
-          app.id === 'teamwork' &&
-          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/mail')),
-      ),
-    [activeWorkspaceApps],
-  );
+  const hasMailShortcut = false;
   const mailPinned = Boolean(pinnedPaths.has('/$slug/mail'));
 
   const deploymentRows = useMemo<readonly OrgAppRow[]>(
@@ -239,6 +228,11 @@ export function AppsPage() {
     if (!canCustomizeRail) return;
     const wasHidden = hiddenSet.has(appId);
     toggleAppHidden(appId);
+    if (!wasHidden && unpinItem) {
+      for (const legacyPath of promotedPinPathsForApp(appId)) {
+        unpinItem(legacyPath);
+      }
+    }
     setAnnouncement(
       tNav(wasHidden ? 'appOrderMenu.pinnedAnnouncement' : 'appOrderMenu.unpinnedAnnouncement', {
         name: tNav(`apps.${appId}`),

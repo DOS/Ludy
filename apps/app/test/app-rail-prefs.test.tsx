@@ -8,12 +8,15 @@ import {
   APP_RAIL_EXPANDED_MIN_WIDTH,
   APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
+  APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
   appRailHiddenStorageKey,
   appRailOrderStorageKey,
+  appRailV2MigratedStorageKey,
   applyAppRailOrder,
   clampAppRailExpandedWidth,
   mergeVisibleAppRailOrder,
+  migrateAppRailPrefsV2,
   moveAppRailId,
   readAppRailCollapsed,
   readAppRailHidden,
@@ -23,6 +26,7 @@ import {
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailV2Migrated,
   resetAppRailWidth,
   resolveAppRailDragSnap,
   setAppRailCollapsed,
@@ -142,48 +146,48 @@ describe('app-rail-prefs', () => {
   it('applyAppRailOrder merges saved order, appends newly installed apps, and ignores unknown or removed IDs', () => {
     const installed: Array<{ id: AppId; label: string }> = [
       { id: 'messenger', label: 'Chat' },
-      { id: 'teamwork', label: 'Teamwork' },
+      { id: 'work', label: 'Work' },
       { id: 'finance', label: 'Finance' },
       { id: 'crm', label: 'CRM' },
     ];
 
     // Saved order moves finance first, includes a removed app ('hr') and a duplicate, and omits newly installed 'crm'.
     const ordered = applyAppRailOrder(installed, ['finance', 'hr', 'messenger', 'finance']);
-    expect(ordered.map((a) => a.id)).toEqual(['finance', 'messenger', 'teamwork', 'crm']);
+    expect(ordered.map((a) => a.id)).toEqual(['finance', 'messenger', 'work', 'crm']);
 
     // Empty saved order preserves default order.
     expect(applyAppRailOrder(installed, []).map((a) => a.id)).toEqual([
       'messenger',
-      'teamwork',
+      'work',
       'finance',
       'crm',
     ]);
   });
 
   it('reorderAppRailIds supports before and after insertion in both directions', () => {
-    const ids: AppId[] = ['messenger', 'teamwork', 'finance', 'crm'];
+    const ids: AppId[] = ['messenger', 'work', 'finance', 'crm'];
 
     expect(reorderAppRailIds(ids, 'messenger', 'finance', 'before')).toEqual([
-      'teamwork',
+      'work',
       'messenger',
       'finance',
       'crm',
     ]);
     expect(reorderAppRailIds(ids, 'messenger', 'finance', 'after')).toEqual([
-      'teamwork',
+      'work',
       'finance',
       'messenger',
       'crm',
     ]);
-    expect(reorderAppRailIds(ids, 'crm', 'teamwork', 'before')).toEqual([
+    expect(reorderAppRailIds(ids, 'crm', 'work', 'before')).toEqual([
       'messenger',
       'crm',
-      'teamwork',
+      'work',
       'finance',
     ]);
-    expect(reorderAppRailIds(ids, 'crm', 'teamwork', 'after')).toEqual([
+    expect(reorderAppRailIds(ids, 'crm', 'work', 'after')).toEqual([
       'messenger',
-      'teamwork',
+      'work',
       'crm',
       'finance',
     ]);
@@ -192,21 +196,21 @@ describe('app-rail-prefs', () => {
   });
 
   it('moveAppRailId steps one slot up or down and clamps at list boundaries', () => {
-    const ids: AppId[] = ['messenger', 'teamwork', 'finance'];
+    const ids: AppId[] = ['messenger', 'work', 'finance'];
 
     expect(moveAppRailId(ids, 'messenger', 'up')).toEqual(ids);
     expect(moveAppRailId(ids, 'finance', 'down')).toEqual(ids);
-    expect(moveAppRailId(ids, 'finance', 'up')).toEqual(['messenger', 'finance', 'teamwork']);
-    expect(moveAppRailId(ids, 'messenger', 'down')).toEqual(['teamwork', 'messenger', 'finance']);
+    expect(moveAppRailId(ids, 'finance', 'up')).toEqual(['messenger', 'finance', 'work']);
+    expect(moveAppRailId(ids, 'messenger', 'down')).toEqual(['work', 'messenger', 'finance']);
     expect(moveAppRailId(ids, 'sign', 'up')).toEqual(ids);
   });
 
   it('persists app order per organization and ignores malformed JSON or unknown app IDs', () => {
-    setAppRailOrder('acme', ['finance', 'teamwork']);
+    setAppRailOrder('acme', ['finance', 'work']);
     setAppRailOrder('beta', ['crm', 'messenger']);
 
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'teamwork']));
-    expect(readAppRailOrder('acme')).toEqual(['finance', 'teamwork']);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'work']));
+    expect(readAppRailOrder('acme')).toEqual(['finance', 'work']);
     expect(readAppRailOrder('beta')).toEqual(['crm', 'messenger']);
 
     // Malformed JSON and non-array payloads degrade safely to empty order.
@@ -234,12 +238,12 @@ describe('app-rail-prefs', () => {
     const unsubscribe = subscribeAppRailOrder('acme', listener);
 
     // Cross-tab update notifies subscribers and refreshes snapshot.
-    store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'teamwork']));
+    store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'work']));
     for (const cb of storageListeners) {
       cb({ key: 'ludy-app-rail-order:acme', storageArea: window.localStorage } as StorageEvent);
     }
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(readAppRailOrder('acme')).toEqual(['finance', 'teamwork']);
+    expect(readAppRailOrder('acme')).toEqual(['finance', 'work']);
 
     // Storage failure on write keeps the new order in memory without reverting to stale getItem values.
     vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
@@ -252,25 +256,54 @@ describe('app-rail-prefs', () => {
   });
 
   it('mergeVisibleAppRailOrder preserves temporarily hidden app positions across visible reorders', () => {
-    const saved: AppId[] = ['hr', 'finance', 'teamwork', 'crm'];
-    // Hide 'hr' and reorder visible apps to ['finance', 'crm', 'teamwork'].
-    const merged = mergeVisibleAppRailOrder(saved, ['finance', 'crm', 'teamwork']);
-    expect(merged).toEqual(['hr', 'finance', 'crm', 'teamwork']);
+    const saved: AppId[] = ['hr', 'finance', 'work', 'crm'];
+    // Hide 'hr' and reorder visible apps to ['finance', 'crm', 'work'].
+    const merged = mergeVisibleAppRailOrder(saved, ['finance', 'crm', 'work']);
+    expect(merged).toEqual(['hr', 'finance', 'crm', 'work']);
 
     // When 'hr' becomes visible again, it remains in slot 0.
     const restored = applyAppRailOrder(
-      [{ id: 'teamwork' }, { id: 'finance' }, { id: 'crm' }, { id: 'hr' }],
+      [{ id: 'work' }, { id: 'finance' }, { id: 'crm' }, { id: 'hr' }],
       merged,
     );
-    expect(restored.map((a) => a.id)).toEqual(['hr', 'finance', 'crm', 'teamwork']);
+    expect(restored.map((a) => a.id)).toEqual(['hr', 'finance', 'crm', 'work']);
   });
 
   it('SSR useAppRailOrder uses default app order for getServerSnapshot', () => {
-    store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'teamwork']));
+    store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'work']));
     const html = renderToStaticMarkup(
-      <TestOrderComponent orgKey="acme" apps={[{ id: 'teamwork' }, { id: 'finance' }]} />,
+      <TestOrderComponent orgKey="acme" apps={[{ id: 'work' }, { id: 'finance' }]} />,
     );
-    expect(html).toBe('<div data-order="teamwork,finance" data-custom="false"></div>');
+    expect(html).toBe('<div data-order="work,finance" data-custom="false"></div>');
+  });
+
+  it('migrates legacy teamwork order and hidden entries in place once and preserves legacy pinned promoted apps (#13691)', () => {
+    store.set('ludy-app-rail-order:acme', JSON.stringify(['finance', 'teamwork', 'crm']));
+    store.set('ludy-app-rail-hidden:acme', JSON.stringify(['hr', 'teamwork']));
+    store.set('ludy-app-rail-pins-v1:userfp1234:acme', JSON.stringify({ version: 1, items: ['/$slug/mail', '/$slug/notes'] }));
+
+    expect(readAppRailOrder('acme')).toEqual(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes', 'crm']);
+    // mail and notes were pinned under acme, so they remain visible when expanding hidden teamwork.
+    expect(readAppRailHidden('acme')).toEqual(['hr', 'calendar', 'meetings', 'work']);
+    expect(store.get(appRailV2MigratedStorageKey('acme')!)).toBe('1');
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'mail', 'calendar', 'meetings', 'work', 'notes', 'crm']));
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['hr', 'calendar', 'meetings', 'work']));
+
+    // Marker prevents re-running migration if a subsequent write injects unknown strings.
+    store.set('ludy-app-rail-order:acme', JSON.stringify(['crm', 'teamwork']));
+    expect(migrateAppRailPrefsV2('acme')).toBe(false);
+    expect(readAppRailOrder('acme')).toEqual(['crm']);
+
+    // Explicit reset clears the v2 marker for cleanup on logout / user switch.
+    resetAppRailV2Migrated('acme');
+    expect(store.has(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`)).toBe(false);
+  });
+
+  it('fails closed on null/empty orgKey during v2 migration (#13691)', () => {
+    store.set('ludy-app-rail-order:acme', JSON.stringify(['teamwork']));
+    expect(migrateAppRailPrefsV2(null)).toBe(false);
+    expect(migrateAppRailPrefsV2('')).toBe(false);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['teamwork']));
   });
 
   it('builds org-scoped hidden-app storage keys safely and fails closed on empty/null orgKey (#13302)', () => {

@@ -441,6 +441,11 @@ export const en = {
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
       messenger: 'Chat',
+      mail: 'Mail',
+      calendar: 'Calendar',
+      meetings: 'Meetings',
+      work: 'Work',
+      notes: 'Notes',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -452,6 +457,11 @@ export const en = {
     },
     appNames: {
       messenger: '{brand} Chat',
+      mail: '{brand} Mail',
+      calendar: '{brand} Calendar',
+      meetings: '{brand} Meetings',
+      work: '{brand} Work',
+      notes: '{brand} Notes',
       teamwork: '{brand} Teamwork',
       finance: '{brand} Finance',
       crm: '{brand} CRM',
@@ -524,6 +534,11 @@ export const en = {
       },
       descriptions: {
         messenger: 'Team channels, direct messages, and threads',
+        mail: 'Business email inbox, folders, and team threads',
+        calendar: 'Unified schedule, events, and bookings',
+        meetings: 'Start, join, schedule, and review AI meeting minutes',
+        work: 'Tasks, personal to-dos, and projects in one workspace',
+        notes: 'Docs, notebooks, and shared team knowledge',
         teamwork: 'Tasks, calendar, projects, notes, and meetings',
         crm: 'Customer inbox, contacts, deals, and bookings',
         marketing: 'Social posts, ads, email marketing, and reports',

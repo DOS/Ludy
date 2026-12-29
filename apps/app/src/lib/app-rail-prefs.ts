@@ -8,6 +8,25 @@ export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
 export const APP_RAIL_WIDTH_STORAGE_KEY = 'ludy-app-rail-width';
 export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
 export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
+export const APP_RAIL_V2_MIGRATED_STORAGE_PREFIX = 'ludy-app-rail-v2-migrated:';
+const LEGACY_TEAMWORK_APP_ID = 'teamwork';
+const APP_RAIL_PINS_PREFIX_FOR_MIGRATION = 'ludy-app-rail-pins-v1:';
+
+export const PROMOTED_COLLABORATION_APP_IDS: readonly AppId[] = Object.freeze([
+  'mail',
+  'calendar',
+  'meetings',
+  'work',
+  'notes',
+]);
+
+const LEGACY_PIN_PATH_BY_PROMOTED_APP: Readonly<Record<string, AppId>> = Object.freeze({
+  '/$slug/mail': 'mail',
+  '/$slug/calendar': 'calendar',
+  '/$slug/meetings': 'meetings',
+  '/$slug/tasks': 'work',
+  '/$slug/notes': 'notes',
+});
 
 export const APP_RAIL_COMPACT_WIDTH = 76;
 export const APP_RAIL_SNAP_THRESHOLD = 116;
@@ -276,6 +295,241 @@ export function appRailOrderStorageKey(orgKey: string | null | undefined): strin
   return `${APP_RAIL_ORDER_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
 }
 
+export function appRailV2MigratedStorageKey(orgKey: string | null | undefined): string | null {
+  const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
+  if (!trimmed) return null;
+  return `${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+const v2MigratedMemoryKeys = new Set<string>();
+
+function readRawStringArray(store: AppRailOrderStorageLike, key: string): string[] | null {
+  try {
+    const raw = store.getItem(key);
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return null;
+  }
+}
+
+function readLegacyPinnedPromotedApps(
+  store: AppRailOrderStorageLike,
+  encodedOrgKey: string,
+  explicitPinnedPaths?: readonly string[],
+): Set<AppId> {
+  const pinnedApps = new Set<AppId>();
+  const collect = (paths: readonly string[]) => {
+    for (const p of paths) {
+      if (Object.hasOwn(LEGACY_PIN_PATH_BY_PROMOTED_APP, p)) {
+        const appId = LEGACY_PIN_PATH_BY_PROMOTED_APP[p];
+        if (appId) pinnedApps.add(appId);
+      }
+    }
+  };
+  if (explicitPinnedPaths) {
+    collect(explicitPinnedPaths);
+    return pinnedApps;
+  }
+  const suffix = `:${encodedOrgKey}`;
+  if (typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (
+          typeof candidate === 'string' &&
+          candidate.startsWith(APP_RAIL_PINS_PREFIX_FOR_MIGRATION) &&
+          candidate.endsWith(suffix)
+        ) {
+          const raw = store.getItem(candidate);
+          if (!raw) continue;
+          const parsed: unknown = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const items = (parsed as Record<string, unknown>)['items'];
+            if (Array.isArray(items)) {
+              collect(items.filter((item): item is string => typeof item === 'string'));
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage enumeration or JSON parse errors during migration.
+    }
+  }
+  return pinnedApps;
+}
+
+function expandLegacyAppList(
+  rawList: readonly string[],
+  excludeWhenExpanding: ReadonlySet<AppId> = new Set(),
+): AppId[] {
+  const seen = new Set<AppId>();
+  const out: AppId[] = [];
+  const push = (id: AppId) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  for (const item of rawList) {
+    if (item === LEGACY_TEAMWORK_APP_ID) {
+      for (const promoted of PROMOTED_COLLABORATION_APP_IDS) {
+        if (!excludeWhenExpanding.has(promoted)) push(promoted);
+      }
+    } else if (isKnownAppId(item)) {
+      push(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * One-time, non-destructive migration expanding legacy `'teamwork'` in per-org `order` and
+ * `hidden` localStorage entries into the five standalone collaboration apps (`mail`, `calendar`,
+ * `meetings`, `work`, `notes`) in place (#13691). Preserves visibility for any promoted app that
+ * had a matching legacy sub-app pin under the same encoded org key.
+ * Safe to call synchronously during `readAppRailOrder` / `readAppRailHidden` because it never
+ * notifies subscribers.
+ */
+export function migrateAppRailPrefsV2(
+  orgKey: string | null | undefined,
+  options?: {
+    storage?: AppRailOrderStorageLike | null;
+    legacyPinnedPaths?: readonly string[];
+  },
+): boolean {
+  const markerKey = appRailV2MigratedStorageKey(orgKey);
+  const orderKey = appRailOrderStorageKey(orgKey);
+  const hiddenKey = appRailHiddenStorageKey(orgKey);
+  if (!markerKey || !orderKey || !hiddenKey) return false;
+  const useBrowserStore = options?.storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : options.storage;
+  if (!store) return false;
+  if (useBrowserStore && v2MigratedMemoryKeys.has(markerKey)) return false;
+  try {
+    if (store.getItem(markerKey) === '1') {
+      if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const trimmedOrg = orgKey!.trim();
+  const encodedOrg = encodeURIComponent(trimmedOrg);
+  const rawOrder = readRawStringArray(store, orderKey);
+  const rawHidden = readRawStringArray(store, hiddenKey);
+  let migrated = false;
+
+  if (rawOrder && rawOrder.includes(LEGACY_TEAMWORK_APP_ID)) {
+    const expandedOrder = expandLegacyAppList(rawOrder);
+    try {
+      if (expandedOrder.length === 0) {
+        store.removeItem(orderKey);
+      } else {
+        const serialized = JSON.stringify(expandedOrder);
+        store.setItem(orderKey, serialized);
+        if (useBrowserStore) {
+          orderSnapshotCache.set(orderKey, { raw: serialized, ids: Object.freeze(expandedOrder) });
+          memoryOrderByKey.set(orderKey, Object.freeze(expandedOrder));
+        }
+      }
+      migrated = true;
+    } catch {
+      if (useBrowserStore) {
+        orderWriteFailedKeys.add(orderKey);
+        memoryOrderByKey.set(orderKey, Object.freeze(expandedOrder));
+      }
+    }
+  }
+
+  if (rawHidden && rawHidden.includes(LEGACY_TEAMWORK_APP_ID)) {
+    const pinnedPromoted = readLegacyPinnedPromotedApps(store, encodedOrg, options?.legacyPinnedPaths);
+    const expandedHidden = expandLegacyAppList(rawHidden, pinnedPromoted);
+    try {
+      if (expandedHidden.length === 0) {
+        store.removeItem(hiddenKey);
+        if (useBrowserStore) {
+          hiddenSnapshotCache.delete(hiddenKey);
+          memoryHiddenByKey.delete(hiddenKey);
+        }
+      } else {
+        const serialized = JSON.stringify(expandedHidden);
+        store.setItem(hiddenKey, serialized);
+        if (useBrowserStore) {
+          hiddenSnapshotCache.set(hiddenKey, { raw: serialized, ids: Object.freeze(expandedHidden) });
+          memoryHiddenByKey.set(hiddenKey, Object.freeze(expandedHidden));
+        }
+      }
+      migrated = true;
+    } catch {
+      if (useBrowserStore) {
+        hiddenWriteFailedKeys.add(hiddenKey);
+        memoryHiddenByKey.set(hiddenKey, Object.freeze(expandedHidden));
+      }
+    }
+  }
+
+  if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
+  try {
+    store.setItem(markerKey, '1');
+  } catch {
+    // Keep marker in memory for this session if storage writes are blocked.
+  }
+  return migrated;
+}
+
+/**
+ * Clears v2 rail migration marker(s) for one organization when `orgKey` is passed, or across
+ * every organization when omitted (used during logout and user-switch cache cleanup).
+ */
+export function resetAppRailV2Migrated(
+  orgKey?: string | null,
+  storage?: AppRailOrderStorageLike | null,
+): void {
+  const useBrowserStore = storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
+
+  if (orgKey !== undefined) {
+    const key = appRailV2MigratedStorageKey(orgKey);
+    if (!key) return;
+    if (useBrowserStore) v2MigratedMemoryKeys.delete(key);
+    if (store) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore blocked storage during cleanup.
+      }
+    }
+    return;
+  }
+
+  const keysToRemove = new Set<string>(useBrowserStore ? v2MigratedMemoryKeys : []);
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (typeof candidate === 'string' && candidate.startsWith(APP_RAIL_V2_MIGRATED_STORAGE_PREFIX)) {
+          keysToRemove.add(candidate);
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failures.
+    }
+  }
+  if (useBrowserStore) v2MigratedMemoryKeys.clear();
+  if (store) {
+    for (const candidate of keysToRemove) {
+      try {
+        store.removeItem(candidate);
+      } catch {
+        // Ignore individual removal errors during cleanup.
+      }
+    }
+  }
+}
+
 /**
  * Merges a persisted app ID order with the org's currently installed apps:
  * preserves valid saved IDs in order, appends newly installed apps in default order,
@@ -405,6 +659,7 @@ export function readAppRailOrder(orgKey: string | null | undefined): readonly Ap
   if (orderWriteFailedKeys.has(key)) return memoryOrderByKey.get(key) ?? EMPTY_APP_ORDER;
   const store = localStorageOrNull();
   if (!store) return memoryOrderByKey.get(key) ?? EMPTY_APP_ORDER;
+  migrateAppRailPrefsV2(orgKey);
   try {
     const raw = store.getItem(key);
     if (raw === null) return EMPTY_APP_ORDER;
@@ -424,6 +679,7 @@ export function setAppRailOrder(
 ): readonly AppId[] {
   const key = appRailOrderStorageKey(orgKey);
   if (!key) return EMPTY_APP_ORDER;
+  migrateAppRailPrefsV2(orgKey);
   const normalized = normalizeAppOrder(ids);
   memoryOrderByKey.set(key, normalized);
   const store = localStorageOrNull();
@@ -492,6 +748,7 @@ export function resetAppRailOrder(
       // Ignore storage enumeration failures.
     }
   }
+  resetAppRailV2Migrated(undefined, storage);
   if (useBrowserStore) {
     memoryOrderByKey.clear();
     orderWriteFailedKeys.clear();
@@ -517,7 +774,12 @@ function attachOrderStorageSync(): void {
       memoryOrderByKey.clear();
       orderWriteFailedKeys.clear();
       orderSnapshotCache.clear();
+      v2MigratedMemoryKeys.clear();
       notifyAllOrderListeners();
+      return;
+    }
+    if (event.key.startsWith(APP_RAIL_V2_MIGRATED_STORAGE_PREFIX)) {
+      v2MigratedMemoryKeys.delete(event.key);
       return;
     }
     if (!event.key.startsWith(APP_RAIL_ORDER_STORAGE_PREFIX)) return;
@@ -653,6 +915,7 @@ export function readAppRailHidden(orgKey: string | null | undefined): readonly A
   if (hiddenWriteFailedKeys.has(key)) return memoryHiddenByKey.get(key) ?? EMPTY_APP_ORDER;
   const store = localStorageOrNull();
   if (!store) return memoryHiddenByKey.get(key) ?? EMPTY_APP_ORDER;
+  migrateAppRailPrefsV2(orgKey);
   try {
     const raw = store.getItem(key);
     if (raw === null) return EMPTY_APP_ORDER;
@@ -672,6 +935,7 @@ export function setAppRailHidden(
 ): readonly AppId[] {
   const key = appRailHiddenStorageKey(orgKey);
   if (!key) return EMPTY_APP_ORDER;
+  migrateAppRailPrefsV2(orgKey);
   const normalized = normalizeAppOrder(ids);
   memoryHiddenByKey.set(key, normalized);
   const store = localStorageOrNull();
@@ -753,6 +1017,7 @@ export function resetAppRailHidden(
       // Ignore storage enumeration failures.
     }
   }
+  resetAppRailV2Migrated(undefined, storage);
   if (useBrowserStore) {
     memoryHiddenByKey.clear();
     hiddenWriteFailedKeys.clear();
@@ -778,7 +1043,12 @@ function attachHiddenStorageSync(): void {
       memoryHiddenByKey.clear();
       hiddenWriteFailedKeys.clear();
       hiddenSnapshotCache.clear();
+      v2MigratedMemoryKeys.clear();
       notifyAllHiddenListeners();
+      return;
+    }
+    if (event.key.startsWith(APP_RAIL_V2_MIGRATED_STORAGE_PREFIX)) {
+      v2MigratedMemoryKeys.delete(event.key);
       return;
     }
     if (!event.key.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) return;

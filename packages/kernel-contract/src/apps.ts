@@ -4,8 +4,8 @@
 // - Feature Group: a sidebar section inside an App (defined in screens.ts / apps.ts).
 // - Module (ModuleId): an independently deployed (LUDY_MODULES) and org-toggleable (ADR-0053) unit.
 
-// The nine Apps in switcher order (#3225, #8777, #9060, #10087): Messenger, Teamwork, Finance, CRM, Marketing, HR, eSign, Analytics, Ludy AI.
-export const APP_IDS = ['messenger', 'teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'analytics', 'ai'] as const;
+// The 13 Apps in switcher order (Model B1 collaboration split, #13691): Messenger, Mail, Calendar, Meetings, Work, Notes, Finance, CRM, Marketing, HR, eSign, Analytics, Ludy AI.
+export const APP_IDS = ['messenger', 'mail', 'calendar', 'meetings', 'work', 'notes', 'finance', 'crm', 'marketing', 'hr', 'sign', 'analytics', 'ai'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
@@ -15,7 +15,7 @@ export type ModuleId = (typeof MODULE_IDS)[number];
 export type SwitchableModuleId = Exclude<ModuleId, 'kernel'>;
 
 export interface ModuleCatalogEntry {
-  // Primary App where this module's switches and screens live (`null` for `kernel`, which spans core, Teamwork tasks, Finance inbox, and Ludy AI).
+  // Primary App where this module's switches and screens live (`null` for `kernel`, which spans core, Work tasks, Calendar, Finance inbox, and Ludy AI).
   readonly app: AppId | null;
   readonly switchable: boolean;
 }
@@ -23,10 +23,10 @@ export interface ModuleCatalogEntry {
 // Authoritative mapping from each technical Module to its primary App.
 export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   kernel: { app: null, switchable: false },
-  notes: { app: 'teamwork', switchable: true },
-  projects: { app: 'teamwork', switchable: true },
-  meetings: { app: 'teamwork', switchable: true },
-  mail: { app: 'teamwork', switchable: true },
+  notes: { app: 'notes', switchable: true },
+  projects: { app: 'work', switchable: true },
+  meetings: { app: 'meetings', switchable: true },
+  mail: { app: 'mail', switchable: true },
   messenger: { app: 'messenger', switchable: true },
   finance: { app: 'finance', switchable: true },
   social: { app: 'marketing', switchable: true },

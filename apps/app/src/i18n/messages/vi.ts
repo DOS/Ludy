@@ -470,6 +470,11 @@ export const vi = {
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
       messenger: 'Chat',
+      mail: 'Mail',
+      calendar: 'Lịch',
+      meetings: 'Cuộc họp',
+      work: 'Công việc',
+      notes: 'Ghi chú',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -481,6 +486,11 @@ export const vi = {
     },
     appNames: {
       messenger: '{brand} Chat',
+      mail: '{brand} Mail',
+      calendar: '{brand} Lịch',
+      meetings: '{brand} Cuộc họp',
+      work: '{brand} Công việc',
+      notes: '{brand} Ghi chú',
       teamwork: '{brand} Cộng tác',
       finance: '{brand} Tài chính',
       crm: '{brand} CRM',
@@ -553,6 +563,11 @@ export const vi = {
       },
       descriptions: {
         messenger: 'Kênh nhóm, tin nhắn trực tiếp và thảo luận',
+        mail: 'Hộp thư doanh nghiệp, thư mục và luồng trao đổi',
+        calendar: 'Lịch hợp nhất, sự kiện và lịch hẹn',
+        meetings: 'Bắt đầu, tham gia, lên lịch và xem biên bản họp AI',
+        work: 'Việc nhóm, việc cá nhân và dự án trong một không gian',
+        notes: 'Tài liệu, sổ tay và kho tri thức nhóm',
         teamwork: 'Công việc, lịch, dự án, ghi chú và cuộc họp',
         crm: 'Hộp thư khách hàng, liên hệ, cơ hội và lịch hẹn',
         marketing: 'Lịch đăng bài, quảng cáo, email và báo cáo',

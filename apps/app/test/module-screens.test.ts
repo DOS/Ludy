@@ -268,8 +268,12 @@ describe('module screens against the router (#1652)', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
       // Messenger promoted to top-level App Rail item (#10087).
       ['messenger', [['messenger', ['messenger']]]],
-      // Teamwork (#4794, #13243, #13558): Việc, Lịch, Dự án, Ghi chú, Cuộc họp, Mail.
-      ['teamwork', [['work', ['tasks', 'calendar', 'projects', 'notes', 'meetings', 'mail']]]],
+      // Collaboration split (#13691): Mail, Calendar, Meetings, Work, Notes.
+      ['mail', [['mail', ['mail']]]],
+      ['calendar', [['calendar', ['calendar']]]],
+      ['meetings', [['meetings', ['meetings']]]],
+      ['work', [['work', ['tasks', 'projects']]]],
+      ['notes', [['notes', ['notes']]]],
       [
         'finance',
         // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
@@ -355,9 +359,9 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('hides the menus of crm and social and keeps the rest', () => {
     const apps = installedApps(['kernel', 'finance']);
-    expect(apps.map((a) => a.id)).toEqual(['teamwork', 'finance', 'ai']);
-    expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
-    expect(installedApps(['kernel', 'social']).map((a) => a.id)).toEqual(['teamwork', 'crm', 'marketing', 'ai']);
+    expect(apps.map((a) => a.id)).toEqual(['calendar', 'work', 'finance', 'ai']);
+    expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['calendar', 'work', 'ai']);
+    expect(installedApps(['kernel', 'social']).map((a) => a.id)).toEqual(['calendar', 'work', 'crm', 'marketing', 'ai']);
     expect(appOfPath('/acme/guide')).toBe('finance');
   });
 
@@ -422,7 +426,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     // None of the three: neither CRM nor Marketing, and the reports screen is not opened.
     expect(crmMenu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(marketingMenu(['kernel', 'finance', 'notes'])).toBeUndefined();
-    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'ai']);
+    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['calendar', 'work', 'notes', 'finance', 'crm', 'marketing', 'ai']);
     expect(screenInstalled(['kernel', 'crm'], '/acme/reports')).toBe(true);
     expect(screenInstalled(['kernel', 'ads'], '/acme/reports')).toBe(true);
     expect(screenInstalled(['kernel', 'finance', 'notes'], '/acme/reports')).toBe(false);
@@ -584,7 +588,11 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
     messenger: ['messenger'],
-    teamwork: ['tasks', 'calendar', 'projects', 'notes', 'meetings', 'mail'],
+    mail: ['mail'],
+    calendar: ['calendar'],
+    meetings: ['meetings'],
+    work: ['tasks', 'projects'],
+    notes: ['notes'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     crm: ['socialInbox', 'contacts', 'deals'],
     marketing: ['social'],

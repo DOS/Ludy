@@ -13,8 +13,8 @@ export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
 
 /**
  * Unified desktop sub-sidebar width (224px / Tailwind `w-56`) shared by the shell secondary
- * sidebar (Teamwork, Settings, Finance, CRM, Marketing, HR, eSign) and Messenger's channel
- * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674).
+ * sidebar (Work, Settings, Finance, CRM, Marketing, HR, eSign) and Messenger's channel
+ * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674, #13691).
  */
 export const DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-56';
 export const DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS = 'lg:w-56';
@@ -122,7 +122,7 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
   return [collapsed, setSidebarCollapsed] as const;
 }
 
-const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy', 'analytics']);
+const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy', 'analytics', 'mail', 'calendar', 'meetings', 'notes']);
 
 /** Whether the current route is the Customer Inbox (`/$slug/social/inbox`). */
 export function isSocialInboxPath(pathname: string): boolean {
@@ -140,7 +140,15 @@ export function isMailPath(pathname: string): boolean {
 
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
 export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
-  if (app === 'messenger' || app === 'analytics' || isVyWorkspacePath(pathname)) return false;
+  if (
+    app === 'messenger' ||
+    app === 'analytics' ||
+    app === 'mail' ||
+    app === 'calendar' ||
+    app === 'meetings' ||
+    app === 'notes' ||
+    isVyWorkspacePath(pathname)
+  ) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   if (isSettingsPath(pathname)) return true;
