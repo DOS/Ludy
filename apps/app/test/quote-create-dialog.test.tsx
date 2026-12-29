@@ -510,7 +510,12 @@ describe('QuoteCreateDialog (#13863)', () => {
       expect(state.refreshQuotesCalls).toBe(1);
       expect(onOpenChange).toHaveBeenCalledWith(false);
     } finally {
-      state.queryClient.getMutationCache().config.onError = origOnError;
+      const mutationConfig = state.queryClient.getMutationCache().config;
+      if (origOnError !== undefined) {
+        mutationConfig.onError = origOnError;
+      } else {
+        delete mutationConfig.onError;
+      }
     }
   });
 
