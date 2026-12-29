@@ -340,8 +340,13 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
   return 1;
 }
 
-const CONTINUATION_TAIL_RE =
-  /^(?:ngay|gap|som|luon|hom nay|truoc|sau|cho\b|to\b|for\b|bang\b|qua\b|tai\b|vao\b|tu\b|cua\b|nhung\b|chi\b|neu\b|khi\b|sau khi\b|truoc khi\b|but\b|only\b|if\b|after\b|before\b|unless\b|\d)/i;
+const CONTINUATION_TAIL_NFC_RE =
+  /^(?:ngay|gấp|sớm|luôn|hôm nay|trước|sau|cho|bằng|qua|tại|vào(?!\s+sổ\b)|từ|của|nhưng|chỉ|nếu|khi|sau khi|trước khi|to|for|but|only|if|after|before|unless)(?!\p{L})|^\d/iu;
+
+function isContinuationTail(text: string): boolean {
+  if (detectR2R3ActionIntent(text) !== null) return false;
+  return CONTINUATION_TAIL_NFC_RE.test(text.trim());
+}
 
 function isLeadingInstruction(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return true;
@@ -389,11 +394,15 @@ export function extractCoworkerSegment(
   let otherGroupClaimed = false;
   let sawBareGroup = false;
   let trivialLocalFallback: string | null = null;
+  let deferredLeading: string | null = null;
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
     const firstSpan = allSpans[groupStartIdx]!;
-    const leadingText = groupStartIdx === 0 ? cleanSegmentText(nfc.slice(0, firstSpan.start)) : '';
-    const hasLeading = !isTrivialTrailingText(leadingText);
+    const leadingText =
+      deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(nfc.slice(0, firstSpan.start)) : '');
+    const hadDeferredLeading = deferredLeading !== null;
+    deferredLeading = null;
+    const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
     const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
@@ -417,8 +426,7 @@ export function extractCoworkerSegment(
           // "Chuyển khoản 5 triệu @Ly, @Dy @Uy gửi báo giá" split cleanly).
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
-          const runNorm = stripDiacritics(runTrailing).toLowerCase();
-          if (hasExplicitSep && runHasText && !CONTINUATION_TAIL_RE.test(runNorm)) {
+          if (hasExplicitSep && runHasText && !isContinuationTail(runTrailing)) {
             break;
           }
         }
@@ -429,8 +437,20 @@ export function extractCoworkerSegment(
 
     const lastSpan = allSpans[groupEndIdx]!;
     const nextSpan = allSpans[groupEndIdx + 1];
-    const trailingText = cleanSegmentText(nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length));
-    const hasTrailing = !isTrivialTrailingText(trailingText);
+    const rawTrailing = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
+    let trailingText = cleanSegmentText(rawTrailing);
+    let hasTrailing = !isTrivialTrailingText(trailingText);
+
+    // For suffix-style instructions separated by ';' or newline (e.g. "Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly"),
+    // assign the intervening clause to the next group when that next group has no trailing text of its own.
+    if (hasLeading && hasTrailing && nextSpan && /^\s*[;\n]/.test(rawTrailing)) {
+      const nextRunTrailing = getAdjacentRunTrailing(nfc, allSpans, groupEndIdx + 1);
+      if (isTrivialTrailingText(nextRunTrailing)) {
+        deferredLeading = trailingText;
+        trailingText = '';
+        hasTrailing = false;
+      }
+    }
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {

@@ -363,5 +363,44 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const leadingListWithParticleMsg = 'Tóm tắt doanh thu\n@Vy\n@Ly nhé';
     expect(extractCoworkerSegment(leadingListWithParticleMsg, 'gm')).toBe('Tóm tắt doanh thu');
     expect(extractCoworkerSegment(leadingListWithParticleMsg, 'finance')).toBe('Tóm tắt doanh thu');
+
+    // Vietnamese verbs sharing ASCII skeletons with continuation words ("tư vấn", "chi tiền", "gặp khách") still split cleanly.
+    const consultMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy tư vấn khách XYZ';
+    expect(extractCoworkerSegment(consultMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(consultMsg, 'sales')).toBe('tư vấn khách XYZ');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(consultMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(consultMsg, 'sales'))).toBeNull();
+
+    const paySupplierMsg = 'Gửi báo giá cho ABC @Dy, @Ly chi tiền cho NCC';
+    expect(extractCoworkerSegment(paySupplierMsg, 'sales')).toBe('Gửi báo giá cho ABC');
+    expect(extractCoworkerSegment(paySupplierMsg, 'finance')).toBe('chi tiền cho NCC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paySupplierMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(paySupplierMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const meetClientMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy gặp khách ABC';
+    expect(extractCoworkerSegment(meetClientMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(meetClientMsg, 'sales')).toBe('gặp khách ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(meetClientMsg, 'sales'))).toBeNull();
+
+    // Suffix-style instructions separated by ';' or newline bind to their own coworker.
+    for (const sep of ['; ', '\n']) {
+      const suffixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly`;
+      expect(extractCoworkerSegment(suffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(suffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
   });
 });
