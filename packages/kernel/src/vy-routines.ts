@@ -2610,6 +2610,60 @@ async function executeRoutineDomainReadSql(
         privateRead: false,
       };
     }
+    case 'sign_ops_pulse': {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+      // reads or callers so org-wide counts are never surfaced inside a branch-scoped view.
+      if (offApps.has('sign') || !entityFilter.wholeOrg || entityFilter.targetLegalEntityId !== null) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            sign_upcoming_renewals: 0,
+            sign_pending_post_seal: 0,
+          },
+          summary:
+            'Vận hành ký kết: 0 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 0 hồ sơ sau niêm phong đang chờ xử lý',
+          privateRead: false,
+        };
+      }
+      const { rows } = await sql<{ upcoming_renewals: string; pending_post_seal: string }>`
+        SELECT
+          (SELECT count(*)::text
+             FROM ludy_sign.envelope_obligation o
+             JOIN ludy_sign.envelope e
+               ON e.org_id = o.org_id AND e.id = o.envelope_id
+            WHERE o.org_id = ${orgId}::uuid
+              AND ludy_kernel.org_app_on(o.org_id, 'sign')
+              AND o.status = 'confirmed'
+              AND o.superseded_by_envelope_id IS NULL
+              AND o.expiry_date IS NOT NULL
+              AND e.status = 'completed'
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+              AND o.expiry_date >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND o.expiry_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30) AS upcoming_renewals,
+          (SELECT count(*)::text
+             FROM ludy_sign.envelope e
+             LEFT JOIN ludy_sign.envelope_post_seal_state s
+               ON s.org_id = e.org_id AND s.envelope_id = e.id
+            WHERE e.org_id = ${orgId}::uuid
+              AND ludy_kernel.org_app_on(e.org_id, 'sign')
+              AND e.status = 'completed'
+              AND e.seal_status = 'sealed'
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+              AND (s.ops_status IS NULL OR s.ops_status = 'pending')) AS pending_post_seal`.execute(trx);
+      const upcomingRenewals = Number(rows[0]?.upcoming_renewals ?? 0);
+      const pendingPostSeal = Number(rows[0]?.pending_post_seal ?? 0);
+      return {
+        recordsReadCount: upcomingRenewals + pendingPostSeal,
+        counts: {
+          sign_upcoming_renewals: upcomingRenewals,
+          sign_pending_post_seal: pendingPostSeal,
+        },
+        summary: `Vận hành ký kết: ${upcomingRenewals} hợp đồng sắp đến hạn gia hạn (30 ngày tới), ${pendingPostSeal} hồ sơ sau niêm phong đang chờ xử lý`,
+        privateRead: false,
+      };
+    }
   }
 }
 

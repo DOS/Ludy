@@ -23,6 +23,13 @@ import {
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsage } from './meter.ts';
 import type { BudgetAlertFacts, BudgetAlertSentenceResult } from './budget-alert.ts';
+import {
+  buildDeterministicRenewalBrief,
+  checkSignRenewalBriefOutput,
+  signRenewalBriefInstructions,
+  signRenewalBriefPrompt,
+  type SignRenewalBriefRequest,
+} from './sign-ai.ts';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const CLASSIFY_REASON_MAX = 160;
@@ -78,6 +85,7 @@ export interface FlowAiExtractRequest {
 export interface FlowAiSummarizeRequest {
   readonly kind: 'ai.summarize';
   readonly language: FlowAiLanguage;
+  readonly purpose?: 'generic' | 'renewal_brief' | undefined;
   readonly sourceText: string;
   readonly facts: Readonly<Record<string, string | number | boolean | null>>;
   readonly instruction?: string | undefined;
@@ -442,7 +450,50 @@ function runExtractFallback(req: FlowAiExtractRequest): FlowAiExtractOutput {
   return { extracted, extractedCount };
 }
 
+function buildFlowRenewalBriefRequest(req: FlowAiSummarizeRequest): SignRenewalBriefRequest {
+  const rawDays = req.facts['obligation.daysUntilRenewal'];
+  const daysUntilExpiry =
+    typeof rawDays === 'number' && Number.isFinite(rawDays)
+      ? Math.max(0, Math.min(365, Math.floor(rawDays)))
+      : 30;
+  const rawNotice = req.facts['obligation.renewalNoticeDays'];
+  const noticeDays =
+    typeof rawNotice === 'number' && Number.isFinite(rawNotice) && rawNotice >= 0
+      ? Math.min(365, Math.floor(rawNotice))
+      : null;
+  const noticeOpen = noticeDays !== null && daysUntilExpiry <= noticeDays;
+  const rawBucket = req.facts['obligation.bucket'];
+  const bucketLabel =
+    rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30' ? rawBucket : 'd30';
+  return {
+    expiringCount: 1,
+    noticeOpenCount: noticeOpen ? 1 : 0,
+    pendingObligationCount: 0,
+    overdueObligationCount: 0,
+    depositCount: 0,
+    overdueDepositCount: 0,
+    totalDepositAmount: '0',
+    currency: 'VND',
+    topRenewals: [
+      {
+        title:
+          req.language === 'en'
+            ? `Signed contract renewal (${bucketLabel})`
+            : `Gia hạn hợp đồng đã ký (${bucketLabel})`,
+        daysUntilExpiry,
+        daysUntilNotice: noticeDays !== null ? Math.max(0, daysUntilExpiry - noticeDays) : null,
+      },
+    ],
+    topDeposits: [],
+    language: req.language,
+  };
+}
+
 function runSummarizeFallback(req: FlowAiSummarizeRequest): FlowAiSummarizeOutput {
+  if (req.purpose === 'renewal_brief') {
+    const briefLines = buildDeterministicRenewalBrief(buildFlowRenewalBriefRequest(req));
+    return { summary: plainLine(briefLines.join(' '), SUMMARIZE_MAX_CHARS) };
+  }
   if (req.fallbackText && req.fallbackText.trim().length > 0) {
     const safe = plainLine(req.fallbackText, SUMMARIZE_MAX_CHARS);
     if (safe.length > 0) return { summary: safe };
@@ -590,6 +641,10 @@ const zExtractSchema = z.object({
 
 const zSummarizeSchema = z.object({
   summary: z.string().min(1).max(SUMMARIZE_MAX_CHARS),
+});
+
+const zRenewalBriefFlowSchema = z.object({
+  lines: z.array(z.string().max(220)).min(1).max(3),
 });
 
 const zDraftSchema = z.object({
@@ -836,6 +891,57 @@ export class FlowAiWriter {
   }
 
   private async summarize(req: FlowAiSummarizeRequest): Promise<FlowAiStepResult> {
+    if (req.purpose === 'renewal_brief') {
+      const briefReq = buildFlowRenewalBriefRequest(req);
+      const system = signRenewalBriefInstructions(req.language);
+      const prompt = signRenewalBriefPrompt(briefReq);
+      try {
+        const { output, usage } = await metered(
+          'sign.renewal_brief',
+          () =>
+            generateText({
+              model: this.model(),
+              output: Output.object({ schema: zRenewalBriefFlowSchema }),
+              system,
+              prompt,
+              maxOutputTokens: 320,
+              abortSignal: AbortSignal.timeout(this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+              ...(this.config.maxRetries === undefined ? {} : { maxRetries: this.config.maxRetries }),
+            }),
+          undefined,
+          undefined,
+          undefined,
+          {
+            promptHash: hashPrompt({ system, prompt }),
+            toolsetHash: EMPTY_TOOLSET_HASH,
+          },
+        );
+        const tokensIn = usage.inputTokens ?? 0;
+        const tokensOut = usage.outputTokens ?? 0;
+        const checked = checkSignRenewalBriefOutput(briefReq, output);
+        if (checked.kind !== 'briefed' || checked.lines.length === 0) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', { tokensIn, tokensOut });
+        }
+        const summary = plainLine(checked.lines.join(' '), SUMMARIZE_MAX_CHARS);
+        if (summary.length === 0) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', { tokensIn, tokensOut });
+        }
+        return {
+          mode: 'ai_executed',
+          tainted: true,
+          output: { summary },
+          tokensIn,
+          tokensOut,
+          reasonCode: null,
+        };
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
+        }
+        throw err;
+      }
+    }
+
     const { system, prompt } = buildFlowSummarizePrompt(req);
 
     try {

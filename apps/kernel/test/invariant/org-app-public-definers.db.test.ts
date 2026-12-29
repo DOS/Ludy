@@ -203,6 +203,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): all 7 ludy_meetings sealed-context summary email preview definers graduated to EXEMPT below.
   // #13678 (graduated from Step 0 #13688): ludy_kernel.channel_hub_grant_active_user_ids(uuid[]) graduated to EXEMPT below.
+  [
+    'ludy_sign.is_confidential_flow_file(uuid,uuid,text)',
+    'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)',
+    { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

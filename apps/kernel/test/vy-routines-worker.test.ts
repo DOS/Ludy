@@ -108,6 +108,8 @@ const DEFAULT_RUNTIME_CONTEXT: VyRoutineRunRuntimeContext = {
 interface FakeSweepHarnessOptions {
   reclaimRows?: Array<{ org_id: string; run_id: string; routine_id: string; execution_owner: 'worker' | 'external_mcp' }>;
   dueRows?: Array<{ org_id: string; routine_id: string }>;
+  coworkerPlan?: VyRoutineView['coworkerPlan'];
+  appOn?: (orgId: string, module: string) => boolean | Promise<boolean>;
   onClaim?: (orgId: string, routineId: string) => void | Promise<void>;
   onReclaim?: (orgId: string, runId: string) => void | Promise<void>;
   onFinishRun?: (orgId: string, runId: string) => void;
@@ -124,6 +126,7 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
   const finishedRunIds: string[] = [];
   const deferBusyCalls: Array<{ orgId: string; input: Record<string, unknown> }> = [];
   const recordedStepKinds: string[] = [];
+  const recordedSteps: Array<Record<string, unknown>> = [];
   const runToMeta = new Map<string, { orgId: string; routineId: string }>();
 
   let runCounter = 0;
@@ -158,7 +161,10 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
       runToMeta.set(runId, { orgId, routineId });
       return {
         claimed: true,
-        routine: makeRoutine(routineId, routineName, ownerId),
+        routine: {
+          ...makeRoutine(routineId, routineName, ownerId),
+          ...(options.coworkerPlan ? { coworkerPlan: options.coworkerPlan } : {}),
+        },
         routineRun: makeRun(runId, routineId, routineName, ownerId),
         runtimeContext: DEFAULT_RUNTIME_CONTEXT,
       };
@@ -184,6 +190,7 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
 
     if (name === 'kernel.vy.routine.record_step') {
       recordedStepKinds.push(String(input.kind));
+      recordedSteps.push(input);
       return { stepId: makeUuid('00000004', 1), stepOrder: recordedStepKinds.length };
     }
 
@@ -237,7 +244,9 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
     throw new Error(`Unexpected query call in vy-routines-worker test: ${name}`);
   });
 
-  const appOn = vi.fn(async () => true);
+  const appOn = vi.fn(async (orgId: string, module: string) =>
+    options.appOn ? options.appOn(orgId, module) : true,
+  );
 
   const runtime = { execute, query, appOn } as unknown as Runtime;
 
@@ -254,6 +263,7 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
     finishedRunIds,
     deferBusyCalls,
     recordedStepKinds,
+    recordedSteps,
     runToMeta,
   };
 }
@@ -637,5 +647,35 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
     expect(result.executedModeA).toBe(0);
     expect(harness.deferBusyCalls).toHaveLength(1);
     expect(harness.recordedStepKinds).toEqual([]);
+  });
+
+  it('skips sign_ops_pulse step with app_disabled when sign is turned off (#13755)', async () => {
+    const orgId = makeUuid('80000000', 3);
+    const routineId = makeUuid('20000300', 3);
+    const harness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: [
+        { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+      ],
+      appOn: (_org, mod) => mod !== 'sign',
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: null,
+    });
+
+    expect(result.executedModeA).toBe(1);
+    expect(result.failures).toBe(0);
+    expect(harness.recordedSteps.some((s) => {
+      const detail = s.detail as { reason?: string; domain_read?: string } | undefined;
+      return detail?.reason === 'app_disabled' && detail?.domain_read === 'sign_ops_pulse';
+    })).toBe(true);
+    expect((harness.runtime.query as ReturnType<typeof vi.fn>)).not.toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read_system',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

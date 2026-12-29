@@ -285,6 +285,24 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.confidential', kind: 'boolean' },
     ],
   },
+  'sign.obligation.renewal_due': {
+    event: 'sign.obligation.renewal_due',
+    triggerType: 'schedule',
+    module: 'sign',
+    confidential: true,
+    fields: [
+      { key: 'obligation.id', kind: 'string' },
+      { key: 'obligation.expiryDate', kind: 'string' },
+      { key: 'obligation.daysUntilRenewal', kind: 'number' },
+      { key: 'obligation.bucket', kind: 'string' },
+      { key: 'obligation.autoRenew', kind: 'boolean' },
+      { key: 'obligation.renewalNoticeDays', kind: 'number' },
+      { key: 'envelope.id', kind: 'string' },
+      { key: 'envelope.sourceKind', kind: 'string' },
+      { key: 'envelope.confidential', kind: 'boolean' },
+      { key: 'envelope.isMultiDocument', kind: 'boolean' },
+    ],
+  },
   'finance.invoice.overdue': {
     event: 'finance.invoice.overdue',
     triggerType: 'schedule',
@@ -603,6 +621,7 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'finance.voucher.recorded',
   'projects.task.created',
   'kernel.conversation.inbound_recorded',
+  'sign.obligation.renewal_due',
 ]);
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';
