@@ -192,6 +192,8 @@ function matchesCountScope(
   if (kindFilter && info.kind !== kindFilter) return false;
   const connFilter = input?.connectionId as string | undefined;
   if (connFilter && info.connectionId !== connFilter) return false;
+  const postFilter = input?.externalPostId;
+  if (typeof postFilter === 'string' && (info.kind !== 'comment_thread' || info.postId !== postFilter)) return false;
   const postsFilter = input?.posts;
   if (Array.isArray(postsFilter)) {
     if (!info.postId) return false;

@@ -1615,7 +1615,7 @@ export function InboxScreen({
               size="sm"
               className={cn('w-full', TOUCH_BUTTON)}
               data-testid="inbox-more-filters-clear"
-              onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })}
+              onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined, post: undefined })}
             >
               {ti('filters.clearSecondary')}
             </Button>
