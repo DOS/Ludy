@@ -822,7 +822,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         messages: [
           mail('from-lan', {
             subject: 'Hóa đơn tháng 12',
-            fromAddress: 'lan@congty.vn',
+            fromAddress: 'lan@congty.test',
             fromName: 'Nguyễn Văn Lan',
           }),
           mail('to-lan-only', {
@@ -830,13 +830,13 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
             direction: 'outbound',
             fromAddress: 'sales@example.com',
             fromName: 'Sales Team',
-            toAddresses: [{ email: 'lan@congty.vn', name: 'Nguyễn Văn Lan' }],
+            toAddresses: [{ email: 'lan@congty.test', name: 'Nguyễn Văn Lan' }],
           }),
           mail('cc-lan-only', {
             subject: 'Báo giá có CC',
             fromAddress: 'minh@partner.test',
-            ccAddresses: [{ email: 'lan@congty.vn', name: 'Nguyễn Văn Lan' }],
-            bodyText: 'Hỏi chị Lan (lan@congty.vn) kiểm tra.',
+            ccAddresses: [{ email: 'lan@congty.test', name: 'Nguyễn Văn Lan' }],
+            bodyText: 'Hỏi chị Lan (lan@congty.test) kiểm tra.',
           }),
           mail('wild-card', {
             subject: 'Wildcard test',
@@ -861,8 +861,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       return list.items.map((item) => item.providerThreadId).sort();
     };
 
-    expect(await bySender('lan@congty.vn')).toEqual(['from-lan']);
-    expect(await bySender('congty.vn')).toEqual(['from-lan']);
+    expect(await bySender('lan@congty.test')).toEqual(['from-lan']);
+    expect(await bySender('congty.test')).toEqual(['from-lan']);
     expect(await bySender('nguyen lan')).toEqual(['from-lan']);
     expect(await bySender('nguyen lan', 'hoa don')).toEqual(['from-lan']);
     expect(await bySender('nguyen lan', 'hop dong')).toEqual([]);
@@ -885,7 +885,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
           mail('private-secret', {
             providerFolderIds: ['PRIV'],
             subject: 'Private',
-            fromAddress: 'secret@congty.vn',
+            fromAddress: 'secret@congty.test',
           }),
         ],
       },
@@ -893,13 +893,13 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     const ownerPrivate = await api.query<MailThreadListResult>(
       'mail.thread.list',
-      { sender: 'secret@congty.vn' },
+      { sender: 'secret@congty.test' },
       { actor: asUser(owner.id), orgId },
     );
     expect(ownerPrivate.items.map((item) => item.providerThreadId)).toEqual(['private-secret']);
     const crossList = await api.query<MailThreadListResult>(
       'mail.thread.list',
-      { sender: 'secret@congty.vn' },
+      { sender: 'secret@congty.test' },
       { actor: asUser(peer.id), orgId },
     );
     expect(crossList.items).toHaveLength(0);

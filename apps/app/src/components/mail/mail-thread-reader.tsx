@@ -358,13 +358,13 @@ export function MailThreadReader({
       {thread ? (
         <header className="shrink-0 bg-card text-card-foreground">
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5 lg:h-12 lg:flex-nowrap lg:py-0">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 basis-full items-center gap-2 lg:basis-auto">
             {onBack && (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="lg:hidden max-md:min-h-11"
+                className="shrink-0 lg:hidden max-md:min-h-11"
                 onClick={onBack}
                 data-testid="mail-reader-back-btn"
               >

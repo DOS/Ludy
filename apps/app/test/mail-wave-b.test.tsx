@@ -93,13 +93,13 @@ const MSG_1: MailMessageView = {
   mailboxId: 'mb-1',
   direction: 'inbound',
   status: 'received',
-  from: { address: 'ketoan@congty.vn', name: 'Nguyễn Lan' },
-  to: [{ address: 'sales@ludy.vn', name: 'Phòng Kinh doanh' }],
-  cc: [{ address: 'ceo@ludy.vn', name: 'Trần Minh' }],
-  replyTo: [{ address: 'reply@congty.vn', name: 'Hỗ trợ' }],
+  from: { address: 'ketoan@congty.test', name: 'Nguyễn Lan' },
+  to: [{ address: 'sales@ludy.test', name: 'Phòng Kinh doanh' }],
+  cc: [{ address: 'ceo@ludy.test', name: 'Trần Minh' }],
+  replyTo: [{ address: 'reply@congty.test', name: 'Hỗ trợ' }],
   subject: 'Hóa đơn VAT tháng 12',
   sentAt: '2026-12-29T08:00:00.000Z',
-  rfcMessageId: '<inv-12@congty.vn>',
+  rfcMessageId: '<inv-12@congty.test>',
   inReplyTo: null,
   referencesIds: [],
   bodyText: 'Chào anh/chị,\nVui lòng kiểm tra hóa đơn đính kèm.\n<script>alert(1)</script>',
@@ -121,14 +121,14 @@ const MSG_2: MailMessageView = {
   mailboxId: 'mb-1',
   direction: 'outbound',
   status: 'sent',
-  from: { address: 'sales@ludy.vn', name: 'Ludy Sales' },
-  to: [{ address: 'reply@congty.vn', name: 'Hỗ trợ' }],
+  from: { address: 'sales@ludy.test', name: 'Ludy Sales' },
+  to: [{ address: 'reply@congty.test', name: 'Hỗ trợ' }],
   cc: [],
   subject: 'Re: Hóa đơn VAT tháng 12',
   sentAt: '2026-12-29T09:15:00.000Z',
-  rfcMessageId: '<re-inv-12@ludy.vn>',
-  inReplyTo: '<inv-12@congty.vn>',
-  referencesIds: ['<inv-12@congty.vn>'],
+  rfcMessageId: '<re-inv-12@ludy.test>',
+  inReplyTo: '<inv-12@congty.test>',
+  referencesIds: ['<inv-12@congty.test>'],
   bodyText: 'Đã nhận được hóa đơn, cảm ơn chị Lan.',
   hasRemoteImages: false,
   attachments: [],
@@ -140,8 +140,8 @@ const THREAD_MULTI: MailThreadDetailView = {
   subject: 'Hóa đơn VAT tháng 12',
   snippet: 'Đã nhận được hóa đơn',
   participants: [
-    { address: 'ketoan@congty.vn', name: 'Nguyễn Lan' },
-    { address: 'sales@ludy.vn', name: 'Ludy Sales' },
+    { address: 'ketoan@congty.test', name: 'Nguyễn Lan' },
+    { address: 'sales@ludy.test', name: 'Ludy Sales' },
   ],
   lastMessageAt: '2026-12-29T09:15:00.000Z',
   messageCount: 2,
@@ -167,7 +167,7 @@ const SUMMARY_THREADS: MailThreadSummaryView[] = [
     mailboxId: 'mb-1',
     subject: 'Hóa đơn tháng 12',
     snippet: 'Đính kèm PDF VAT',
-    participants: [{ address: 'lan@congty.vn', name: 'Nguyễn Lan' }],
+    participants: [{ address: 'lan@congty.test', name: 'Nguyễn Lan' }],
     lastMessageAt: '2026-12-29T08:00:00.000Z',
     messageCount: 2,
     unreadCount: 1,
@@ -182,7 +182,7 @@ const SUMMARY_THREADS: MailThreadSummaryView[] = [
     mailboxId: 'mb-1',
     subject: 'Lịch họp tuần',
     snippet: 'Cập nhật tiến độ',
-    participants: [{ address: 'minh@partner.org', name: 'Trần Minh' }],
+    participants: [{ address: 'minh@partner.test', name: 'Trần Minh' }],
     lastMessageAt: '2026-12-29T07:00:00.000Z',
     messageCount: 1,
     unreadCount: 0,
@@ -196,15 +196,15 @@ const SUMMARY_THREADS: MailThreadSummaryView[] = [
 
 describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
   it('strips CR, LF, NUL, and control characters from header values and rejects injected addresses', () => {
-    expect(sanitizeRfc5322HeaderValue('Hello\r\nBcc: evil@attacker.com\0\x07!')).toBe(
-      'Hello Bcc: evil@attacker.com!',
+    expect(sanitizeRfc5322HeaderValue('Hello\r\nBcc: evil@attacker.test\0\x07!')).toBe(
+      'Hello Bcc: evil@attacker.test!',
     );
-    expect(formatRfc5322Mailbox({ address: 'ok@example.com\r\nBcc: x@y.com', name: 'Bad' })).toBeNull();
+    expect(formatRfc5322Mailbox({ address: 'ok@example.com\r\nBcc: x@example.net', name: 'Bad' })).toBeNull();
     expect(formatRfc5322Mailbox({ address: 'ok\0@example.com', name: 'NullByte' })).toBeNull();
-    expect(formatRfc5322Mailbox({ address: 'a@b.com, c@d.com', name: 'Multi' })).toBeNull();
+    expect(formatRfc5322Mailbox({ address: 'a@example.com, c@example.org', name: 'Multi' })).toBeNull();
     expect(
-      formatRfc5322Mailbox({ address: 'user@example.com', name: 'Line1\r\nBcc: evil@x.com' }),
-    ).toBe('"Line1 Bcc: evil@x.com" <user@example.com>');
+      formatRfc5322Mailbox({ address: 'user@example.com', name: 'Line1\r\nBcc: evil@example.test' }),
+    ).toBe('"Line1 Bcc: evil@example.test" <user@example.com>');
     expect(sanitizeMessageIdHeader('<id-1\r\nX-Evil: 1@example.com>')).toBeNull();
     expect(sanitizeMessageIdHeader('<id\0-1@example.com>')).toBeNull();
     expect(sanitizeMessageIdHeader('<id-1@example.com>')).toBe('<id-1@example.com>');
@@ -244,7 +244,7 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     const injectedMessage: MailMessageView = {
       ...MSG_1,
       subject: 'Invoice\r\nBcc: attacker@evil.example',
-      from: { address: 'sender@congty.vn', name: 'Sender\r\nInjected: yes' },
+      from: { address: 'sender@congty.test', name: 'Sender\r\nInjected: yes' },
     };
     const singleEml = buildMessageEml(injectedMessage);
     const [rawHeaders, rawBody] = singleEml.split('\r\n\r\n');
@@ -253,7 +253,7 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     expect(rawHeaders).toContain('MIME-Version: 1.0');
     expect(rawHeaders).toContain('Content-Transfer-Encoding: base64');
     expect(rawHeaders).toContain('X-Ludy-Export-Format: summary-archive');
-    expect(rawHeaders).toContain('Message-ID: <inv-12@congty.vn>');
+    expect(rawHeaders).toContain('Message-ID: <inv-12@congty.test>');
     expect(rawHeaders).toContain('Reply-To:');
 
     const decodedBody = decodeBase64Utf8(rawBody!);
@@ -263,8 +263,8 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     const threadEml = buildThreadEml(THREAD_MULTI);
     expect(threadEml).toMatch(/Content-Type: multipart\/mixed; boundary="ludy-mail-[A-Za-z0-9]+-[0-9a-f]{24}"/);
     expect(threadEml).toContain('Content-Type: message/rfc822');
-    expect(threadEml).toContain('In-Reply-To: <inv-12@congty.vn>');
-    expect(threadEml).toContain('References: <inv-12@congty.vn>');
+    expect(threadEml).toContain('In-Reply-To: <inv-12@congty.test>');
+    expect(threadEml).toContain('References: <inv-12@congty.test>');
 
     // 55 recipients and long References chain fold across lines so no line exceeds RFC 5322's 998-char limit.
     const crowdedMessage: MailMessageView = {
@@ -359,15 +359,15 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
     expect(insertMailSearchToken('bao gia from:lan', 'from:')).toBe('bao gia from:lan');
     expect(insertMailSearchToken('', 'from:')).toBe('from:');
 
-    const query = 'hoa don has:attachment from:lan@congty.vn';
+    const query = 'hoa don has:attachment from:lan@congty.test';
     const parsed = parseMailSearchQuery(query);
     const attachmentToken = parsed.tokens.find((t) => t.kind === 'has_attachment')!;
-    expect(removeMailSearchToken(query, attachmentToken)).toBe('hoa don from:lan@congty.vn');
+    expect(removeMailSearchToken(query, attachmentToken)).toBe('hoa don from:lan@congty.test');
   });
 
   it('matches Vietnamese sender names accent-free and composes with quickFilter pagination', () => {
     expect(threadMatchesFromTerms(SUMMARY_THREADS[0]!, ['nguyen lan'])).toBe(true);
-    expect(threadMatchesFromTerms(SUMMARY_THREADS[0]!, ['congty.vn'])).toBe(true);
+    expect(threadMatchesFromTerms(SUMMARY_THREADS[0]!, ['congty.test'])).toBe(true);
     expect(threadMatchesFromTerms(SUMMARY_THREADS[0]!, ['minh'])).toBe(false);
 
     const parsed = parseMailSearchQuery('has:attachment from:"nguyen lan" hoa don');
@@ -383,7 +383,7 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
           providerThreadId: 'p-1',
           subject: 'Hóa đơn',
           snippet: 'PDF',
-          participants: [{ email: 'lan@congty.vn', name: 'Nguyễn Lan' }],
+          participants: [{ email: 'lan@congty.test', name: 'Nguyễn Lan' }],
           lastMessageAt: '2026-12-29T08:00:00.000Z',
           messageCount: 1,
           unreadCount: 1,
@@ -402,7 +402,7 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
           providerThreadId: 'p-2',
           subject: 'Không tệp',
           snippet: 'Text',
-          participants: [{ email: 'lan@congty.vn', name: 'Nguyễn Lan' }],
+          participants: [{ email: 'lan@congty.test', name: 'Nguyễn Lan' }],
           lastMessageAt: '2026-12-29T07:00:00.000Z',
           messageCount: 1,
           unreadCount: 1,
@@ -555,7 +555,7 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
           open
           onOpenChange={vi.fn()}
           thread={THREAD_MULTI}
-          mailboxEmail="sales@ludy.vn"
+          mailboxEmail="sales@ludy.test"
           onPrint={onPrint}
         />,
       );
