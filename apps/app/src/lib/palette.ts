@@ -13,6 +13,12 @@ export type PaletteGroup =
   | 'parties'
   | 'documents'
   | 'entries'
+  | 'deals'
+  | 'contacts'
+  | 'projects'
+  | 'tasks'
+  | 'signEnvelopes'
+  | 'calendarEvents'
   | 'notes'
   | 'comms'
   | 'messengerChannels'
@@ -29,6 +35,12 @@ export const PALETTE_GROUPS: readonly PaletteGroup[] = [
   'parties',
   'documents',
   'entries',
+  'deals',
+  'contacts',
+  'projects',
+  'tasks',
+  'signEnvelopes',
+  'calendarEvents',
   'notes',
   'comms',
   'messengerChannels',
@@ -40,6 +52,7 @@ export const PALETTE_GROUPS: readonly PaletteGroup[] = [
 ];
 
 export const MAX_PALETTE_RECENTS = 5;
+export const MAX_PALETTE_EXPANDED_RESULTS = 5;
 export const MAX_PALETTE_EMPLOYEES = 8;
 export const MAX_PALETTE_CONVERSATIONS = 8;
 

@@ -8,7 +8,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { LOCALE_NAMES, LOCALES, type Locale } from '../i18n/locale.ts';
 import { ALL_NAV, type NavItem, type NavMessage, type ShellVisibility } from './apps.ts';
-import { fold, MAX_PALETTE_CONVERSATIONS, MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
+import { fold, MAX_PALETTE_CONVERSATIONS, MAX_PALETTE_EMPLOYEES, MAX_PALETTE_EXPANDED_RESULTS, type PaletteEntry } from './palette.ts';
 import {
   detailSectionKeyForPath,
   filterVisibleRecentItems,
@@ -595,4 +595,260 @@ export function buildQuickActionEntries({
     signOutEntry,
     ...hrSecondaryEntries,
   ];
+}
+
+// Expanded Cmd+K search builders (#13835): CRM deals & contacts/companies, Projects, Tasks, eSign envelopes, and Calendar events.
+
+export interface PaletteDealItem {
+  id: string;
+  title: string;
+  partyName: string;
+  amount: string;
+  currency: string;
+  stageKind: string;
+}
+
+export function buildDealPaletteEntries({
+  deals,
+  formatMoney,
+  stageLabel,
+  onSelect,
+}: {
+  deals: readonly PaletteDealItem[];
+  formatMoney: (amount: string, currency: string) => string;
+  stageLabel?: (stageKind: string) => string | undefined;
+  onSelect: (deal: PaletteDealItem) => void;
+}): PaletteEntry[] {
+  return deals.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map((deal) => {
+    const amountText = deal.amount ? formatMoney(deal.amount, deal.currency) : '';
+    const detail = [deal.partyName.trim(), amountText].filter(Boolean).join(' · ');
+    const badge = stageLabel?.(deal.stageKind);
+    return {
+      id: `deal:${deal.id}`,
+      group: 'deals' as const,
+      label: deal.title,
+      ...(detail ? { detail } : {}),
+      ...(badge ? { badge } : {}),
+      run: () => onSelect(deal),
+    };
+  });
+}
+
+export interface PaletteContactItem {
+  id: string;
+  kind: 'organization' | 'person';
+  name: string;
+  company: { id: string; name: string } | null;
+  email: string | null;
+  phone: string | null;
+  taxCode: string | null;
+}
+
+export function buildContactPaletteEntries({
+  contacts,
+  kindLabel,
+  onSelect,
+}: {
+  contacts: readonly PaletteContactItem[];
+  kindLabel: (kind: 'organization' | 'person') => string;
+  onSelect: (contact: PaletteContactItem) => void;
+}): PaletteEntry[] {
+  return contacts.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map((contact) => {
+    const detailParts = [
+      contact.kind === 'person' ? contact.company?.name?.trim() : null,
+      contact.taxCode?.trim() || contact.email?.trim() || contact.phone?.trim() || null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      id: `contact:${contact.id}`,
+      group: 'contacts' as const,
+      label: contact.name,
+      ...(detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
+      badge: kindLabel(contact.kind),
+      run: () => onSelect(contact),
+    };
+  });
+}
+
+export interface PaletteProjectItem {
+  id: string;
+  name: string;
+  status: string;
+  ownerName: string | null;
+}
+
+export function buildProjectPaletteEntries({
+  projects,
+  query,
+  statusLabel,
+  onSelect,
+}: {
+  projects: readonly PaletteProjectItem[];
+  query: string;
+  statusLabel?: (status: string) => string | undefined;
+  onSelect: (project: PaletteProjectItem) => void;
+}): PaletteEntry[] {
+  const foldedQuery = fold(query.trim());
+  const words = foldedQuery.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const matches: Array<{ project: PaletteProjectItem; score: number; index: number }> = [];
+  for (let index = 0; index < projects.length; index += 1) {
+    const project = projects[index]!;
+    const foldedName = fold(project.name);
+    const haystack = fold(`${project.name} ${project.ownerName ?? ''}`);
+    if (!words.every((w) => haystack.includes(w))) continue;
+    const score = foldedName.startsWith(foldedQuery) ? 0 : foldedName.includes(foldedQuery) ? 1 : 2;
+    matches.push({ project, score, index });
+  }
+
+  matches.sort((a, b) => a.score - b.score || a.index - b.index);
+  return matches.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map(({ project }) => {
+    const badge = statusLabel?.(project.status);
+    return {
+      id: `project:${project.id}`,
+      group: 'projects' as const,
+      label: project.name,
+      ...(project.ownerName?.trim() ? { detail: project.ownerName.trim() } : {}),
+      ...(badge ? { badge } : {}),
+      run: () => onSelect(project),
+    };
+  });
+}
+
+export interface PaletteTaskItem {
+  id: string;
+  title: string;
+  status: string;
+  due: string | null;
+}
+
+export function buildTaskPaletteEntries({
+  tasks,
+  formatDate,
+  statusLabel,
+  onSelect,
+}: {
+  tasks: readonly PaletteTaskItem[];
+  formatDate: (iso: string) => string;
+  statusLabel?: (status: string) => string | undefined;
+  onSelect: (task: PaletteTaskItem) => void;
+}): PaletteEntry[] {
+  return tasks.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map((task) => {
+    const detail = task.due ? formatDate(task.due) : undefined;
+    const badge = statusLabel?.(task.status);
+    return {
+      id: `task:${task.id}`,
+      group: 'tasks' as const,
+      label: task.title,
+      ...(detail ? { detail } : {}),
+      ...(badge ? { badge } : {}),
+      run: () => onSelect(task),
+    };
+  });
+}
+
+export interface PaletteSignEnvelopeItem {
+  id: string;
+  title: string;
+  status: string;
+  certificateCode: string | null;
+  updatedAt: string;
+}
+
+export function buildSignEnvelopePaletteEntries({
+  envelopes,
+  formatDate,
+  statusLabel,
+  onSelect,
+}: {
+  envelopes: readonly PaletteSignEnvelopeItem[];
+  formatDate: (iso: string) => string;
+  statusLabel?: (status: string) => string | undefined;
+  onSelect: (envelope: PaletteSignEnvelopeItem) => void;
+}): PaletteEntry[] {
+  return envelopes.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map((env) => {
+    const detailParts = [env.certificateCode?.trim() || null, env.updatedAt ? formatDate(env.updatedAt) : null].filter(
+      (part): part is string => Boolean(part),
+    );
+    const badge = statusLabel?.(env.status);
+    return {
+      id: `sign-envelope:${env.id}`,
+      group: 'signEnvelopes' as const,
+      label: env.title,
+      ...(detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
+      ...(badge ? { badge } : {}),
+      run: () => onSelect(env),
+    };
+  });
+}
+
+export interface PaletteCalendarEventItem {
+  id: string;
+  title: string;
+  startsAt: string;
+  allDay: boolean;
+  timeZone: string;
+}
+
+export function localYmdFromIso(iso: string, timeZone: string): string | undefined {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(ms));
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    return y && m && d ? `${y}-${m}-${d}` : undefined;
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+export function buildCalendarEventPaletteEntries({
+  events,
+  query,
+  timeZone,
+  allDayLabel,
+  formatDate,
+  onSelect,
+}: {
+  events: readonly PaletteCalendarEventItem[];
+  query: string;
+  timeZone: string;
+  allDayLabel: string;
+  formatDate: (iso: string) => string;
+  onSelect: (event: PaletteCalendarEventItem, dateYmd: string | undefined) => void;
+}): PaletteEntry[] {
+  const foldedQuery = fold(query.trim());
+  const words = foldedQuery.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const matches: Array<{ event: PaletteCalendarEventItem; score: number; index: number }> = [];
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
+    const foldedTitle = fold(event.title);
+    if (!words.every((w) => foldedTitle.includes(w))) continue;
+    const score = foldedTitle.startsWith(foldedQuery) ? 0 : foldedTitle.includes(foldedQuery) ? 1 : 2;
+    matches.push({ event, score, index });
+  }
+
+  matches.sort((a, b) => a.score - b.score || a.index - b.index);
+  return matches.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map(({ event }) => {
+    const dateYmd = localYmdFromIso(event.startsAt, event.timeZone || timeZone);
+    const detailParts = [formatDate(dateYmd ?? event.startsAt), event.allDay ? allDayLabel : null].filter(
+      (part): part is string => Boolean(part),
+    );
+    return {
+      id: `calendar-event:${event.id}`,
+      group: 'calendarEvents' as const,
+      label: event.title,
+      ...(detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
+      run: () => onSelect(event, dateYmd),
+    };
+  });
 }
