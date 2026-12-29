@@ -57,16 +57,16 @@ export function zoneSearchIndex(choices: readonly ZoneChoice[], locale: Locale):
   return new Map(choices.map((c) => [c.zone, foldVietnameseText(`${c.label} ${c.zone.replaceAll(/[/_]/g, ' ')} ${otherName(c.zone)} ${longName(c.zone, locale)}`)]));
 }
 
-// "gmt+1" is that offset, not the start of "gmt+10"; people also write it "UTC+1" or "GMT+01", and "UTC" or "GMT+0" for the label's "(GMT)".
+// "gmt+1" is that offset, not the start of "gmt+10"; people also write it "UTC+1", "GMT +1" or "GMT+01:00", and "UTC" or "GMT+0" for the label's "(GMT)".
 function holds(text: string, word: string): boolean {
   if (/^(utc|(gmt|utc)?[+-]00?(:00)?)$/.test(word)) return text.includes('(gmt)');
-  const offset = word.replace(/^utc(?=[+-])/, 'gmt').replace(/([+-])0(?=\d)/, '$1');
+  const offset = word.replace(/^utc(?=[+-])/, 'gmt').replace(/([+-])0(?=\d)/, '$1').replace(/([+-]\d{1,2}):00$/, '$1');
   if (!/^(gmt)?[+-]\d{1,2}$/.test(offset)) return text.includes(offset);
   return text.includes(`${offset})`) || text.includes(`${offset}:`);
 }
 
 /** The choices that hold every word of the query, in any case and without needing the accents. */
 export function searchZones(choices: readonly ZoneChoice[], index: ReadonlyMap<string, string>, query: string): ZoneChoice[] {
-  const words = foldVietnameseText(query.replaceAll(/[/_]/g, ' ')).split(/\s+/).filter(Boolean);
+  const words = foldVietnameseText(query.replaceAll(/[/_]/g, ' ')).replace(/\b(utc|gmt)\s+(?=[+-]\d)/g, '$1').split(/\s+/).filter(Boolean);
   return choices.filter((c) => words.every((w) => holds(index.get(c.zone) ?? '', w)));
 }

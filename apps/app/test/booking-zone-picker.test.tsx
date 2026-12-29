@@ -46,7 +46,7 @@ describe('the zones to pick from', () => {
   });
 
   it('reads an offset as that offset, however it is written', () => {
-    for (const query of ['gmt+1', 'UTC+01', '+1']) {
+    for (const query of ['gmt+1', 'UTC+01', '+1', 'UTC+01:00', 'UTC +1']) {
       const labels = found(query);
       expect(labels).toContain('Paris (GMT+1)');
       expect(labels.every((l) => l.endsWith('(GMT+1)'))).toBe(true);
