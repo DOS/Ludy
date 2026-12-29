@@ -560,6 +560,7 @@ export function MailComposer({
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        event.stopPropagation();
         openLinkPanel();
       }
     }

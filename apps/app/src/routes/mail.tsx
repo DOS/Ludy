@@ -2128,12 +2128,23 @@ export function MailPage() {
   }, [activeMailboxId, activeThreadId, composerDraft, invalidateMailQueries, t]);
 
   const uploadSingleAttachmentFile = useCallback(
-    async (file: File, expectedSessionId?: number): Promise<boolean> => {
+    async (
+      file: File,
+      expectedSessionId?: number,
+      deferredErrors?: string[],
+    ): Promise<boolean> => {
+      const reportError = (msg: string) => {
+        if (deferredErrors) {
+          deferredErrors.push(msg);
+        } else {
+          setActionError(msg);
+        }
+      };
       if (!activeMailboxId) return false;
       const sessionId = expectedSessionId ?? composerSessionIdRef.current;
       if (sessionId !== composerSessionIdRef.current) return false;
       if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
-        setActionError(t('attachmentsUploadTooLarge'));
+        reportError(t('attachmentsUploadTooLarge'));
         return true;
       }
       if (!latestDraftRef.current && !composerDraft) return false;
@@ -2168,7 +2179,7 @@ export function MailPage() {
           if (composerConflictRef.current) {
             uploadFailureCounterRef.current += 1;
             lastUploadErrorRef.current = t('attachmentsUploadError');
-            setActionError(t('attachmentsUploadError'));
+            reportError(t('attachmentsUploadError'));
             return false;
           }
 
@@ -2300,7 +2311,7 @@ export function MailPage() {
           setComposerConflict(conflict);
           return false;
         }
-        setActionError(msg || t('attachmentsUploadError'));
+        reportError(msg || t('attachmentsUploadError'));
         return true;
       } finally {
         activeAttachmentUploadsRef.current = Math.max(0, activeAttachmentUploadsRef.current - 1);
@@ -2336,12 +2347,25 @@ export function MailPage() {
   const uploadAttachmentFiles = useCallback(
     async (files: readonly File[]) => {
       const startSessionId = composerSessionIdRef.current;
+      const deferredErrors: string[] = [];
       for (const file of files) {
         if (composerSessionIdRef.current !== startSessionId || composerConflictRef.current) {
           break;
         }
-        const okToContinue = await uploadSingleAttachmentFile(file, startSessionId);
+        const okToContinue = await uploadSingleAttachmentFile(
+          file,
+          startSessionId,
+          deferredErrors,
+        );
         if (!okToContinue) break;
+      }
+      if (
+        deferredErrors.length > 0 &&
+        composerSessionIdRef.current === startSessionId &&
+        !composerConflictRef.current
+      ) {
+        const uniqueErrors = [...new Set(deferredErrors)];
+        setActionError(uniqueErrors.join(' '));
       }
     },
     [uploadSingleAttachmentFile],

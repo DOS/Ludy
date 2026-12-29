@@ -210,6 +210,15 @@ describe('mail-composer-format helpers (#13883)', () => {
 
     const indented = applyPlainTextList('  Item 1\n  Item 2', 0, 17, 'bullet');
     expect(indented.text).toBe('  - Item 1\n  - Item 2');
+
+    // Forwarded drafts begin with "\n\n"; caret at 0 must not duplicate newlines or overlap slices.
+    const leadingNewline = applyPlainTextList('\n\nQuoted', 0, 0, 'bullet');
+    expect(leadingNewline.text).toBe('- \n\nQuoted');
+    expect(leadingNewline.selectionStart).toBe(2);
+    expect(leadingNewline.selectionEnd).toBe(2);
+
+    const leadingNewlineNumbered = applyPlainTextList('\n\nQuoted', 0, 0, 'number');
+    expect(leadingNewlineNumbered.text).toBe('1. \n\nQuoted');
   });
 
   it('computes minimal diff slices and filters non-file drags', () => {
@@ -322,7 +331,9 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
     });
     expect(container.querySelector('[data-testid="mail-composer-link-panel"]')).toBeNull();
 
-    // Opens with Ctrl+K and pre-fills selected text as label.
+    // Opens with Ctrl+K, stops propagation so global command palette does not toggle, and pre-fills selected text as label.
+    const bubbleSpy = vi.fn();
+    document.addEventListener('keydown', bubbleSpy);
     await act(async () => {
       textarea.dispatchEvent({
         type: 'keydown',
@@ -332,6 +343,8 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
         cancelable: true,
       });
     });
+    document.removeEventListener('keydown', bubbleSpy);
+    expect(bubbleSpy).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="mail-composer-link-panel"]')).not.toBeNull();
     const linkBtn = container.querySelector('button[data-testid="mail-composer-link-btn"]')!;
     const linkPanel = container.querySelector('[data-testid="mail-composer-link-panel"]')!;
@@ -350,9 +363,6 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
     });
     expect(container.querySelector('[data-testid="mail-composer-link-error"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mail-composer-link-panel"]')).not.toBeNull();
-    const linkBtn = container.querySelector('button[data-testid="mail-composer-link-btn"]')!;
-    const linkPanel = container.querySelector('[data-testid="mail-composer-link-panel"]')!;
-    expect(linkBtn.getAttribute('aria-controls')).toBe(linkPanel.getAttribute('id'));
 
     // Accepts valid https: URL and inserts plain-text "label (url)".
     await act(async () => {

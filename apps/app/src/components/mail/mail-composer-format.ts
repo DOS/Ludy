@@ -159,7 +159,7 @@ export function applyPlainTextList(
   const safeStart = Math.max(0, Math.min(selectionStart, text.length));
   const safeEnd = Math.max(safeStart, Math.min(selectionEnd, text.length));
 
-  const lineStart = text.lastIndexOf('\n', Math.max(0, safeStart - 1)) + 1;
+  const lineStart = safeStart === 0 ? 0 : text.lastIndexOf('\n', safeStart - 1) + 1;
   // When a multi-line selection stops right after a newline, leave the untouched following line alone.
   const effectiveEnd =
     safeEnd > safeStart && text[safeEnd - 1] === '\n' ? safeEnd - 1 : safeEnd;
