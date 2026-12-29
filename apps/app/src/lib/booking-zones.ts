@@ -44,17 +44,17 @@ export function zoneChoices(detected: string, vietnam: string, at: number): Zone
 }
 
 const TAG: Record<Locale, string> = { vi: 'vi-VN', en: 'en-US' };
-function longName(zone: string, locale: Locale): string {
+function longName(zone: string, locale: Locale, at: number): string {
   try {
-    return new Intl.DateTimeFormat(TAG[locale], { timeZone: zone, timeZoneName: 'longGeneric' }).formatToParts(0).find((p) => p.type === 'timeZoneName')?.value ?? '';
+    return new Intl.DateTimeFormat(TAG[locale], { timeZone: zone, timeZoneName: 'longGeneric' }).formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? '';
   } catch {
     return '';
   }
 }
 
 /** What a search reads for each choice. Naming four hundred zones takes a moment, so it is made on the first search, not with the list. */
-export function zoneSearchIndex(choices: readonly ZoneChoice[], locale: Locale): Map<string, string> {
-  return new Map(choices.map((c) => [c.zone, foldVietnameseText(`${c.label} ${c.zone.replaceAll(/[/_]/g, ' ')} ${otherName(c.zone)} ${longName(c.zone, locale)}`)]));
+export function zoneSearchIndex(choices: readonly ZoneChoice[], locale: Locale, at: number): Map<string, string> {
+  return new Map(choices.map((c) => [c.zone, foldVietnameseText(`${c.label} ${c.zone.replaceAll(/[/_]/g, ' ')} ${otherName(c.zone)} ${longName(c.zone, locale, at)}`)]));
 }
 
 // "gmt+1" is that offset, not the start of "gmt+10"; people also write it "UTC+1", "GMT +1" or "GMT+01:00", and "UTC" or "GMT+0" for the label's "(GMT)".

@@ -27,7 +27,7 @@ const VIETNAM = 'Asia/Ho_Chi_Minh';
 
 describe('the zones to pick from', () => {
   const choices = zoneChoices('Asia/Tokyo', 'Việt Nam', NOW);
-  const index = zoneSearchIndex(choices, 'vi');
+  const index = zoneSearchIndex(choices, 'vi', NOW);
   const found = (query: string) => searchZones(choices, index, query).map((c) => c.label);
 
   it('lists the device zone first and every zone once, by place and offset, never the IANA name', () => {
@@ -43,6 +43,12 @@ describe('the zones to pick from', () => {
     expect(found('kyiv')).toHaveLength(1);
     expect(found('viet nam')).toContain('Việt Nam (GMT+7)');
     expect(found('zzzz')).toEqual([]);
+  });
+
+  it('finds a zone by the name it has today, in the page language', () => {
+    const english = zoneSearchIndex(choices, 'en', NOW);
+    expect(searchZones(choices, english, 'alaska').map((c) => c.zone)).toContain('America/Anchorage');
+    expect(found('nhat ban')).toContain('Tokyo (GMT+9)');
   });
 
   it('reads an offset as that offset, however it is written', () => {

@@ -70,7 +70,7 @@ function ZoneList({ zone, detected, now, onPick }: { zone: string; detected: str
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
   const choices = useMemo(() => zoneChoices(detected, vietnam, now), [detected, vietnam, now]);
-  const index = useMemo(() => (searching ? zoneSearchIndex(choices, locale) : null), [searching, choices, locale]);
+  const index = useMemo(() => (searching ? zoneSearchIndex(choices, locale, now) : null), [searching, choices, locale, now]);
   const hits = useMemo(() => (index ? searchZones(choices, index, query) : choices), [choices, index, query]);
   // The row the arrow keys are on: the zone in use when the list opens, the first match once a search is typed.
   const [active, setActive] = useState(() => choices.findIndex((c) => c.zone === zone));
