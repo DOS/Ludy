@@ -2693,7 +2693,7 @@ export function ConversationThread({
                     </p>
                   </div>
                 </div>
-                <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
+                <div className="ludy-thread-actions flex flex-wrap items-center gap-2">
                   {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
@@ -2988,8 +2988,8 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
     },
   });
   return (
-    <div>
-      <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
+    <div className="max-w-full min-w-0">
+      <NativeSelect size="sm" className="flex max-w-full items-center rounded-md text-xs md:h-7" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
         <option value="">{t('unassigned')}</option>
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>

@@ -481,4 +481,35 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     expect(container.querySelector('[data-testid="inbox-facets-retry"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-facets-connect-channel"]')).toBeNull();
   });
+
+  it('gives the mobile "Lọc" filter trigger a >=44x44px touch target on narrow viewports (#13670)', async () => {
+    testState.split = false;
+    const body = domHarness.installScopedDom();
+    (globalThis.window as unknown as { localStorage: Storage }).localStorage = storage;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <InboxScreen search={{}} onSearch={() => undefined} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const filterBtn = container.querySelector('[data-testid="inbox-more-filters-trigger"]')!;
+    expect(filterBtn).not.toBeNull();
+    expect(filterBtn.textContent).toContain('Lọc');
+    const tokens = filterBtn.className.split(/\s+/);
+    expect(tokens).toContain('max-md:min-w-11');
+    expect(tokens).toContain('max-md:min-h-11');
+    expect(tokens).toContain('pointer-coarse:min-w-11');
+    expect(tokens).toContain('pointer-coarse:min-h-11');
+  });
 });

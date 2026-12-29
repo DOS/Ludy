@@ -1505,7 +1505,7 @@ export function InboxScreen({
             variant={activeFilterCount > 0 ? 'secondary' : 'ghost'}
             size="sm"
             className={cn(
-              'h-8 shrink-0 gap-1 rounded-lg px-2 text-xs text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+              'h-8 shrink-0 gap-1 rounded-lg px-2 text-xs text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11',
               activeFilterCount > 0 && 'text-foreground',
               TOUCH_BUTTON,
             )}
