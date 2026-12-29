@@ -1,27 +1,88 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit, SSR, and source-guard tests for Wave 39-1 Accounting UI/UX upgrade (Refs #13829):
-// - Reusable IntegrationSummaryCard + IntegrationConfigDrawer (44px tap targets, zero agency/staff sections)
-// - CqtEInvoiceVisualRenderer safe JSX text nodes (escapes script tags, renders CQT fields & VAT breakdown)
-// - formatVndInVietnameseWords decimal.js conversion
-// - ChecklistInfoPopover hover + mobile tap triggers
+// Unit, SSR, DOM behavioural, and source-guard tests for Wave 39-1 Accounting UI/UX upgrade (Refs #13829):
+// - Reusable IntegrationSummaryCard + IntegrationConfigDrawer (44px tap targets, dirty guard keep/discard, zero agency/staff sections)
+// - Default drawer summary badges for expired and mixed (active + expired) BankFeeds & MISA connections
+// - CqtEInvoiceVisualRenderer safe JSX text nodes (escapes script tags, THDon/formCode titles, unverified signature state)
+// - formatVndInVietnameseWords delegating to shared @ludy/l10n-vn dongInWords
+// - ChecklistInfoPopover native openOnHover + 44px mobile/coarse-pointer target
 // - Bank 2-table Inflows/Outflows split & zero CSV export modifications
 // - Zero "Hoi Ly" / "Ask Ly" UI, SPDX headers line 1, zero em dashes, VI/EN parity.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
-import {
-  CqtEInvoiceVisualRenderer,
-  formatVndInVietnameseWords,
-} from '../src/components/finance/cqt-einvoice-visual-renderer.tsx';
-import { ChecklistInfoPopover } from '../src/components/finance/checklist-info-popover.tsx';
-import { IntegrationSummaryCard } from '../src/components/finance/integration-config-drawer.tsx';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BankFeedConnectionView, LegalEntity, MisaAmisConnection } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { EInvoiceXmlPreview } from '../src/lib/einvoice-xml-preview.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const apiState = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+}));
+
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({ open, onOpenChange, children }: { open?: boolean; onOpenChange?: (next: boolean) => void; children?: ReactNode }) =>
+      open
+        ? h(
+            'div',
+            { 'data-mock-sheet': 'open' },
+            h('button', { type: 'button', 'data-testid': 'mock-sheet-dismiss', onClick: () => onOpenChange?.(false) }, 'dismiss'),
+            children,
+          )
+        : null,
+    SheetContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      h('div', { role: 'dialog', 'data-testid': rest['data-testid'] }, children),
+    SheetHeader: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    SheetTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
+    SheetDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
+    SheetBody: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    SheetFooter: ({ children }: { children?: ReactNode }) => h('div', null, children),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  apiState.qc = new QC({ defaultOptions: { queries: { retry: false } } });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    queryClient: apiState.qc,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { CqtEInvoiceVisualRenderer, formatVndInVietnameseWords } = await import(
+  '../src/components/finance/cqt-einvoice-visual-renderer.tsx'
+);
+const { ChecklistInfoPopover } = await import('../src/components/finance/checklist-info-popover.tsx');
+const { IntegrationConfigDrawer, IntegrationSummaryCard } = await import(
+  '../src/components/finance/integration-config-drawer.tsx'
+);
+const { BankFeedsCard } = await import('../src/routes/bank-feeds.tsx');
+const { MisaAmisConnectionsCard } = await import('../src/routes/misa-amis-connections.tsx');
 
 const readSrc = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
@@ -38,7 +99,30 @@ function leafKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   return out.sort();
 }
 
+const AT = '2026-12-20T00:00:00.000Z';
+const SAMPLE_ENTITY: LegalEntity = {
+  id: 'e1',
+  name: 'Công ty Mẫu',
+  kind: 'company',
+  taxCode: '0100109100',
+  parentId: null,
+  isDefault: true,
+  createdAt: AT,
+  updatedAt: AT,
+};
+
 describe('Wave 39-1 IntegrationSummaryCard & IntegrationConfigDrawer (#13829)', () => {
+  let harness: ReturnType<typeof createScopedDomHarness>;
+
+  beforeEach(() => {
+    apiState.qc.clear();
+    harness = createScopedDomHarness();
+  });
+
+  afterEach(async () => {
+    await harness.teardownScopedDom();
+  });
+
   it('renders a compact summary card with 44px trigger and no agency/staff controls', () => {
     const html = renderToStaticMarkup(
       <IntegrationSummaryCard
@@ -57,6 +141,120 @@ describe('Wave 39-1 IntegrationSummaryCard & IntegrationConfigDrawer (#13829)', 
     expect(html).toContain('min-h-11');
     expect(html).toContain('Hóa đơn điện tử');
     expect(html).not.toMatch(/agency|multi-client|firm management|staff management/i);
+  });
+
+  it('guards unsaved changes on dismiss: shows guard, keeps editing on Keep, and closes on Discard', async () => {
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <IntegrationConfigDrawer
+          open
+          onClose={onClose}
+          title="Cấu hình tích hợp"
+          closeLabel="Đóng"
+          dirty
+          dirtyGuardTitle="Bạn có thay đổi chưa lưu"
+          dirtyDiscardLabel="Bỏ thay đổi"
+          dirtyKeepEditingLabel="Tiếp tục sửa"
+        >
+          <p>Nội dung biểu mẫu</p>
+        </IntegrationConfigDrawer>,
+      );
+    });
+
+    // Attempting to dismiss while dirty shows the inline guard without closing.
+    const dismissBtn = container.querySelector('[data-testid="mock-sheet-dismiss"]')!;
+    await act(async () => {
+      dismissBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    const guard = container.querySelector('[data-testid="integration-drawer-dirty-guard"]');
+    expect(guard).not.toBeNull();
+    expect(guard?.textContent).toContain('Bạn có thay đổi chưa lưu');
+
+    // "Tiếp tục sửa" dismisses the guard and leaves the drawer open.
+    const guardButtons = guard!.querySelectorAll('button');
+    const keepBtn = guardButtons[1]!;
+    await act(async () => {
+      keepBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="integration-drawer-dirty-guard"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Dismissing again and clicking "Bỏ thay đổi" calls onClose.
+    await act(async () => {
+      dismissBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const discardBtn = container.querySelector('[data-testid="integration-drawer-dirty-guard"]')!.querySelectorAll('button')[0]!;
+    await act(async () => {
+      discardBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows attention summary badges on default drawer cards for expired and mixed BankFeeds & MISA connections', () => {
+    const qc = apiState.qc;
+    const expiredBank: BankFeedConnectionView = {
+      id: 'b-exp',
+      provider: 'bank_sandbox',
+      displayName: 'Ngân hàng hết hạn',
+      status: 'expired',
+      connectedAt: AT,
+    };
+    const activeBank: BankFeedConnectionView = {
+      id: 'b-act',
+      provider: 'bank_sandbox',
+      displayName: 'Ngân hàng đang chạy',
+      status: 'active',
+      connectedAt: AT,
+    };
+    qc.setQueryData(['org', 'get'], { slug: 'demo', localizationPack: 'vn', role: 'owner' });
+    qc.setQueryData(['bankFeeds', 'accounts'], []);
+    qc.setQueryData(['accounts', 'list'], []);
+    qc.setQueryData(['legalEntities', 'list'], [SAMPLE_ENTITY]);
+    qc.setQueryData(['bankFeeds', 'connections'], [expiredBank, activeBank]);
+
+    const bankHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <BankFeedsCard role="owner" orgSlug="demo" />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(bankHtml).toContain('data-testid="bank-feeds-summary-card"');
+    expect(bankHtml).toContain('1 kết nối cần xử lý');
+    expect(bankHtml).not.toContain('Chưa có kết nối nào');
+
+    const expiredMisa: MisaAmisConnection = {
+      id: 'm-exp',
+      product: 'amis',
+      connectionId: 'c-exp',
+      legalEntityId: 'e1',
+      displayName: 'MISA AMIS',
+      status: 'error',
+      connectedAt: AT,
+      lastTestState: 'wrong_credentials',
+      lastTestedAt: AT,
+    };
+    qc.setQueryData(['misaAmis', 'status'], { offered: true, pushOffered: false, aspOffered: false, aspPushOffered: false });
+    qc.setQueryData(['misaAmis', 'connections', 'list'], [expiredMisa]);
+
+    const misaHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <MisaAmisConnectionsCard role="owner" />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(misaHtml).toContain('data-testid="misa-summary-card"');
+    expect(misaHtml).toContain('1 kết nối cần xử lý');
+    expect(misaHtml).not.toContain('Chưa có kết nối nào');
   });
 
   it('wires slide-over drawer triggers across all 5 integration screens with motion-reduce safety', () => {
@@ -197,7 +395,7 @@ describe('Wave 39-1 CqtEInvoiceVisualRenderer (#13829)', () => {
 });
 
 describe('Wave 39-1 ChecklistInfoPopover, Bank split & guardrails (#13829)', () => {
-  it('renders ChecklistInfoPopover with 44px mobile target', () => {
+  it('renders ChecklistInfoPopover with 44px mobile/coarse-pointer target and native openOnHover', () => {
     const html = renderToStaticMarkup(
       <ChecklistInfoPopover label="Ví dụ mẫu" testId="sample-info-popover">
         <p>Ví dụ tệp XML</p>
@@ -206,6 +404,7 @@ describe('Wave 39-1 ChecklistInfoPopover, Bank split & guardrails (#13829)', () 
     expect(html).toContain('data-testid="sample-info-popover"');
     expect(html).toContain('aria-label="Ví dụ mẫu"');
     expect(html).toContain('min-h-11 min-w-11');
+    expect(html).toContain('pointer-coarse:min-h-11 pointer-coarse:min-w-11');
   });
 
   it('keeps SPDX line 1, zero em dashes, zero Hoi Ly buttons, and 1:1 VI/EN key parity', () => {

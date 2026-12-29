@@ -327,6 +327,23 @@ export function MisaAmisConnectionsCard({
   const cardTitle = both ? t('titleBoth') : t('title');
   const cardIntro = both ? t('introBoth') : t('intro');
   const activeCount = list.filter((c) => c.status === 'active').length;
+  const attentionCount = list.filter((c) => c.status !== 'active').length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
   const body = loading ? (
     <RowsSkeleton />
   ) : failure ? (
@@ -368,19 +385,11 @@ export function MisaAmisConnectionsCard({
         triggerTestId="misa-open-drawer"
         title={cardTitle}
         description={failure ? errorMessage(failure) : cardIntro}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
-        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -391,16 +400,8 @@ export function MisaAmisConnectionsCard({
         }}
         title={cardTitle}
         description={cardIntro}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         closeLabel={tDrawer('closeLabel')}
         dirty={formDirty}
         dirtyGuardTitle={tDrawer('dirtyTitle')}

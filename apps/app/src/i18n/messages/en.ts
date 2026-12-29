@@ -32061,6 +32061,7 @@ export const en = {
       viewDetails: 'View details',
       openFullPage: 'Open full settings page',
       connectedSummary: '{count} active connection(s)',
+      attentionSummary: '{count} connection(s) need attention',
       disconnectedSummary: 'No active connections',
       einvoiceTitle: 'E-invoice providers',
       einvoiceDesc: 'Connect your e-invoice provider to issue invoices and manage default series.',

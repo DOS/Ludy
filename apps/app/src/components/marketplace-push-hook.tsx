@@ -88,8 +88,8 @@ export function MarketplacePushHook({
   onOneTimeSecretRef.current = onOneTimeSecretVisibleChange;
   useEffect(() => {
     if (view.address !== null) inputRef.current?.focus();
-    onOneTimeSecretRef.current?.(view.address !== null);
-  }, [view.address]);
+    onOneTimeSecretRef.current?.(make.isPending || view.address !== null);
+  }, [make.isPending, view.address]);
   useEffect(() => () => onOneTimeSecretRef.current?.(false), []);
   useEffect(() => {
     if (view.confirming) confirmRef.current?.focus();

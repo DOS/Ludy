@@ -32090,6 +32090,7 @@ export const vi = {
       viewDetails: 'Xem chi tiết',
       openFullPage: 'Mở trang cài đặt đầy đủ',
       connectedSummary: '{count} kết nối đang hoạt động',
+      attentionSummary: '{count} kết nối cần xử lý',
       disconnectedSummary: 'Chưa có kết nối nào',
       einvoiceTitle: 'Hóa đơn điện tử',
       einvoiceDesc: 'Kết nối nhà cung cấp hóa đơn điện tử để phát hành và kiểm tra ký hiệu mẫu số.',

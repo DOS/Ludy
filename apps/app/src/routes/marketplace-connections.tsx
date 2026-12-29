@@ -527,7 +527,30 @@ export function MarketplaceConnectionsCard({
   const failure = providers.error ?? connections.error ?? entities.error;
   // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
+  const now = new Date();
   const activeCount = list.filter((c) => c.status === 'active').length;
+  const attentionCount = list.filter(
+    (c) =>
+      c.status !== 'active' ||
+      reauthorizeNotice(c, now) !== null ||
+      renewalFailingKey(c, canAuthorize(c, adapters)) !== null,
+  ).length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
   const body = loading ? (
     <RowsSkeleton />
   ) : failure ? (
@@ -589,19 +612,11 @@ export function MarketplaceConnectionsCard({
         triggerTestId="marketplace-open-drawer"
         title={t('title')}
         description={failure ? errorMessage(failure) : t('intro')}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
-        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -613,16 +628,8 @@ export function MarketplaceConnectionsCard({
         }}
         title={t('title')}
         description={t('intro')}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         closeLabel={tDrawer('closeLabel')}
         dirty={formDirty || visibleHookIds.size > 0}
         dirtyGuardTitle={tDrawer('dirtyTitle')}

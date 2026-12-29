@@ -647,8 +647,8 @@ function HookBlock({
   onOneTimeSecretRef.current = onOneTimeSecretVisibleChange;
   useEffect(() => {
     if (view.address !== null) inputRef.current?.focus();
-    onOneTimeSecretRef.current?.(view.address !== null);
-  }, [view.address]);
+    onOneTimeSecretRef.current?.(make.isPending || view.address !== null);
+  }, [make.isPending, view.address]);
   useEffect(() => () => onOneTimeSecretRef.current?.(false), []);
   useEffect(() => {
     if (view.confirming) confirmRef.current?.focus();
@@ -1041,6 +1041,23 @@ export function BankFeedsCard({
   // Read again only what failed, so the retry does not refetch what is already shown.
   const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
   const activeCount = scopedConnections.filter((c) => c.status === 'active').length;
+  const attentionCount = scopedConnections.filter((c) => c.status !== 'active').length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
   const body = (
     <>
       <p className="sr-only" role="status" aria-live="polite" data-testid="bank-feeds-live-status">
@@ -1105,19 +1122,11 @@ export function BankFeedsCard({
         triggerTestId="bank-feeds-open-drawer"
         title={t('title')}
         description={failure ? errorMessage(failure) : t('intro')}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         meta={!failure && scopedConnections.length > 0 ? <span>{scopedConnections.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={tDrawer('configure')}
-        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -1128,16 +1137,8 @@ export function BankFeedsCard({
         }}
         title={t('title')}
         description={t('intro')}
-        statusLabel={
-          loading
-            ? undefined
-            : failure
-              ? tDrawer('loadErrorStatus')
-              : activeCount > 0
-                ? tDrawer('connectedSummary', { count: String(activeCount) })
-                : tDrawer('disconnectedSummary')
-        }
-        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
         closeLabel={tDrawer('closeLabel')}
         dirty={dirtySources.size > 0}
         dirtyGuardTitle={tDrawer('dirtyTitle')}
