@@ -82,7 +82,6 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
       tax_code: '0101234567',
       contract_value: '125000000.5',
       currency: 'VND',
-      renewal_brief: 'Gia hạn dịch vụ 12 tháng',
       custom_clause: 'Thanh toán 30 ngày',
     });
     expect(built.recipients).toHaveLength(1);

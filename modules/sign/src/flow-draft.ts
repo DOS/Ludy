@@ -380,7 +380,6 @@ export function buildDeterministicSignFlowDraftPayload(
     contract_value: contractValue,
     amount: contractValue,
     currency,
-    renewal_brief: renewalBrief ? renewalBrief.slice(0, SIGN_DOCX_MAX_VAR_VALUE_CHARS) : null,
   };
 
   let mergeValues: Record<string, string> | undefined;
@@ -1018,8 +1017,10 @@ export const signFlowProposeDraft = defineCommand({
         }
       }
 
+      const explicitQuoteId =
+        p.quoteId ?? (p.sourceKind === 'crm_quote' ? p.sourceId : null);
       const effectiveQuoteId =
-        p.quoteId ?? (sourceEnvMeta?.source_kind === 'crm_quote' ? sourceEnvMeta.source_id : null);
+        explicitQuoteId ?? (sourceEnvMeta?.source_kind === 'crm_quote' ? sourceEnvMeta.source_id : null);
       if (effectiveQuoteId) {
         const quote = await ctx.trx
           .selectFrom('ludy_crm.quote')
@@ -1034,8 +1035,10 @@ export const signFlowProposeDraft = defineCommand({
         }
       }
 
+      const explicitOrderId =
+        p.salesOrderId ?? (p.sourceKind === 'crm_order' ? p.sourceId : null);
       const effectiveOrderId =
-        p.salesOrderId ?? (sourceEnvMeta?.source_kind === 'crm_order' ? sourceEnvMeta.source_id : null);
+        explicitOrderId ?? (sourceEnvMeta?.source_kind === 'crm_order' ? sourceEnvMeta.source_id : null);
       if (!partyId && effectiveOrderId) {
         const order = await ctx.trx
           .selectFrom('ludy_crm.sales_order')
@@ -1834,9 +1837,17 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
             profileRows.map((pr) => [pr.user_id, pr.email ? pr.email.trim().toLowerCase() : null]),
           );
           const recByKey = new Map(p.recipients.map((r) => [r.roleKey, r]));
+          const recByEmail = new Map(
+            p.recipients
+              .filter((r) => Boolean(r.email))
+              .map((r) => [r.email!.trim().toLowerCase(), r]),
+          );
           for (const s of srcSigners) {
             if (s.signer_role === 'cc' || !s.user_id) continue;
-            const rec = recByKey.get(s.role_key);
+            const memberEmail = emailByUid.get(s.user_id) ?? null;
+            const rec =
+              (s.role_key ? recByKey.get(s.role_key) : undefined) ??
+              (memberEmail ? recByEmail.get(memberEmail) : undefined);
             if (!rec) continue;
             if (!activeSet.has(s.user_id)) {
               throw new DomainError(
@@ -1845,16 +1856,15 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
                 `Assigned member ${s.user_id} is no longer an active writer in this organization`,
               );
             }
-            const memberEmail = emailByUid.get(s.user_id) ?? null;
             const recEmail = rec.email ? rec.email.trim().toLowerCase() : null;
             if (memberEmail && recEmail && memberEmail !== recEmail) {
               throw new DomainError(
                 'SIGN_INVALID_SIGNER',
                 422,
-                `Recipient email does not match assigned member for role ${s.role_key}`,
+                `Recipient email does not match assigned member for role ${rec.roleKey}`,
               );
             }
-            boundUserByRoleKey.set(s.role_key, s.user_id);
+            boundUserByRoleKey.set(rec.roleKey, s.user_id);
           }
         }
       }
