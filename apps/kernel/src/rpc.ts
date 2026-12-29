@@ -193,7 +193,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, SocialOAuthHubConnector, hasFacebookInboxScopes, hasOAuth, isHubFacebookReauthError, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
 import type { MeetingHubCreator } from './meetings-hub-provider.ts';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
@@ -273,6 +273,7 @@ import {
   type RejectRunBatchItemResult,
   type ChannelConnectInput,
   type ChannelConnectionView,
+  type ChannelHubFacebookGrant,
   type PartyTaxLookupPrepareResult,
   type TaxLookupResult,
   type ContactCandidates,
@@ -1858,6 +1859,9 @@ export function createRpcHandler(
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
   // Per-user cap on authenticated orgless OAuth cross-tab recovery probes (#13286).
   const oauthResolvePerUser = new RateLimiter({ perMinute: 20, ...connectClock });
+  // Per-org caps on Hub-backed 1-click Facebook Page discovery & reconnect calls (#13678).
+  const facebookHubDiscoverPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
+  const facebookHubConnectPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
   const defaultTaxLookupLimiter = getSharedTaxLookupLimiter(runtime);
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -11049,6 +11053,231 @@ export function createRpcHandler(
             fetch: channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
           });
           return { connections, failed, skipped: 0 };
+        }),
+      ),
+      // 1-click Facebook Page discovery via the caller org's existing OAuth Hub grant (#13678).
+      // Owner/admin human-only; never exposes hubConnectionId, raw Hub credentials, or Meta tokens.
+      facebookHubPages: os.channels.facebookHubPages.handler(({ context, input }) =>
+        guard(async () => {
+          if (context.user.extension) {
+            throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+          }
+          const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách Trang Facebook từ kết nối hiện có');
+          }
+          const limit = facebookHubDiscoverPerOrg.take(orgId);
+          if (!limit.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, 'Đã tải danh sách Trang Facebook quá nhanh, hãy đợi một lát rồi thử lại', {
+              retryAfterSeconds: limit.retryAfterSeconds,
+            });
+          }
+          const actor = actorOf(context.user);
+          // Always validate explicit grant/connection references against caller org first so cross-org IDs fail closed.
+          const hasExplicitRef = input.hubConnectionId !== undefined || input.sourceConnectionId !== undefined;
+          const connector = channels?.connectors?.facebook_page;
+          if (!hasExplicitRef && (!channels || channels.broker.id === 'none' || !(connector instanceof SocialOAuthHubConnector))) {
+            return { available: false, reason: 'hub_not_configured' as const, pages: [] };
+          }
+          const grants = await runtime.query<ChannelHubFacebookGrant[]>(
+            'kernel.channel.hub_facebook_grants',
+            {
+              ...(input.hubConnectionId ? { hubConnectionId: input.hubConnectionId } : {}),
+              ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
+            },
+            { actor, orgId },
+          );
+          if (!channels || channels.broker.id === 'none' || !(connector instanceof SocialOAuthHubConnector)) {
+            return { available: false, reason: 'hub_not_configured' as const, pages: [] };
+          }
+          if (grants.length === 0) {
+            return { available: false, reason: 'no_hub_grant' as const, pages: [] };
+          }
+          const existing = await runtime.query<ChannelConnectionView[]>(
+            'kernel.channel.list',
+            { provider: 'facebook_page' },
+            { actor, orgId },
+          );
+          const existingByAccountId = new Map(existing.map((c) => [c.externalAccountId, c]));
+          const candidates = new Map<
+            string,
+            {
+              externalAccountId: string;
+              displayName: string;
+              status: 'connected' | 'expired' | 'error' | 'not_connected';
+              connectionId: string | null;
+              sourceConnectionId: string;
+              hasCommentsScope: boolean;
+            }
+          >();
+          let sawReauthError = false;
+          let sawProviderError = false;
+          let succeededAny = false;
+          for (const grant of grants) {
+            try {
+              const discovery = await connector.discoverFacebookGrant(grant.hubConnectionId);
+              succeededAny = true;
+              const hasCommentsScope = hasFacebookInboxScopes(discovery.scopes);
+              for (const account of discovery.accounts) {
+                const current = existingByAccountId.get(account.externalAccountId);
+                const status: 'connected' | 'expired' | 'error' | 'not_connected' =
+                  current?.status === 'active'
+                    ? 'connected'
+                    : current?.status === 'expired'
+                      ? 'expired'
+                      : current?.status === 'error'
+                        ? 'error'
+                        : 'not_connected';
+                const prev = candidates.get(account.externalAccountId);
+                const matchesExistingSource = current !== undefined && grant.sourceConnectionId === current.id;
+                const prevMatchesExisting = current !== undefined && prev?.sourceConnectionId === current.id;
+                const shouldReplace =
+                  !prev ||
+                  (matchesExistingSource && !prevMatchesExisting) ||
+                  (!prevMatchesExisting && hasCommentsScope && !prev.hasCommentsScope);
+                if (shouldReplace) {
+                  candidates.set(account.externalAccountId, {
+                    externalAccountId: account.externalAccountId,
+                    displayName: account.displayName,
+                    status,
+                    connectionId: current?.id ?? null,
+                    sourceConnectionId: grant.sourceConnectionId,
+                    hasCommentsScope,
+                  });
+                }
+              }
+            } catch (error) {
+              if (isHubFacebookReauthError(error)) {
+                sawReauthError = true;
+              } else {
+                sawProviderError = true;
+              }
+            }
+          }
+          if (candidates.size === 0 && !succeededAny) {
+            return {
+              available: false,
+              reason: sawReauthError ? ('reauth_required' as const) : ('provider_error' as const),
+              pages: [],
+            };
+          }
+          const pages = [...candidates.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
+          return { available: true, reason: 'ok' as const, pages };
+        }),
+      ),
+      // 1-click Facebook Page reconnect or add-page using an existing org-owned OAuth Hub grant (#13678).
+      // Writes strictly via kernel.channel.connect and subscribes Page webhooks post-commit.
+      facebookHubConnect: os.channels.facebookHubConnect.handler(({ context, input }) =>
+        guard(async () => {
+          if (context.user.extension) {
+            throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+          }
+          const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+          }
+          const limit = facebookHubConnectPerOrg.take(orgId);
+          if (!limit.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối Trang Facebook quá nhanh, hãy đợi một lát rồi thử lại', {
+              retryAfterSeconds: limit.retryAfterSeconds,
+            });
+          }
+          if (!channels?.connectors?.facebook_page) {
+            throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh này chưa được cấu hình trên máy chủ');
+          }
+          if (channels.broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const actor = actorOf(context.user);
+          const connector = channels.connectors.facebook_page;
+          const hasExplicitRef = input.hubConnectionId !== undefined || input.sourceConnectionId !== undefined;
+          let preferredSourceConnectionId = input.sourceConnectionId;
+          if (!input.hubConnectionId && !preferredSourceConnectionId) {
+            const existing = await runtime.query<ChannelConnectionView[]>(
+              'kernel.channel.list',
+              { provider: 'facebook_page' },
+              { actor, orgId },
+            );
+            preferredSourceConnectionId = existing.find((c) => c.externalAccountId === input.externalAccountId)?.id;
+          }
+          if (!hasExplicitRef && !(connector instanceof SocialOAuthHubConnector)) {
+            return { status: 'fallback_oauth' as const, reason: 'hub_not_configured' as const };
+          }
+          const grants = await runtime.query<ChannelHubFacebookGrant[]>(
+            'kernel.channel.hub_facebook_grants',
+            {
+              ...(input.hubConnectionId ? { hubConnectionId: input.hubConnectionId } : {}),
+              ...(preferredSourceConnectionId
+                ? { sourceConnectionId: preferredSourceConnectionId, includeOrgFallback: !input.hubConnectionId }
+                : {}),
+            },
+            { actor, orgId },
+          );
+          if (!(connector instanceof SocialOAuthHubConnector)) {
+            return { status: 'fallback_oauth' as const, reason: 'hub_not_configured' as const };
+          }
+          if (grants.length === 0) {
+            return { status: 'fallback_oauth' as const, reason: 'no_hub_grant' as const };
+          }
+          let sawMissingScopes = false;
+          let sawReauthError = false;
+          let sawProviderError = false;
+          for (const grant of grants) {
+            let discovery: Awaited<ReturnType<SocialOAuthHubConnector['discoverFacebookGrant']>>;
+            try {
+              discovery = await connector.discoverFacebookGrant(grant.hubConnectionId, {
+                ...(input.requireComments ? { comments: true } : {}),
+              });
+            } catch (error) {
+              if (isHubFacebookReauthError(error)) sawReauthError = true;
+              else sawProviderError = true;
+              continue;
+            }
+            const account = discovery.accounts.find((a) => a.externalAccountId === input.externalAccountId);
+            if (!account) continue;
+            if (input.requireComments && !hasFacebookInboxScopes(discovery.scopes)) {
+              sawMissingScopes = true;
+              continue;
+            }
+            const command = pendingChannelConnectInput(sealPendingAccount(channels.broker, orgId, account));
+            const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              command,
+              { actor, orgId },
+            );
+            const webhookStatus = await connector.subscribeFacebookPage(account);
+            if (social && account.avatarUrl) {
+              try {
+                const avatarDataUrl = await (channels.fetchChannelAvatar ?? fetchChannelAvatarDataUrl)(account.avatarUrl);
+                if (avatarDataUrl) {
+                  await runtime.execute(
+                    'social.channel.set_avatar',
+                    { connectionId: done.connectionId, avatarDataUrl },
+                    { actor, orgId },
+                  );
+                }
+              } catch (avatarError) {
+                if (!(avatarError instanceof DomainError && avatarError.code === 'MODULE_OFF')) {
+                  console.warn(`[channels] facebook hub avatar sync failed: ${avatarError instanceof DomainError ? avatarError.code : 'unknown'}`);
+                }
+              }
+            }
+            return {
+              status: 'connected' as const,
+              connectionId: done.connectionId,
+              displayName: account.displayName,
+              reconnected: done.reconnected,
+              webhookStatus,
+            };
+          }
+          const reason = sawMissingScopes
+            ? ('missing_scopes' as const)
+            : sawReauthError
+              ? ('reauth_required' as const)
+              : sawProviderError
+                ? ('provider_error' as const)
+                : ('page_not_in_grant' as const);
+          return { status: 'fallback_oauth' as const, reason };
         }),
       ),
     },
