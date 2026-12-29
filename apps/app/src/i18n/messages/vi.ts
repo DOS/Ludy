@@ -66343,6 +66343,7 @@ export const vi = {
         refresh_fail: 'Ghi nhận lỗi và lịch thử lại làm mới thông tin đăng nhập kênh',
         hub_revoke_settle: 'Hoàn tất xử lý thu hồi kết nối trên máy chủ OAuth',
         hub_revoke_fail: 'Ghi nhận lỗi và lịch thử lại thu hồi kết nối trên máy chủ OAuth',
+        hub_facebook_grants: 'Xem kết nối Facebook OAuth Hub hiện có của tổ chức',
         sync_marketplace_chat: 'Đồng bộ kênh tin nhắn khách hàng từ kết nối sàn thương mại điện tử',
         reseal: 'Mã hóa lại thông tin đăng nhập của kênh',
         telegram_business_allow: 'Cho phép hoặc ngừng nhận tin của một tài khoản Telegram Business',

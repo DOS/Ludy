@@ -66310,6 +66310,7 @@ export const en = {
         refresh_fail: 'Record a channel credential refresh failure and backoff',
         hub_revoke_settle: 'Settle a pending channel OAuth hub revocation',
         hub_revoke_fail: 'Record a channel OAuth hub revocation failure and backoff',
+        hub_facebook_grants: 'List existing organization Facebook OAuth Hub grants',
         sync_marketplace_chat: 'Sync a buyer chat channel from an authorized marketplace connection',
         reseal: "Re-encrypt a channel's credential",
         telegram_business_allow: 'Allow or stop the chats of a Telegram Business account',

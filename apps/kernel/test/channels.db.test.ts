@@ -263,6 +263,7 @@ suite('channel connections through the API (ADR-0025)', () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
+    await root.query(`ALTER DATABASE ${dbName} SET ludy.org_create_limit_per_day = '50'`);
     await root.end();
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
