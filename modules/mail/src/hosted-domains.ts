@@ -531,7 +531,15 @@ export const mailHostedDomainRecordCheck = defineCommand({
       !input.mxVerified &&
       !input.dkimVerified;
     const ownershipProven = !input.unavailable && (input.mxVerified || input.dkimVerified);
-    const existingOwnershipLostMs = row.ownership_lost_since ? new Date(row.ownership_lost_since).getTime() : null;
+    // Exclude time spent in a DNS resolver outage from the 7-day ownership-loss countdown by shifting
+    // ownership_lost_since forward by the outage duration when lookups recover (#13566).
+    const rawOwnershipLostMs = row.ownership_lost_since ? new Date(row.ownership_lost_since).getTime() : null;
+    const outageShiftMs =
+      !input.unavailable && rawOwnershipLostMs !== null && row.unavailable_since !== null
+        ? Math.max(0, ctx.now.getTime() - new Date(row.unavailable_since).getTime())
+        : 0;
+    const existingOwnershipLostMs =
+      rawOwnershipLostMs !== null ? Math.min(ctx.now.getTime(), rawOwnershipLostMs + outageShiftMs) : null;
 
     const step = nextHostedDomainStatus(
       previous,
@@ -615,11 +623,11 @@ export const mailHostedDomainRecordCheck = defineCommand({
       : effectiveStatus === 'pending' || effectiveStatus === 'verified' || ownershipProven
         ? null
         : ownershipLostConclusively
-          ? row.ownership_lost_since
-            ? new Date(row.ownership_lost_since)
+          ? existingOwnershipLostMs !== null
+            ? new Date(existingOwnershipLostMs)
             : ctx.now
-          : row.ownership_lost_since
-            ? new Date(row.ownership_lost_since)
+          : existingOwnershipLostMs !== null
+            ? new Date(existingOwnershipLostMs)
             : null;
     const nextClaimReleaseStartedAt = recoveredBeforeDelete
       ? null

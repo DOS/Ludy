@@ -655,19 +655,28 @@ export const mailMailboxRevokeForMember = defineCommand({
       }
     }
 
-    // Revoke any remaining shared mailbox memberships for the departed member and also pick up hosted
-    // mailboxes marked by z_mailbox_member_mark_hosted_revoke when kernel.member.remove cascade-deleted
-    // ludy_mail.mailbox_member rows before this command ran (#13566).
-    const departedMemberships = await ctx.trx
-      .selectFrom('ludy_mail.mailbox_member as mm')
-      .innerJoin('ludy_mail.mailbox_account as m', (join) =>
-        join.onRef('m.org_id', '=', 'mm.org_id').onRef('m.id', '=', 'mm.mailbox_id'),
-      )
-      .select(['m.id', 'm.hosted_domain_id', 'm.status'])
-      .where('mm.org_id', '=', ctx.orgId)
-      .where('mm.user_id', '=', input.userId)
-      .where('m.scope', '=', 'shared')
-      .execute();
+    // Only delete remaining mailbox_member rows when the user is NOT currently an active org member
+    // (protects a rejoined member from a delayed/retried revoke_for_member job), while still processing
+    // hosted mailboxes marked by z_mailbox_member_mark_hosted_revoke from their prior departure (#13566).
+    const activeMember = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', input.userId)
+      .executeTakeFirst();
+
+    const departedMemberships = activeMember
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_mail.mailbox_member as mm')
+          .innerJoin('ludy_mail.mailbox_account as m', (join) =>
+            join.onRef('m.org_id', '=', 'mm.org_id').onRef('m.id', '=', 'mm.mailbox_id'),
+          )
+          .select(['m.id', 'm.hosted_domain_id', 'm.status'])
+          .where('mm.org_id', '=', ctx.orgId)
+          .where('mm.user_id', '=', input.userId)
+          .where('m.scope', '=', 'shared')
+          .execute();
 
     if (departedMemberships.length > 0) {
       await ctx.trx

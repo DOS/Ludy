@@ -9,7 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { EXTERNAL_ORG_SYNC_ACTOR, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   ProvisioningError,
   StalwartMailboxProvisioningAdapter,
@@ -748,6 +748,61 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(splitOutcome).toMatchObject({ rotatedCount: 1, suspendedCount: 0 });
     expect(splitWorkerSandbox.getMailbox(srcBox.emailAddress)?.passwordRotationCount).toBe(1);
 
+    // External org sync member revocation must emit kernel.member.removed so mail.mailbox.revoke_for_member
+    // suspends a memberless hosted mailbox and queues durable Stalwart credential rotation.
+    const syncBox = await createHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      hostedDomainId: domain2.id,
+      localPart: 'sync-solo',
+      displayName: 'Sync Solo',
+      assignUserId: selfMgr,
+      memberRole: 'manager',
+    });
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: syncBox.id, userId: ownerA },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminQuery(
+      `INSERT INTO ludy_kernel.org_external_link (org_id, external_issuer, external_org_id, external_slug, status)
+       VALUES ($1, 'https://ext-sync.test', 'ext-org-a', 'ext-org-a', 'active')`,
+      [orgA],
+    );
+    await worker.execute(
+      'kernel.org.sync_external_system',
+      {
+        action: 'revoke_member',
+        trigger: 'webhook',
+        externalIssuer: 'https://ext-sync.test',
+        externalOrgId: 'ext-org-a',
+        userId: selfMgr,
+      },
+      { actor: EXTERNAL_ORG_SYNC_ACTOR, orgId: orgA },
+    );
+    const extSyncRemovedEvents = await adminQuery<{ payload: { userId?: string; oldRole?: string } }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+       WHERE org_id = $1 AND type = 'kernel.member.removed' AND payload->>'userId' = $2`,
+      [orgA, selfMgr],
+    );
+    expect(extSyncRemovedEvents).toHaveLength(1);
+    const syncRevokeRes = await worker.execute<{ hostedRevokeCount?: number; hostedSuspendedCount?: number }>(
+      'mail.mailbox.revoke_for_member',
+      { userId: selfMgr },
+      { actor: { type: 'system', component: 'mail.revoke' }, orgId: orgA },
+    );
+    expect(syncRevokeRes).toMatchObject({ hostedRevokeCount: 1, hostedSuspendedCount: 1 });
+    const syncWorkerOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      {
+        kind: 'member_offboard',
+        orgId: orgA,
+        userId: selfMgr,
+        mailboxIds: [syncBox.id],
+        suspendMailboxIds: [syncBox.id],
+      },
+    );
+    expect(syncWorkerOutcome).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
+    expect(localProv.getMailbox(syncBox.emailAddress)?.status).toBe('suspended');
+
     // Stalwart transfer commit-failure compensation: if DB commit fails after Stalwart transferMailbox,
     // rollbackTransfer removes the newly added alias from target, restores source's primary email, and resumes source.
     const stalwartPrincipals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
@@ -1081,7 +1136,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       { runtime: worker, workerDb, provisioning: localProv },
       { kind: 'org_offboard_suspend', orgId: orgA },
     );
-    expect(offboardSuspend).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
+    expect(offboardSuspend).toMatchObject({ rotatedCount: 2, suspendedCount: 2 });
     expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('suspended');
     expect(localProv.getMailbox(dstBox.emailAddress)?.passwordRotationCount).toBe(1);
     const dstDbSuspended = await adminQuery<{ status: string }>(
@@ -1161,7 +1216,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(purged).toMatchObject({
       kind: 'purged',
       orgId: orgA,
-      result: { hostedMailboxesRevoked: 1 },
+      result: { hostedMailboxesRevoked: 2 },
     });
     expect(localProv.getMailbox(dstBox.emailAddress)).toBeNull();
     const domainsAfterPurge = await adminQuery<{ n: string }>(

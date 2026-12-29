@@ -258,6 +258,17 @@ export async function runMailHostedRevokeJob(
     if (adapter) {
       for (const alias of externalAliases) {
         if (alias.provisioning_provider !== adapter.provider) continue;
+        // Re-verify the releasing domain still holds claim_release_deleting_at before touching upstream
+        // so a duplicate/overlapping job never mutates a domain after release finished (#13566).
+        const liveAliases = await listAllExternalAliases(deps.workerDb, job.orgId, job.hostedDomainId);
+        const stillLive = liveAliases.some(
+          (a) =>
+            a.mailbox_id === alias.mailbox_id &&
+            a.alias_address.toLowerCase() === alias.alias_address.toLowerCase() &&
+            a.domain_status === 'failing' &&
+            a.claim_release_deleting_at !== null,
+        );
+        if (!stillLive) continue;
         try {
           await adapter.removeAlias({
             mailboxAddress: alias.email_address,
@@ -272,8 +283,13 @@ export async function runMailHostedRevokeJob(
 
       for (const target of targets) {
         if (target.provisioning_provider !== adapter.provider) continue;
+        // Re-verify target is still live and domain is still in claim_release_deleting_at before deleting
+        // so a stale/overlapping job can never delete a principal re-created by another org (#13566).
+        const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, job.hostedDomainId, [target.mailbox_id]);
+        const fresh = freshRows[0];
+        if (!fresh || fresh.domain_status !== 'failing' || fresh.claim_release_deleting_at === null) continue;
         await adapter.deleteMailbox({
-          address: target.email_address,
+          address: fresh.email_address,
           idempotent: true,
         });
         deletedCount += 1;
@@ -354,6 +370,7 @@ export async function runMailHostedRevokeJob(
     let rotatedCount = 0;
     let suspendedCount = 0;
     const manualActionMailboxIds: string[] = [];
+    const batchErrors: unknown[] = [];
 
     for (const target of pendingTargets) {
       // Operator-managed external_imap servers have no remote admin API: never clear hosted_revoke_requested_at
@@ -364,95 +381,100 @@ export async function runMailHostedRevokeJob(
       }
       if (!adapter || target.provisioning_provider !== adapter.provider) continue;
 
-      // Re-check hosted_revoke_requested_at immediately before rotation so a delayed retry never overwrites
-      // a password an admin just reset via resetHostedMailboxPasswordRpc (#13566).
-      const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
-      const fresh = freshRows[0];
-      if (!fresh || fresh.hosted_revoke_requested_at === null) continue;
-
-      const requestedMs = new Date(fresh.hosted_revoke_requested_at).getTime();
-      const rotatedAt = new Date(Math.max(nowFn(), requestedMs)).toISOString();
-
-      let acknowledged = false;
-      let operatorManaged = false;
-      let ephemeral: string | null = generateEphemeralPassword();
       try {
-        let res;
+        // Re-check hosted_revoke_requested_at immediately before rotation so a delayed retry never overwrites
+        // a password an admin just reset via resetHostedMailboxPasswordRpc (#13566).
+        const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
+        const fresh = freshRows[0];
+        if (!fresh || fresh.hosted_revoke_requested_at === null) continue;
+
+        const requestedMs = new Date(fresh.hosted_revoke_requested_at).getTime();
+        const rotatedAt = new Date(Math.max(nowFn(), requestedMs)).toISOString();
+
+        let acknowledged = false;
+        let operatorManaged = false;
+        let ephemeral: string | null = generateEphemeralPassword();
         try {
-          res = await adapter.rotatePassword({
-            address: fresh.email_address,
-            newPassword: ephemeral,
-            reason: 'Member offboarded',
-          });
-        } catch (firstErr) {
-          if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
-            await ensureSandboxMailboxForWorker(adapter, fresh);
+          let res;
+          try {
             res = await adapter.rotatePassword({
               address: fresh.email_address,
               newPassword: ephemeral,
               reason: 'Member offboarded',
             });
-          } else {
-            throw firstErr;
-          }
-        }
-        if (res.operatorManaged) {
-          operatorManaged = true;
-          manualActionMailboxIds.push(fresh.mailbox_id);
-        } else {
-          rotatedCount += 1;
-          acknowledged = true;
-        }
-      } catch (error) {
-        // Treat MAILBOX_NOT_FOUND as already-gone ONLY for Stalwart (never for operator-managed adapters).
-        if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
-          acknowledged = true;
-        } else {
-          throw error;
-        }
-      } finally {
-        ephemeral = null;
-      }
-
-      // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
-      if (!operatorManaged && suspendSet.has(fresh.mailbox_id) && fresh.status === 'suspended') {
-        try {
-          let suspendRes;
-          try {
-            suspendRes = await adapter.suspendMailbox({
-              address: fresh.email_address,
-              reason: 'Member offboarded',
-            });
           } catch (firstErr) {
             if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
               await ensureSandboxMailboxForWorker(adapter, fresh);
-              suspendRes = await adapter.suspendMailbox({
+              res = await adapter.rotatePassword({
                 address: fresh.email_address,
+                newPassword: ephemeral,
                 reason: 'Member offboarded',
               });
             } else {
               throw firstErr;
             }
           }
-          if (!suspendRes.operatorManaged) {
-            suspendedCount += 1;
+          if (res.operatorManaged) {
+            operatorManaged = true;
+            manualActionMailboxIds.push(fresh.mailbox_id);
+          } else {
+            rotatedCount += 1;
+            acknowledged = true;
           }
         } catch (error) {
-          if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+          // Treat MAILBOX_NOT_FOUND as already-gone ONLY for Stalwart (never for operator-managed adapters).
+          if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+            acknowledged = true;
+          } else {
+            throw error;
+          }
+        } finally {
+          ephemeral = null;
         }
-      }
 
-      // Acknowledge each mailbox immediately after completion so a later mailbox failure never re-rotates it.
-      if (acknowledged) {
-        await deps.runtime.execute(
-          'mail.hosted_mailbox.ack_revoke',
-          {
-            mailboxIds: [fresh.mailbox_id],
-            rotatedAt,
-            notifyManagers: true,
-          },
-          { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
-        );
+        // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
+        if (!operatorManaged && suspendSet.has(fresh.mailbox_id) && fresh.status === 'suspended') {
+          try {
+            let suspendRes;
+            try {
+              suspendRes = await adapter.suspendMailbox({
+                address: fresh.email_address,
+                reason: 'Member offboarded',
+              });
+            } catch (firstErr) {
+              if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+                await ensureSandboxMailboxForWorker(adapter, fresh);
+                suspendRes = await adapter.suspendMailbox({
+                  address: fresh.email_address,
+                  reason: 'Member offboarded',
+                });
+              } else {
+                throw firstErr;
+              }
+            }
+            if (!suspendRes.operatorManaged) {
+              suspendedCount += 1;
+            }
+          } catch (error) {
+            if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+          }
+        }
+
+        // Acknowledge each mailbox immediately after completion so a later mailbox failure never re-rotates it.
+        if (acknowledged) {
+          await deps.runtime.execute(
+            'mail.hosted_mailbox.ack_revoke',
+            {
+              mailboxIds: [fresh.mailbox_id],
+              rotatedAt,
+              notifyManagers: true,
+            },
+            { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+          );
+        }
+      } catch (err) {
+        // Isolate per-mailbox failures so one bad principal never blocks rotating remaining mailboxes (#13566).
+        batchErrors.push(err);
       }
     }
 
@@ -467,6 +489,10 @@ export async function runMailHostedRevokeJob(
         },
         { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
       );
+    }
+
+    if (batchErrors.length > 0) {
+      throw batchErrors[0];
     }
 
     return {
@@ -499,97 +525,106 @@ export async function runMailHostedRevokeJob(
 
   let rotatedCount = 0;
   let suspendedCount = 0;
+  const orgOffboardErrors: unknown[] = [];
   for (const target of targets) {
     if (target.provisioning_provider === 'external_imap') continue;
     if (!adapter || target.provisioning_provider !== adapter.provider) continue;
 
-    // Re-read tenant status immediately before each mailbox so a delayed retry never touches an org reopened to 'active' (#13566).
-    const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
-    const fresh = freshRows[0];
-    if (!fresh || fresh.tenant_status !== 'offboarding') break;
-
-    const rotatedAt = new Date(nowFn()).toISOString();
-    let acknowledged = false;
-    let operatorManaged = false;
-    let ephemeral: string | null = generateEphemeralPassword();
     try {
-      let res;
+      // Re-read tenant status immediately before each mailbox so a delayed retry never touches an org reopened to 'active' (#13566).
+      const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
+      const fresh = freshRows[0];
+      if (!fresh || fresh.tenant_status !== 'offboarding') break;
+
+      const rotatedAt = new Date(nowFn()).toISOString();
+      let acknowledged = false;
+      let operatorManaged = false;
+      let ephemeral: string | null = generateEphemeralPassword();
       try {
-        res = await adapter.rotatePassword({
-          address: fresh.email_address,
-          newPassword: ephemeral,
-          reason: 'Organization offboarding',
-        });
-      } catch (firstErr) {
-        if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
-          await ensureSandboxMailboxForWorker(adapter, fresh);
+        let res;
+        try {
           res = await adapter.rotatePassword({
             address: fresh.email_address,
             newPassword: ephemeral,
             reason: 'Organization offboarding',
           });
-        } else {
-          throw firstErr;
-        }
-      }
-      if (res.operatorManaged) {
-        operatorManaged = true;
-      } else {
-        rotatedCount += 1;
-        acknowledged = true;
-      }
-    } catch (error) {
-      if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
-        acknowledged = true;
-      } else {
-        throw error;
-      }
-    } finally {
-      ephemeral = null;
-    }
-
-    let suspendedHere = false;
-    if (!operatorManaged) {
-      try {
-        let suspendRes;
-        try {
-          suspendRes = await adapter.suspendMailbox({
-            address: fresh.email_address,
-            reason: 'Organization offboarding',
-          });
         } catch (firstErr) {
           if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
             await ensureSandboxMailboxForWorker(adapter, fresh);
-            suspendRes = await adapter.suspendMailbox({
+            res = await adapter.rotatePassword({
               address: fresh.email_address,
+              newPassword: ephemeral,
               reason: 'Organization offboarding',
             });
           } else {
             throw firstErr;
           }
         }
-        if (!suspendRes.operatorManaged) {
-          suspendedCount += 1;
-          suspendedHere = true;
+        if (res.operatorManaged) {
+          operatorManaged = true;
+        } else {
+          rotatedCount += 1;
+          acknowledged = true;
         }
       } catch (error) {
-        if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+        if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+          acknowledged = true;
+        } else {
+          throw error;
+        }
+      } finally {
+        ephemeral = null;
       }
-    }
 
-    // Record status='suspended' in DB (runsWhenOff) so if staff later reopen the org, admins can resume & reset cleanly.
-    if (suspendedHere || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
-      await deps.runtime.execute(
-        'mail.hosted_mailbox.ack_revoke',
-        {
-          mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
-          suspendMailboxIds: suspendedHere ? [fresh.mailbox_id] : [],
-          rotatedAt,
-          notifyManagers: false,
-        },
-        { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
-      );
+      let suspendedHere = false;
+      if (!operatorManaged) {
+        try {
+          let suspendRes;
+          try {
+            suspendRes = await adapter.suspendMailbox({
+              address: fresh.email_address,
+              reason: 'Organization offboarding',
+            });
+          } catch (firstErr) {
+            if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+              await ensureSandboxMailboxForWorker(adapter, fresh);
+              suspendRes = await adapter.suspendMailbox({
+                address: fresh.email_address,
+                reason: 'Organization offboarding',
+              });
+            } else {
+              throw firstErr;
+            }
+          }
+          if (!suspendRes.operatorManaged) {
+            suspendedCount += 1;
+            suspendedHere = true;
+          }
+        } catch (error) {
+          if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+        }
+      }
+
+      // Record status='suspended' in DB (runsWhenOff) so if staff later reopen the org, admins can resume & reset cleanly.
+      if (suspendedHere || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
+        await deps.runtime.execute(
+          'mail.hosted_mailbox.ack_revoke',
+          {
+            mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
+            suspendMailboxIds: suspendedHere ? [fresh.mailbox_id] : [],
+            rotatedAt,
+            notifyManagers: false,
+          },
+          { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+        );
+      }
+    } catch (err) {
+      orgOffboardErrors.push(err);
     }
+  }
+
+  if (orgOffboardErrors.length > 0) {
+    throw orgOffboardErrors[0];
   }
 
   return {
