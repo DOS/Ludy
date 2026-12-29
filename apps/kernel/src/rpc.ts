@@ -191,7 +191,7 @@ import {
   type GithubTaskLinkView,
   normalizeAdCampaignProvider,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, CustomsXmlPreviewOut, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, SocialOAuthHubConnector, hasFacebookInboxScopes, hasOAuth, isHubFacebookReauthError, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -14005,9 +14005,24 @@ export function createRpcHandler(
         ),
       ),
       xmlPreview: os.financeCustoms.xmlPreview.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) =>
-          runtime.query('finance.customs.xml_preview', input, { actor, orgId }),
-        ),
+        inFinance(context, async (orgId, actor) => {
+          const out = await runtime.query<CustomsXmlPreviewOut>('finance.customs.xml_preview', input, { actor, orgId });
+          // Audit row parity with /api/export/vat-01gtgt.xml ("No row, no download").
+          await runtime.execute(
+            'finance.vat.export',
+            {
+              period: out.period,
+              legalEntityId: out.legalEntityId,
+              documents: input.declarations.length,
+              format: 'htkk_01gtgt_xml',
+              ...(input.deductInput ? { deductInput: true } : {}),
+              ...(input.deductSuggested ? { deductSuggested: true } : {}),
+              carryForward: input.carriedForward !== undefined ? 'edited' : 'none',
+            },
+            { actor, orgId },
+          );
+          return out;
+        }),
       ),
     },
     financeBadDebtProvision: {

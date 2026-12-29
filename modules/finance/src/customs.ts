@@ -206,6 +206,67 @@ function draftTag(kind: CustomsDraftKind, period: string): string {
   return `[CUSTOMS:3333:${period}]`;
 }
 
+const CUSTOMS_TAG_RE = /\[CUSTOMS:(33312|GNT1702|3333):((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]))\]/;
+
+/**
+ * Serializes and guards `[CUSTOMS:<kind>:<period>]` journal vouchers at prepare, stage, and record time.
+ * Blocks duplicate posted entries or concurrent pending/approved proposals for the same entity, kind, and period.
+ */
+export async function refuseSecondCustomsEntry(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  description: string,
+  ownProposalId?: string,
+): Promise<void> {
+  const match = CUSTOMS_TAG_RE.exec(description);
+  if (!match?.[1] || !match[2]) return;
+  const tag = `[CUSTOMS:${match[1]}:${match[2]}]`;
+  const kind: CustomsDraftKind =
+    match[1] === '33312'
+      ? 'import_vat_accrual'
+      : match[1] === 'GNT1702'
+        ? 'import_vat_payment'
+        : 'import_duty_accrual';
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_customs:${ctx.orgId}:${legalEntityId}:${match[2]}:${kind}`}, 0))`.execute(
+    ctx.trx,
+  );
+
+  const existingEntry = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .select(['e.id'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+    .executeTakeFirst();
+  if (existingEntry) {
+    throw new DomainError(
+      'DUPLICATE_CUSTOMS_PROPOSAL',
+      409,
+      `A posted customs entry for ${tag} already exists; reverse it before staging or posting a replacement.`,
+    );
+  }
+
+  let pendingQuery = ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('command', '=', JOURNAL_VOUCHER_COMMAND)
+    .where('status', 'in', ['pending', 'approved'])
+    .where(sql<boolean>`pg_catalog.strpos(COALESCE(payload ->> 'description', ''), ${tag}) > 0`);
+  if (ownProposalId) pendingQuery = pendingQuery.where('id', '<>', ownProposalId);
+  const pendingProposal = await pendingQuery.executeTakeFirst();
+  if (pendingProposal) {
+    throw new DomainError(
+      'DUPLICATE_CUSTOMS_PROPOSAL',
+      409,
+      `A pending customs journal proposal for ${tag} already awaits approval.`,
+    );
+  }
+}
+
 function mapParseError(error: unknown): never {
   if (error instanceof CustomsParseError) {
     const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : error.code === 'TENANT_TAX_CODE_MISMATCH' ? 403 : 422;
@@ -313,14 +374,44 @@ export const customsXmlPreviewQuery = defineQuery({
     const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
     assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
 
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['tax_code', 'name', 'address', 'is_default'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst();
     const org = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['tax_code', 'name', 'address', 'slug'])
+      .select(['tax_code', 'name', 'address', 'slug', 'vat_filing_period'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    const taxpayerTaxCode = entityTaxCode ?? org?.tax_code ?? null;
+
+    // Enforce filing-period parity with /api/export/vat-01gtgt.xml (PERIOD_KIND_MISMATCH).
+    if (org?.vat_filing_period && org.vat_filing_period !== period.kind) {
+      throw new DomainError(
+        'PERIOD_KIND_MISMATCH',
+        422,
+        org.vat_filing_period === 'month'
+          ? 'Organization files VAT monthly; select a month period for 01/GTGT XML.'
+          : 'Organization files VAT quarterly; select a quarter period for 01/GTGT XML.',
+      );
+    }
+
+    // Never mix a non-default legal entity's figures with the parent org's tax code or name.
+    const useTenantFallback = entity?.is_default === true;
+    const taxpayerTaxCode = entity?.tax_code ?? (useTenantFallback ? (org?.tax_code ?? null) : null);
+    const taxpayerName = entity?.tax_code
+      ? (entity.name ?? org?.name ?? '')
+      : useTenantFallback
+        ? (org?.name ?? entity?.name ?? '')
+        : (entity?.name ?? '');
+    const taxpayerAddress = entity?.tax_code
+      ? (entity.address ?? null)
+      : useTenantFallback
+        ? (org?.address ?? entity?.address ?? null)
+        : (entity?.address ?? null);
     if (!taxpayerTaxCode) {
-      throw new DomainError('TAX_CODE_REQUIRED', 422, 'Organization or legal entity tax code is required to build 01/GTGT XML.');
+      throw new DomainError('TAX_CODE_REQUIRED', 422, 'Selected legal entity has no tax code. Configure its MST before exporting 01/GTGT XML.');
     }
 
     let computed;
@@ -356,8 +447,8 @@ export const customsXmlPreviewQuery = defineQuery({
         report,
         taxpayer: {
           taxCode: taxpayerTaxCode,
-          name: org?.name ?? '',
-          address: org?.address ?? null,
+          name: taxpayerName,
+          address: taxpayerAddress,
         },
       },
       undefined,
@@ -414,45 +505,8 @@ export const customsStageProposalCommand = defineCommand({
     const entityTaxCode = await resolveEntityTaxCode(ctx, legalEntityId);
     assertDeclarationsMatchEntityTaxCode(input.declarations, entityTaxCode);
 
-    // Serialize staging per (org, entity, period, draftKind) to prevent concurrent duplicate proposals.
-    const tag = draftTag(input.draftKind, input.period);
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_customs:${ctx.orgId}:${legalEntityId}:${input.period}:${input.draftKind}`}, 0))`.execute(
-      ctx.trx,
-    );
-
-    const existingEntry = await ctx.trx
-      .selectFrom('ludy_finance.journal_entry as e')
-      .select(['e.id'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where('e.legal_entity_id', '=', legalEntityId)
-      .where('e.reverses_entry_id', 'is', null)
-      .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
-      .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
-      .executeTakeFirst();
-    if (existingEntry) {
-      throw new DomainError(
-        'DUPLICATE_CUSTOMS_PROPOSAL',
-        409,
-        `A posted customs entry for ${tag} already exists; reverse it before staging a replacement.`,
-      );
-    }
-
-    const pendingProposal = await ctx.trx
-      .selectFrom('ludy_kernel.proposal')
-      .select(['id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('command', '=', JOURNAL_VOUCHER_COMMAND)
-      .where('status', 'in', ['pending', 'approved'])
-      .where(sql<boolean>`pg_catalog.strpos(COALESCE(payload ->> 'description', ''), ${tag}) > 0`)
-      .executeTakeFirst();
-    if (pendingProposal) {
-      throw new DomainError(
-        'DUPLICATE_CUSTOMS_PROPOSAL',
-        409,
-        `A pending customs journal proposal for ${tag} already awaits approval.`,
-      );
-    }
+    // Serialize and enforce duplicate guard per (org, entity, period, draftKind).
+    await refuseSecondCustomsEntry(ctx, legalEntityId, draftTag(input.draftKind, input.period));
 
     const { ledger, hasLedgerActivity } = await loadCustomsLedgerSnapshot(ctx, legalEntityId, period.from, period.to);
     let reconciled: CustomsReconcileOut;

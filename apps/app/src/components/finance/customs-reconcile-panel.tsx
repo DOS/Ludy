@@ -144,6 +144,7 @@ export function CustomsReconcilePanel({
   const [outOfPeriodPolicy, setOutOfPeriodPolicy] = useState<'reject' | 'skip'>('reject');
 
   const invalidatePreview = () => {
+    scopeSeqRef.current += 1;
     setReconciledSnapshot(null);
     setXmlStatus(null);
   };

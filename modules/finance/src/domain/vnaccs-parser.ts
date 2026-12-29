@@ -299,6 +299,10 @@ function parseOptionalMoney(
   return parseLocaleDecimal(trimmed, locale, currencyCode, fieldName);
 }
 
+const LOW_UNIT_CURRENCIES: ReadonlySet<string> = new Set([
+  'VND', 'JPY', 'KRW', 'IDR', 'CLP', 'HUF', 'LAK', 'KHR', 'IRR',
+]);
+
 function parsePositiveRate(raw: string | undefined, currencyCode: string, locale: CustomsNumberLocale): DecimalValue {
   if (currencyCode === 'VND' && (!raw || raw.trim() === '')) {
     return new Decimal(1);
@@ -308,7 +312,9 @@ function parsePositiveRate(raw: string | undefined, currencyCode: string, locale
   }
   const trimmed = raw.trim();
   const effectiveLocale: CustomsNumberLocale =
-    locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && currencyCode !== 'JPY' ? 'vi' : locale;
+    locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && !LOW_UNIT_CURRENCIES.has(currencyCode)
+      ? 'vi'
+      : locale;
   const parsed = parseLocaleDecimal(trimmed, effectiveLocale, effectiveLocale === 'vi' ? 'VND' : 'USD', 'customsExchangeRate');
   if (!parsed.isPositive() || parsed.isZero()) {
     throw new CustomsParseError('INVALID_EXCHANGE_RATE', 'Customs exchange rate must be greater than zero');
@@ -405,16 +411,52 @@ function stripNs(name: string): string {
   return idx >= 0 ? name.slice(idx + 1) : name;
 }
 
+const MAX_ATTR_TEXT_CHARS = 16_384;
+const ATTR_NAME_CHAR_RE = /[A-Za-z0-9_.:-]/;
+const ATTR_NAME_START_RE = /[A-Za-z_]/;
+
+// Linear single-pass attribute scanner (O(n), zero ReDoS risk on malformed tags).
 function parseAttributes(attrText: string): Map<string, string> {
+  if (attrText.length > MAX_ATTR_TEXT_CHARS) {
+    throw new CustomsParseError('INVALID_XML', 'XML tag attribute section exceeds length limit');
+  }
   const attrs = new Map<string, string>();
-  const re = /([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m: RegExpExecArray | null;
+  const len = attrText.length;
+  let i = 0;
   let count = 0;
-  while ((m = re.exec(attrText)) !== null) {
-    if (++count > 64) break;
-    const key = stripNs(m[1] ?? '');
-    const val = decodeSafeEntities(m[2] ?? m[3] ?? '');
-    attrs.set(key, val);
+
+  while (i < len) {
+    while (i < len && /\s/.test(attrText[i] ?? '')) i += 1;
+    if (i >= len) break;
+    if (!ATTR_NAME_START_RE.test(attrText[i] ?? '')) {
+      throw new CustomsParseError('INVALID_XML', 'Malformed XML attribute name');
+    }
+    const nameStart = i;
+    while (i < len && ATTR_NAME_CHAR_RE.test(attrText[i] ?? '')) i += 1;
+    const rawName = attrText.slice(nameStart, i);
+    while (i < len && /\s/.test(attrText[i] ?? '')) i += 1;
+    if (attrText[i] !== '=') {
+      throw new CustomsParseError('INVALID_XML', 'Malformed XML attribute missing "="');
+    }
+    i += 1;
+    while (i < len && /\s/.test(attrText[i] ?? '')) i += 1;
+    const quote = attrText[i];
+    if (quote !== '"' && quote !== "'") {
+      throw new CustomsParseError('INVALID_XML', 'Malformed XML attribute missing quotes');
+    }
+    i += 1;
+    const valStart = i;
+    while (i < len && attrText[i] !== quote) i += 1;
+    if (i >= len) {
+      throw new CustomsParseError('INVALID_XML', 'Malformed XML attribute unclosed quote');
+    }
+    if (count >= 64) {
+      throw new CustomsParseError('INVALID_XML', 'XML element exceeds maximum attribute count (64)');
+    }
+    const rawVal = attrText.slice(valStart, i);
+    i += 1;
+    count += 1;
+    attrs.set(stripNs(rawName), decodeSafeEntities(rawVal));
   }
   return attrs;
 }
@@ -947,9 +989,9 @@ function readXlsxRows(
             text = excelSerialToIso(rawV, date1904) ?? rawV;
           } else if (styleKind === 'percent') {
             isPercent = true;
-            text = rawV;
+            text = normalizeRawExcelNumber(rawV);
           } else {
-            text = rawV;
+            text = normalizeRawExcelNumber(rawV);
           }
         }
       }
@@ -1085,7 +1127,18 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
   sctVnd: ['thue ttdb', 'tien thue ttdb', 'sct', 'tk 3332'],
   envTaxVnd: ['thue bvmt', 'tien thue bvmt', 'env tax', 'tk 33381'],
   vatRatePct: ['thue suat gtgt', 'thue suat vat', 'vat rate'],
-  importVatVnd: ['thue gtgt nk', 'thue gtgt hang nk', 'thue gtgt', 'thue vat nk', 'import vat', 'tk 33312'],
+  importVatVnd: [
+    'thue gtgt nk',
+    'thue gtgt hang nk',
+    'thue gtgt',
+    'tien thue gtgt',
+    'tien thue gtgt nk',
+    'thue vat nk',
+    'tien thue vat',
+    'tien thue vat nk',
+    'import vat',
+    'tk 33312',
+  ],
 };
 
 function matchColumn(header: string): CustomsTableCol | undefined {
@@ -1123,6 +1176,19 @@ function findHeaderRow(rows: readonly (readonly TabularCell[])[]): {
     );
   }
   return { headerIndex: bestIdx, colMap: bestMap };
+}
+
+function normalizeRawExcelNumber(rawV: string): string {
+  const trimmed = rawV.trim();
+  if (!/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$/.test(trimmed)) return trimmed;
+  try {
+    const d = new Decimal(trimmed);
+    if (!d.isFinite()) return trimmed;
+    const rounded = d.toDecimalPlaces(10, Decimal.ROUND_HALF_UP);
+    return rounded.isZero() ? '0' : rounded.toFixed();
+  } catch {
+    return trimmed;
+  }
 }
 
 function normalizePercentCell(cell: TabularCell | undefined): string | undefined {
@@ -1375,6 +1441,7 @@ function normalizeDeclaration(
   if (!declarationNo) {
     throw new CustomsParseError('MISSING_REQUIRED_FIELD', 'Customs declaration is missing declarationNo');
   }
+  const directionMissing = !raw.direction || raw.direction.trim() === '';
   const { direction, typeCode } = normalizeDirection(raw.direction);
   const clearanceDate = parseCustomsDate(raw.clearanceDate, 'clearanceDate');
   if (!clearanceDate) {
@@ -1402,6 +1469,9 @@ function normalizeDeclaration(
   const currencyCode = normalizeCurrencyCode(raw.currencyCode);
   const rateDecimal = parsePositiveRate(raw.customsExchangeRate, currencyCode, ctx.numberLocale);
   const warnings: string[] = [];
+  if (directionMissing) {
+    warnings.push(`Declaration ${declarationNo} omitted declaration direction/type code; assumed import. Verify before filing.`);
+  }
 
   const hsLines: CustomsHsLine[] = (raw.hsLines ?? []).map((line, idx) => {
     const hsCleaned = (line.hsCode ?? '').replace(/[\s.]/g, '').trim();
@@ -1533,6 +1603,16 @@ function normalizeDeclaration(
   const sctVnd = resolveTax(raw.sctVnd, lineSctSum, 'sctVnd');
   const envTaxVnd = resolveTax(raw.envTaxVnd, lineEnvSum, 'envTaxVnd');
   const importVatVnd = resolveTax(raw.importVatVnd, lineVatSum, 'importVatVnd');
+  const hasExplicitVatSource =
+    (raw.importVatVnd !== undefined && raw.importVatVnd.trim() !== '') ||
+    (raw.hsLines ?? []).some(
+      (l) =>
+        (l.importVatVnd !== undefined && l.importVatVnd.trim() !== '') ||
+        (l.vatRatePct !== undefined && l.vatRatePct.trim() !== ''),
+    );
+  if (direction === 'import' && !hasExplicitVatSource) {
+    warnings.push(`Declaration ${declarationNo} has no import VAT amount or VAT rate; defaulted to 0. Verify before filing.`);
+  }
   const totalTaxesVnd = importDutyVnd.plus(sctVnd).plus(envTaxVnd).plus(importVatVnd);
 
   const idSeed = [ctx.orgId, ctx.legalEntityId ?? '', ctx.period, declarationNo, clearanceDate, direction].join(':');
@@ -1630,8 +1710,13 @@ export function parseVnaccsCustomsDeclarations(
 
   const declarations: VnaccsDeclaration[] = [];
   const warnings: string[] = [];
+  if (directionMissing) {
+    warnings.push(`Declaration ${declarationNo} omitted declaration direction/type code; assumed import. Verify before filing.`);
+  }
   let skippedOutOfPeriodCount = 0;
 
+  const effectiveLocale: CustomsNumberLocale =
+    sourceFormat === 'xlsx' ? 'en' : numberLocale;
   for (const raw of rawDeclarations) {
     const res = normalizeDeclaration(raw, {
       orgId: options.orgId,
@@ -1640,7 +1725,7 @@ export function parseVnaccsCustomsDeclarations(
       periodFrom: periodInfo.from,
       periodTo: periodInfo.to,
       clientTaxCode: options.clientTaxCode,
-      numberLocale,
+      numberLocale: effectiveLocale,
       outOfPeriodPolicy,
       sourceFormat,
       filename,

@@ -792,12 +792,16 @@ export function reconcileCustomsImportVat(input: {
       ? 'incomplete'
       : 'mismatch';
 
+  // Build preview drafts from remaining unposted shortfall so preview matches stage_proposal exactly.
+  const remImportVat = Decimal.max(0, roundVnd(vnaccsVat).minus(tb33312Credit));
+  const remImportDuty = Decimal.max(0, roundVnd(vnaccsDuty).minus(tb3333Credit));
+  const remPaidVat = Decimal.max(0, roundVnd(gntVat).minus(tb33312Debit));
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,
     entryDate: periodInfo.to,
-    vnaccsImportVatVnd: canonical(roundVnd(vnaccsVat)),
-    vnaccsImportDutyVnd: canonical(roundVnd(vnaccsDuty)),
-    gntImportVatPaidVnd: canonical(roundVnd(gntVat)),
+    vnaccsImportVatVnd: canonical(remImportVat),
+    vnaccsImportDutyVnd: canonical(remImportDuty),
+    gntImportVatPaidVnd: canonical(remPaidVat),
   });
 
   return {

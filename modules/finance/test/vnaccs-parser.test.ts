@@ -292,6 +292,41 @@ describe('vnaccs-parser', () => {
     ).toThrow(expect.objectContaining({ code: 'DUPLICATE_DECLARATION' }));
   });
 
+  it('rejects ReDoS-like XML attribute bombs quickly, accepts Tien thue GTGT, preserves KRW rate, and warns on omitted direction/VAT', () => {
+    const bomb = `<VNACCS ${'a'.repeat(50_000)}></VNACCS>`;
+    const started = Date.now();
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'bomb.xml', content: bomb },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_XML' }));
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    const vnCsv = [
+      'Số tờ khai,Ngày thông quan,Loại tiền,Tỷ giá,Trị giá nguyên tệ,Tiền thuế GTGT',
+      '105008,2026-09-12,KRW,18.123,100000,181230',
+    ].join('\n');
+    const parsed = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'krw.csv', content: vnCsv },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(parsed.declarations[0]?.customsExchangeRate).toBe('18.123');
+    expect(parsed.declarations[0]?.cifVnd).toBe('1812300');
+    expect(parsed.declarations[0]?.importVatVnd).toBe('181230');
+    expect(parsed.warnings.some((w) => w.includes('omitted declaration direction'))).toBe(true);
+
+    const missingVat = parseVnaccsCustomsDeclarations(
+      {
+        kind: 'structured',
+        declarations: [{ declarationNo: '105009', direction: 'A11', clearanceDate: '2026-09-12', cifVnd: '1000000' }],
+      },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(missingVat.declarations[0]?.importVatVnd).toBe('0');
+    expect(missingVat.warnings.some((w) => w.includes('no import VAT amount or VAT rate'))).toBe(true);
+  });
+
   it('handles nested XML declaration wrappers without double-counting', () => {
     const xml = `<Root><ToKhaiHQ><ToKhai><SoToKhai>105007</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-10</NgayThongQuan><TongTriGiaTinhThue>50000000</TongTriGiaTinhThue><TongThueGTGT>5000000</TongThueGTGT></ToKhai></ToKhaiHQ></Root>`;
     const parsed = parseVnaccsCustomsDeclarations(
