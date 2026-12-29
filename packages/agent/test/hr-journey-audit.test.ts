@@ -323,6 +323,11 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Năm nay cần ưu tiên đào tạo.',
       'Cần ghi rõ tên các mục đào tạo.',
       'Cần theo dõi tỷ lệ các bước đào tạo.',
+      'Ưu tiên giúp nhân viên mới hoàn thành đào tạo.',
+      'Cần chuẩn bị cho nhân viên mới đầy đủ thiết bị.',
+      'Nhắc nhân viên mới tham dự đào tạo.',
+      'Sắp xếp một buổi làm việc với quản lý.',
+      'Chỉ định một người nhận việc.',
       'Đã hoàn thành thay đổi quy trình đào tạo.',
       'Da hoan thanh thay doi quy trinh dao tao.',
     ];
@@ -365,7 +370,9 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Complete training before day thirty.',
       'Overdue steps: five.',
       'Không có bước nào quá hạn.',
+      'Không còn bước nào quá hạn.',
       'All steps are complete.',
+      'All onboarding steps have been completed.',
     ];
     for (const note of refusedNumericNotes) {
       const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {

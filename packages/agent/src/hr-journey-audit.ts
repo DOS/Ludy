@@ -193,23 +193,24 @@ const FORBIDDEN_AUTO_MUTATE_FOLDED_RE =
 
 // Reject zero/all status claims in the AI note that could contradict the server-computed deterministic counts.
 const FORBIDDEN_STATUS_CLAIM_RE =
-  /(?<![\p{L}\p{N}])(?:(?:chưa|không|chẳng)\s+có\s+(?:[\p{L}-]+\s+){0,2}(?:quá\s+hạn|trễ\s+hạn|thiếu)|(?:tất\s+cả|toàn\s+bộ|mọi)\s+(?:[\p{L}-]+\s+){0,2}(?:đã\s+)?(?:hoàn\s+thành|hoàn\s+tất|xong|đủ)|no\s+(?:[\p{L}-]+\s+){0,2}(?:overdue|late|missing)|(?:all|every)\s+(?:[\p{L}-]+\s+){0,2}(?:are\s+)?(?:complete|completed|done|finished|present)|nothing\s+(?:is\s+)?(?:overdue|missing))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:chưa|không|chẳng)\s+(?:có|còn)\s+(?:[\p{L}-]+\s+){0,2}(?:quá\s+hạn|trễ\s+hạn|thiếu)|(?:tất\s+cả|toàn\s+bộ|mọi)\s+(?:[\p{L}-]+\s+){0,3}(?:đã\s+)?(?:hoàn\s+thành|hoàn\s+tất|xong|đủ)|no\s+(?:[\p{L}-]+\s+){0,2}(?:overdue|late|missing)|(?:all|every)\s+(?:[\p{L}-]+\s+){0,3}(?:(?:are|is|have\s+been|has\s+been)\s+)?(?:complete|completed|done|finished|present)|nothing\s+(?:is\s+)?(?:overdue|missing))(?![\p{L}\p{N}])/iu;
+// On folded text, require a checklist noun right after "moi" and drop bare "du" so "nhân viên mới ... hoàn thành/đầy đủ/tham dự" stays allowed.
 const FORBIDDEN_STATUS_CLAIM_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:(?:chua|khong|chang)\s+co\s+(?:[\p{L}-]+\s+){0,2}(?:qua\s+han|tre\s+han|thieu)|(?:tat\s+ca|toan\s+bo|moi)\s+(?:[\p{L}-]+\s+){0,2}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong|du))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:chua|khong|chang)\s+(?:co|con)\s+(?:[\p{L}-]+\s+){0,2}(?:qua\s+han|tre\s+han|thieu)|(?:tat\s+ca|toan\s+bo)\s+(?:[\p{L}-]+\s+){0,3}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong)|moi\s+(?:buoc|muc|viec|nhom|moc)\s+(?:[\p{L}-]+\s+){0,2}(?:da\s+)?(?:hoan\s+thanh|hoan\s+tat|xong))(?![\p{L}\p{N}])/iu;
 
 // AI commentary is strictly qualitative (zero numbers); the server always prepends deterministic counts.
 const ANY_NUMBER_RE = /\p{N}/u;
 
 // Reject unambiguous spelled-out counts before or after journey count nouns and day/milestone labels.
 // English and unaccented Vietnamese words run on unfolded NFKC text so "tên" never folds to English "ten"
-// and "làm việc", "từ mốc", "công ty", "tổ chức", "trình bày", "ngân hàng", "tỷ lệ", "một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới" stay allowed.
+// and "làm việc", "nhận việc", "nghỉ việc", "công việc", "từ mốc", "công ty", "tổ chức", "trình bày", "ngân hàng", "tỷ lệ", "một số", "tư vấn", "đầu tư", "vật tư", "năm nay/đầu/mới" stay allowed.
 const VI_NUM_NFC =
   '(?:một(?!\\s+số(?![\\p{L}\\p{N}]))|mốt|hai|ba|bốn|(?<!đầu\\s)(?<!vật\\s)tư(?!\\s+vấn(?![\\p{L}\\p{N}]))|năm(?!\\s+(?:nay|đầu|mới)(?![\\p{L}\\p{N}]))|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|(?:tỷ|tỉ)(?!\\s+lệ(?![\\p{L}\\p{N}])))';
 const VI_NUM_ASCII = '(?:mot(?!\\s+so(?![\\p{L}\\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|trieu)';
 const EN_NUM =
   '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)';
 const COUNT_NOUNS_ALL =
-  '(?:bước|mục|nhóm|mốc|việc|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|moc|viec|de\\s+xuat|qua\\s+han|tre\\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)';
+  '(?:bước|mục|nhóm|mốc|(?<!làm\\s)(?<!nhận\\s)(?<!nghỉ\\s)(?<!công\\s)việc|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|moc|(?<!lam\\s)(?<!nhan\\s)(?<!nghi\\s)(?<!cong\\s)viec|de\\s+xuat|qua\\s+han|tre\\s+han|overdue|late|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)';
 const LABEL_BEFORE_NUM =
   '(?:ngày|mốc|ngay|moc|day|milestone|bước|mục|nhóm|đề\\s+xuất|quá\\s+hạn|trễ\\s+hạn|buoc|muc|nhom|de\\s+xuat|qua\\s+han|tre\\s+han|steps?|items?|tasks?|categor(?:y|ies)|proposals?|overdue)';
 
