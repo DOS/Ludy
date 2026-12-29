@@ -589,3 +589,88 @@ export function buildMessengerMessagePermalink(
   if (parentMessageId) params.set('thread', parentMessageId);
   return `${base}?${params.toString()}`;
 }
+
+export const MESSENGER_NEAR_BOTTOM_THRESHOLD_PX = 120;
+
+/** Returns true when a scrollable timeline is already near its bottom edge. */
+export function isNearTimelineBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx = MESSENGER_NEAR_BOTTOM_THRESHOLD_PX,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= thresholdPx;
+}
+
+function compareMessagesChronological(a: MessengerMessageView, b: MessengerMessageView): number {
+  const byTime = a.createdAt.localeCompare(b.createdAt);
+  if (byTime !== 0) return byTime;
+  return a.id.localeCompare(b.id);
+}
+
+/** Returns the chronologically latest message in a list, or null when empty. */
+export function findLatestMessage(
+  messages: readonly MessengerMessageView[],
+): MessengerMessageView | null {
+  if (messages.length === 0) return null;
+  let latest = messages[0]!;
+  for (let i = 1; i < messages.length; i += 1) {
+    const candidate = messages[i]!;
+    if (compareMessagesChronological(candidate, latest) > 0) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves the ID of the first unread root message for the "Unread messages" divider,
+ * matching backend unread accounting (non-deleted messages not authored by currentUserId).
+ *
+ * When `lastReadAt` is provided (from `read_cursor.last_read_at`), compares root message
+ * timestamps against the cursor directly so unread thread replies never place the divider
+ * above already-read root messages.
+ *
+ * When `lastReadAt` is omitted (backwards compatibility), falls back to counting backward
+ * from `unreadCount` within the loaded window.
+ */
+export function findFirstUnreadMessageId(
+  messages: readonly MessengerMessageView[],
+  unreadCount: number,
+  currentUserId: string | undefined,
+  lastReadAt?: string | null | undefined,
+  hasMoreOlder = false,
+): string | null {
+  if (!Number.isFinite(unreadCount) || unreadCount <= 0 || messages.length === 0) {
+    return null;
+  }
+  const currentLower = currentUserId?.toLowerCase() ?? null;
+  const eligible = messages
+    .filter((m) => {
+      if (m.deletedAt !== null) return false;
+      if (isOptimisticMessageId(m.id)) return false;
+      if (currentLower && m.authorUserId && m.authorUserId.toLowerCase() === currentLower) {
+        return false;
+      }
+      return true;
+    })
+    .toSorted(compareMessagesChronological);
+  if (eligible.length === 0) return null;
+
+  if (lastReadAt !== undefined) {
+    if (lastReadAt === null) {
+      return hasMoreOlder ? null : (eligible[0]?.id ?? null);
+    }
+    const cursorMs = Date.parse(lastReadAt);
+    if (!Number.isNaN(cursorMs)) {
+      const firstIndex = eligible.findIndex((m) => Date.parse(m.createdAt) > cursorMs);
+      if (firstIndex === -1) return null;
+      // If every loaded message is already newer than the cursor and older pages exist, wait until the true boundary loads.
+      if (firstIndex === 0 && hasMoreOlder) return null;
+      return eligible[firstIndex]?.id ?? null;
+    }
+  }
+
+  const idx = Math.max(0, eligible.length - Math.floor(unreadCount));
+  return eligible[idx]?.id ?? null;
+}

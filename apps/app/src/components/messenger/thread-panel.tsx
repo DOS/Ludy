@@ -2,7 +2,7 @@
 // Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   MessengerMentionCandidatesResult,
@@ -50,6 +50,10 @@ export interface MessengerThreadPanelProps {
   permissionsLoaded: boolean;
   aiStatus: AiAvailabilityStatus;
   live: boolean;
+  highlightedMessageId?: string | null | undefined;
+  highlightSeq?: number | undefined;
+  onHighlightTargetRendered?: ((messageId: string) => void) | undefined;
+  onHighlightTargetMissing?: ((messageId: string) => void) | undefined;
   onClose: () => void;
   onOpenProfile?: ((subject: MessengerProfileSubject) => void) | undefined;
   onStartDm?: ((userId: string) => void) | undefined;
@@ -90,6 +94,10 @@ export function MessengerThreadPanel({
   permissionsLoaded,
   aiStatus,
   live,
+  highlightedMessageId = null,
+  highlightSeq = 0,
+  onHighlightTargetRendered,
+  onHighlightTargetMissing,
   onClose,
   onOpenProfile,
   onStartDm,
@@ -114,6 +122,9 @@ export function MessengerThreadPanel({
     text: string;
     seq: number;
   } | null>(null);
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+  const handledHighlightKeyRef = useRef<string | null>(null);
+  const reportedMissingKeyRef = useRef<string | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -200,6 +211,50 @@ export function MessengerThreadPanel({
     };
   }, [replies, onThreadRepliesChange]);
 
+  useEffect(() => {
+    if (!highlightedMessageId || !/^[a-zA-Z0-9_-]+$/.test(highlightedMessageId)) {
+      handledHighlightKeyRef.current = null;
+      reportedMissingKeyRef.current = null;
+      return;
+    }
+    const scrollKey = `${parentMessage.id}:${highlightedMessageId}:${highlightSeq}`;
+    if (handledHighlightKeyRef.current === scrollKey) return;
+    const container = threadScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector(`[data-testid="messenger-message-${highlightedMessageId}"]`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      handledHighlightKeyRef.current = scrollKey;
+      const reduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+      onHighlightTargetRendered?.(highlightedMessageId);
+      return;
+    }
+    if (
+      !repliesQuery.isPending &&
+      !repliesQuery.isFetching &&
+      !repliesQuery.isError &&
+      highlightedMessageId !== parentMessage.id &&
+      !replies.some((r) => r.id === highlightedMessageId) &&
+      reportedMissingKeyRef.current !== scrollKey
+    ) {
+      reportedMissingKeyRef.current = scrollKey;
+      onHighlightTargetMissing?.(highlightedMessageId);
+    }
+  }, [
+    highlightedMessageId,
+    highlightSeq,
+    parentMessage.id,
+    replies,
+    repliesQuery.isPending,
+    repliesQuery.isFetching,
+    repliesQuery.isError,
+    onHighlightTargetRendered,
+    onHighlightTargetMissing,
+  ]);
+
   const Container = embedded ? 'div' : 'aside';
   return (
     <Container
@@ -270,7 +325,7 @@ export function MessengerThreadPanel({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div ref={threadScrollRef} className="min-h-0 flex-1 overflow-y-auto p-3">
         <div className="border-b border-border/60 pb-3">
           <MessengerMessageItem
             slug={slug}
@@ -289,6 +344,7 @@ export function MessengerThreadPanel({
             canCreateTask={canCreateTask}
             projectsEnabled={projectsEnabled}
             cardPreviews={cardPreviews}
+            highlighted={highlightedMessageId === parentMessage.id}
             hideThreadButton
             onToggleReaction={onToggleReaction}
             onCreateTask={onCreateTask}
@@ -327,6 +383,7 @@ export function MessengerThreadPanel({
                 memberProfiles={memberProfiles}
                 coworkers={mentionCandidates?.coworkers}
                 compact={isSameMessageSenderGroup(idx > 0 ? replies[idx - 1] : null, reply)}
+                highlighted={highlightedMessageId === reply.id}
                 canApprove={canApprove}
                 isOrgAdmin={isOrgAdmin}
                 canManageCoworkers={canManageCoworkers}
