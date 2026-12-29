@@ -372,7 +372,9 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
 const MODIFIER_ONLY_TAIL_NFC_RE =
   /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls))?[.!?\s]*$/iu;
 const RESTRICTED_TAIL_NFC_RE =
-  /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|đợi|chờ|lưu ý|ghi chú|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
+  /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
+const SEQ_CONNECTOR_NFC_RE =
+  /(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|và|then|and then|after that|afterwards|and)(?!\p{L})/iu;
 
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
@@ -450,8 +452,14 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     .replace(/\s+/g, ' ')
     .trim();
   if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed)) return true;
+  // Fail closed when a sequencing connector ("rồi", "sau đó", "và", "then", "and") precedes a trailing part
+  // that is not itself a full instruction (e.g. "rồi nhắc @Dy", "rồi tag @Dy", "rồi bàn giao @Dy").
+  const seqParts = nfcCollapsed.split(SEQ_CONNECTOR_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
+  if (seqParts.length > 1 && !isLeadingInstruction(seqParts[seqParts.length - 1]!)) {
+    return true;
+  }
   const parts = nfcCollapsed
-    .split(/[.!?;:,\n]+|(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|và|then|and then|after that|afterwards|and)(?!\p{L})/iu)
+    .split(/[.!?;:,\n]+/)
     .map((p) => p.replace(/\s+/g, ' ').trim())
     .filter((p) => p.length > 0);
   if (parts.length > 1) {
@@ -534,7 +542,11 @@ export function extractCoworkerSegment(
           const tailAfterNext = runTrailingFrom(nextEnd + 1);
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
-          if (hasExplicitSep && !isTrivialTrailingText(tailAfterNext) && !isContinuationTail(tailAfterNext)) {
+          if (
+            !isTrivialTrailingText(tailAfterNext) &&
+            ((hasExplicitSep && !isContinuationTail(tailAfterNext)) ||
+              detectR2R3ActionIntent(tailAfterNext) !== null)
+          ) {
             break;
           }
         }
@@ -562,7 +574,9 @@ export function extractCoworkerSegment(
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
     const firstSpan = allSpans[groupStartIdx]!;
-    const rawLeading = groupStartIdx === 0 ? nfc.slice(0, firstSpan.start).trim() : '';
+    const rawLeadingFull = groupStartIdx === 0 ? nfc.slice(0, firstSpan.start) : '';
+    const rawLeading = rawLeadingFull.trim();
+    const leadingFollowedByNewline = groupStartIdx === 0 && rawLeadingFull.includes('\n');
     const leadingText = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
     const hadDeferredLeading = deferredLeading !== null;
     deferredLeading = null;
@@ -570,6 +584,8 @@ export function extractCoworkerSegment(
     const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
     const leadingIsNonGreeting =
       hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
+    // Treat non-action text on a preceding line (e.g. "Doanh thu tuần này giảm.\n@Vy\n@Ly\n...") as shared context.
+    const leadingIsSharedContext = leadingFollowedByNewline && !leadingIsAction;
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
@@ -581,22 +597,22 @@ export function extractCoworkerSegment(
       if (!isConnectorOnlyGap(cleanedGap)) {
         break;
       }
-      if (leadingIsNonGreeting) {
-        // Break across ';' or newline whenever the leading text is not a greeting/bare verb and the following
-        // run has its own instruction (so "Cập nhật CRM @Dy; @Ly chuyển khoản 5 triệu" splits cleanly while
-        // "Chào team\n@Vy\n@Ly\ntóm tắt doanh thu" and "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stay shared).
+      if (leadingIsNonGreeting && !leadingIsSharedContext) {
+        // Break across ';' or newline whenever the leading text is not a greeting/bare verb/shared context line
+        // and the following run has its own instruction.
         if (/[;\n]/.test(gap)) {
           if (cachedRunHasText) break;
         } else {
-          // Break across an explicit ',', 'và', or 'and' separator when the leading instruction is an action
-          // (or any non-greeting followed by an R2/R3 action) and the following run is not a continuation tail.
+          // Break across an explicit ',', 'và', 'and' separator (or ANY separator when the leading instruction is
+          // an action and the following run carries an R2/R3 action) when the tail is not a continuation modifier.
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
-            hasExplicitSep &&
             cachedRunHasText &&
-            !isContinuationTail(cachedRunTrailing) &&
-            (leadingIsAction || detectR2R3ActionIntent(cachedRunTrailing) !== null)
+            ((hasExplicitSep &&
+              !isContinuationTail(cachedRunTrailing) &&
+              (leadingIsAction || detectR2R3ActionIntent(cachedRunTrailing) !== null)) ||
+              (leadingIsAction && detectR2R3ActionIntent(cachedRunTrailing) !== null))
           ) {
             break;
           }

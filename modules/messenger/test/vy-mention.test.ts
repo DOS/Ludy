@@ -682,5 +682,45 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Separate task starting with "chờ" (not an approval wait) still splits cleanly from an R3 transfer.
+    const waitTaskSplitMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy chờ khách phản hồi';
+    expect(extractCoworkerSegment(waitTaskSplitMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(waitTaskSplitMsg, 'sales')).toBe('chờ khách phản hồi');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(waitTaskSplitMsg, 'sales'))).toBeNull();
+
+    // Non-comma separators ('&', '-', plain space) also split when both sides are independent actions.
+    for (const sep of [' & ', ' - ', ' ']) {
+      const altSepMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy gửi báo giá`;
+      expect(extractCoworkerSegment(altSepMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(altSepMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(altSepMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(altSepMsg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Context line above stacked mentions stays shared with every coworker in the run.
+    for (const [msg, expected] of [
+      ['Doanh thu tuần này giảm.\n@Vy\n@Ly\nphân tích nguyên nhân', 'phân tích nguyên nhân'],
+      ['Chào cả nhà, hôm nay có việc\n@Vy\n@Ly\ntóm tắt doanh thu', 'tóm tắt doanh thu'],
+    ] as const) {
+      expect(extractCoworkerSegment(msg, 'gm')).toContain(expected);
+      expect(extractCoworkerSegment(msg, 'finance')).toContain(expected);
+    }
+
+    // Fail closed on sequencing connectors followed by unlisted notify/handoff verbs ("nhắc", "tag", "bàn giao").
+    for (const tail of ['rồi nhắc @Dy', 'rồi tag @Dy', 'rồi bàn giao @Dy']) {
+      const seqHandoffMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC ${tail}`;
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqHandoffMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqHandoffMsg, 'sales'))).toBeNull();
+    }
   });
 });
