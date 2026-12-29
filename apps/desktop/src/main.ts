@@ -102,7 +102,15 @@ import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsS
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
 import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
-import { ensureWorkspaceWindow, setupWorkspaceHandlers, getWorkspaceWindow } from './workspace-window.ts';
+import {
+  ensureWorkspaceWindow,
+  getWorkspaceWindow,
+  pushWorkspaceNotetakerState,
+  setupWorkspaceHandlers,
+  type WorkspaceNotetakerAction,
+  type WorkspaceNotetakerBridge,
+  type WorkspaceNotetakerState,
+} from './workspace-window.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 
@@ -198,7 +206,19 @@ async function main(): Promise<void> {
     },
   });
   
-  setupWorkspaceHandlers(config);
+  let workspaceNotetakerBridgeRef: WorkspaceNotetakerBridge | null = null;
+  setupWorkspaceHandlers(config, {
+    getState: () =>
+      workspaceNotetakerBridgeRef?.getState() ?? {
+        phase: 'idle',
+        elapsedMs: 0,
+        pendingRecordings: 0,
+        meetingsEnabled: false,
+        reconnectNeeded: false,
+        canRecord: false,
+      },
+    runAction: (action) => workspaceNotetakerBridgeRef?.runAction(action) ?? false,
+  });
   
   for (const problem of config.problems) log(problem);
 
@@ -1572,6 +1592,66 @@ async function main(): Promise<void> {
     }
     meetingReminderPoller.refreshConfig();
     pushHomeState();
+    pushWorkspaceNotetakerState(buildWorkspaceNotetakerState());
+  };
+  const buildWorkspaceNotetakerState = (): WorkspaceNotetakerState => {
+    const model = desktop.model();
+    const signedIn = model.auth.kind === 'signed-in';
+    const capture = model.capture;
+    const phase = controller.phase();
+    const elapsedMs = phase === 'recording' || phase === 'paused' ? (capture?.elapsedMs ?? 0) : 0;
+    const canRecord =
+      signedIn && lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+    return {
+      phase,
+      elapsedMs,
+      pendingRecordings: capture?.pendingRecordings ?? 0,
+      meetingsEnabled: signedIn && Boolean(capture?.enabled),
+      reconnectNeeded: signedIn && Boolean(capture?.reconnectNeeded),
+      canRecord,
+    };
+  };
+  const isTrayActionEnabled = (id: Extract<TrayItem, { kind: 'action' }>['id']): boolean =>
+    lastSpec.items.some((item) => item.kind === 'action' && item.id === id && item.enabled);
+  const runWorkspaceNotetakerAction = (action: WorkspaceNotetakerAction): boolean => {
+    const signedIn = desktop.model().auth.kind === 'signed-in';
+    if (!signedIn) return false;
+    switch (action) {
+      case 'openRecordConsent':
+        if (!isTrayActionEnabled('record') || controller.phase() !== 'idle') return false;
+        actions.record();
+        return true;
+      case 'pauseRecording':
+        if (controller.phase() !== 'recording' || !isTrayActionEnabled('pause-record')) return false;
+        actions['pause-record']();
+        return true;
+      case 'resumeRecording':
+        if (controller.phase() !== 'paused' || !isTrayActionEnabled('resume-record')) return false;
+        actions['resume-record']();
+        return true;
+      case 'stopRecording': {
+        const phase = controller.phase();
+        if ((phase !== 'recording' && phase !== 'paused') || !isTrayActionEnabled('stop-record')) return false;
+        actions['stop-record']();
+        return true;
+      }
+      case 'openQuickAdd':
+        if (!isTrayActionEnabled('quick-add')) return false;
+        actions['quick-add']();
+        return true;
+      case 'openSettings':
+        if (!isTrayActionEnabled('settings')) return false;
+        actions.settings();
+        return true;
+      case 'retryPendingRecordings':
+        if (!isTrayActionEnabled('retry-recordings')) return false;
+        actions['retry-recordings']();
+        return true;
+    }
+  };
+  workspaceNotetakerBridgeRef = {
+    getState: buildWorkspaceNotetakerState,
+    runAction: runWorkspaceNotetakerAction,
   };
   refreshTrayMenu = render;
   ipcMain.handle('desktop:home-init', (ev) => {

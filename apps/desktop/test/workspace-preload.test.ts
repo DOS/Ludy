@@ -9,10 +9,28 @@ import { describe, expect, it, vi } from 'vitest';
 const PRELOAD_PATH = fileURLToPath(new URL('../src/workspace-preload.cjs', import.meta.url));
 const PRELOAD_SOURCE = readFileSync(PRELOAD_PATH, 'utf8').replace(/\r\n/g, '\n');
 
+interface NotetakerStateSnapshot {
+  readonly phase: string;
+  readonly elapsedMs: number;
+  readonly pendingRecordings: number;
+  readonly meetingsEnabled: boolean;
+  readonly reconnectNeeded: boolean;
+  readonly canRecord: boolean;
+}
+
 interface WorkspaceBridgeApi {
   readonly setBadgeCount: (count: unknown) => void;
   readonly showNotification: (title: unknown, options?: unknown) => void;
   readonly onNavigateRoute: (callback: unknown) => () => void;
+  readonly getNotetakerState: () => Promise<NotetakerStateSnapshot | null>;
+  readonly onNotetakerState: (callback: unknown) => () => void;
+  readonly openRecordConsent: () => Promise<boolean>;
+  readonly pauseRecording: () => Promise<boolean>;
+  readonly resumeRecording: () => Promise<boolean>;
+  readonly stopRecording: () => Promise<boolean>;
+  readonly openQuickAdd: () => Promise<boolean>;
+  readonly openSettings: () => Promise<boolean>;
+  readonly retryPendingRecordings: () => Promise<boolean>;
 }
 
 type IpcListener = (event: unknown, ...args: unknown[]) => void;
@@ -23,6 +41,7 @@ interface LoadedPreload {
   readonly requiredModules: readonly string[];
   readonly exposeInMainWorld: ReturnType<typeof vi.fn<(name: string, api: unknown) => void>>;
   readonly send: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => void>>;
+  readonly invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>;
   readonly on: ReturnType<typeof vi.fn<(channel: string, listener: IpcListener) => void>>;
   readonly removeListener: ReturnType<typeof vi.fn<(channel: string, listener: IpcListener) => void>>;
   readonly emitIpc: (channel: string, ...args: unknown[]) => void;
@@ -41,6 +60,7 @@ function loadWorkspacePreload(): LoadedPreload {
   });
 
   const send = vi.fn<(channel: string, ...args: unknown[]) => void>();
+  const invoke = vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>(() => Promise.resolve(true));
   const on = vi.fn<(channel: string, listener: IpcListener) => void>((channel, listener) => {
     emitter.on(channel, listener);
   });
@@ -55,7 +75,7 @@ function loadWorkspacePreload(): LoadedPreload {
     }
     return {
       contextBridge: { exposeInMainWorld },
-      ipcRenderer: { send, on, removeListener },
+      ipcRenderer: { send, invoke, on, removeListener },
     };
   };
 
@@ -78,6 +98,7 @@ function loadWorkspacePreload(): LoadedPreload {
     requiredModules,
     exposeInMainWorld,
     send,
+    invoke,
     on,
     removeListener,
     emitIpc: (channel, ...args) => {
@@ -104,9 +125,18 @@ describe('workspace-preload.cjs', () => {
     expect(loaded.exposeInMainWorld).toHaveBeenCalledTimes(1);
     expect(loaded.exposedName).toBe('ludyWorkspace');
     expect(Object.keys(loaded.api).sort()).toEqual([
+      'getNotetakerState',
       'onNavigateRoute',
+      'onNotetakerState',
+      'openQuickAdd',
+      'openRecordConsent',
+      'openSettings',
+      'pauseRecording',
+      'resumeRecording',
+      'retryPendingRecordings',
       'setBadgeCount',
       'showNotification',
+      'stopRecording',
     ]);
     expect(Object.isFrozen(loaded.api)).toBe(true);
 
@@ -578,5 +608,137 @@ describe('workspace-preload.cjs', () => {
 
     dupB();
     expect(loaded.listenerCount('workspace-navigate-route')).toBe(0);
+  });
+
+  it('sanitizes getNotetakerState and enforces onNotetakerState validation, isolation, and 16-listener cap', async () => {
+    const loaded = loadWorkspacePreload();
+
+    loaded.invoke.mockResolvedValueOnce({
+      phase: 'recording',
+      elapsedMs: 12345.9,
+      pendingRecordings: 2.7,
+      meetingsEnabled: true,
+      reconnectNeeded: false,
+      canRecord: false,
+      meetingTitle: 'secret meeting title',
+      token: 'crx_secret',
+    });
+    const state = await loaded.api.getNotetakerState();
+    expect(loaded.invoke).toHaveBeenCalledWith('workspace-notetaker-get-state');
+    expect(state).toEqual({
+      phase: 'recording',
+      elapsedMs: 12345,
+      pendingRecordings: 2,
+      meetingsEnabled: true,
+      reconnectNeeded: false,
+      canRecord: false,
+    });
+    expect(Object.isFrozen(state)).toBe(true);
+    expect(Object.keys(state ?? {}).sort()).toEqual([
+      'canRecord',
+      'elapsedMs',
+      'meetingsEnabled',
+      'pendingRecordings',
+      'phase',
+      'reconnectNeeded',
+    ]);
+
+    // Clamps out-of-range numbers and falls back unknown phase to idle.
+    loaded.invoke.mockResolvedValueOnce({
+      phase: 'bogus',
+      elapsedMs: 999_999_999,
+      pendingRecordings: 999_999,
+      meetingsEnabled: 1,
+      reconnectNeeded: 'true',
+      canRecord: true,
+    });
+    expect(await loaded.api.getNotetakerState()).toEqual({
+      phase: 'idle',
+      elapsedMs: 86_400_000,
+      pendingRecordings: 9999,
+      meetingsEnabled: false,
+      reconnectNeeded: false,
+      canRecord: true,
+    });
+
+    // Rejections and non-plain payloads resolve to null.
+    loaded.invoke.mockRejectedValueOnce(new Error('ipc failed'));
+    expect(await loaded.api.getNotetakerState()).toBeNull();
+    loaded.invoke.mockResolvedValueOnce(['not-an-object']);
+    expect(await loaded.api.getNotetakerState()).toBeNull();
+
+    // Invalid callbacks return no-op unsubscribe without attaching listener.
+    expect(() => loaded.api.onNotetakerState(null)()).not.toThrow();
+    expect(loaded.listenerCount('workspace-notetaker-state')).toBe(0);
+
+    // Malformed push events are dropped; throwing listener does not block others.
+    const badCb = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const goodCb = vi.fn();
+    const unsubs: Array<() => void> = [
+      loaded.api.onNotetakerState(badCb),
+      loaded.api.onNotetakerState(goodCb),
+    ];
+    loaded.emitIpc('workspace-notetaker-state', null);
+    loaded.emitIpc('workspace-notetaker-state', 'invalid');
+    expect(goodCb).not.toHaveBeenCalled();
+
+    loaded.emitIpc('workspace-notetaker-state', {
+      phase: 'paused',
+      elapsedMs: -10,
+      pendingRecordings: Number.NaN,
+      meetingsEnabled: true,
+      reconnectNeeded: false,
+      canRecord: false,
+      extraSecret: 'drop-me',
+    });
+    expect(goodCb).toHaveBeenCalledTimes(1);
+    expect(goodCb).toHaveBeenCalledWith({
+      phase: 'paused',
+      elapsedMs: 0,
+      pendingRecordings: 0,
+      meetingsEnabled: true,
+      reconnectNeeded: false,
+      canRecord: false,
+    });
+
+    // Fill to cap 16 and verify 17th is ignored.
+    for (let i = 2; i < 16; i += 1) {
+      unsubs.push(loaded.api.onNotetakerState(vi.fn()));
+    }
+    const overflow = vi.fn();
+    const unsubOverflow = loaded.api.onNotetakerState(overflow);
+    loaded.emitIpc('workspace-notetaker-state', { phase: 'idle' });
+    expect(overflow).not.toHaveBeenCalled();
+    unsubOverflow();
+
+    for (const unsub of unsubs) unsub();
+    expect(loaded.listenerCount('workspace-notetaker-state')).toBe(0);
+  });
+
+  it('invokes only the 7 allowlisted Notetaker actions and coerces failures to false', async () => {
+    const loaded = loadWorkspacePreload();
+    const calls: Array<[string, () => Promise<boolean>]> = [
+      ['openRecordConsent', loaded.api.openRecordConsent],
+      ['pauseRecording', loaded.api.pauseRecording],
+      ['resumeRecording', loaded.api.resumeRecording],
+      ['stopRecording', loaded.api.stopRecording],
+      ['openQuickAdd', loaded.api.openQuickAdd],
+      ['openSettings', loaded.api.openSettings],
+      ['retryPendingRecordings', loaded.api.retryPendingRecordings],
+    ];
+
+    for (const [name, fn] of calls) {
+      loaded.invoke.mockResolvedValueOnce(true);
+      expect(await fn()).toBe(true);
+      expect(loaded.invoke).toHaveBeenLastCalledWith('workspace-notetaker-action', name);
+    }
+
+    loaded.invoke.mockResolvedValueOnce('not-boolean');
+    expect(await loaded.api.openSettings()).toBe(false);
+
+    loaded.invoke.mockRejectedValueOnce(new Error('rejected'));
+    expect(await loaded.api.stopRecording()).toBe(false);
   });
 });

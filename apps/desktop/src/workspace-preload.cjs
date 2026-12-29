@@ -9,6 +9,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 const CHANNEL_SET_BADGE_COUNT = 'workspace-set-badge-count';
 const CHANNEL_SHOW_NOTIFICATION = 'workspace-show-notification';
 const CHANNEL_NAVIGATE_ROUTE = 'workspace-navigate-route';
+const CHANNEL_NOTETAKER_GET_STATE = 'workspace-notetaker-get-state';
+const CHANNEL_NOTETAKER_STATE = 'workspace-notetaker-state';
+const CHANNEL_NOTETAKER_ACTION = 'workspace-notetaker-action';
 
 const MAX_BADGE_COUNT = 9999;
 const MAX_RAW_NOTIFICATION_INPUT = 4096;
@@ -17,6 +20,27 @@ const MAX_NOTIFICATION_BODY_CODE_POINTS = 256;
 const MAX_NOTIFICATION_TAG_CODE_POINTS = 128;
 const MAX_NOTIFICATION_ROUTE_LENGTH = 256;
 const MAX_NAVIGATE_LISTENERS = 16;
+const MAX_NOTETAKER_LISTENERS = 16;
+const MAX_NOTETAKER_ELAPSED_MS = 86_400_000;
+const MAX_NOTETAKER_PENDING_RECORDINGS = 9999;
+
+const ALLOWED_NOTETAKER_PHASES = new Set([
+  'idle',
+  'consent',
+  'preparing',
+  'recording',
+  'paused',
+  'uploading',
+]);
+const ALLOWED_NOTETAKER_ACTIONS = new Set([
+  'openRecordConsent',
+  'pauseRecording',
+  'resumeRecording',
+  'stopRecording',
+  'openQuickAdd',
+  'openSettings',
+  'retryPendingRecordings',
+]);
 
 const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029]/u;
@@ -46,6 +70,37 @@ function readOwnString(obj, key) {
   } catch {
     return undefined;
   }
+}
+
+function readOwnProperty(obj, key) {
+  try {
+    if (!Object.hasOwn(obj, key)) return undefined;
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function clampNonNegativeInt(value, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(max, Math.floor(value));
+}
+
+function sanitizeNotetakerState(raw) {
+  if (!isPlainObject(raw)) return null;
+  const rawPhase = readOwnProperty(raw, 'phase');
+  const phase = typeof rawPhase === 'string' && ALLOWED_NOTETAKER_PHASES.has(rawPhase) ? rawPhase : 'idle';
+  return Object.freeze({
+    phase,
+    elapsedMs: clampNonNegativeInt(readOwnProperty(raw, 'elapsedMs'), MAX_NOTETAKER_ELAPSED_MS),
+    pendingRecordings: clampNonNegativeInt(
+      readOwnProperty(raw, 'pendingRecordings'),
+      MAX_NOTETAKER_PENDING_RECORDINGS,
+    ),
+    meetingsEnabled: readOwnProperty(raw, 'meetingsEnabled') === true,
+    reconnectNeeded: readOwnProperty(raw, 'reconnectNeeded') === true,
+    canRecord: readOwnProperty(raw, 'canRecord') === true,
+  });
 }
 
 function sanitizeNotificationText(value, maxCodePoints) {
@@ -123,6 +178,8 @@ function isSafeRoute(route) {
 
 const navigateEntries = new Set();
 let navigateIpcAttached = false;
+const notetakerEntries = new Set();
+let notetakerIpcAttached = false;
 
 function dispatchNavigateRoute(_event, route) {
   if (!isSafeRoute(route)) return;
@@ -142,6 +199,37 @@ function detachNavigateIpcIfEmpty() {
     navigateIpcAttached = false;
     ipcRenderer.removeListener(CHANNEL_NAVIGATE_ROUTE, dispatchNavigateRoute);
   }
+}
+
+function dispatchNotetakerState(_event, rawState) {
+  const safeState = sanitizeNotetakerState(rawState);
+  if (!safeState) return;
+  const snapshot = Array.from(notetakerEntries);
+  for (const entry of snapshot) {
+    if (entry.removed) continue;
+    try {
+      entry.callback(safeState);
+    } catch {
+      // Isolate throwing callbacks so remaining subscribers still receive Notetaker updates.
+    }
+  }
+}
+
+function detachNotetakerIpcIfEmpty() {
+  if (notetakerEntries.size === 0 && notetakerIpcAttached) {
+    notetakerIpcAttached = false;
+    ipcRenderer.removeListener(CHANNEL_NOTETAKER_STATE, dispatchNotetakerState);
+  }
+}
+
+function invokeNotetakerAction(action) {
+  if (!ALLOWED_NOTETAKER_ACTIONS.has(action)) {
+    return Promise.resolve(false);
+  }
+  return ipcRenderer.invoke(CHANNEL_NOTETAKER_ACTION, action).then(
+    (result) => result === true,
+    () => false,
+  );
 }
 
 const workspaceApi = Object.freeze({
@@ -204,6 +292,40 @@ const workspaceApi = Object.freeze({
       detachNavigateIpcIfEmpty();
     };
   },
+  getNotetakerState: () =>
+    ipcRenderer.invoke(CHANNEL_NOTETAKER_GET_STATE).then(
+      (rawState) => sanitizeNotetakerState(rawState),
+      () => null,
+    ),
+  onNotetakerState: (callback) => {
+    if (typeof callback !== 'function') {
+      return NOOP_UNSUBSCRIBE;
+    }
+    if (notetakerEntries.size >= MAX_NOTETAKER_LISTENERS) {
+      return NOOP_UNSUBSCRIBE;
+    }
+
+    const entry = { callback, removed: false };
+    if (!notetakerIpcAttached) {
+      ipcRenderer.on(CHANNEL_NOTETAKER_STATE, dispatchNotetakerState);
+      notetakerIpcAttached = true;
+    }
+    notetakerEntries.add(entry);
+
+    return () => {
+      if (entry.removed) return;
+      entry.removed = true;
+      notetakerEntries.delete(entry);
+      detachNotetakerIpcIfEmpty();
+    };
+  },
+  openRecordConsent: () => invokeNotetakerAction('openRecordConsent'),
+  pauseRecording: () => invokeNotetakerAction('pauseRecording'),
+  resumeRecording: () => invokeNotetakerAction('resumeRecording'),
+  stopRecording: () => invokeNotetakerAction('stopRecording'),
+  openQuickAdd: () => invokeNotetakerAction('openQuickAdd'),
+  openSettings: () => invokeNotetakerAction('openSettings'),
+  retryPendingRecordings: () => invokeNotetakerAction('retryPendingRecordings'),
 });
 
 contextBridge.exposeInMainWorld('ludyWorkspace', workspaceApi);

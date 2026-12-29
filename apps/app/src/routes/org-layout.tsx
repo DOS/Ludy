@@ -97,6 +97,12 @@ import {
   type VyBackgroundRunStatus,
 } from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
+import {
+  isLudyDesktop,
+  isSafeWorkspaceRoute,
+  onDesktopNavigateRoute,
+  setDesktopBadgeCount,
+} from '../lib/desktop-bridge.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -255,7 +261,23 @@ export function OrgLayout() {
   // The kernel's and finance's (#671).
   const work = useWorkNotifications();
   // The bell counts what Home counts (#3591): a notice that a proposal waits is that proposal, already on the Inbox badge and in Home's list.
-  const workUnread = unreadLabel(unreadNotices(work.data) ?? 0);
+  const desktopBadgeCount = unreadNotices(work.data);
+  const workUnread = unreadLabel(desktopBadgeCount ?? 0);
+  useEffect(() => {
+    if (!isLudyDesktop() || desktopBadgeCount === undefined) return;
+    setDesktopBadgeCount(desktopBadgeCount);
+  }, [desktopBadgeCount]);
+  useEffect(() => {
+    if (!isLudyDesktop()) return;
+    return onDesktopNavigateRoute((route) => {
+      if (!isSafeWorkspaceRoute(route)) return;
+      try {
+        void navigate({ href: route });
+      } catch {
+        // Ignore invalid SPA navigation targets from desktop notifications.
+      }
+    });
+  }, [navigate]);
   const tp = useTranslations('palette');
   const tmw = useTranslations('myWork');
   const f = useFormat();
