@@ -447,25 +447,34 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
 
-    // Topic-unsubscribed contact (without mail_suppression row) must be skipped by external test send.
-    const unsubEmailRows = await admin<{ value_norm: string }>(
-      `SELECT cp.value_norm
-         FROM ludy_kernel.contact_point cp
-         JOIN ludy_email.subscription s ON s.org_id = cp.org_id AND s.contact_point_id = cp.id
-        WHERE cp.org_id = $1::uuid AND cp.id = $2::uuid AND s.status = 'unsubscribed'
-        LIMIT 1`,
-      [owner.orgId, unsubContact.id],
+    // Topic-unsubscribed contact (without mail_suppression row) must be skipped at both enqueue and render time.
+    const optedOutEmail = 'opted-out-ext@example.test';
+    const optedOutContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: optedOutEmail, name: 'Opted Out', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
     );
-    if (unsubEmailRows[0]?.value_norm) {
-      const unsubTestRes = await api.execute<EmailCampaignTestSendResult>(
-        'email.campaign.test_send',
-        { id: camp.id, memberUserIds: [], emails: [unsubEmailRows[0].value_norm] },
-        { actor: asUser(owner.userId), orgId: owner.orgId },
-      );
-      expect(unsubTestRes.queuedCount).toBe(0);
-      expect(unsubTestRes.skippedCount).toBe(1);
-      expect(unsubTestRes.mailedEmails).toEqual([]);
-    }
+    await api.execute(
+      'email.subscription.change',
+      { contactPointId: optedOutContact.id, topicId: topic.id, action: 'opt_out' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const unsubTestRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: [optedOutEmail] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(unsubTestRes.queuedCount).toBe(0);
+    expect(unsubTestRes.skippedCount).toBe(1);
+    expect(unsubTestRes.mailedEmails).toEqual([]);
+
+    const unsubRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      { campaignId: camp.id, testRecipientEmail: optedOutEmail, isExternalTest: true },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(unsubRender.sendable).toBe(false);
+    expect(unsubRender.skipReason).toBe('unsubscribed');
 
     const extTestRes = await api.execute<EmailCampaignTestSendResult>(
       'email.campaign.test_send',
@@ -498,6 +507,22 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         : extMailRows[0]!.payload;
     expect(parsedPayload.campaignRevision).toBe(camp.revision);
     expect(parsedPayload.contentHash).toBe(camp.contentHash);
+    expect(parsedPayload.isExternalTest).toBe(true);
+    expect(parsedPayload.testReplyTo).toBe(owner.email.toLowerCase());
+
+    const replyToRender = await worker.query<{ sendable: boolean; replyTo: string | null; text: string }>(
+      'email.campaign.render_context',
+      {
+        campaignId: camp.id,
+        testRecipientEmail: 'qa-ext@example.test',
+        isExternalTest: true,
+        testReplyTo: owner.email.toLowerCase(),
+      },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(replyToRender.sendable).toBe(true);
+    expect(replyToRender.replyTo).toBe(owner.email.toLowerCase());
+    expect(replyToRender.text).toMatch(/phản hồi email này|Reply to this email/i);
 
     // Pinned revision/contentHash refuses stale renders after draft edits.
     const staleRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
