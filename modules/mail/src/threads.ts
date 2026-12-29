@@ -549,7 +549,10 @@ function foldableWords(search: string): string[] {
 /** What the person typed, as a tsquery for search_tsv: every word as typed, or every word without accents and by its start. */
 function mailSearchQuery(search: string): RawBuilder<unknown> {
   const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search.normalize('NFC')})`;
-  const words = foldableWords(search);
+  // A repeated word, or one that starts another ("a" in "a an"), adds nothing but cost.
+  const words = foldableWords(search).filter(
+    (word, i, all) => !all.some((other, j) => other.startsWith(word) && (other !== word || j < i)),
+  );
   if (words.length === 0) return asTyped;
   const parts: RawBuilder<unknown>[] = [];
   for (let i = 0; i < words.length; i += SEARCH_QUERY_WORDS) {
