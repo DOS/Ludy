@@ -2236,7 +2236,7 @@ export const en = {
         too_large: 'The file exceeds the size limit (2 MB for CSV, 5 MB for XLSX).',
         empty: 'The file has no header row and data rows to import.',
         unterminated_quote: 'Malformed CSV: found an unclosed double quote.',
-        row_column_overflow: 'A row has more columns than the header row. Wrap amounts or text containing commas (for example "1,500,000") or the column delimiter in double quotes and try again.',
+        row_column_overflow: 'A row has more columns than the header. Wrap amounts with commas (e.g. "1,500,000") in double quotes and try again.',
         macro: 'This Excel file contains macros and cannot be imported.',
         formula: 'This Excel file contains formulas. Paste values only and try again.',
         invalid_xlsx: 'Could not read this .xlsx file. Check that it is a valid Excel workbook.',
