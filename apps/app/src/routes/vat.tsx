@@ -1901,7 +1901,7 @@ export function VatPage() {
               <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={tenantReady && data.output.available} />
             </TabsContent>
 
-            <TabsContent value="customs" className="accounting-entry-reveal space-y-6 pt-4">
+            <TabsContent value="customs" keepMounted className="accounting-entry-reveal space-y-6 pt-4">
               <CustomsReconcilePanel
                 orgId={org.data?.orgId ?? ''}
                 slug={slug}

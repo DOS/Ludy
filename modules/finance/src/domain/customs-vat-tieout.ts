@@ -223,13 +223,15 @@ export function computeCustomsVat01Defaults(params: {
 export function buildCustomsDraftVouchers(params: {
   readonly period: string;
   readonly entryDate: string;
+  readonly regime?: string | undefined;
   readonly vnaccsImportVatVnd: string;
   readonly vnaccsImportDutyVnd: string;
   readonly gntImportVatPaidVnd: string;
-  readonly bankAccountCode?: string;
-  readonly inventoryAccountCode?: string;
+  readonly bankAccountCode?: string | undefined;
+  readonly inventoryAccountCode?: string | undefined;
 }): CustomsDraftVoucherPreview[] {
-  const bankAcc = params.bankAccountCode ?? '1121';
+  const defaultBank = params.regime?.toLowerCase() === 'tt99' ? '112' : '1121';
+  const bankAcc = params.bankAccountCode ?? defaultBank;
   const invAcc = params.inventoryAccountCode ?? '156';
   const drafts: CustomsDraftVoucherPreview[] = [];
 
@@ -834,6 +836,7 @@ export function reconcileCustomsImportVat(input: {
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,
     entryDate: periodInfo.to,
+    regime: input.regime,
     vnaccsImportVatVnd: canonical(remImportVat),
     vnaccsImportDutyVnd: canonical(remImportDuty),
     gntImportVatPaidVnd: canonical(remPaidVat),

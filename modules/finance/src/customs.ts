@@ -698,6 +698,7 @@ export const customsStageProposalCommand = defineCommand({
     const drafts = buildCustomsDraftVouchers({
       period: input.period,
       entryDate: input.entryDate,
+      regime,
       vnaccsImportVatVnd: remImportVat.isZero() ? '0' : remImportVat.toFixed(),
       vnaccsImportDutyVnd: remImportDuty.isZero() ? '0' : remImportDuty.toFixed(),
       gntImportVatPaidVnd: remPaidVat.isZero() ? '0' : remPaidVat.toFixed(),

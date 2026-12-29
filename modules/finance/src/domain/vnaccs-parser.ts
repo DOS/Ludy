@@ -1649,6 +1649,7 @@ function normalizeDeclaration(
       ctx.numberLocale === 'auto' &&
       currencyCode !== 'VND' &&
       lineCifVnd === undefined &&
+      lineCifForeign !== undefined &&
       lineCifForeignRaw &&
       /^\d{1,3}[.,]\d{3}$/.test(lineCifForeignRaw)
     ) {
@@ -1735,6 +1736,7 @@ function normalizeDeclaration(
     ctx.numberLocale === 'auto' &&
     currencyCode !== 'VND' &&
     headerCifVnd === undefined &&
+    headerCifForeign !== undefined &&
     headerCifForeignRaw &&
     /^\d{1,3}[.,]\d{3}$/.test(headerCifForeignRaw)
   ) {
@@ -1754,7 +1756,17 @@ function normalizeDeclaration(
         );
       }
     }
-  } else if (headerCifForeign !== undefined) cifVnd = roundVnd(headerCifForeign.times(rateDecimal));
+  } else if (headerCifForeign !== undefined) {
+    cifVnd = roundVnd(headerCifForeign.times(rateDecimal));
+    if (hsLines.length > 0) {
+      const diff = cifVnd.minus(lineCifSum).abs();
+      if (diff.greaterThan(HEADER_VS_LINES_TOLERANCE_VND)) {
+        warnings.push(
+          `Declaration ${declarationNo}: cifForeign * rate (${canonical(cifVnd)}) differs from HS lines sum (${canonical(lineCifSum)}) by ${canonical(diff)} VND`,
+        );
+      }
+    }
+  }
   else if (hsLines.length > 0) cifVnd = roundVnd(lineCifSum);
   else {
     throw new CustomsParseError('MISSING_REQUIRED_FIELD', `Declaration ${declarationNo} must provide cifVnd, cifForeign, or HS lines`);

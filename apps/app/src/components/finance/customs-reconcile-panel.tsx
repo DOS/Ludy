@@ -222,7 +222,9 @@ export function CustomsReconcilePanel({
             existing.direction !== incoming.direction ||
             existing.cifVnd !== incoming.cifVnd ||
             existing.importVatVnd !== incoming.importVatVnd ||
-            existing.importDutyVnd !== incoming.importDutyVnd
+            existing.importDutyVnd !== incoming.importDutyVnd ||
+            existing.sctVnd !== incoming.sctVnd ||
+            existing.envTaxVnd !== incoming.envTaxVnd
           ) {
             setUploadError(t('errors.conflictingDuplicate', { declNo: incoming.declarationNo }));
             return;

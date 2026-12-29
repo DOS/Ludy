@@ -182,6 +182,8 @@ describe('customs-vat-tieout', () => {
     const ruleCodes = res.findings.map((f) => f.ruleCode);
     expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_MISMATCH');
     expect(ruleCodes).toContain('CUSTOMS_VAT_TB_33312_CLOSING_BALANCE');
+    const tt99PayDraft = res.draftVouchers.find((d) => d.kind === 'import_vat_payment');
+    expect(tt99PayDraft?.lines.some((l) => l.account === '112' && l.credit === '8000000')).toBe(true);
 
     expect(() =>
       reconcileCustomsImportVat({
