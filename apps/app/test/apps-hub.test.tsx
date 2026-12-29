@@ -170,6 +170,15 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/tooltip', () => ({
+  Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactNode }) =>
+    render ? <>{render}</> : <>{children}</>,
+  TooltipContent: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="tooltip-content">{children}</div>
+  ),
+}));
+
 vi.mock('@ludy/ui/components/switch', async () => {
   const { createElement: h } = await import('react');
   return {

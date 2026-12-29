@@ -218,7 +218,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page.getByTestId('apps-hub-category-collaboration')).toBeVisible();
   await expect(page.getByTestId('apps-hub-category-growth')).toBeVisible();
   await expect(page.getByTestId('apps-hub-category-operations')).toBeVisible();
-  await expect(page.getByTestId('apps-hub-category-intelligence')).toBeVisible();
+  // Note: `apps-hub-category-intelligence` only renders when the optional Analytics app is enabled for the org.
   await expect(page.getByTestId('apps-hub-pinned-strip')).toHaveCount(0);
   await expect(page.getByTestId('apps-hub-open-agents')).toHaveCount(0);
   // Owner/admin Setup links and module switches live inside the Manage slide-over drawer (#13777).

@@ -894,7 +894,7 @@ export const vi = {
     categoryTabsLabel: 'Lọc theo nhóm ứng dụng',
     manageButton: 'Quản lý',
     manageTitle: 'Quản lý ứng dụng',
-    manageSubtitle: 'Chỉ chủ sở hữu và quản trị viên thấy ngăn này. Tắt ứng dụng sẽ ẩn khỏi toàn công ty nhưng giữ nguyên dữ liệu.',
+    manageSubtitle: 'Chỉ chủ sở hữu và quản trị viên thấy các công tắc này. Tắt ứng dụng sẽ ẩn khỏi toàn công ty nhưng giữ nguyên dữ liệu.',
     manageSubtitleMember: 'Chọn các ứng dụng hiển thị nhanh trên thanh trái của bạn.',
     manageClose: 'Đóng ngăn quản lý ứng dụng',
     manageDone: 'Xong',

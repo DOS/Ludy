@@ -25,6 +25,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { Switch } from '@ludy/ui/components/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
@@ -390,7 +391,7 @@ export function AppsPage() {
             aria-pressed={effectiveCategory === 'all'}
             onClick={() => setCategory('all')}
             className={cn(
-              'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
+              'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
               effectiveCategory === 'all'
                 ? 'bg-accent text-foreground'
                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -406,7 +407,7 @@ export function AppsPage() {
               aria-pressed={effectiveCategory === catId}
               onClick={() => setCategory(catId)}
               className={cn(
-                'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
+                'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
                 effectiveCategory === catId
                   ? 'bg-accent text-foreground'
                   : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -539,22 +540,30 @@ export function AppsPage() {
                 </a>
 
                 {canCustomizeRail && (
-                  <button
-                    type="button"
-                    data-testid={`apps-hub-pin-${entry.appId}`}
-                    aria-pressed={isPinned}
-                    aria-label={pinLabel}
-                    title={isPinned ? tNav('workplace.unpinTooltip') : tNav('workplace.pinTooltip')}
-                    onClick={() => handleTogglePin(entry.appId)}
-                    className={cn(
-                      'absolute top-1/2 right-1.5 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-lg transition-opacity focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:top-2 md:right-2 md:size-7 md:min-h-0 md:min-w-0 md:translate-y-0 md:rounded-md [@media(hover:none)]:top-1/2 [@media(hover:none)]:right-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:-translate-y-1/2',
-                      isPinned
-                        ? 'bg-primary/12 text-primary opacity-100 hover:bg-primary/20'
-                        : 'text-muted-foreground opacity-100 hover:bg-accent hover:text-foreground [@media(hover:hover)]:md:opacity-0 [@media(hover:hover)]:md:group-hover:opacity-100 [@media(hover:hover)]:md:group-focus-within:opacity-100 [@media(hover:hover)]:md:focus-visible:opacity-100',
-                    )}
-                  >
-                    <ProjectIcon name={isPinned ? 'pin' : 'pinOff'} className="size-3.5" />
-                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-testid={`apps-hub-pin-${entry.appId}`}
+                          aria-pressed={isPinned}
+                          aria-label={pinLabel}
+                          onClick={() => handleTogglePin(entry.appId)}
+                          className={cn(
+                            'absolute top-1/2 right-1.5 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-lg transition-opacity focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:top-2 md:right-2 md:size-7 md:min-h-0 md:min-w-0 md:translate-y-0 md:rounded-md [@media(hover:none)]:top-1/2 [@media(hover:none)]:right-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:-translate-y-1/2',
+                            isPinned
+                              ? 'bg-primary/12 text-primary opacity-100 hover:bg-primary/20'
+                              : 'text-muted-foreground opacity-100 hover:bg-accent hover:text-foreground [@media(hover:hover)]:md:opacity-0 [@media(hover:hover)]:md:group-hover:opacity-100 [@media(hover:hover)]:md:group-focus-within:opacity-100 [@media(hover:hover)]:md:focus-visible:opacity-100',
+                          )}
+                        >
+                          <ProjectIcon name={isPinned ? 'pin' : 'pinOff'} className="size-3.5" />
+                        </button>
+                      }
+                    />
+                    <TooltipContent side="top">
+                      {isPinned ? tNav('workplace.unpinTooltip') : tNav('workplace.pinTooltip')}
+                    </TooltipContent>
+                  </Tooltip>
                 )}
               </li>
             );
