@@ -24853,7 +24853,7 @@ export const vi = {
     mergeSearchTruncated: 'Đang hiển thị 100 bản ghi khớp đầu tiên. Hãy nhập từ khóa cụ thể hơn để tìm bản ghi khác.',
     merge: 'Gộp',
     mergeConfirmTitle: 'Gộp bản ghi trùng?',
-    mergeConfirmDescription: 'Gộp {duplicate} vào {keep}. Deal, hoạt động, chứng từ và công nợ sẽ cộng vào bản ghi được giữ lại; không xóa dữ liệu và có thể tách ra lại sau.',
+    mergeConfirmDescription: 'Gộp {duplicate} vào {keep}. Hoạt động, chứng từ và công nợ sẽ cộng vào bản ghi được giữ lại; không xóa dữ liệu và có thể tách ra lại sau. Lưu ý: deal và báo giá gắn với bản ghi bị gộp vẫn nằm trên bản ghi đó cho đến khi tách ra hoặc chuyển.',
     mergeConfirmAction: 'Xác nhận gộp',
     mergeHasDuplicates: 'Đã có bản ghi gộp vào đây nên không gộp tiếp được; hãy gộp các bản ghi khác vào bản ghi này.',
     merged: 'Đã gộp: {name}',
@@ -24861,7 +24861,7 @@ export const vi = {
     unmerge: 'Tách',
     unmergeOf: 'Tách {name} ra',
     hintsTitle: 'Có thể bị trùng',
-    hintsIntro: 'Gộp thì không xóa gì: deal, hoạt động, chứng từ và công nợ vẫn giữ dưới bản ghi được giữ lại, và có thể tách ra lại.',
+    hintsIntro: 'Gộp thì không xóa gì: hoạt động, chứng từ và công nợ cộng vào bản ghi được giữ lại, và có thể tách ra lại. Deal và báo giá gắn với bản ghi bị gộp vẫn nằm trên bản ghi đó.',
     hint: '{duplicate} có thể là {keep}',
     mergeHint: 'Gộp vào {keep}',
     reasons: {

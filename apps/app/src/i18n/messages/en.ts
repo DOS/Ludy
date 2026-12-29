@@ -24824,7 +24824,7 @@ export const en = {
     mergeSearchTruncated: 'Showing the first 100 matching records. Refine your search to find another record.',
     merge: 'Merge',
     mergeConfirmTitle: 'Merge duplicate record?',
-    mergeConfirmDescription: 'Merge {duplicate} into {keep}. Deals, activities, documents, and balances will roll into the kept record; nothing is deleted and you can separate them later.',
+    mergeConfirmDescription: 'Merge {duplicate} into {keep}. Activities, documents, and balances will roll into the kept record; nothing is deleted and you can separate them later. Note: deals and quotes linked to the merged record stay on that record until separated or moved.',
     mergeConfirmAction: 'Confirm merge',
     mergeHasDuplicates: 'Other records are merged into this one, so it cannot be merged further; merge others into it instead.',
     merged: 'Merged: {name}',
@@ -24832,7 +24832,7 @@ export const en = {
     unmerge: 'Separate',
     unmergeOf: 'Separate {name}',
     hintsTitle: 'Possible duplicates',
-    hintsIntro: 'Merging deletes nothing: linked deals, activities, documents, and balances stay under the kept record, and you can separate them again.',
+    hintsIntro: 'Merging deletes nothing: activities, documents, and balances roll into the kept record, and you can separate them again. Deals and quotes linked to the merged record stay on that record.',
     hint: '{duplicate} may be {keep}',
     mergeHint: 'Merge with {keep}',
     reasons: {

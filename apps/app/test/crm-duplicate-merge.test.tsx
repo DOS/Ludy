@@ -396,5 +396,10 @@ describe('CRM duplicate detection and merge (#13855)', () => {
     expect(Object.keys(viMessages.contacts.reasons).sort()).toEqual(
       Object.keys(enMessages.contacts.reasons).sort(),
     );
+    expect(enMessages.contacts.mergeConfirmDescription).not.toContain('Deals, activities');
+    expect(enMessages.contacts.mergeConfirmDescription).toContain('stay on that record');
+    expect(viMessages.contacts.mergeConfirmDescription).toContain('vẫn nằm trên bản ghi đó');
+    expect(enMessages.contacts.hintsIntro).toContain('stay on that record');
+    expect(viMessages.contacts.hintsIntro).toContain('vẫn nằm trên bản ghi đó');
   });
 });
