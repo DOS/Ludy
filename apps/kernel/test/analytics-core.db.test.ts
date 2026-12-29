@@ -659,14 +659,68 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       deltaPct: null,
     });
 
-    // Full calendar month series selection (Dec 1..31) compares against full previous month (Nov 1..30), not Oct 31..Nov 30.
-    const seriesFullMonth = await rt.query<AnalyticsOverviewSeriesView>(
+    // Completed full calendar month (Nov 1..30) compares against full previous month (Oct 1..31), not Oct 2..31.
+    const seriesCompletedMonth = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-11-01', to: '2026-11-30', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesCompletedMonth.comparison?.previousFrom).toBe('2026-10-01');
+    expect(seriesCompletedMonth.comparison?.previousTo).toBe('2026-10-31');
+
+    // Full-month series request for the current incomplete month (Dec 1..31) clamps against today and withholds months[] % deltas.
+    const seriesCurrentMonth = await rt.query<AnalyticsOverviewSeriesView>(
       'analytics.overview.series',
       { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
       { actor: asUser(owner), orgId: org.orgId },
     );
-    expect(seriesFullMonth.comparison?.previousFrom).toBe('2026-11-01');
-    expect(seriesFullMonth.comparison?.previousTo).toBe('2026-11-30');
+    expect(seriesCurrentMonth.comparison?.finance.revenue.deltaPct).toBeNull();
+    expect(seriesCurrentMonth.comparison?.finance.expenses.deltaPct).toBeNull();
+    expect(seriesCurrentMonth.comparison?.marketing.blendedRoas).toBeNull();
+  });
+
+  it('includes prior month-end day when a completed month is shorter than the previous month (#13848)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-monthend-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview MonthEnd Org ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default',
+        [org.orgId],
+      );
+      const entityId = entityRes.rows[0]?.id;
+      const entryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Oct 31 month-end revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+        [org.orgId, entryId, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Oct 31', $3::uuid),
+                ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
+        [org.orgId, entryId, entityId],
+      );
+    });
+
+    const overview = await rt.execute<AnalyticsOverviewView>(
+      'analytics.overview.get',
+      { month: '2026-11', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(overview.comparison?.finance.snapshotPreviousFrom).toBe('2026-10-01');
+    expect(overview.comparison?.finance.snapshotPreviousTo).toBe('2026-10-31');
+    expect(overview.comparison?.finance.revenue.previous).toBe('500');
+    expect(overview.comparison?.finance.profit.previous).toBe('500');
+    expect(overview.comparison?.finance.cash.previous).toBe('500');
   });
 
   it('lists and acknowledges anomaly alerts with RBAC, tenant isolation, idempotency, safe audit, and MODULE_OFF gating (#13848)', async () => {

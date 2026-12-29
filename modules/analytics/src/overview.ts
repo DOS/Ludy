@@ -279,6 +279,7 @@ async function loadCrossAppKpis(
   month: string,
   prevRange: { from: string; to: string },
   timeZone: string,
+  today: string,
 ): Promise<CrossAppKpis> {
   const [orgCurrency, sourceStats, alertStats] = await Promise.all([
     loadOrgCurrency(ctx),
@@ -324,8 +325,6 @@ async function loadCrossAppKpis(
       };
   const prevFinanceRevenue = toMoney(money(prevMonthFinance?.revenue ?? '0'));
   const prevFinanceExpenses = toMoney(money(prevMonthFinance?.costs ?? '0'));
-  const prevFinanceProfit = toMoney(money(financeRes?.profit?.previous ?? prevMonthFinance?.profit ?? '0'));
-  const prevFinanceCash = toMoney(money(financeRes?.cash?.previous ?? '0'));
   // months entries represent full calendar months; cash and profit follow finance.overview's this_month bounds as of range.to.
   const financeFrom = currentMonthRange.from;
   const financeTo = currentMonthRange.to;
@@ -333,10 +332,32 @@ async function loadCrossAppKpis(
   const financePrevTo = prevMonthRange.to;
   const snapshotFrom = financeRes?.from ?? currentMonthRange.from;
   const snapshotTo = financeRes?.to ?? range.to;
-  const snapshotPrevFrom = financeRes?.previousFrom ?? prevMonthRange.from;
-  const snapshotPrevTo = financeRes?.previousTo ?? prevMonthRange.to;
+  let snapshotPrevFrom = financeRes?.previousFrom ?? prevMonthRange.from;
+  let snapshotPrevTo = financeRes?.previousTo ?? prevMonthRange.to;
+  // When a completed month is shorter than the month before it (e.g., Nov vs Oct, Feb vs Jan),
+  // finance.overview's this_month comparison truncates previousTo to the same day number.
+  // Align previous profit with months[] and fetch previous month-end cash balance directly so month-end entries are not dropped.
+  let prevFinanceProfit = toMoney(money(financeRes?.profit?.previous ?? prevMonthFinance?.profit ?? '0'));
+  let prevFinanceCash = toMoney(money(financeRes?.cash?.previous ?? '0'));
+  if (
+    financeRes !== null &&
+    range.to === currentMonthRange.to &&
+    today >= currentMonthRange.to &&
+    snapshotPrevTo < prevMonthRange.to
+  ) {
+    prevFinanceProfit = toMoney(money(prevMonthFinance?.profit ?? financeRes.profit?.previous ?? '0'));
+    const prevMonthEndFinanceRes = await safeQuery<FinanceOverviewShape>(ctx, 'finance.overview', {
+      range: 'this_month',
+      asOf: prevMonthRange.to,
+    });
+    if (prevMonthEndFinanceRes !== null) {
+      prevFinanceCash = toMoney(money(prevMonthEndFinanceRes.cash?.amount ?? financeRes.cash?.previous ?? '0'));
+      snapshotPrevFrom = prevMonthRange.from;
+      snapshotPrevTo = prevMonthRange.to;
+    }
+  }
   // finance.overview.months[] always holds full calendar months; withhold % deltas on incomplete months so partial activity never compares against a full prior month.
-  const isIncompleteFinanceMonth = snapshotTo < financeTo;
+  const isIncompleteFinanceMonth = snapshotTo < financeTo || today < financeTo;
   const rawRevenueDelta = computeKpiDelta(finance.revenue, prevFinanceRevenue);
   const rawExpensesDelta = computeKpiDelta(finance.expenses, prevFinanceExpenses);
   const financeRevenueDelta = isIncompleteFinanceMonth ? { ...rawRevenueDelta, deltaPct: null } : rawRevenueDelta;
@@ -471,6 +492,8 @@ async function loadCrossAppKpis(
     blendedRoas,
   };
 
+  const rawWonDealsCountDelta = computeKpiDelta(String(wonInPeriodCount), String(wonInPrevPeriodCount), 0);
+  const rawWonAmountDelta = computeKpiDelta(toMoney(sum(wonInPeriodAmounts)), toMoney(sum(wonInPrevPeriodAmounts)));
   const comparison: AnalyticsOverviewComparison = {
     timeZone,
     previousFrom: prevRange.from,
@@ -506,8 +529,8 @@ async function loadCrossAppKpis(
       to: range.to,
       previousFrom: prevRange.from,
       previousTo: prevRange.to,
-      wonDealsCount: computeKpiDelta(String(wonInPeriodCount), String(wonInPrevPeriodCount), 0),
-      wonAmount: computeKpiDelta(toMoney(sum(wonInPeriodAmounts)), toMoney(sum(wonInPrevPeriodAmounts))),
+      wonDealsCount: crmTruncated ? { ...rawWonDealsCountDelta, deltaPct: null } : rawWonDealsCountDelta,
+      wonAmount: crmTruncated ? { ...rawWonAmountDelta, deltaPct: null } : rawWonAmountDelta,
       truncated: crmTruncated,
     },
   };
@@ -539,7 +562,7 @@ export const analyticsOverviewGet = defineCommand({
     const today = dateInTimeZone(timeZone, ctx.now.getTime());
     const month = input.month ?? today.slice(0, 7);
     const { range, prevRange } = monthToDateRanges(month, today);
-    const kpis = await loadCrossAppKpis(ctx, range, month, prevRange, timeZone);
+    const kpis = await loadCrossAppKpis(ctx, range, month, prevRange, timeZone, today);
 
     return {
       month,
@@ -609,8 +632,18 @@ export const analyticsOverviewSeries = defineQuery({
       .orderBy('metric_key', 'asc')
       .limit(MAX_SERIES_POINTS)
       .execute();
-    const prevRange = previousPeriodRange(from, to);
-    const kpis = await loadCrossAppKpis(ctx, { from, to }, to.slice(0, 7), prevRange, timeZone);
+    const isIncompleteSeriesMonth = isFullCalendarMonthRange(from, to) && today >= from && today < to;
+    const kpiBounds = isIncompleteSeriesMonth
+      ? monthToDateRanges(from.slice(0, 7), today)
+      : { range: { from, to }, prevRange: previousPeriodRange(from, to) };
+    const kpis = await loadCrossAppKpis(
+      ctx,
+      kpiBounds.range,
+      kpiBounds.range.to.slice(0, 7),
+      kpiBounds.prevRange,
+      timeZone,
+      today,
+    );
 
     const series: AnalyticsDailyMetricPoint[] = rows.map((row) => ({
       date: row.metric_date,
