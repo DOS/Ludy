@@ -535,5 +535,50 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Reporting/thank-you endings after a transfer must NOT defer the transfer to the informed coworker.
+    for (const sep of [', ', '\n']) {
+      for (const tail of ['rồi báo cáo @Vy', ', cảm ơn @Vy']) {
+        const informTransferMsg = `Kiểm tra số dư @Ly${sep}chuyển khoản 5 triệu cho ABC ${tail}`;
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'finance'))).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'gm'))).toBeNull();
+      }
+    }
+
+    // Trailing continuation words ("ngay") at end-of-message or mid-chain still route suffix chains accurately.
+    const suffixFinalModMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly ngay';
+    expect(extractCoworkerSegment(suffixFinalModMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixFinalModMsg, 'finance')).toBe('chuyển khoản 5 triệu; ngay');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixFinalModMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixFinalModMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const suffixMidModMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly ngay; gửi báo giá @Dy';
+    expect(extractCoworkerSegment(suffixMidModMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixMidModMsg, 'finance')).toBe('chuyển khoản 5 triệu; ngay');
+    expect(extractCoworkerSegment(suffixMidModMsg, 'sales')).toBe('gửi báo giá');
+
+    // Comma suffix after an unlisted verb defers an R3 transfer to the next coworker.
+    const unlistedCommaSuffixMsg = 'Cập nhật CRM @Dy, chuyển khoản 5 triệu @Ly';
+    expect(extractCoworkerSegment(unlistedCommaSuffixMsg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(unlistedCommaSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedCommaSuffixMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedCommaSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Conditional transfer starting with a noun ("số dư đủ thì chuyển khoản...") stays gated as R3.
+    const condReadNounR3Msg = 'Kiểm tra @Ly số dư đủ thì chuyển khoản 5 triệu cho ABC; @Dy gửi báo giá';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condReadNounR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(extractCoworkerSegment(condReadNounR3Msg, 'sales')).toBe('gửi báo giá');
   });
 });

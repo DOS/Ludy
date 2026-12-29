@@ -413,19 +413,51 @@ function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], s
   return cleanSegmentText(nfc.slice(allSpans[runEnd]!.end, after ? after.start : nfc.length));
 }
 
+const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;
+
+function stripLeadingContinuation(rawBetween: string): { rest: string; leadMod: string } {
+  const semiIdx = rawBetween.indexOf(';');
+  const nlIdx = rawBetween.indexOf('\n');
+  let breakIdx = -1;
+  if (semiIdx !== -1 && nlIdx !== -1) breakIdx = Math.min(semiIdx, nlIdx);
+  else if (semiIdx !== -1) breakIdx = semiIdx;
+  else if (nlIdx !== -1) breakIdx = nlIdx;
+  if (breakIdx > 0) {
+    const candidate = cleanSegmentText(rawBetween.slice(0, breakIdx));
+    if (candidate.length > 0 && isContinuationTail(candidate)) {
+      return { rest: rawBetween.slice(breakIdx), leadMod: candidate };
+    }
+  }
+  return { rest: rawBetween, leadMod: '' };
+}
+
+function endsWithNonInstructionClause(cleanedBetween: string): boolean {
+  const norm = stripDiacritics(cleanedBetween).replace(/\s+/g, ' ').trim();
+  if (ENDS_WITH_RECIPIENT_OR_CC_RE.test(norm)) return true;
+  const parts = norm
+    .split(CLAUSE_SPLIT_RE)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter((p) => p.length > 0);
+  if (parts.length > 1) {
+    const last = parts[parts.length - 1]!;
+    if (!isLeadingInstruction(last)) return true;
+  }
+  return false;
+}
+
 function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], fromEndIdx: number): boolean {
   let curEnd = fromEndIdx;
   while (curEnd + 1 < allSpans.length) {
-    const rawBetween = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
+    const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
+    const { rest: rawBetween } = curEnd === fromEndIdx ? { rest: rawBetweenFull } : stripLeadingContinuation(rawBetweenFull);
     const cleanedBetween = cleanSegmentText(rawBetween);
     const startsWithSemiOrNl = /^\s*[;\n]/.test(rawBetween);
     const startsWithComma = /^\s*,/.test(rawBetween);
     if (!startsWithSemiOrNl && !startsWithComma) return false;
     if (isTrivialOrClosingRemark(cleanedBetween)) return false;
     if (startsWithComma && !isLeadingInstruction(cleanedBetween)) return false;
-    // Do not defer a clause that ends in a cc or recipient marker (e.g. "..., cc @Vy" or "... cho @Dy").
-    const betweenNorm = stripDiacritics(cleanedBetween).replace(/\s+/g, ' ').trim();
-    if (ENDS_WITH_RECIPIENT_OR_CC_RE.test(betweenNorm)) return false;
+    // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
+    if (endsWithNonInstructionClause(cleanedBetween)) return false;
 
     const betweenIsAction = isLeadingInstruction(cleanedBetween);
     let nextEnd = curEnd + 1;
@@ -445,7 +477,7 @@ function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], from
     }
     const nextAfter = allSpans[nextEnd + 1];
     const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
-    if (isTrivialOrClosingRemark(nextTrailing)) return true;
+    if (isTrivialOrClosingRemark(nextTrailing) || (!nextAfter && isContinuationTail(nextTrailing))) return true;
     if (!nextAfter) return false;
     curEnd = nextEnd;
   }
@@ -472,6 +504,20 @@ export function extractCoworkerSegment(
     return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
   }
 
+  // Precompute connector-only adjacent run ends and trailing slices once in O(n) to avoid quadratic rescans.
+  const nSpans = allSpans.length;
+  const runEndFrom = new Int32Array(nSpans);
+  runEndFrom[nSpans - 1] = nSpans - 1;
+  for (let i = nSpans - 2; i >= 0; i -= 1) {
+    const gap = nfc.slice(allSpans[i]!.end, allSpans[i + 1]!.start);
+    runEndFrom[i] = isConnectorOnlyGap(cleanSegmentText(gap)) ? runEndFrom[i + 1]! : i;
+  }
+  const runTrailingFrom = (startIdx: number): string => {
+    const endIdx = runEndFrom[startIdx]!;
+    const after = allSpans[endIdx + 1];
+    return cleanSegmentText(nfc.slice(allSpans[endIdx]!.end, after ? after.start : nfc.length));
+  };
+
   const segments: string[] = [];
   let otherGroupClaimed = false;
   let sawBareGroup = false;
@@ -490,6 +536,8 @@ export function extractCoworkerSegment(
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
+    const cachedRunTrailing = runTrailingFrom(groupStartIdx);
+    const cachedRunHasText = !isTrivialTrailingText(cachedRunTrailing);
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
       const cleanedGap = cleanSegmentText(gap);
@@ -497,13 +545,11 @@ export function extractCoworkerSegment(
         break;
       }
       if (leadingIsNonGreeting) {
-        const runTrailing = getAdjacentRunTrailing(nfc, allSpans, groupEndIdx + 1);
-        const runHasText = !isTrivialTrailingText(runTrailing);
         // Break across ';' or newline whenever the leading text is not a greeting/bare verb and the following
         // run has its own instruction (so "Cập nhật CRM @Dy; @Ly chuyển khoản 5 triệu" splits cleanly while
         // "Chào team\n@Vy\n@Ly\ntóm tắt doanh thu" and "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stay shared).
         if (/[;\n]/.test(gap)) {
-          if (runHasText) break;
+          if (cachedRunHasText) break;
         } else {
           // Break across an explicit ',', 'và', or 'and' separator when the leading instruction is an action
           // (or any non-greeting followed by an R2/R3 action) and the following run is not a continuation tail.
@@ -511,9 +557,9 @@ export function extractCoworkerSegment(
           const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
           if (
             hasExplicitSep &&
-            runHasText &&
-            !isContinuationTail(runTrailing) &&
-            (leadingIsAction || detectR2R3ActionIntent(runTrailing) !== null)
+            cachedRunHasText &&
+            !isContinuationTail(cachedRunTrailing) &&
+            (leadingIsAction || detectR2R3ActionIntent(cachedRunTrailing) !== null)
           ) {
             break;
           }
@@ -525,13 +571,19 @@ export function extractCoworkerSegment(
 
     const lastSpan = allSpans[groupEndIdx]!;
     const nextSpan = allSpans[groupEndIdx + 1];
-    const rawTrailing = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
+    const rawTrailingFull = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
+    const { rest: rawTrailing, leadMod } =
+      hadDeferredLeading && nextSpan ? stripLeadingContinuation(rawTrailingFull) : { rest: rawTrailingFull, leadMod: '' };
     let trailingText = cleanSegmentText(rawTrailing);
     let hasTrailing = !isTrivialTrailingText(trailingText);
+    const effectiveLeading = leadMod.length > 0 ? `${leadingText}; ${leadMod}` : leadingText;
 
-    // For suffix-style instructions and 3+ coworker chains separated by ';', newline (gated on leadingIsNonGreeting
-    // so unlisted verbs like "Cập nhật CRM @Dy; chuyển khoản 5 triệu @Ly" defer cleanly), or ',' (gated on leadingIsAction).
-    const canDeferLeading = /^\s*[;\n]/.test(rawTrailing) ? leadingIsNonGreeting : leadingIsAction;
+    // For suffix-style instructions and 3+ coworker chains separated by ';', newline, or ',' (gated on
+    // leadingIsNonGreeting when the trailing clause itself is an R2/R3 action, else leadingIsAction for ',').
+    const canDeferLeading =
+      /^\s*[;\n]/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
+        ? leadingIsNonGreeting
+        : leadingIsAction;
     if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(nfc, allSpans, groupEndIdx)) {
       deferredLeading = trailingText;
       trailingText = '';
@@ -540,15 +592,16 @@ export function extractCoworkerSegment(
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
-        const semiJoined = `${leadingText}; ${trailingText}`;
-        const spaceJoined = `${leadingText} ${trailingText}`;
+        const semiJoined = `${effectiveLeading}; ${trailingText}`;
+        const spaceJoined = `${effectiveLeading} ${trailingText}`;
         const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
         const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
         const isSplitReadVerbObject =
           !/^\s*[,;:\n]/.test(rawTrailing) &&
-          BARE_READ_VERB_RE.test(stripDiacritics(leadingText).trim()) &&
+          BARE_READ_VERB_RE.test(stripDiacritics(effectiveLeading).trim()) &&
           !IMPERATIVE_START_RE.test(trailingNoPolite) &&
-          (!trailingHasRisk || NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim()));
+          (!trailingHasRisk ||
+            (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
         const chosen =
           isSplitReadVerbObject ||
           actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
@@ -557,7 +610,7 @@ export function extractCoworkerSegment(
             : semiJoined;
         segments.push(chosen);
       } else if (hasLeading) {
-        segments.push(leadingText);
+        segments.push(effectiveLeading);
       } else if (hasTrailing) {
         segments.push(trailingText);
       } else if (groupStartIdx > 0 || trailingText.length > 0) {
