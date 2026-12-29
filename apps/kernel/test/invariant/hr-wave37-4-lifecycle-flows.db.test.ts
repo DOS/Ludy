@@ -77,15 +77,20 @@ suite('Wave 37-4 HR lifecycle flow security invariants (#13754)', () => {
     const adminUrl = base.toString();
 
     await migrate({ adminUrl, dir: MIGRATIONS });
-    adminPool = createRawPool(adminUrl, 4);
-    ids = await resolveDbIdentifiers(adminPool);
-    await setActiveRolePasswords(adminUrl, ids, {
-      app: 'inv-app-pw',
-      worker: 'inv-worker-pw',
-    });
+    ids = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' }, ids);
 
-    appPool = createDbPool(adminUrl, ids.appRole, 'inv-app-pw', 4);
-    workerPool = createDbPool(adminUrl, ids.workerRole, 'inv-worker-pw', 4);
+    const appUrl = new URL(adminUrl);
+    appUrl.username = ids.roleName('ludy_app');
+    appUrl.password = 'inv-app-pw';
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = ids.roleName('ludy_worker');
+    workerUrl.password = 'inv-worker-pw';
+
+    adminPool = createRawPool({ connectionString: adminUrl, max: 4 });
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 });
 
     const db = createDb(appPool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({

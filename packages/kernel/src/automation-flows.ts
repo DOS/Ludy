@@ -7518,7 +7518,7 @@ export const flowScheduleCandidates = defineCommand({
         let afterDueDate: string | null = null;
         let afterEmployeeId: string | null = null;
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
-          const { rows: lifecycleRows } = await sql<HrLifecycleSnapshotRow>`
+          const snapshotResult: { rows: HrLifecycleSnapshotRow[] } = await sql<HrLifecycleSnapshotRow>`
             SELECT
               employee_id,
               employment_id,
@@ -7543,6 +7543,7 @@ export const flowScheduleCandidates = defineCommand({
               ${afterDueDate}::date,
               ${afterEmployeeId}::uuid
             )`.execute(ctx.trx);
+          const lifecycleRows = snapshotResult.rows;
           if (lifecycleRows.length === 0) break;
 
           const pageEntries = lifecycleRows.map((row) => {
