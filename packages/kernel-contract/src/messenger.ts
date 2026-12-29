@@ -185,6 +185,11 @@ export const zMessengerMessageGetInput = z.strictObject({
 });
 export type MessengerMessageGetInput = z.infer<typeof zMessengerMessageGetInput>;
 
+export const zMessengerMessageChannelsInput = z.strictObject({
+  messageIds: z.array(zId).max(100),
+});
+export type MessengerMessageChannelsInput = z.infer<typeof zMessengerMessageChannelsInput>;
+
 export const zMessengerMessageListInput = z
   .strictObject({
     channelId: zId,
@@ -388,6 +393,13 @@ export const zMessengerMessageSystemPostResult = z.object({
   deduplicated: z.boolean(),
 });
 export type MessengerMessageSystemPostResult = z.infer<typeof zMessengerMessageSystemPostResult>;
+
+export const zMessengerMessageChannelRef = z.strictObject({
+  messageId: zId,
+  channelId: zId,
+  parentMessageId: zId.nullable(),
+});
+export type MessengerMessageChannelRef = z.infer<typeof zMessengerMessageChannelRef>;
 
 export const zMessengerMessageListResult = z.object({
   items: z.array(zMessengerMessageView),
