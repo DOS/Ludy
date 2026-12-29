@@ -4,6 +4,7 @@
 // and character limits so untrusted customer spreadsheets stay bounded in time and memory.
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { parseCsv } from '@ludy/l10n-vn';
+import { decodeText } from './win1258.ts';
 import { XlsxError, readSheetAt, serialToDate, type SheetCell, type XlsxLimits } from './xlsx.ts';
 
 const XLSX_TEXT_LIMITS: XlsxLimits = {
@@ -30,12 +31,8 @@ export function readCsvText(bytes: Uint8Array): { text: string; sheets: number; 
   if (!utf16 && bytes.includes(0)) {
     throw new XlsxError('Tệp CSV chứa ký tự rỗng (NUL), bị từ chối');
   }
-  let decoded: string;
-  try {
-    decoded = new TextDecoder(utf16 ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    throw new XlsxError('Tệp CSV không phải bảng mã UTF-8 hợp lệ');
-  }
+  const decoded = decodeText(bytes);
+  if (decoded === null) throw new XlsxError('Tệp CSV không phải bảng mã UTF-8 hoặc Windows-1258 hợp lệ');
   const grid = parseCsv(decoded);
   const lines: string[] = ['[Sheet: CSV]'];
   const rowNos = [...grid.keys()].sort((a, b) => a - b);

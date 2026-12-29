@@ -48,6 +48,10 @@ export const EXTRACT_LIMITS = {
   // every entry is decompressed. Base64 grows the entries by a third, which still fits maxResponseBytes.
   maxArchiveEntries: 500,
   maxArchiveTotalBytes: 40 * MiB,
+  // The tax portal downloads a ZIP of ZIPs (#13830): archives this many levels inside the uploaded one are opened, within
+  // the two limits above for everything together, unless they decompress to more than this many times their size.
+  maxNestedZipDepth: 1,
+  maxNestedZipRatio: 100,
   // The tax portal's invoice list (#465): an .xlsx of at most this size, with at most this many invoice rows. The
   // portal searches about a month at a time, so a month of a small company's purchases is far below either.
   maxPortalListBytes: 10 * MiB,
@@ -191,7 +195,8 @@ export function isReservedSigningTagKey(key: string): boolean {
 
 // Why the sandbox did not return an entry of an archive. The whole archive is refused instead (as invalid) when an
 // entry name escapes the archive (an absolute path, a drive letter or a .. segment), entries overlap, it is ZIP64 or
-// split, or it holds more entries or decompressed bytes than allowed.
+// split, or it holds more entries or decompressed bytes than allowed. nested_archive: an archive inside the archive that
+// is not opened (not a ZIP, too deep, or over the limits); the files of one that is opened are entries of their own.
 export const ARCHIVE_REJECTIONS = ['encrypted', 'unsupported_method', 'nested_archive', 'too_large', 'corrupt'] as const;
 export type ArchiveRejection = (typeof ARCHIVE_REJECTIONS)[number];
 

@@ -12,6 +12,7 @@
 // a JS number, and a number cell whose style is a date format is marked as a date so the caller can turn the serial
 // into a calendar day. Formulas are never evaluated; their cached value is read like any other.
 import { XMLParser } from 'fast-xml-parser';
+import { readLegacySheetAt } from './legacy-xls.ts';
 import { ArchiveError, readZipParts } from './zip.ts';
 
 const MiB = 1024 * 1024;
@@ -69,12 +70,6 @@ export interface Sheet {
   date1904: boolean;
   // true when rows or columns were clipped to limits (set when truncateRows is enabled or columns exceed maxColumns).
   truncated?: boolean;
-}
-
-const OLE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-
-function startsWith(bytes: Uint8Array, signature: number[]): boolean {
-  return bytes.length >= signature.length && signature.every((b, i) => bytes[i] === b);
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: false });
@@ -159,7 +154,7 @@ function resolveTarget(target: string): string {
 }
 
 // Built-in number formats that show a date or a time (ECMA-376 Part 1, 18.8.30).
-const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+export const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
 
 // A custom format code shows a date when, outside quoted text, escapes and [colour] or [$-locale] blocks, it has a
 // day, month or year token.
@@ -180,7 +175,7 @@ interface CellStyles {
   padded: Map<number, number>;
 }
 
-const ZERO_PAD_FORMAT = /^0{6,30}$/;
+export const ZERO_PAD_FORMAT = /^0{6,30}$/;
 
 function cellStyles(styles: Uint8Array | undefined): CellStyles {
   const dated = new Set<number>();
@@ -721,9 +716,9 @@ export function readFirstSheet(bytes: Uint8Array, limits: XlsxLimits = XLSX_LIMI
 // The sheet at a 0-based position of the workbook, null when the workbook has fewer sheets. A report of a marketplace keeps its per-order table on a later sheet (a Summary comes first), so
 // a reader that looks for a table asks for the sheets in turn, a few at most; each call reads the workbook's parts again within the same byte limits.
 export function readSheetAt(bytes: Uint8Array, index: number, limits: XlsxLimits = XLSX_LIMITS): Sheet | null {
-  if (startsWith(bytes, OLE_SIGNATURE)) {
-    throw new XlsxError('Đây là tệp Excel 97-2003 (.xls); hãy mở bằng Excel và lưu lại dạng .xlsx rồi tải lên');
-  }
+  // An old .xls, in any of its three forms (#13830), by its content: the name is not known here.
+  const legacy = readLegacySheetAt(bytes, index, limits);
+  if (legacy !== undefined) return legacy;
   const zip = { maxEntries: 500, maxTotalBytes: limits.maxTotalBytes, maxEntryBytes: limits.maxPartBytes };
   let parts: Map<string, Uint8Array>;
   try {

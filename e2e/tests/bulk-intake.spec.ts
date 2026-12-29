@@ -23,8 +23,8 @@ test('upload a ZIP of e-invoices with loose files and follow each file to its pr
   await test.step('upload a ZIP and two XML files in one go', async () => {
     const zip = buildZip([
       { name: 'thang-10/hd-5001.xml', data: invoice(5001) },
-      { name: 'thang-10/hd-5002.xml', data: invoice(5002) },
-      { name: 'thang-10/kem-theo.zip', data: buildZip([{ name: 'a.xml', data: invoice(5009) }]) },
+      // The portal's ZIP of ZIPs (#13830): the first level is opened, a second one is not.
+      { name: 'thang-10/kem-theo.zip', data: buildZip([{ name: 'hd-5002.xml', data: invoice(5002) }, { name: 'lop-2.zip', data: buildZip([{ name: 'a.xml', data: invoice(5009) }]) }]) },
       { name: 'thang-10/ghi-chu.txt', data: 'Hoa don thang 10' },
     ]);
     await page.locator('input[type=file]').setInputFiles([
