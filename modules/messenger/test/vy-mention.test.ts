@@ -479,5 +479,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     // An earlier bare mention in the same clause must not steal continuation lines from the group that claimed text.
     const bareBeforeActiveMsg = '@Vy. @Dy gửi báo giá\ncho khách ABC';
     expect(extractCoworkerSegment(bareBeforeActiveMsg, 'sales')).toBe('gửi báo giá; cho khách ABC');
+
+    // No separator between adjacent mentions with a comma after the last mention keeps both clauses shared.
+    const sharedWithFollowupMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly, kiểm tra lại số dư trước nhé';
+    expect(extractCoworkerSegment(sharedWithFollowupMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; kiểm tra lại số dư trước nhé',
+    );
+    expect(extractCoworkerSegment(sharedWithFollowupMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; kiểm tra lại số dư trước nhé',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedWithFollowupMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedWithFollowupMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Three-coworker split chooses the explicit comma boundary rather than always isolating only the last mention.
+    const trioSplitMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy và @Uy tóm tắt chiến dịch';
+    expect(extractCoworkerSegment(trioSplitMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(trioSplitMsg, 'sales')).toBe('tóm tắt chiến dịch');
+    expect(extractCoworkerSegment(trioSplitMsg, 'marketing')).toBe('tóm tắt chiến dịch');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSplitMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSplitMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSplitMsg, 'marketing'))).toBeNull();
+
+    // Verb-object R2 phrases split by inline mentions remain gated as R2.
+    const splitVerbObjectMsg = 'Gửi @Dy @Vy báo giá cho khách ABC';
+    expect(extractCoworkerSegment(splitVerbObjectMsg, 'sales')).toBe('Gửi báo giá cho khách ABC');
+    expect(extractCoworkerSegment(splitVerbObjectMsg, 'gm')).toBe('Gửi báo giá cho khách ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(splitVerbObjectMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(splitVerbObjectMsg, 'gm'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
   });
 });

@@ -333,6 +333,35 @@ function isIndependentActionClause(text: string): boolean {
   return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
+/**
+ * Returns the split index inside `groupSpans` when an explicit separator (`,`, `và`, or `and`) separates
+ * the coworkers handling a leading action from the coworkers handling a trailing independent action.
+ * Returns -1 when there is no explicit separator, when the trailing text starts with `,` or `:`, or when
+ * multiple commas make the split ambiguous.
+ */
+function findActionSplitIndex(
+  nfc: string,
+  groupSpans: readonly MatchedSpan[],
+  trailingRawAfterLast: string,
+): number {
+  if (groupSpans.length < 2) return -1;
+  if (/^\s*[,:]/.test(trailingRawAfterLast)) return -1;
+
+  const commaIndices: number[] = [];
+  const sepIndices: number[] = [];
+  for (let i = 0; i + 1 < groupSpans.length; i += 1) {
+    const gap = stripDiacritics(nfc.slice(groupSpans[i]!.end, groupSpans[i + 1]!.start)).toLowerCase();
+    const hasComma = gap.includes(',');
+    const hasConj = /\b(?:va|and)\b/.test(gap);
+    if (hasComma) commaIndices.push(i + 1);
+    if (hasComma || hasConj) sepIndices.push(i + 1);
+  }
+
+  if (commaIndices.length === 1) return commaIndices[0]!;
+  if (commaIndices.length === 0 && sepIndices.length === 1) return sepIndices[0]!;
+  return -1;
+}
+
 function isConnectorOnlySegment(cleaned: string): boolean {
   if (cleaned.length === 0) return true;
   const normCheck = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
@@ -515,22 +544,25 @@ export function extractCoworkerSegment(
 
       const gLast = groupSpans[groupSpans.length - 1]!;
       const gNext = clauseSpans[gEnd + 1];
-      const gTrailing = cleanSegmentText(nfc.slice(gLast.end, gNext ? gNext.start : clause.end));
+      const gTrailingRaw = nfc.slice(gLast.end, gNext ? gNext.start : clause.end);
+      const gTrailing = cleanSegmentText(gTrailingRaw);
       const gHasTrailing = !isTrivialTrailingText(gTrailing);
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
-      if (
+      const splitIdx =
         gStart === 0 &&
         gHasUnclaimedLeading &&
         gHasTrailing &&
-        groupSpans.length > 1 &&
         isIndependentActionClause([...pendingText, gLeading].join('; ')) &&
         isIndependentActionClause(gTrailing)
-      ) {
-        // Split e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá" or "... @Ly, @Dy tóm tắt hội thoại":
-        // only when BOTH the leading text (including pending lines) and the trailing text are independent actions,
-        // so greetings/prefaces like "Chào @Vy và @Ly, ..." or "Nhờ @Ly và @Dy ..." remain shared.
-        const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, -1).map((s) => s.key));
+          ? findActionSplitIndex(nfc, groupSpans, gTrailingRaw)
+          : -1;
+
+      if (splitIdx > 0) {
+        // Split only at an unambiguous explicit separator (',', 'và', or 'and') when BOTH sides are independent
+        // actions, e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy và @Uy tóm tắt chiến dịch".
+        const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, splitIdx).map((s) => s.key));
+        const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(splitIdx).map((s) => s.key));
         for (const k of pendingMentions) earlierKeys.add(k);
         const earlierParts: string[] = [];
         if (pendingText.length > 0) {
@@ -539,8 +571,8 @@ export function extractCoworkerSegment(
         }
         earlierParts.push(gLeading);
         addFor(earlierKeys, earlierParts.join('; '));
-        addFor([gLast.key], gTrailing);
-        lastActiveKeys = new Set([gLast.key]);
+        addFor(laterKeys, gTrailing);
+        lastActiveKeys = laterKeys;
         pendingMentions = new Set();
       } else if (gHasUnclaimedLeading || gHasTrailing) {
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
@@ -556,7 +588,16 @@ export function extractCoworkerSegment(
         }
         if (gHasUnclaimedLeading) parts.push(gLeading);
         if (gHasTrailing) parts.push(gTrailing);
-        addFor(targetKeys, parts.join('; '));
+        const semiJoined = parts.join('; ');
+        // Guard against verb-object R2/R3 phrases split by inline mentions (e.g. "Gửi @Dy @Vy báo giá cho khách ABC").
+        const spaceJoined = parts.join(' ');
+        const chosen =
+          parts.length > 1 &&
+          detectR2R3ActionIntent(semiJoined) === null &&
+          detectR2R3ActionIntent(spaceJoined) !== null
+            ? spaceJoined
+            : semiJoined;
+        addFor(targetKeys, chosen);
         lastActiveKeys = targetKeys;
       } else if (pendingText.length > 0) {
         addFor(groupKeys, pendingText.join('; '));
