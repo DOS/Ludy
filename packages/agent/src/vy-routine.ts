@@ -325,6 +325,7 @@ export const VY_ROUTINE_DRAFT_DOMAIN_READS = [
   'ads_summary',
   'projects_today',
   'signals_open',
+  'sign_ops_pulse',
 ] as const;
 export type VyRoutineDraftDomainRead = (typeof VY_ROUTINE_DRAFT_DOMAIN_READS)[number];
 
@@ -460,6 +461,7 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
   crm_sales_week: { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
   social_summary: { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
   ads_summary: { stepKey: 'uy_ads', coworkerKey: 'marketing', domainRead: 'ads_summary', actionKind: 'none' },
+  sign_ops_pulse: { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
 });
 
 function isValidDraftIanaTimezone(tz: string | undefined | null): tz is string {
@@ -965,9 +967,11 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasProjects = /\b(?:du\s+an|dau\s+viec|teamwork|cham\s+tien\s+do|blocker|blockers|tasks?|project|projects)\b/.test(folded);
   const hasWeeklySummary = /\b(?:tong\s+ket\s+tuan|weekly\s+(?:summary|brief|report))\b/.test(folded);
   const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(folded);
+  const hasSignOps = /\b(?:esign|ky\s+ket(?!\s+chuyen)|gia\s+han\s+hop\s+dong|niem\s+phong|post[- ]?seal|contract\s+renewals?)\b/.test(folded);
   if (hasProjects) addStep('projects_today', reviewAction);
   if (hasWeeklySummary) addStep('today_weekly', 'none');
   if (hasSignals) addStep('signals_open', 'none');
+  if (hasSignOps) addStep('sign_ops_pulse', 'none');
 
   // Always include Vy coordination step first when none of Vy's steps were explicitly matched.
   const hasGmStep = steps.some((s) => s.coworkerKey === 'gm');
@@ -1098,7 +1102,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open] and actionKind in [none, review_task].',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, sign_ops_pulse] and actionKind in [none, review_task].',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',

@@ -218,6 +218,22 @@ export function DyTriageBadge({
   const uiLocale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const crmInstalled = Boolean(installedModules()?.includes('crm'));
   const orgSlug = activeOrg();
+  const threadKey = `${orgSlug ?? ''}:${conversation.id}:${conversation.lastSeq}`;
+  const [staleThreadKeys, setStaleThreadKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const markStale = (key: string) =>
+    setStaleThreadKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const clearStale = (key: string) =>
+    setStaleThreadKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   const dyClient = (client as { crm?: { dyCskh?: typeof client.crm.dyCskh } }).crm?.dyCskh;
   const hasApi = Boolean(dyClient?.triageConversation && dyClient?.triageGet);
   const enabled = crmInstalled && hasApi && Boolean(orgSlug) && !paused && conversation.lastSeq > 0;
@@ -229,22 +245,29 @@ export function DyTriageBadge({
       if (canWrite) {
         const expectedOrg = orgSlug;
         const expectedEpoch = activeOrgEpoch();
+        const expectedThreadKey = threadKey;
         const res = await dyClient.triageConversation({
           conversationId: conversation.id,
           locale: uiLocale,
         });
         if (res.persisted || res.ai === 'cached') {
+          if (isSameOrgEpoch(expectedOrg, expectedEpoch)) {
+            clearStale(expectedThreadKey);
+          }
           showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
-        } else if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
+          return res.triage;
+        }
+        if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
+          markStale(expectedThreadKey);
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, expectedOrg] });
         }
-        return res.triage;
+        return null;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
       return res.triage;
     },
     enabled,
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (canWrite && query.state.data == null ? 0 : 10 * 60_000),
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -258,26 +281,57 @@ export function DyTriageBadge({
         force: true,
       });
     },
-    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onMutate: () => {
+      const org = activeOrg();
+      return {
+        org,
+        orgEpoch: activeOrgEpoch(),
+        threadKey,
+        triageKey: ['crm', 'dyCskh', 'triage', org, conversation.id, conversation.lastSeq, uiLocale] as const,
+      };
+    },
     onSuccess: (res, _vars, context) => {
       if (!context || !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (!res.persisted) {
+        markStale(context.threadKey);
         if (context.org) {
+          queryClient.setQueryData(context.triageKey, null);
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, context.org] });
         }
+        toast(t('triage.staleNotice'), 'error');
         return;
       }
-      queryClient.setQueryData(
-        ['crm', 'dyCskh', 'triage', orgSlug, conversation.id, conversation.lastSeq, uiLocale],
-        res.triage,
-      );
+      clearStale(context.threadKey);
+      queryClient.setQueryData(context.triageKey, res.triage);
       showTriageInList(context.org, context.orgEpoch, conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
     },
   });
 
   const triage = isDyConversationTriage(triageQuery.data) ? triageQuery.data : null;
-  if (!crmInstalled || !triage) return null;
+  if (!crmInstalled) return null;
+  if (!triage) {
+    if (canWrite && staleThreadKeys.has(threadKey)) {
+      return (
+        <div className="inline-flex flex-col items-start gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 text-xs', TOUCH_BUTTON)}
+            loading={refresh.isPending}
+            data-testid="conversation-dy-triage-retry"
+            onClick={() => refresh.mutate()}
+          >
+            {t('triage.refresh')}
+            <span className="sr-only"> ({t('triage.staleNotice')})</span>
+          </Button>
+          {refresh.error && <ErrorText>{errorMessage(refresh.error)}</ErrorText>}
+        </div>
+      );
+    }
+    return null;
+  }
 
   const variant = badgeVariantForTriage(triage.intent, triage.tier);
   const intentLabel = t(`triage.intent.${triage.intent}`);

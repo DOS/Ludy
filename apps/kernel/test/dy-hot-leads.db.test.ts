@@ -222,6 +222,29 @@ suite('hot leads of the Inbox list (#13721)', () => {
 
     await o.next(id, 2, 'Hàng giao bị lỗi, mình muốn khiếu nại');
     expect(await o.hot(o.owner, [id])).toEqual([]);
+
+    // First triage with no prior stored dy_triage rejects with CONVERSATION_TRIAGE_STALE when last_seq advanced (#13746),
+    // instead of returning normalizedTriage and falsely reporting persisted: true.
+    const freshId = await o.thread(['Shop báo giá giúp mình']);
+    await o.next(freshId, 2, 'Thêm một tin mới nữa');
+    await expect(
+      o.save(freshId, { intent: 'pricing_quote', score: 85, tier: 'hot', lastSeq: 1 }),
+    ).rejects.toMatchObject({ status: 409, code: 'CONVERSATION_TRIAGE_STALE' });
+    const freshRow = await rows<{ dy_triage: unknown }>(
+      'SELECT dy_triage FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2',
+      [o.orgId, freshId],
+    );
+    expect(freshRow[0]?.dy_triage).toBeNull();
+
+    // Even when a prior stored dy_triage exists, if last_seq advanced and the stored triage matches the submitted
+    // lastSeq + triagedAt, triage_save rejects with CONVERSATION_TRIAGE_STALE so callers never report persisted: true.
+    const matchId = await o.thread(['Shop báo giá giúp mình']);
+    const sameTs = '2026-12-29T12:00:00.000Z';
+    await o.save(matchId, { intent: 'pricing_quote', score: 80, tier: 'hot', lastSeq: 1, triagedAt: sameTs });
+    await o.next(matchId, 2, 'Tin mới sau đó');
+    await expect(
+      o.save(matchId, { intent: 'pricing_quote', score: 80, tier: 'hot', lastSeq: 1, triagedAt: sameTs }),
+    ).rejects.toMatchObject({ status: 409, code: 'CONVERSATION_TRIAGE_STALE' });
   });
 
   it('rejects an oversized batch', async () => {

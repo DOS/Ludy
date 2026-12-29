@@ -1059,7 +1059,7 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
         provider: 'facebook_page',
         externalAccountId: pageId,
         displayName: 'Tiệm Bánh Moderation Replay',
-        scopes: ['pages_manage_engagement', 'pages_messaging'],
+        scopes: ['pages_read_user_content', 'pages_manage_engagement', 'pages_messaging'],
         expiresAt: null,
         credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
       },
