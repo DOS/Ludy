@@ -67,7 +67,7 @@ export function buildHubTodayMeetings(
 ): HubTodayList {
   if (!Array.isArray(items)) return { meetings: [], more: 0 };
   const left = (items as readonly CalendarGridItem[])
-    .filter((item) => isMeetingToAttend(item) && Date.parse(item.endsAt) > nowMs)
+    .filter((item) => isMeetingToAttend(item) && Number.isFinite(Date.parse(item.startsAt)) && Date.parse(item.endsAt) > nowMs)
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
   const meetings = left.slice(0, max).map((item): HubTodayMeeting => {
     const joinUrl = safeCalendarJoinUrl(item.joinUrl);

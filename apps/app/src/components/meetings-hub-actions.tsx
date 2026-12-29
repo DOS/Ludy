@@ -78,18 +78,14 @@ export interface MeetingsHubQuickActionsBarProps {
 // The look of one tile of the grid: a full-width outline button with its label over one line of help.
 const TILE_CLASS = 'h-auto max-md:min-h-11 w-full flex-col items-start justify-start gap-0.5 whitespace-normal px-3 py-2.5 text-left';
 
-function TileText({ id, label, hint }: { id: string; label: string; hint: string }) {
+function TileText({ label, hint }: { label: string; hint: string }) {
   return (
     <>
-      <span id={`${id}-label`}>{label}</span>
-      <span id={`${id}-hint`} className="text-xs font-normal text-muted-foreground">
-        {hint}
-      </span>
+      <span className="block">{label}</span>
+      <span className="block text-xs font-normal text-muted-foreground">{hint}</span>
     </>
   );
 }
-
-const tileNaming = (id: string) => ({ 'aria-labelledby': `${id}-label`, 'aria-describedby': `${id}-hint` });
 
 type HubDialogMode = 'instant' | 'schedule' | 'join' | null;
 
@@ -526,7 +522,6 @@ export function MeetingsHubQuickActionsBar({
   const [joinAutoMinutes, setJoinAutoMinutes] = useState(false);
   const [joinConsentConfirmed, setJoinConsentConfirmed] = useState(false);
 
-  const tileId = useId();
   const instantGroupId = useId();
   const scheduleGroupId = useId();
   const instantTitleId = useId();
@@ -932,9 +927,8 @@ export function MeetingsHubQuickActionsBar({
             onClick={() => openDialog('instant')}
             data-testid="meetings-hub-start-instant"
             className={TILE_CLASS}
-            {...tileNaming(`${tileId}-instant`)}
           >
-            <TileText id={`${tileId}-instant`} label={t('startInstant')} hint={t('tileHints.startInstant')} />
+            <TileText label={t('startInstant')} hint={t('tileHints.startInstant')} />
           </Button>
           <Button
             type="button"
@@ -942,9 +936,8 @@ export function MeetingsHubQuickActionsBar({
             onClick={() => openDialog('join')}
             data-testid="meetings-hub-join-by-link"
             className={TILE_CLASS}
-            {...tileNaming(`${tileId}-join`)}
           >
-            <TileText id={`${tileId}-join`} label={t('joinByLink')} hint={t('tileHints.joinByLink')} />
+            <TileText label={t('joinByLink')} hint={t('tileHints.joinByLink')} />
           </Button>
           <Button
             type="button"
@@ -952,18 +945,16 @@ export function MeetingsHubQuickActionsBar({
             onClick={() => openDialog('schedule')}
             data-testid="meetings-hub-schedule"
             className={TILE_CLASS}
-            {...tileNaming(`${tileId}-schedule`)}
           >
-            <TileText id={`${tileId}-schedule`} label={t('scheduleMeeting')} hint={t('tileHints.scheduleMeeting')} />
+            <TileText label={t('scheduleMeeting')} hint={t('tileHints.scheduleMeeting')} />
           </Button>
           <Link
             to="/$slug/meetings/record"
             params={{ slug }}
             data-testid="meetings-hub-ai-minutes"
             className={buttonVariants({ variant: 'outline', className: TILE_CLASS })}
-            {...tileNaming(`${tileId}-minutes`)}
           >
-            <TileText id={`${tileId}-minutes`} label={t('aiMinutes')} hint={t('tileHints.aiMinutes')} />
+            <TileText label={t('aiMinutes')} hint={t('tileHints.aiMinutes')} />
           </Link>
         </div>
         {aside?.(() => openDialog('schedule'))}

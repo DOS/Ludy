@@ -30,7 +30,12 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: state.client, errorMessage: (e: unknown) => String(e) };
+  return {
+    orpc: node([]),
+    queryClient: state.client,
+    errorMessage: (e: unknown) => String(e),
+    fetchStreamTicket: vi.fn(),
+  };
 });
 vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ time: (v: string) => `t:${v.slice(11, 16)}` }) }));
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -123,6 +128,7 @@ describe('Meetings home Today helpers', () => {
     expect(capped.more).toBe(2);
     expect(buildHubTodayMeetings([item({ joinUrl: 'javascript:alert(1)' })], NOW).meetings[0]?.joinUrl).toBeNull();
     expect(buildHubTodayMeetings([item({ title: 'Sự kiện cá nhân', meta: { kind: 'manual', untitled: true } })], NOW).meetings[0]?.title).toBe('');
+    expect(buildHubTodayMeetings([item({ startsAt: 'not-a-date' })], NOW).meetings).toHaveLength(0);
     expect(buildHubTodayMeetings(undefined, NOW)).toEqual({ meetings: [], more: 0 });
   });
 });
@@ -173,6 +179,12 @@ describe('MeetingsHubQuickActionsBar grid', () => {
     expect(member).toContain('data-testid="meetings-hub-ai-minutes"');
     expect(member).toContain('href="/acme/meetings/record"');
     expect(member).toContain('can schedule');
+    // Tiles rely on native text content for their accessible name so WCAG 2.5.3 label-content-name-mismatch never fires.
+    expect(member).not.toContain('aria-labelledby');
+    expect(member).toContain(viMessages.meetings.hub.tileHints.startInstant);
+    expect(member).toContain(viMessages.meetings.hub.tileHints.joinByLink);
+    expect(member).toContain(viMessages.meetings.hub.tileHints.scheduleMeeting);
+    expect(member).toContain(viMessages.meetings.hub.tileHints.aiMinutes);
 
     const viewer = render(<MeetingsHubQuickActionsBar slug="acme" orgRole="viewer" aside={aside} />);
     expect(viewer).toContain('read only');

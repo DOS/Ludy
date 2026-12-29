@@ -13,6 +13,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { HUB_TODAY_LAYERS, buildHubTodayMeetings, hubTodayRange } from '../lib/meetings-hub-today.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { meetingsInstalled } from './linked-meetings.tsx';
 
@@ -44,13 +45,15 @@ export function MeetingsHubTodayPanel({ slug, onSchedule, nowMs }: MeetingsHubTo
     return () => clearInterval(id);
   }, [nowMs, on]);
 
+  const streamLive = useStreamLive();
   const range = hubTodayRange(now);
   const today = useQuery({
     ...orpc.calendar.unifiedRange.queryOptions({
       input: { from: range.from, to: range.to, timeZone: DEFAULT_TIME_ZONE, layers: HUB_TODAY_LAYERS },
     }),
     enabled: on,
-    staleTime: 60_000,
+    staleTime: 30_000,
+    refetchInterval: nowMs === undefined ? pollEvery(streamLive, 60_000, SAFETY_POLL_MS) : false,
   });
   const items = today.data?.items;
   const { meetings, more } = useMemo(() => buildHubTodayMeetings(items, now), [items, now]);
