@@ -12,7 +12,7 @@ import type {
   MailThreadDetailView as ContractMailThreadDetailView,
   MailThreadSummaryView as ContractMailThreadSummaryView,
 } from '@ludy/kernel-contract';
-import { isSafePreviewUrl } from './mail-utils.ts';
+import { formatMailAddress, isSafePreviewUrl } from './mail-utils.ts';
 import type {
   MailAccountStatus,
   MailAccountView,
@@ -134,6 +134,8 @@ export function mapAttachmentToUi(att: ContractMailAttachmentView): MailAttachme
     invoiceCandidate: att.invoiceCandidate,
     financeFileId: att.financeFileId ?? null,
     downloadUrl: null,
+    sha256: att.sha256,
+    storageKey: att.storageKey,
   };
 }
 
@@ -425,6 +427,126 @@ export function extractDraftConflict(error: unknown, fallbackMessage: string): M
   return null;
 }
 
+export type MailForwardLanguage = 'vi' | 'en';
+
+const FORWARD_LABELS = {
+  vi: {
+    marker: '---------- Thư được chuyển tiếp ----------',
+    from: 'Từ',
+    date: 'Ngày',
+    subject: 'Tiêu đề',
+    to: 'Đến',
+    cc: 'Cc',
+    truncated: '[Nội dung thư gốc quá dài nên đã được cắt bớt]',
+    filesDropped: (count: number) => `[Không đính kèm được ${count} tệp vì vượt giới hạn 20 tệp hoặc 25 MB mỗi thư]`,
+  },
+  en: {
+    marker: '---------- Forwarded message ----------',
+    from: 'From',
+    date: 'Date',
+    subject: 'Subject',
+    to: 'To',
+    cc: 'Cc',
+    truncated: '[The original message was too long and has been cut]',
+    filesDropped: (count: number) => `[${count} file(s) not attached: over the limit of 20 files or 25 MB per message]`,
+  },
+} as const;
+
+// `mail.draft.save` accepts 200,000 characters, 20 files and 25 MB of files. The rest of the text budget is for the sender's own note
+// and signature.
+const FORWARD_MAX_QUOTED_CHARS = 180_000;
+const FORWARD_MAX_ATTACHMENTS = 20;
+const FORWARD_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** Index where the forwarded message starts in a draft body, or -1 when the draft forwards nothing. */
+function findForwardMarker(bodyText: string): number {
+  const found = [FORWARD_LABELS.vi.marker, FORWARD_LABELS.en.marker]
+    .map((marker) => (bodyText.startsWith(marker) ? 0 : bodyText.indexOf(`\n${marker}`)))
+    .filter((index) => index >= 0);
+  return found.length > 0 ? Math.min(...found) : -1;
+}
+
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function formatForwardDate(iso: string, language: MailForwardLanguage): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : 'vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'short',
+  }).format(date);
+}
+
+/** Latest sent or received message of a loaded thread. A failed or still queued message is not one to pass on. */
+export function latestForwardableMessage(thread: MailThreadDetailView | null | undefined): MailMessageView | null {
+  return thread?.messages.findLast((message) => message.status === 'sent' || message.status === 'received') ?? null;
+}
+
+/**
+ * Body and files of a forwarded message. Bcc is left out on purpose: forwarding must not reveal hidden recipients.
+ * The forward is plain text, so inline parts (a pasted photo, a PDF shown in the mail) go as files, after the real ones.
+ */
+export function buildForwardContent(
+  message: MailMessageView,
+  language: MailForwardLanguage,
+): Pick<MailComposerDraft, 'bodyText' | 'attachments'> {
+  const labels = FORWARD_LABELS[language];
+  const addressLine = (list: MailAddress[]) => oneLine(list.map(formatMailAddress).join(', '));
+  const stored = message.attachments.filter((att) => att.sha256 && att.storageKey);
+  const files: MailAttachmentView[] = [];
+  let totalBytes = 0;
+  for (const att of [...stored.filter((a) => !a.isInline), ...stored.filter((a) => a.isInline)]) {
+    if (files.length >= FORWARD_MAX_ATTACHMENTS || totalBytes + att.sizeBytes > FORWARD_MAX_ATTACHMENT_BYTES) continue;
+    files.push(att);
+    totalBytes += att.sizeBytes;
+  }
+  const droppedFiles = stored.length - files.length;
+
+  const header = [
+    labels.marker,
+    `${labels.from}: ${oneLine(formatMailAddress(message.from))}`,
+    `${labels.date}: ${formatForwardDate(message.sentAt, language)}`,
+    `${labels.subject}: ${oneLine(message.subject)}`,
+    ...(message.to.length > 0 ? [`${labels.to}: ${addressLine(message.to)}`] : []),
+    ...(message.cc.length > 0 ? [`${labels.cc}: ${addressLine(message.cc)}`] : []),
+    ...(droppedFiles > 0 ? [labels.filesDropped(droppedFiles)] : []),
+  ].join('\n');
+
+  let quoted = `${header}\n\n${message.bodyText}`;
+  if (quoted.length > FORWARD_MAX_QUOTED_CHARS) {
+    // Drop a trailing high surrogate so the cut never leaves half a character.
+    quoted = `${quoted.slice(0, FORWARD_MAX_QUOTED_CHARS).replace(/[\uD800-\uDBFF]$/, '')}\n${labels.truncated}`;
+  }
+
+  return {
+    bodyText: `\n\n${quoted}`,
+    attachments: files.map((att) => ({
+      id: att.id,
+      filename: att.filename,
+      sizeBytes: att.sizeBytes,
+      contentType: att.contentType,
+      sha256: att.sha256,
+      storageKey: att.storageKey,
+    })),
+  };
+}
+
+/** The server does not store how a draft was started, so read it back from the draft itself. */
+export function resolveServerDraftMode(
+  draft: Pick<ContractMailMessageView, 'bodyText' | 'inReplyTo' | 'ccAddresses'>,
+): MailComposerDraft['mode'] {
+  if (findForwardMarker(draft.bodyText) >= 0) return 'forward';
+  if (!draft.inReplyTo) return 'new';
+  return draft.ccAddresses.length > 0 ? 'reply_all' : 'reply';
+}
+
 export function appendSignatureToBody(
   bodyText: string,
   signatureId: string | null,
@@ -434,8 +556,13 @@ export function appendSignatureToBody(
   const sig = signatures.find((item) => item.id === signatureId);
   if (!sig || !sig.markdown.trim()) return bodyText;
   const trimmedSig = sig.markdown.trim();
-  if (bodyText.includes(trimmedSig)) return bodyText;
-  return bodyText.trim().length > 0 ? `${bodyText.trimEnd()}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
+  // Sign the sender's own note, above a forwarded message that may hold the same signature.
+  const forwardAt = findForwardMarker(bodyText);
+  const note = forwardAt >= 0 ? bodyText.slice(0, forwardAt) : bodyText;
+  const forwarded = forwardAt >= 0 ? `\n\n${bodyText.slice(forwardAt).trimStart()}` : '';
+  if (note.includes(trimmedSig)) return bodyText;
+  const signed = note.trim().length > 0 ? `${note.trimEnd()}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
+  return `${signed}${forwarded}`;
 }
 
 export function mergeComposerFieldChange(

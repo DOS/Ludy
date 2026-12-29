@@ -13,7 +13,12 @@ import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
 import { MailFolderRail } from './mail-folder-rail.tsx';
-import { threadMatchesQuickFilter } from './mail-mappers.ts';
+import {
+  buildForwardContent,
+  latestForwardableMessage,
+  threadMatchesQuickFilter,
+  type MailForwardLanguage,
+} from './mail-mappers.ts';
 import { MailThreadList } from './mail-thread-list.tsx';
 import { MailThreadReader } from './mail-thread-reader.tsx';
 import {
@@ -48,6 +53,8 @@ export interface MailWorkspaceProps {
   threads: MailThreadSummaryView[];
   selectedThreadId?: string | null | undefined;
   activeThreadDetail?: MailThreadDetailView | null | undefined;
+  /** Language of the header lines put above a forwarded message. */
+  forwardLanguage?: MailForwardLanguage | undefined;
   aiEnabled?: boolean | undefined;
   aiSummaryDetail?: MailAiSummaryDetail | null | undefined;
   aiSummaryLoading?: boolean | undefined;
@@ -137,9 +144,12 @@ function buildReplyDraft(
   mode: Exclude<MailComposerMode, 'new'>,
   currentMailboxEmail: string | null,
   defaultSignatureId: string | null,
+  forwardLanguage: MailForwardLanguage,
 ): MailComposerDraft {
   const latestMessage =
-    (thread ? [...thread.messages].reverse().find((m) => m.status !== 'draft') : null) ?? null;
+    (mode === 'forward'
+      ? latestForwardableMessage(thread)
+      : thread?.messages.findLast((m) => m.status !== 'draft')) ?? null;
   const baseSubject = thread?.subject ?? threadSummary?.subject ?? '';
   const prefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
   const normalizedSubject = baseSubject.toLowerCase().startsWith(prefix.toLowerCase())
@@ -203,6 +213,11 @@ function buildReplyDraft(
     }
   }
 
+  const content =
+    mode === 'forward' && latestMessage
+      ? buildForwardContent(latestMessage, forwardLanguage)
+      : { bodyText: '', attachments: [] };
+
   return {
     draftId: null,
     threadId: thread?.id ?? threadSummary?.id ?? null,
@@ -212,8 +227,7 @@ function buildReplyDraft(
     cc: [...ccSet],
     bcc: [],
     subject: normalizedSubject,
-    bodyText: '',
-    attachments: [],
+    ...content,
     signatureId: defaultSignatureId,
     draftVersion: 1,
     draftContentHash: '',
@@ -229,6 +243,7 @@ export function MailWorkspace({
   threads,
   selectedThreadId,
   activeThreadDetail = null,
+  forwardLanguage = 'vi',
   aiEnabled = false,
   aiSummaryDetail = null,
   aiSummaryLoading = false,
@@ -493,6 +508,10 @@ export function MailWorkspace({
   const handleStartReply = useCallback(
     (mode: Exclude<MailComposerMode, 'new'>) => {
       if (!canSend || !selectedThreadSummary) return;
+      if (mode === 'forward' && !latestForwardableMessage(resolvedThreadDetail)) {
+        setAnnouncement('Chưa có nội dung thư để chuyển tiếp. Hãy đợi thư tải xong rồi thử lại.');
+        return;
+      }
       composeNonceRef.current += 1;
       setDraft(
         {
@@ -502,15 +521,24 @@ export function MailWorkspace({
             mode,
             activeMailbox?.emailAddress ?? null,
             defaultSignatureId,
+            forwardLanguage,
           ),
           resetNonce: composeNonceRef.current,
         },
         selectedThreadSummary.id,
       );
       setMobilePane('reader');
-      setAnnouncement('Đã mở khung trả lời email.');
+      setAnnouncement(mode === 'forward' ? 'Đã mở khung chuyển tiếp email.' : 'Đã mở khung trả lời email.');
     },
-    [activeMailbox?.emailAddress, canSend, defaultSignatureId, resolvedThreadDetail, selectedThreadSummary, setDraft],
+    [
+      activeMailbox?.emailAddress,
+      canSend,
+      defaultSignatureId,
+      forwardLanguage,
+      resolvedThreadDetail,
+      selectedThreadSummary,
+      setDraft,
+    ],
   );
 
   const handleOpenAiDraft = useCallback(
@@ -534,6 +562,7 @@ export function MailWorkspace({
         fallbackMode,
         activeMailbox?.emailAddress ?? null,
         defaultSignatureId,
+        forwardLanguage,
       );
       setDraft(
         {
@@ -564,6 +593,7 @@ export function MailWorkspace({
       activeMailbox?.emailAddress,
       canSend,
       defaultSignatureId,
+      forwardLanguage,
       onEditDraft,
       resolvedThreadDetail,
       selectedThreadSummary,
