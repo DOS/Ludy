@@ -200,6 +200,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
   // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
+  [
+    'ludy_kernel.personal_data_redact_vy_channels(text,text)',
+    'ludy_kernel owner-only sealed-context PDPL erasure definer (requires ctx_org_id, ctx_actor_type() = user, ctx_verified role = owner, text_mention_pattern validation, and >=10-digit guard) redacting matching member_vy_channel.name rows across the org in place and returning only the integer row count without exposing private channel text or IDs (#13588)',
+    { reason: '#13588 (Vy Workspace v2 Slice 4 Step 0b: owner-only PDPL cross-member channel redaction definer; Step 1 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.personal_data_count_vy_channels(text,text)',
+    'ludy_kernel owner-only sealed-context PDPL count definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = user, ctx_verified role = owner, and text_mention_pattern validation) returning only the integer count of other members matching member_vy_channel.name rows for short-number kept disclosure without exposing private channel text or IDs (#13588)',
+    { reason: '#13588 (Vy Workspace v2 Slice 4 Step 0b: owner-only PDPL cross-member channel count definer; Step 1 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
