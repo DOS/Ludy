@@ -505,6 +505,15 @@ describe('vnaccs-parser', () => {
     expect(parsed.declarations).toHaveLength(2);
     expect(parsed.totals.cifVnd).toBe('80000000');
     expect(parsed.totals.importVatVnd).toBe('8000000');
+
+    // 12-digit VNACCS amended pair (same 11-digit base, different 12th counter digit) must fail closed.
+    const amendedPairXml = `<Root><ToKhai><SoToKhai>105008887770</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-10</NgayThongQuan><TongTriGiaTinhThue>50000000</TongTriGiaTinhThue><TongThueGTGT>5000000</TongThueGTGT></ToKhai><ToKhai><SoToKhai>105008887771</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-11</NgayThongQuan><TongTriGiaTinhThue>52000000</TongTriGiaTinhThue><TongThueGTGT>5200000</TongThueGTGT></ToKhai></Root>`;
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'amended.xml', content: amendedPairXml },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_DECLARATION' }));
   });
 
   it('parses CSV declarations and preserves USD decimal values without mangling single-dot decimals', () => {

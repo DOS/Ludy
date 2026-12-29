@@ -12,6 +12,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CUSTOMS_MAX_FILE_BYTES,
+  canonicalVnaccsDeclarationKey,
   type CustomsDraftKind,
   type CustomsGntReceipt,
   type CustomsParseOut,
@@ -212,12 +213,15 @@ export function CustomsReconcilePanel({
     },
     onSuccess: ({ res, capturedScopeKey, seq }) => {
       if (parseSeqRef.current !== seq || activeScopeKeyRef.current !== capturedScopeKey) return;
-      // Merge subsequent uploads by declarationNo synchronously via ref to avoid React updater timing issues.
-      const byNo = new Map(declarationsRef.current.map((d) => [d.declarationNo, d]));
+      // Merge subsequent uploads by canonical VNACCS base key (11-digit stem for 12-digit declarations)
+      // synchronously via ref to avoid React updater timing issues or double-counting amended pairs.
+      const byNo = new Map(declarationsRef.current.map((d) => [canonicalVnaccsDeclarationKey(d.declarationNo), d]));
       for (const incoming of res.declarations) {
-        const existing = byNo.get(incoming.declarationNo);
+        const key = canonicalVnaccsDeclarationKey(incoming.declarationNo);
+        const existing = byNo.get(key);
         if (existing) {
           if (
+            existing.declarationNo !== incoming.declarationNo ||
             existing.clearanceDate !== incoming.clearanceDate ||
             existing.direction !== incoming.direction ||
             existing.cifVnd !== incoming.cifVnd ||
@@ -235,7 +239,7 @@ export function CustomsReconcilePanel({
           setUploadError(t('errors.tooManyDeclarations'));
           return;
         }
-        byNo.set(incoming.declarationNo, incoming);
+        byNo.set(key, incoming);
       }
       const merged = [...byNo.values()];
       declarationsRef.current = merged;

@@ -49,6 +49,17 @@ const POSITIVE_DECIMAL_RE = /^(?:0\.0*[1-9]\d*|[1-9]\d*(?:\.\d{1,10})?)$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TAX_CODE_RE = /^(?:\d{10}(?:-\d{3})?|\d{12})$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
+const VNACCS_12_DIGIT_RE = /^\d{12}$/;
+
+/**
+ * Normalizes a VNACCS declaration number for duplicate detection:
+ * for 12-digit numbers, the 12th digit is the amendment counter, so dedupe
+ * operates on the 11-digit base number to prevent counting original + amended twice.
+ */
+export function canonicalVnaccsDeclarationKey(declarationNo: string): string {
+  const trimmed = declarationNo.trim();
+  return VNACCS_12_DIGIT_RE.test(trimmed) ? trimmed.slice(0, 11) : trimmed;
+}
 
 export const zCustomsNonNegativeMoney = z
   .string()

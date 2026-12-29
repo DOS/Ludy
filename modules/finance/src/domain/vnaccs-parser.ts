@@ -9,6 +9,7 @@ import {
   CUSTOMS_MAX_DECLARATIONS,
   CUSTOMS_MAX_FILE_BYTES,
   CUSTOMS_MAX_HS_LINES,
+  canonicalVnaccsDeclarationKey,
   isCalendarDate,
   zVnaccsDeclaration,
   type CustomsDirection,
@@ -1968,9 +1969,12 @@ export function parseVnaccsCustomsDeclarations(
       continue;
     }
     if (res.declaration) {
-      const declKey = res.declaration.declarationNo.trim();
+      const declKey = canonicalVnaccsDeclarationKey(res.declaration.declarationNo);
       if (seenDeclNos.has(declKey)) {
-        throw new CustomsParseError('DUPLICATE_DECLARATION', `Duplicate declarationNo "${declKey}" found in input`);
+        throw new CustomsParseError(
+          'DUPLICATE_DECLARATION',
+          `Duplicate or amended declarationNo "${res.declaration.declarationNo.trim()}" (base key "${declKey}") found in input; keep only the latest amended declaration.`,
+        );
       }
       seenDeclNos.add(declKey);
       declarations.push(res.declaration);

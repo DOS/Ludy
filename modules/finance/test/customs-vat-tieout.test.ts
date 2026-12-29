@@ -274,6 +274,35 @@ describe('customs-vat-tieout', () => {
       }),
     ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
 
+    // 12-digit amended declaration pair (same 11-digit base) must be rejected to prevent double-counting.
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [
+          decl({ id: 'cd_orig', declarationNo: '105008887770' }),
+          decl({ id: 'cd_amend', declarationNo: '105008887771' }),
+        ],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    // GNT referencing original 12-digit number (...0) matches amended declaration (...1).
+    const amendedGntMatch = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl({ id: 'cd_amend', declarationNo: '105008887771', importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ declarationNo: '105008887770', amount: '10500000' })],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(amendedGntMatch.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
+
     expect(() =>
       reconcileCustomsImportVat({
         orgId: ORG,

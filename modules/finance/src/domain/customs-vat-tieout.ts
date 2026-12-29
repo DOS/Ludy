@@ -2,16 +2,17 @@
 // Pure 3-way import VAT (TK 33312) and customs tax reconciliation engine.
 // Enforces tenant/legal-entity/period scoping, domestic GNT subcode exclusion,
 // strict decimal.js math, TT58 refusal, and #13707 no_data semantics (Refs #13836).
-import type {
-  CustomsCt24aBasis,
-  CustomsDraftKind,
-  CustomsDraftVoucherPreview,
-  CustomsGntReceipt,
-  CustomsReconcileOut,
-  CustomsTieOutFinding,
-  CustomsTieOutRow,
-  CustomsTieOutStatus,
-  VnaccsDeclaration,
+import {
+  canonicalVnaccsDeclarationKey,
+  type CustomsCt24aBasis,
+  type CustomsDraftKind,
+  type CustomsDraftVoucherPreview,
+  type CustomsGntReceipt,
+  type CustomsReconcileOut,
+  type CustomsTieOutFinding,
+  type CustomsTieOutRow,
+  type CustomsTieOutStatus,
+  type VnaccsDeclaration,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { vatPeriod } from './vat-return.ts';
@@ -122,7 +123,7 @@ export function classifyCustomsGntReceipt(
   if (
     receipt.taxType === 'VAT' &&
     receipt.declarationNo &&
-    knownImportDeclNos.has(receipt.declarationNo.trim())
+    knownImportDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))
   ) {
     return 'import_vat';
   }
@@ -165,9 +166,12 @@ export function computeCustomsVat01Defaults(params: {
 
   for (const decl of params.declarations) {
     assertScope(params, decl, `Declaration ${decl.declarationNo}`);
-    const declKey = decl.declarationNo.trim();
+    const declKey = canonicalVnaccsDeclarationKey(decl.declarationNo);
     if (seenDeclNos.has(declKey)) {
-      throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate declarationNo "${declKey}" in period ${params.period}`);
+      throw new CustomsTieOutError(
+        'DUPLICATE_RECORD',
+        `Duplicate or amended declarationNo "${decl.declarationNo.trim()}" (base key "${declKey}") in period ${params.period}`,
+      );
     }
     seenDeclNos.add(declKey);
     if (decl.direction !== 'import') continue;
@@ -197,7 +201,7 @@ export function computeCustomsVat01Defaults(params: {
       seenReceiptNos.add(receiptKey);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       if (classifyCustomsGntReceipt(receipt, knownDeclNos) === 'import_vat') {
-        if (receipt.declarationNo && !knownDeclNos.has(receipt.declarationNo.trim())) {
+        if (receipt.declarationNo && !knownDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))) {
           continue;
         }
         sawMatchedImportVatReceipt = true;
@@ -233,13 +237,13 @@ export function collectMatchedGntVatByDate(params: {
   const knownImportDeclNos = new Set(
     params.declarations
       .filter((d) => d.direction === 'import' && d.clearanceDate >= params.periodFrom && d.clearanceDate <= params.periodTo)
-      .map((d) => d.declarationNo.trim()),
+      .map((d) => canonicalVnaccsDeclarationKey(d.declarationNo)),
   );
   const byDate = new Map<string, DecimalValue>();
   for (const receipt of params.gntReceipts) {
     if (receipt.paymentDate < params.periodFrom || receipt.paymentDate > params.periodTo) continue;
     if (classifyCustomsGntReceipt(receipt, knownImportDeclNos) !== 'import_vat') continue;
-    if (receipt.declarationNo && !knownImportDeclNos.has(receipt.declarationNo.trim())) continue;
+    if (receipt.declarationNo && !knownImportDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))) continue;
     byDate.set(receipt.paymentDate, (byDate.get(receipt.paymentDate) ?? new Decimal(0)).plus(receipt.amount));
   }
   return byDate;
@@ -430,9 +434,12 @@ export function reconcileCustomsImportVat(input: {
   let excludedExportCount = 0;
   for (const decl of input.declarations) {
     assertScope(input, decl, `Declaration ${decl.declarationNo}`);
-    const declKey = decl.declarationNo.trim();
+    const declKey = canonicalVnaccsDeclarationKey(decl.declarationNo);
     if (seenDeclNos.has(declKey)) {
-      throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate declarationNo "${declKey}" in period ${input.period}`);
+      throw new CustomsTieOutError(
+        'DUPLICATE_RECORD',
+        `Duplicate or amended declarationNo "${decl.declarationNo.trim()}" (base key "${declKey}") in period ${input.period}`,
+      );
     }
     seenDeclNos.add(declKey);
     if (decl.clearanceDate < periodInfo.from || decl.clearanceDate > periodInfo.to) continue;
@@ -440,7 +447,7 @@ export function reconcileCustomsImportVat(input: {
     else excludedExportCount += 1;
   }
 
-  const knownImportDeclNos = new Set(importDecls.map((d) => d.declarationNo.trim()));
+  const knownImportDeclNos = new Set(importDecls.map((d) => canonicalVnaccsDeclarationKey(d.declarationNo)));
   let gntVat = new Decimal(0);
   let gntDuty = new Decimal(0);
   let gntSct = new Decimal(0);
@@ -472,7 +479,7 @@ export function reconcileCustomsImportVat(input: {
       }
       hasAnyRelevantGnt = true;
       if (kind === 'import_vat') {
-        if (receipt.declarationNo && !knownImportDeclNos.has(receipt.declarationNo.trim())) {
+        if (receipt.declarationNo && !knownImportDeclNos.has(canonicalVnaccsDeclarationKey(receipt.declarationNo))) {
           unmatchedLinkedReceipts.push(receipt);
           continue;
         }
