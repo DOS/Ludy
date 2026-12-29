@@ -483,10 +483,14 @@ export async function runMailHostedRevokeJob(
           ephemeral = null;
         }
 
-        // Base upstream suspension on fresh DB status (not the job's stale suspendMailboxIds snapshot) so an
-        // out-of-order earlier offboard job still suspends Stalwart when a subsequent departure left 0 members,
-        // and only ack hosted_revoke_requested_at after upstream suspension succeeds (#13632).
-        if (!operatorManaged && fresh.status === 'suspended') {
+        // Re-read status immediately before upstream suspension so an admin resume that committed while
+        // rotatePassword was in flight is not clobbered, while still suspending whenever DB reflects
+        // 'suspended' (even if this job's stale suspendMailboxIds was empty, #13632).
+        const preSuspendRows = !operatorManaged
+          ? await listAllRevokeTargets(deps.workerDb, job.orgId, null, [fresh.mailbox_id])
+          : [];
+        const preSuspend = preSuspendRows[0] ?? fresh;
+        if (!operatorManaged && preSuspend.status === 'suspended') {
           try {
             let suspendRes;
             try {

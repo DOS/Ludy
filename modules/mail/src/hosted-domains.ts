@@ -2027,7 +2027,6 @@ export const mailHostedMailboxBeginPasswordReset = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
-  noIdempotency: true,
   writes: [
     tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', [
       'org_id',

@@ -666,7 +666,7 @@ export async function transferHostedMailboxRpc(
 ): Promise<MailHostedMailboxTransferResult> {
   // Serialize concurrent mutations on source & target in deterministic order so a mid-flight suspend
   // cannot interleave between preflight and external provisioning (#13566).
-  const [firstId, secondId] = [input.sourceMailboxId, input.targetMailboxId].sort();
+  const [firstId, secondId] = [input.sourceMailboxId.toLowerCase(), input.targetMailboxId.toLowerCase()].sort();
   const runTransfer = async (): Promise<MailHostedMailboxTransferResult> => {
     // Run R3 preflight through Runtime BEFORE any external provisioning call:
     // enforces live session verification (Supabase Auth in jwt mode), fresh 5-min MFA, human admin,
