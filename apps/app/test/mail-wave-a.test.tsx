@@ -496,6 +496,16 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
 
     expect(container.querySelector('[data-testid="mail-chip-to-moi@external.example"]')).not.toBeNull();
 
+    // Picking a suggestion after a comma preserves the leading valid email.
+    await act(async () => {
+      setInputValue(toInput, 'truoc@doi-tac.vn, an');
+    });
+    await act(async () => {
+      pressKey(toInput, 'Enter');
+    });
+    expect(container.querySelector('[data-testid="mail-chip-to-truoc@doi-tac.vn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-an@congty.vn"]')).not.toBeNull();
+
     await act(async () => {
       root.unmount();
     });
@@ -531,6 +541,7 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     });
 
     const selectAll = container.querySelector('[data-testid="mail-select-all-checkbox"]')!;
+    expect(selectAll.getAttribute('aria-checked')).toBe('mixed');
     const selectAllInput = selectAll.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
     expect(selectAllInput).not.toBeNull();
 
@@ -539,6 +550,37 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
       clickNode(selectAllInput);
     });
     expect(onToggleSelectAll).toHaveBeenCalledWith(true);
+
+    // Full selection clears all when toggled off.
+    await act(async () => {
+      root.render(
+        <MailThreadList
+          folderTitle="Hộp thư đến"
+          threads={SAMPLE_THREADS}
+          selectedThreadId={null}
+          selectedIds={['t-1', 't-2']}
+          searchQuery=""
+          quickFilter="all"
+          onSearchChange={() => undefined}
+          onQuickFilterChange={() => undefined}
+          onSelectThread={() => undefined}
+          onToggleBulkSelect={() => undefined}
+          onToggleSelectAll={onToggleSelectAll}
+          onBulkArchive={onBulkArchive}
+          onBulkTrash={onBulkTrash}
+          onBulkMarkRead={onBulkMarkRead}
+          onBulkMarkUnread={() => undefined}
+        />,
+      );
+    });
+    const fullSelectAll = container.querySelector('[data-testid="mail-select-all-checkbox"]')!;
+    expect(fullSelectAll.getAttribute('aria-checked')).toBe('true');
+    const fullSelectAllInput = fullSelectAll.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
+    await act(async () => {
+      fullSelectAllInput.checked = false;
+      clickNode(fullSelectAllInput);
+    });
+    expect(onToggleSelectAll).toHaveBeenCalledWith(false);
 
     const quickArchive = container.querySelector('[data-testid="mail-thread-quick-archive-t-1"]')!;
     const quickTrash = container.querySelector('[data-testid="mail-thread-quick-trash-t-1"]')!;

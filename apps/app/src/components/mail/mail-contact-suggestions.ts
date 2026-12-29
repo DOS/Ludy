@@ -45,7 +45,22 @@ export function extractActiveRecipientToken(rawInput: string): string {
 }
 
 /**
- * Replaces the active trailing token with the chosen email address, keeping any prior comma-separated entries.
+ * Splits a comma/semicolon-separated recipient input into its leading committed prefix and active trailing token.
+ */
+export function splitRecipientInputPrefix(rawInput: string): { prefix: string; token: string } {
+  const lastComma = rawInput.lastIndexOf(',');
+  const lastSemi = rawInput.lastIndexOf(';');
+  const splitIdx = Math.max(lastComma, lastSemi);
+  if (splitIdx < 0) return { prefix: '', token: rawInput.trim() };
+  return {
+    prefix: rawInput.slice(0, splitIdx).trim(),
+    token: rawInput.slice(splitIdx + 1).trim(),
+  };
+}
+
+/**
+ * Builds a deduplicated, priority-ordered list of recipient suggestions from org members,
+ * CRM contacts, and recent thread participants.
  */
 export function buildMailContactSuggestions(input: {
   members?: ReadonlyArray<{ email: string; displayName?: string | null | undefined }> | undefined;

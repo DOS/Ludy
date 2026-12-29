@@ -1963,7 +1963,7 @@ export function MailPage() {
       setComposerConflict(null);
       setActionError(null);
     }
-  }, [activeMailboxId, saveDraft]);
+  }, [activeMailboxId, flushPendingUndoSend, saveDraft]);
 
   const handleComposerFieldChange = useCallback(
     (nextDraft: MailComposerDraft) => {
@@ -2251,6 +2251,66 @@ export function MailPage() {
     undoSendControllerRef.current?.flush();
   }, []);
 
+  const restoreOrParkFailedSend = useCallback(
+    (queued: QueuedUndoSend, errMsg: string, conflict: MailDraftConflict | null) => {
+      if (!mountedRef.current) return;
+      const latestSaved =
+        (queued.chainToken !== null ? draftStateByTokenRef.current.get(queued.chainToken) : undefined) ??
+        draftStateBySessionRef.current.get(queued.sessionId);
+      const removedKeys =
+        queued.chainToken !== null ? removedAttachmentsByTokenRef.current.get(queued.chainToken) : undefined;
+      const recoveredDraft: MailComposerDraft =
+        latestSaved && (!queued.draftSnapshot.draftId || queued.draftSnapshot.draftId === latestSaved.draftId)
+          ? {
+              ...queued.draftSnapshot,
+              draftId: latestSaved.draftId,
+              threadId: queued.draftSnapshot.threadId ?? latestSaved.threadId,
+              draftVersion: Math.max(queued.draftSnapshot.draftVersion, latestSaved.draftVersion),
+              draftContentHash:
+                latestSaved.draftVersion >= queued.draftSnapshot.draftVersion
+                  ? latestSaved.draftContentHash
+                  : queued.draftSnapshot.draftContentHash,
+              attachments: mergeSavedAttachments(
+                queued.draftSnapshot.attachments,
+                latestSaved.attachments,
+                removedKeys,
+              ),
+            }
+          : queued.draftSnapshot;
+
+      if (!latestDraftRef.current && activeMailboxIdRef.current === queued.originMailboxId) {
+        composerSessionIdRef.current += 1;
+        const restored: MailComposerDraft = {
+          ...recoveredDraft,
+          resetNonce: composerSessionIdRef.current,
+        };
+        composerReplyContextRef.current = queued.originReplyContext;
+        activeChainTokenRef.current = queued.chainToken;
+        setComposerDraft(restored);
+        latestDraftRef.current = restored;
+        setRestoredDraftNonce(composerSessionIdRef.current);
+        setComposerConflict(conflict);
+        setActionError(conflict ? null : errMsg);
+        return;
+      }
+
+      const parkChainToken = queued.chainToken ?? nextParkedSaveTokenRef.current++;
+      parkedDraftsRef.current.set(queued.originMailboxId, {
+        mailboxId: queued.originMailboxId,
+        draft: recoveredDraft,
+        conflict,
+        replyContext: queued.originReplyContext,
+        hasUnsavedEdits: true,
+        inFlightSaveToken: null,
+        chainToken: parkChainToken,
+        sendSessionId: null,
+        saveError: errMsg,
+      });
+      setActionError(errMsg);
+    },
+    [],
+  );
+
   const executeQueuedSend = useCallback(
     async (queued: QueuedUndoSend) => {
       inFlightSendSessionsRef.current.add(queued.sessionId);
@@ -2258,13 +2318,16 @@ export function MailPage() {
       try {
         await draftOpQueueRef.current.catch(() => undefined);
         if (uploadFailureCounterRef.current > queued.uploadFailuresBefore) {
-          if (mountedRef.current) {
-            setActionError(lastUploadErrorRef.current || t('attachmentsUploadError'));
-          }
+          restoreOrParkFailedSend(
+            queued,
+            lastUploadErrorRef.current || t('attachmentsUploadError'),
+            null,
+          );
           return;
         }
         const chainState =
-          queued.chainToken !== null ? draftStateByTokenRef.current.get(queued.chainToken) : undefined;
+          (queued.chainToken !== null ? draftStateByTokenRef.current.get(queued.chainToken) : undefined) ??
+          draftStateBySessionRef.current.get(queued.sessionId);
         const baseDraft = queued.draftSnapshot;
         const effectiveDraft =
           chainState && (!baseDraft.draftId || baseDraft.draftId === chainState.draftId)
@@ -2344,23 +2407,9 @@ export function MailPage() {
           setTimeout(() => invalidateMailQueries(), 1200);
         }
       } catch (err) {
-        if (!mountedRef.current) return;
-        const msg = errorMessage(err);
+        const msg = errorMessage(err) || t('sendFailedAnnouncement');
         const conflict = extractDraftConflict(err, msg);
-        if (conflict && !latestDraftRef.current && activeMailboxIdRef.current === queued.originMailboxId) {
-          composerSessionIdRef.current += 1;
-          const restored: MailComposerDraft = {
-            ...queued.draftSnapshot,
-            resetNonce: composerSessionIdRef.current,
-          };
-          composerReplyContextRef.current = queued.originReplyContext;
-          setComposerDraft(restored);
-          latestDraftRef.current = restored;
-          setRestoredDraftNonce(composerSessionIdRef.current);
-          setComposerConflict(conflict);
-        } else {
-          setActionError(msg || t('sendFailedAnnouncement'));
-        }
+        restoreOrParkFailedSend(queued, msg, conflict);
       } finally {
         inFlightSendSessionsRef.current.delete(queued.sessionId);
         if (activeSendOriginSessionRef.current === queued.sessionId) {
@@ -2369,7 +2418,7 @@ export function MailPage() {
         sendInFlightRef.current = inFlightSendSessionsRef.current.size > 0;
       }
     },
-    [invalidateMailQueries, t],
+    [invalidateMailQueries, restoreOrParkFailedSend, t],
   );
 
   const scheduleUndoSend = useCallback(
@@ -2476,10 +2525,15 @@ export function MailPage() {
         },
       });
       undoSendControllerRef.current = controller;
+      const initialSeconds = controller.remainingSeconds();
       setUndoSendUi({
         id: controller.entry.id,
-        secondsLeft: controller.remainingSeconds(),
+        secondsLeft: initialSeconds,
         subject: pending.payload.subject.trim() || t('sendConfirmNoSubject'),
+      });
+      setSyncBanner({
+        state: 'synced',
+        message: t('undoSendCountdown', { seconds: initialSeconds }),
       });
     },
     [activeMailboxId, activeThreadId, composerDraft, executeQueuedSend, signatures, t, threadDetailQuery.data],
@@ -3443,12 +3497,12 @@ export function MailPage() {
 
       {undoSendUi && (
         <div
-          role="status"
-          aria-live="polite"
+          role="region"
+          aria-label={t('undoSendCountdown', { seconds: undoSendUi.secondsLeft })}
           data-testid="mail-undo-send-toast"
           className="fixed bottom-4 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-popover px-3.5 py-2.5 text-sm text-popover-foreground shadow-md"
         >
-          <span className="min-w-0 flex-1 truncate font-medium">
+          <span aria-live="off" className="min-w-0 flex-1 truncate font-medium">
             {t('undoSendCountdown', { seconds: undoSendUi.secondsLeft })}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">

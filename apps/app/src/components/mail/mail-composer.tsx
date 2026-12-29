@@ -16,6 +16,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   MAIL_CONTACT_SOURCE_LABELS,
   filterMailContactSuggestions,
+  splitRecipientInputPrefix,
   type MailContactSuggestion,
 } from './mail-contact-suggestions.ts';
 import { MailAlertIcon, MailPaperclipIcon, MailSendIcon, MailTrashIcon } from './mail-icons.tsx';
@@ -477,17 +478,27 @@ export function MailComposer({
   const pickSuggestedRecipient = (
     field: RecipientFieldKey,
     email: string,
+    rawInput: string,
     existing: string[],
     setList: (next: string[]) => void,
     setRaw: (val: string) => void,
   ) => {
     const normalized = email.trim().toLowerCase();
     if (!normalized) return;
-    if (existing.includes(normalized)) {
-      setRaw('');
-      return;
+    const { prefix } = splitRecipientInputPrefix(rawInput);
+    const parsedPrefix = prefix ? parseEmailInputList(prefix) : { valid: [], invalid: [] };
+    const seen = new Set(existing);
+    const merged = [...existing];
+    for (const addr of [...parsedPrefix.valid, normalized]) {
+      if (!seen.has(addr)) {
+        seen.add(addr);
+        merged.push(addr);
+      }
     }
-    const nextTotal = totalRecipients + 1;
+    const nextTotal =
+      (field === 'to' ? merged.length : toList.length) +
+      (field === 'cc' ? merged.length : ccList.length) +
+      (field === 'bcc' ? merged.length : bccList.length);
     if (nextTotal > MAIL_MAX_RECIPIENTS) {
       setFieldErrors((prev) => ({
         ...prev,
@@ -495,7 +506,15 @@ export function MailComposer({
       }));
       return;
     }
-    setList([...existing, normalized]);
+    setList(merged);
+    if (parsedPrefix.invalid.length > 0) {
+      setRaw(parsedPrefix.invalid.join(', '));
+      setFieldErrors((prev) => ({
+        ...prev,
+        [field]: `Địa chỉ email không hợp lệ: ${parsedPrefix.invalid.join(', ')}`,
+      }));
+      return;
+    }
     setRaw('');
     setFieldErrors((prev) => ({ ...prev, [field]: undefined, form: undefined }));
   };
@@ -632,7 +651,7 @@ export function MailComposer({
             commitRecipientField('to', rawOverride ?? toInput, toList, setToList, setToInput);
           }}
           onPickSuggestion={(email) =>
-            pickSuggestedRecipient('to', email, toList, setToList, setToInput)
+            pickSuggestedRecipient('to', email, toInput, toList, setToList, setToInput)
           }
           onRemoveChip={(email) => setToList((prev) => prev.filter((item) => item !== email))}
         />
@@ -652,7 +671,7 @@ export function MailComposer({
               commitRecipientField('cc', rawOverride ?? ccInput, ccList, setCcList, setCcInput);
             }}
             onPickSuggestion={(email) =>
-              pickSuggestedRecipient('cc', email, ccList, setCcList, setCcInput)
+              pickSuggestedRecipient('cc', email, ccInput, ccList, setCcList, setCcInput)
             }
             onRemoveChip={(email) => setCcList((prev) => prev.filter((item) => item !== email))}
           />
@@ -673,7 +692,7 @@ export function MailComposer({
               commitRecipientField('bcc', rawOverride ?? bccInput, bccList, setBccList, setBccInput);
             }}
             onPickSuggestion={(email) =>
-              pickSuggestedRecipient('bcc', email, bccList, setBccList, setBccInput)
+              pickSuggestedRecipient('bcc', email, bccInput, bccList, setBccList, setBccInput)
             }
             onRemoveChip={(email) => setBccList((prev) => prev.filter((item) => item !== email))}
           />
