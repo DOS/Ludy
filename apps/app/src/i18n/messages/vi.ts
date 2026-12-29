@@ -84435,7 +84435,7 @@ export const vi = {
     },
     missing: 'Chưa có',
     ai: {
-      title: 'Tóm tắt gợi ý rà soát (Ly)',
+      title: 'Tóm tắt gợi ý rà soát ({finance})',
       badgeUsed: 'Tóm tắt AI đã đối chiếu số',
       badgeOff: 'Tóm tắt hệ thống (AI tắt)',
       badgeBusy: 'Tóm tắt hệ thống (AI đang bận)',

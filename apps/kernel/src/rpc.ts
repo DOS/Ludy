@@ -13301,22 +13301,33 @@ export function createRpcHandler(
         }),
       ),
       cashflowTaxTrends: os.financeCloseIntelligence.cashflowTaxTrends.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) =>
-          runtime.query<CashflowTaxTrendResult>(
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CashflowTaxTrendResult>(
             'finance.close_intelligence.cashflow_tax_trends',
             input,
             { actor, orgId },
-          ),
-        ),
+          );
+          return {
+            ...result,
+            series: [...result.series],
+            alerts: [...result.alerts],
+          };
+        }),
       ),
       closeSummaryDraft: os.financeCloseIntelligence.closeSummaryDraft.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) =>
-          runtime.query<CloseSummaryDraftResult>(
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CloseSummaryDraftResult>(
             'finance.close_intelligence.close_summary_draft',
             input,
             { actor, orgId },
-          ),
-        ),
+          );
+          return {
+            ...result,
+            missingSources: [...result.missingSources],
+            internalWarningsVi: [...result.internalWarningsVi],
+            internalWarningsEn: [...result.internalWarningsEn],
+          };
+        }),
       ),
     },
     financeClosingDossier: {

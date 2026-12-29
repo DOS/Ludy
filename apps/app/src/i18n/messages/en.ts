@@ -84429,7 +84429,7 @@ export const en = {
     },
     missing: 'No data',
     ai: {
-      title: 'Review summary (Ly)',
+      title: 'Review summary ({finance})',
       badgeUsed: 'AI summary (grounded)',
       badgeOff: 'Deterministic (AI off)',
       badgeBusy: 'Deterministic (AI busy)',
