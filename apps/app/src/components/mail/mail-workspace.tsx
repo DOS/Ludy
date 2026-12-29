@@ -1039,6 +1039,7 @@ export function MailWorkspace({
           attachmentSlot={attachmentSlot}
           threadLinksSlot={threadLinksSlot}
           sendingFinanceAttachmentId={sendingFinanceAttachmentId}
+          mailboxEmail={activeMailbox?.emailAddress}
           onBack={handleBackToList}
           onStartReply={handleStartReply}
           onOpenAiDraft={handleOpenAiDraft}

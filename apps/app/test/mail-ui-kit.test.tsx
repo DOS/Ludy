@@ -1630,7 +1630,16 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(replyToContainer.querySelector('[data-testid="mail-chip-to-lan@customer.example"]')).not.toBeNull();
     expect(replyToContainer.querySelector('[data-testid="mail-chip-to-noreply@forms.example"]')).toBeNull();
     expect(replyToContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
-    expect(differentReplyTo({ from: { address: 'a@x.test', name: null }, replyTo: [{ address: 'A@x.test', name: null }] })).toEqual([]);
+    // Shown only when it is where the answer really goes.
+    const seen = (from: string, to: string, replyTo: string, direction: 'inbound' | 'outbound' = 'inbound') =>
+      differentReplyTo(
+        { direction, from: { address: from }, to: [{ address: to }], replyTo: [{ address: replyTo }] },
+        'an@company.test',
+      ).map((a) => a.address);
+    expect(seen('a@x.test', 'an@company.test', 'A@x.test')).toEqual([]);
+    expect(seen('a@x.test', 'an@company.test', 'an@company.test')).toEqual([]);
+    expect(seen('an@company.test', 'buyer@x.test', 'support@company.test', 'outbound')).toEqual([]);
+    expect(seen('an@company.test', 'an@company.test', 'lan@x.test')).toEqual(['lan@x.test']);
 
     // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
     await domHarness.teardownScopedDom();

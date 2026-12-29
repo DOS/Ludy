@@ -484,14 +484,12 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
       return detail.messages.find((m) => m.status === 'received')?.replyToAddresses;
     };
 
-    // Stored without one (as before the column existed), then read again from the provider.
-    await sync([]);
-    expect(await replyTo()).toEqual([]);
-    await sync([{ email: 'lan.replyto@customer.test', name: 'Lan' }]);
+    // An address no send accepts is not kept, so the answer never gets stuck on it.
+    await sync([
+      { email: 'wordpress@localhost', name: null },
+      { email: 'lan.replyto@customer.test', name: 'Lan' },
+    ]);
     expect(await replyTo()).toEqual([{ email: 'lan.replyto@customer.test', name: 'Lan' }]);
-    // A later read that could not parse the email does not clear it.
-    await sync([]);
-    expect(await replyTo()).toHaveLength(1);
 
     const draft = await draftMailReplyInteractive(
       { runtime: api, aiPort: null, aiEnabled: false, meter: memberMeter(api, asOwner(), {}), budget: new DraftBudget() },

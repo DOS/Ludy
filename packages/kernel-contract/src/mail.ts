@@ -383,8 +383,8 @@ export type MailMessageView = z.infer<typeof zMailMessageView>;
 /**
  * Who an answer to an email goes to (#13785), for the composer and for the reply Vy drafts:
  * - a received email: its Reply-To addresses, else the sender;
- * - an email this mailbox sent: the people it was sent to. A website form often mails the mailbox from its own
- *   address, so when nobody else is in To, its Reply-To is used.
+ * - an email this mailbox sent: the people it was sent to, else its Reply-To.
+ * A website form often mails the mailbox from its own address: received, its Reply-To still comes first.
  * The mailbox's own address never gets the answer. `to` is empty when nobody else is known.
  */
 export function resolveMailReplyRecipients(input: {
@@ -409,9 +409,9 @@ export function resolveMailReplyRecipients(input: {
     return out;
   };
 
-  const selfSent = input.direction === 'outbound' || input.from.email.trim().toLowerCase() === self;
-  let to = take(selfSent ? input.to : input.replyTo);
-  if (to.length === 0) to = take(selfSent ? input.replyTo : [input.from]);
+  const order = input.direction === 'outbound' ? [input.to, input.replyTo] : [input.replyTo, [input.from], input.to];
+  let to: MailAddress[] = [];
+  for (const list of order) if (to.length === 0) to = take(list);
   return { to, cc: input.replyAll ? take([...input.to, ...input.cc]) : [] };
 }
 

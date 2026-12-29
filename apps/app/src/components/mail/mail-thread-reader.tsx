@@ -46,6 +46,8 @@ import type {
 
 export interface MailThreadReaderProps {
   thread: MailThreadDetailView | null;
+  /** The open mailbox's own address, which an answer never goes to. */
+  mailboxEmail?: string | undefined;
   aiEnabled?: boolean | undefined;
   aiSummaryDetail?: MailAiSummaryDetail | null | undefined;
   aiSummaryLoading?: boolean | undefined;
@@ -105,6 +107,7 @@ export interface MailThreadReaderProps {
 
 export function MailThreadReader({
   thread,
+  mailboxEmail = '',
   aiEnabled = false,
   aiSummaryDetail = null,
   aiSummaryLoading = false,
@@ -759,7 +762,7 @@ export function MailThreadReader({
           {thread.messages.map((message) => {
             const expanded = isMessageExpanded(message.id);
             const attachmentCount = message.attachments.filter((att) => !att.isInline).length;
-            const replyTo = differentReplyTo(message);
+            const replyTo = differentReplyTo(message, mailboxEmail);
 
             return (
               <article

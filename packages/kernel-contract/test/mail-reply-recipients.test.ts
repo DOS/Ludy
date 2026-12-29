@@ -45,5 +45,9 @@ describe('resolveMailReplyRecipients (#13785)', () => {
     const own = { ...form, direction: 'outbound' as const, from: addr('shop@acme.test') };
     expect(resolveMailReplyRecipients(own).to.map((a) => a.email)).toEqual(['lan@customer.test']);
     expect(resolveMailReplyRecipients({ ...own, replyTo: [] }).to).toEqual([]);
+    // Received, with a colleague in To: still the customer.
+    const received = { ...form, from: addr('shop@acme.test'), to: [addr('shop@acme.test'), addr('boss@acme.test')] };
+    expect(resolveMailReplyRecipients(received).to.map((a) => a.email)).toEqual(['lan@customer.test']);
+    expect(resolveMailReplyRecipients({ ...received, replyTo: [] }).to.map((a) => a.email)).toEqual(['boss@acme.test']);
   });
 });
