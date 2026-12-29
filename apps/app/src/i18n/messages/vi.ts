@@ -889,6 +889,7 @@ export const vi = {
     statusNotInPlan: 'Chưa có trong gói',
     subModulesLabel: 'Phân hệ trong {name}',
     calendarShortcutLabel: 'Ghim nhanh Lịch',
+    mailShortcutLabel: 'Ghim nhanh Mail',
     aiBannerAction: 'Mở Đồng nghiệp AI',
   },
   aiUsagePage: {

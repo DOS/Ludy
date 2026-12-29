@@ -859,6 +859,7 @@ export const en = {
     statusNotInPlan: 'Not in plan',
     subModulesLabel: 'Modules in {name}',
     calendarShortcutLabel: 'Quick-pin Calendar',
+    mailShortcutLabel: 'Quick-pin Mail',
     aiBannerAction: 'Open AI coworkers',
   },
   aiUsagePage: {
