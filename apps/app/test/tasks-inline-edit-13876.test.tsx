@@ -423,7 +423,7 @@ describe('TasksPage due date, priority, and inline quick-edit SSR (#13876)', () 
     const src = readFileSync(join(import.meta.dirname, '../src/routes/tasks.tsx'), 'utf8');
     expect(src).toContain('stacked');
     expect(src).toContain('max-sm:min-h-11');
-    expect(src).toContain('min-h-11 sm:min-h-8');
+    expect(src).toContain('min-h-11 text-xs sm:min-h-8');
     expect(src).toContain('max-w-[calc(100vw-2rem)]');
     expect(src).not.toContain('Asia/Ho_Chi_Minh');
     expect(src).not.toContain('UTC+7');
