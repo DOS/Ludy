@@ -923,7 +923,6 @@ suite('MISA AMIS connections (#3875)', () => {
     const amisB = await seedChannel('accounting_misa_amis', entityB, 'MISA B');
     const mktB = await seedChannel('marketplace_sandbox', `${entityB}:shopee`, 'Shopee B');
     const einvB = await seedChannel('einvoice_sandbox', entityB, 'HDDT B');
-    const gdtB = await seedChannel('gdt_einvoice_portal', entityB, 'GDT B');
     const amisA = await seedChannel('accounting_misa_amis', entityA, 'MISA A');
     const orgWide = await seedChannel('sandbox', `sbx-${randomUUID()}`, 'Kênh toàn công ty');
     const bankOrg = await seedChannel('bank_sandbox', `bank-${randomUUID()}`, 'Ngân hàng toàn công ty');
@@ -952,7 +951,7 @@ suite('MISA AMIS connections (#3875)', () => {
       });
 
     try {
-      for (const blocked of [amisB, mktB, einvB, gdtB]) {
+      for (const blocked of [amisB, mktB, einvB]) {
         await expect(runScopedDisconnect([entityA], blocked)).rejects.toMatchObject({ code: 'CHANNEL_NOT_FOUND', status: 404 });
         expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, blocked]))[0]?.status).toBe('active');
         expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [orgId, blocked])).toHaveLength(1);

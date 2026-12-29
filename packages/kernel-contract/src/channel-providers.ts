@@ -11,8 +11,7 @@
 // - gitlab_: a Projects GitLab.com PAT connection (#7031): configured under Project Settings -> Git, never Social or the Inbox.
 // - bitbucket_: a Projects Bitbucket Cloud token connection (#7031): configured under Project Settings -> Git, never Social or the Inbox.
 // - shipping_: a CRM shipping carrier connection (#6823, e.g. shipping_ghn): configured on sales orders, never Social or the Inbox.
-// - gdt_: an opt-in GDT e-invoice tax portal credential (Wave 36-2, #13684): strictly scoped per legal entity inside Finance portal sync, never Social or the Inbox.
-export const OTHER_MODULE_PROVIDER_PREFIXES = ['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_', 'gitlab_', 'bitbucket_', 'shipping_', 'gdt_'] as const;
+export const OTHER_MODULE_PROVIDER_PREFIXES = ['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_', 'gitlab_', 'bitbucket_', 'shipping_'] as const;
 
 // A prefix as a SQL LIKE pattern (`\_` is a literal underscore).
 export const likePattern = (prefix: string): string => `${prefix.replaceAll('_', '\\_')}%`;

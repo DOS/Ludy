@@ -701,11 +701,6 @@ import {
 } from './portal-list.ts';
 import {
   zPortalCaptcha,
-  zPortalCredentialClearInput,
-  zPortalCredentialClearResult,
-  zPortalCredentialSaveInput,
-  zPortalCredentialStatus,
-  zPortalCredentialStatusInput,
   zPortalListResult,
   zPortalLoginInput,
   zPortalSession,
@@ -1743,8 +1738,6 @@ export const financeContractParts = {
   // The assisted sync from the tax portal (issue #325, ADR-0036), off unless the deployment sets TAX_PORTAL_SYNC=true
   // (PORTAL_SYNC_DISABLED, 404). Owners, admins and members of the client org; the steps in order: captcha, login (the
   // password goes to the portal and is dropped), fetchList, then fetchXml until done. Errors: PORTAL_SYNC_ERRORS.
-  // Opt-in vault credential endpoints (Wave 36-2, #13684): owner/admin only, strictly org_id + legal_entity_id scoped,
-  // clearable anytime, never return plaintext. Human always solves every CAPTCHA on every portal sync session.
   portalSync: {
     captcha: oc.input(z.object({ period: zVatPeriod })).output(zPortalCaptcha),
     login: oc.input(zPortalLoginInput).output(zPortalSession),
@@ -1752,9 +1745,6 @@ export const financeContractParts = {
     testLogin: oc.input(zPortalTestLoginInput).output(zConnectorProbeResult),
     fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalListResult),
     fetchXml: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, listId: zId })).output(zPortalXmlResult),
-    credentialStatus: oc.input(zPortalCredentialStatusInput).output(zPortalCredentialStatus),
-    saveCredential: oc.input(zPortalCredentialSaveInput).output(zPortalCredentialStatus),
-    clearCredential: oc.input(zPortalCredentialClearInput).output(zPortalCredentialClearResult),
   },
   // Asking the client company for the purchase invoices the portal lists and Ludy lacks (issue #669). status: every
   // role. request (owners, admins, members; R1): one mail listing a period's missing invoices to the org's contact email,

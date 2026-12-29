@@ -27,8 +27,6 @@ import {
   PORTAL_XML_PER_REQUEST,
   type ConnectorProbeResult,
   type PortalCaptchaView,
-  type PortalCredentialClearResult,
-  type PortalCredentialStatus,
   type PortalListDirection,
   type PortalListResult,
   type PortalTestLoginInput,
@@ -57,7 +55,6 @@ import {
   rateLimitedProbeResult,
   withProbeTimeout,
 } from './connector-probe.ts';
-import { GDT_PORTAL_CREDENTIAL_PROVIDER, sealGdtPortalPassword } from './credentials.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { TaxPortalError, type TaxPortalClient } from './tax-portal.ts';
@@ -92,9 +89,6 @@ export interface PortalSync {
   testLogin(orgId: string, actor: UserActor, input: PortalTestLoginInput): Promise<ConnectorProbeResult>;
   fetchList(orgId: string, actor: UserActor, input: { period: string; session: string; direction?: PortalListDirection | undefined }, options?: StepOptions): Promise<PortalListResult>;
   fetchXml(orgId: string, actor: UserActor, input: { period: string; session: string; listId: string }, options?: StepOptions): Promise<PortalXmlResult>;
-  credentialStatus(orgId: string, actor: UserActor, input: { legalEntityId?: string | undefined }): Promise<PortalCredentialStatus>;
-  saveCredential(orgId: string, actor: UserActor, input: { legalEntityId?: string | undefined; password: string; consent: true }): Promise<PortalCredentialStatus>;
-  clearCredential(orgId: string, actor: UserActor, input: { legalEntityId?: string | undefined }): Promise<PortalCredentialClearResult>;
 }
 
 // What the person sees for each class of failure. Never the portal's own words.
@@ -597,64 +591,6 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
         const after = await runtime.query<PortalXmlPlan>('finance.portal_sync.xml_plan', { listId: input.listId, period: input.period, limit: 0 }, opts);
         return { downloaded, duplicates, failed, remaining: after.remaining, done: after.remaining === 0, waiting: false };
       });
-    },
-
-    async credentialStatus(orgId, actor, input) {
-      return runtime.query<PortalCredentialStatus>(
-        'finance.portal_sync.credential_status',
-        input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
-        { actor, orgId },
-      );
-    },
-
-    async saveCredential(orgId, actor, input) {
-      if (hasControlCharacter(input.password)) {
-        throw new DomainError('INVALID', 400, 'Mật khẩu cổng thuế không hợp lệ');
-      }
-      const opts = { actor, orgId };
-      const target = await runtime.query<{ legalEntityId: string; connectionId: string | null }>(
-        'finance.portal_sync.credential_target',
-        input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
-        opts,
-      );
-      const sealed = sealGdtPortalPassword(broker, orgId, target.legalEntityId, input.password);
-      await runtime.execute(
-        'kernel.channel.connect',
-        {
-          provider: GDT_PORTAL_CREDENTIAL_PROVIDER,
-          externalAccountId: target.legalEntityId.toLowerCase(),
-          displayName: 'Cổng thuế GDT',
-          scopes: [],
-          expiresAt: null,
-          credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-        },
-        opts,
-      );
-      return runtime.query<PortalCredentialStatus>(
-        'finance.portal_sync.credential_status',
-        { legalEntityId: target.legalEntityId },
-        opts,
-      );
-    },
-
-    async clearCredential(orgId, actor, input) {
-      const opts = { actor, orgId };
-      const target = await runtime.query<{ legalEntityId: string; connectionId: string | null }>(
-        'finance.portal_sync.credential_target',
-        input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
-        opts,
-      );
-      if (target.connectionId) {
-        await runtime.execute('kernel.channel.disconnect', { connectionId: target.connectionId }, opts);
-      }
-      return {
-        configured: false,
-        legalEntityId: target.legalEntityId,
-        updatedAt: null,
-        ownerLeft: false,
-        captchaAlwaysRequired: true,
-        cleared: target.connectionId !== null,
-      };
     },
   };
 }

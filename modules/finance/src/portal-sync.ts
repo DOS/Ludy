@@ -14,20 +14,18 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { zId, zVatPeriod, MAX_PORTAL_LISTS_PER_PERIOD, PORTAL_LIST_DIRECTIONS, PORTAL_XML_PER_SYNC, type PortalCredentialStatus, type PortalListDirection } from '@ludy/kernel-contract';
+import { zId, zVatPeriod, MAX_PORTAL_LISTS_PER_PERIOD, PORTAL_LIST_DIRECTIONS, PORTAL_XML_PER_SYNC, type PortalListDirection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { parseTaxCode } from '@ludy/l10n-vn';
 import { portalPeriodLock, reconcilePeriod } from './portal-list.ts';
-import { defaultLegalEntityId, legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
+import { defaultLegalEntityId, legalEntityNotAllowed } from './legal-entity.ts';
 import { loadOwnTaxCodes, type OwnTaxCodes } from './own-tax-code.ts';
 import { PORTAL_SYNC_CONTENT_TYPE, XML_CHECK_RESULT } from './domain/portal-api.ts';
 import { vatPeriod } from './domain/vat-return.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 export const PORTAL_SYNC_TARGET = 'gdt_einvoice';
-export const GDT_PORTAL_CREDENTIAL_PROVIDER = 'gdt_einvoice_portal';
 const KEY_PREFIX = 'finance.portal_sync:';
 // Logins of one org that did not succeed (other than a refused CAPTCHA) since its last successful login, within a day,
 // before the login step is refused (the portal locks an account after a few wrong passwords; Ludy stops first), and
@@ -411,54 +409,4 @@ export const portalSyncCheck = defineQuery({
   },
 });
 
-// Metadata-only lookup of the org + legal-entity scoped opt-in GDT portal credential (Wave 36-2, #13684).
-// Owner/admin only; NEVER queries ludy_kernel.credential or returns any secret/envelope/keyId.
-export const portalSyncCredentialStatus = defineQuery({
-  name: 'finance.portal_sync.credential_status',
-  input: z.strictObject({ legalEntityId: zId.optional() }),
-  access: MANAGERS,
-  handler: async (ctx, input): Promise<PortalCredentialStatus> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const row = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection as ch')
-      .leftJoin('ludy_kernel.tenant_member as m', (join) => join.onRef('m.org_id', '=', 'ch.org_id').onRef('m.user_id', '=', 'ch.connected_by'))
-      .select(['ch.status', 'ch.status_reason', 'ch.updated_at', 'm.role as connector_role'])
-      .where('ch.org_id', '=', ctx.orgId)
-      .where('ch.provider', '=', GDT_PORTAL_CREDENTIAL_PROVIDER)
-      .where('ch.external_account_id', '=', legalEntityId.toLowerCase())
-      .where('ch.status', '<>', 'revoked')
-      .executeTakeFirst();
-    if (!row) {
-      return { configured: false, legalEntityId, updatedAt: null, ownerLeft: false, captchaAlwaysRequired: true };
-    }
-    const connectorActive = row.connector_role === 'owner' || row.connector_role === 'admin';
-    const ownerLeft = (row.status === 'active' && !connectorActive) || (row.status === 'expired' && row.status_reason === 'owner_left');
-    return {
-      configured: row.status === 'active' && !ownerLeft,
-      legalEntityId,
-      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
-      ownerLeft,
-      captchaAlwaysRequired: true,
-    };
-  },
-});
-
-export const portalSyncCredentialTarget = defineQuery({
-  name: 'finance.portal_sync.credential_target',
-  input: z.strictObject({ legalEntityId: zId.optional() }),
-  access: MANAGERS,
-  handler: async (ctx, input): Promise<{ legalEntityId: string; connectionId: string | null }> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const row = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('provider', '=', GDT_PORTAL_CREDENTIAL_PROVIDER)
-      .where('external_account_id', '=', legalEntityId.toLowerCase())
-      .where('status', '<>', 'revoked')
-      .executeTakeFirst();
-    return { legalEntityId, connectionId: row?.id ?? null };
-  },
-});
-
-export const portalSyncQueries = [portalSyncXmlPlan, portalSyncCheck, portalSyncCredentialStatus, portalSyncCredentialTarget];
+export const portalSyncQueries = [portalSyncXmlPlan, portalSyncCheck];

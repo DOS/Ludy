@@ -103,37 +103,3 @@ export const PORTAL_SYNC_ERRORS = [
   'RATE_LIMITED',
 ] as const;
 export type PortalSyncError = (typeof PORTAL_SYNC_ERRORS)[number];
-
-// Opt-in sealed GDT portal password stored in ludy_kernel.credential (Wave 36-2, #13684).
-// Owner/admin only, strictly org_id + legal_entity_id scoped, clearable anytime, NEVER returns plaintext or envelope.
-// Human ALWAYS solves every CAPTCHA on every portal sync session; zero CAPTCHA automation or storage.
-export const zPortalCredentialStatusInput = z.strictObject({
-  legalEntityId: zId.optional(),
-});
-export type PortalCredentialStatusInput = z.infer<typeof zPortalCredentialStatusInput>;
-
-export const zPortalCredentialSaveInput = z.strictObject({
-  legalEntityId: zId.optional(),
-  password: z.string().min(1).max(PORTAL_PASSWORD_MAX),
-  consent: z.literal(true),
-});
-export type PortalCredentialSaveInput = z.infer<typeof zPortalCredentialSaveInput>;
-
-export const zPortalCredentialClearInput = z.strictObject({
-  legalEntityId: zId.optional(),
-});
-export type PortalCredentialClearInput = z.infer<typeof zPortalCredentialClearInput>;
-
-export const zPortalCredentialStatus = z.strictObject({
-  configured: z.boolean(),
-  legalEntityId: zId,
-  updatedAt: z.iso.datetime().nullable(),
-  ownerLeft: z.boolean(),
-  captchaAlwaysRequired: z.literal(true),
-});
-export type PortalCredentialStatus = z.infer<typeof zPortalCredentialStatus>;
-
-export const zPortalCredentialClearResult = zPortalCredentialStatus.extend({
-  cleared: z.boolean(),
-});
-export type PortalCredentialClearResult = z.infer<typeof zPortalCredentialClearResult>;

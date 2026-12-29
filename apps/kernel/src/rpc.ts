@@ -15411,46 +15411,6 @@ export function createRpcHandler(
           return sync.testLogin(orgId, actor, input);
         }),
       ),
-      // Opt-in sealed GDT portal password (Wave 36-2, #13684): owner/admin only, strictly org_id + legal_entity_id scoped.
-      // Status and clear stay accessible via inFinance so saved credentials remain inspectable and clearable even if TAX_PORTAL_SYNC is later turned off.
-      credentialStatus: os.portalSync.credentialStatus.handler(({ context, input }) =>
-        inFinance(context, async (orgId, actor) => {
-          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được trạng thái mật khẩu cổng thuế');
-          return runtime.query(
-            'finance.portal_sync.credential_status',
-            input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
-            { actor, orgId },
-          );
-        }),
-      ),
-      saveCredential: os.portalSync.saveCredential.handler(({ context, input }) =>
-        inPortalSync(context, async (orgId, actor, sync) => {
-          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới lưu được mật khẩu cổng thuế');
-          return sync.saveCredential(orgId, actor, input);
-        }),
-      ),
-      clearCredential: os.portalSync.clearCredential.handler(({ context, input }) =>
-        inFinance(context, async (orgId, actor) => {
-          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mật khẩu cổng thuế');
-          const opts = { actor, orgId };
-          const target = await runtime.query<{ legalEntityId: string; connectionId: string | null }>(
-            'finance.portal_sync.credential_target',
-            input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
-            opts,
-          );
-          if (target.connectionId) {
-            await runtime.execute('kernel.channel.disconnect', { connectionId: target.connectionId }, opts);
-          }
-          return {
-            configured: false,
-            legalEntityId: target.legalEntityId,
-            updatedAt: null,
-            ownerLeft: false,
-            captchaAlwaysRequired: true,
-            cleared: target.connectionId !== null,
-          };
-        }),
-      ),
       // The request's signal: a browser that went away stops the step before its next portal request.
       fetchList: os.portalSync.fetchList.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchList(orgId, actor, input, signal ? { signal } : {}))),
       fetchXml: os.portalSync.fetchXml.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchXml(orgId, actor, input, signal ? { signal } : {}))),

@@ -73,10 +73,10 @@ function requireUser(ctx: CommandContext): string {
   return ctx.actor.userId;
 }
 
-// Finance connector channels are bound to one legal entity via external_account_id: accounting_<product>, einvoice_<adapter>, and gdt_*
-// use `<legalEntityId>`, and marketplace_<adapter> uses `<legalEntityId>:<platform>` (#3910, #13684). Returns null for org-wide channels.
+// Finance connector channels are bound to one legal entity via external_account_id: accounting_<product> and einvoice_<adapter>
+// use `<legalEntityId>`, and marketplace_<adapter> uses `<legalEntityId>:<platform>` (#3910). Returns null for org-wide channels.
 function channelLegalEntityId(provider: string, externalAccountId: string): string | null {
-  if (provider.startsWith('accounting_') || provider.startsWith('einvoice_') || provider.startsWith('gdt_')) return externalAccountId.toLowerCase();
+  if (provider.startsWith('accounting_') || provider.startsWith('einvoice_')) return externalAccountId.toLowerCase();
   if (provider.startsWith('marketplace_')) {
     const colon = externalAccountId.indexOf(':');
     return (colon === -1 ? externalAccountId : externalAccountId.slice(0, colon)).toLowerCase();
