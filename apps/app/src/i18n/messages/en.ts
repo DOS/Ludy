@@ -4912,6 +4912,15 @@ export const en = {
     },
   },
   notifications: {
+    summaryMail: {
+      title: 'Post-meeting summary email',
+      hint: 'Only the meeting recorder receives the summary email by default. Turn this on to include internal org attendees.',
+      label: 'Automatically email meeting summaries to internal org attendees',
+      externalNote: 'External guests are never emailed automatically; you always approve sending to them manually.',
+      mutedNote: 'You currently muted minutes-ready notifications above. Enabling this will re-enable them so you do not miss summaries.',
+      mailOff: 'Outbound email is currently off in this deployment; this setting takes effect once email is enabled.',
+      saved: 'Saved post-meeting summary email setting.',
+    },
     morningNotice: {
       title: "Today's meetings, in the morning",
       hint: 'Once a day, at the time you choose, a notice in the app and by email with how many meetings you have today and a link to see them, plus a browser push if turned on for this device. By default only a count and a link are sent (browser push names the kind only), no title or name. Nothing is sent on a day with no meeting.',
@@ -22446,6 +22455,18 @@ export const en = {
       copied: 'Copied client portal draft.',
       copyFailed: 'Could not copy. Select and copy by hand.',
       needTitleAndBody: 'Enter both a title and update body to save a draft.',
+    },
+    externalGuestApproval: {
+      title: 'Approve summary email for external guests',
+      badge: 'Approval required',
+      hint: 'AI never emails external guests automatically. Review the list below and tap once to approve sending the summary.',
+      listLabel: 'External guests awaiting approval',
+      guestTag: 'External guest',
+      approveButton: 'Approve and send to {count, plural, one {# external guest} other {# external guests}}',
+      sending: 'Sending...',
+      draftNote: 'Sending from your reviewed draft.',
+      sentToast: 'Queued meeting summary email for {count, plural, one {# recipient} other {# recipients}}.',
+      sentStatus: 'Approved and queued meeting summary email for {count, plural, one {# external guest} other {# external guests}}.',
     },
     followup: {
       open: 'Write a thank-you email',
@@ -67204,6 +67225,7 @@ export const en = {
       post_call: {
         mark_used: 'Mark meeting audio as used for automatic post-call transcription',
         owner: 'Read the recorder and minutes template metadata for automatic post-call transcription',
+        summary_ready: 'Announce that an automatic post-call meeting summary is ready for notice and email delivery',
       },
       consent_policy: {
         get: 'Read the consent policy of meetings',
@@ -67369,6 +67391,13 @@ export const en = {
         status: 'See whether Vy can summarize a meeting',
         ready: 'Note that the minutes draft of a meeting is ready',
         ready_notice: 'Tell the recorder that the minutes draft is ready',
+      },
+      summary_ready: {
+        mail_content: 'Read post-meeting summary preview content inside the sealed briefing context for email rendering',
+      },
+      summary_mail: {
+        get: 'Read the opt-in setting for emailing post-meeting summaries to internal attendees',
+        set: 'Update the opt-in setting for emailing post-meeting summaries to internal attendees',
       },
       series: {
         context_history: 'See prior decisions and open items from linked meetings',

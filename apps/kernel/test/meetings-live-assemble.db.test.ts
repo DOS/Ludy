@@ -987,6 +987,42 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       { feature: 'meetings.summary', status: 'ready', private_read: true },
       { feature: 'meetings.transcribe', status: 'ready', private_read: true },
     ]);
+    // 5. The recorder is told by the same notice and mail as after a run they clicked (#13392, #13619):
+    // outbox, notification, and mail_message carry ids and language only (zero summary text), while the 36h sealed preview holds the render-time summary.
+    const summaryRun = (
+      await rows<{ run_id: string }>(
+        "SELECT run_id FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2 AND feature = 'meetings.summary'",
+        [orgId, meetingId],
+      )
+    )[0]?.run_id;
+    const readyEvents = await rows<{ id: string; payload: Record<string, unknown> }>(
+      "SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.summary.ready' AND payload ->> 'meetingId' = $2",
+      [orgId, meetingId],
+    );
+    expect(readyEvents.map((e) => e.payload)).toEqual([
+      { meetingId, runId: summaryRun, recorderUserId: userIds.get('recorder'), language: 'vi' },
+    ]);
+    expect(
+      await worker.execute('meetings.summary.ready_notice', { eventId: readyEvents[0]?.id }, { actor: SYSTEM, orgId }),
+    ).toEqual({ notified: true, mailed: true });
+    const told = await rows<{ user_id: string; detail: unknown }>(
+      "SELECT user_id, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'meetings.summary_ready' AND subject_id = $2",
+      [orgId, meetingId],
+    );
+    expect(told).toEqual([{ user_id: userIds.get('recorder'), detail: {} }]);
+    const mailed = await rows<{ subject: string; payload: Record<string, unknown> }>(
+      "SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2",
+      [orgId, meetingId],
+    );
+    expect(mailed).toHaveLength(1);
+    expect(Object.keys(mailed[0]?.payload ?? {}).sort()).toEqual(['lang', 'org', 'path', 'recipientUserId', 'runId']);
+    expect(JSON.stringify([readyEvents, told, mailed])).not.toContain('Tom tat rieng tu');
+    // A member cannot raise it, and a recorder who may no longer record is not announced to.
+    const again = { meetingId, runId: summaryRun, language: 'vi' };
+    await refusedWith(() => appRuntime.execute('meetings.post_call.summary_ready', again, { actor: userActor('recorder'), orgId }), 'FORBIDDEN');
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, userIds.get('recorder')]);
+    expect(await worker.execute('meetings.post_call.summary_ready', again, { actor: SYSTEM, orgId })).toEqual({ queued: false });
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, userIds.get('recorder')]);
     // Strictly zero org-visible transcript or summary rows until the recorder explicitly clicks publish/copy.
     expect(await count('SELECT 1 FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);
     expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);

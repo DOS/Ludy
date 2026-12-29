@@ -42,6 +42,7 @@ import { MeetingDigest } from '../components/meeting-digest.tsx';
 import { MeetingLoad } from '../components/meeting-load.tsx';
 import { TrackersWeek } from '../components/meeting-trackers.tsx';
 import { TodayAgenda, UpcomingAgenda } from '../components/meeting-agenda.tsx';
+import { SummaryMailSetting } from '../components/summary-mail-setting.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import {
   MeetingContextPickers,
@@ -2362,6 +2363,7 @@ export function MeetingsPage() {
           <SheetBody className="space-y-4">
             {settingsOpen && (
               <>
+                <SummaryMailSetting />
                 <RetentionSettingsCard />
                 <ConsentPolicyCard />
                 <MinutesEsignCard />

@@ -25,6 +25,8 @@ function setupAutoHarness(opts: {
   minutesTemplateSections?: Array<{ title: string; key: string; hint: string }> | null;
   minutesTemplateHash?: string | null;
   transcribeOk?: boolean;
+  summaryStore?: { stored: boolean; status: 'ready' | 'failed' };
+  readyError?: Error;
 } = {}) {
   const orgId = randomUUID();
   const meetingId = randomUUID();
@@ -111,12 +113,17 @@ function setupAutoHarness(opts: {
       if (name === 'kernel.member_vy.result.store') {
         const inp = input as { runId: string; outcome: unknown };
         storedBodies.push(inp);
+        if (inp.runId === summaryRunId && opts.summaryStore) return opts.summaryStore;
         return { stored: true, status: 'ready' };
       }
       if (name === 'kernel.member_vy.run.finish') {
         const inp = input as { runId: string; errorCode: string | null };
         finishedRuns.push(inp);
         return { closed: true };
+      }
+      if (name === 'meetings.post_call.summary_ready') {
+        if (opts.readyError) throw opts.readyError;
+        return { queued: true };
       }
       throw new Error(`Unexpected execute ${name}`);
     }),
@@ -331,5 +338,52 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
     const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
     expect(outcome).toBe('failed');
     expect(h.summaryWriter?.writePostCallSummary).not.toHaveBeenCalled();
+  });
+
+  const announced = (h: ReturnType<typeof setupAutoHarness>) => h.calls.filter((c) => c.name === 'meetings.post_call.summary_ready');
+
+  it('announces the automatic summary once stored as ready, passing the bounded preview after closing the run (#13392, #13619)', async () => {
+    const h = setupAutoHarness();
+    expect(await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true })).toBe('succeeded');
+    expect(announced(h)).toEqual([
+      {
+        kind: 'execute',
+        name: 'meetings.post_call.summary_ready',
+        input: {
+          meetingId: h.meetingId,
+          runId: h.summaryRunId,
+          language: 'vi',
+          preview: { summary: 'Tom tat rieng tu', decisions: [], actionItems: [] },
+        },
+        actorType: 'system',
+      },
+    ]);
+    expect(h.calls.at(-1)?.name).toBe('meetings.post_call.summary_ready');
+  });
+
+  it('announces nothing when the summary failed, was kept out by the store, was switched off, or was skipped (#13392)', async () => {
+    const cases: Array<{ build: () => ReturnType<typeof setupAutoHarness>; outcome: string; wrote: boolean }> = [
+      { build: () => setupAutoHarness({ summaryWriter: { writePostCallSummary: vi.fn(async () => ({ errorCode: 'SUMMARY_TIMEOUT' })) } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryStore: { stored: false, status: 'failed' } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryStore: { stored: true, status: 'failed' } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryWriter: null }), outcome: 'succeeded', wrote: false },
+      { build: () => setupAutoHarness({ summaryStartError: new DomainError('AI_BUDGET_EXHAUSTED', 429, 'budget') }), outcome: 'succeeded', wrote: false },
+      { build: () => setupAutoHarness({ transcribeOk: false }), outcome: 'failed', wrote: false },
+    ];
+    for (const { build, outcome, wrote } of cases) {
+      const h = build();
+      expect(await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true })).toBe(outcome);
+      if (h.summaryWriter) expect(h.summaryWriter.writePostCallSummary).toHaveBeenCalledTimes(wrote ? 1 : 0);
+      expect(announced(h)).toEqual([]);
+    }
+  });
+
+  it('keeps the finished summary when the ready notice cannot be queued (#13392)', async () => {
+    const h = setupAutoHarness({ readyError: new DomainError('MODULE_OFF', 409, 'off') });
+    expect(await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true })).toBe('succeeded');
+    expect(h.finishedRuns).toEqual([
+      { runId: h.transcribeRunId, errorCode: null },
+      { runId: h.summaryRunId, errorCode: null },
+    ]);
   });
 });

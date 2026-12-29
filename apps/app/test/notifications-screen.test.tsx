@@ -370,6 +370,14 @@ describe('the notifications tab of Settings', () => {
     expect(render(<NotificationPreferences />, {})).not.toContain('weekly-notice-setting');
   });
 
+  it('holds the post-meeting summary email internal-attendee opt-in where the meetings app runs (#13619)', () => {
+    state.modules = ['kernel', 'meetings'];
+    expect(render(<NotificationPreferences />, {})).toContain('data-testid="summary-mail-setting"');
+    expect(render(<NotificationsPage />, {})).not.toContain('summary-mail-setting');
+    state.modules = ['kernel'];
+    expect(render(<NotificationPreferences />, {})).not.toContain('summary-mail-setting');
+  });
+
   it('leaves out the kinds of an app the org does not run', () => {
     state.modules = ['kernel'];
     expect(render(<NotificationPreferences />, {})).not.toContain(catalog('en').notifications.kinds.finance_bank_attention);

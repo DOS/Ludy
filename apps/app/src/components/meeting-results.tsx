@@ -21,6 +21,7 @@ import { MeetingDealUpdate } from './meeting-deal-update.tsx';
 import { MeetingPortalUpdate } from './meeting-portal-update.tsx';
 import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
+import { MeetingExternalGuestApproval } from './meeting-external-guest-approval.tsx';
 import { MeetingFollowupReplies } from './meeting-followup-replies.tsx';
 import {
   MeetingMinutesSignHandoff,
@@ -3490,6 +3491,7 @@ function MeetingResultsPanel({
               )}
               {(canShowFollowup || isRecorder) && (
                 <div id="handoff-followup" className="meetings-handoff-anchor space-y-3 empty:hidden">
+                  {canShowFollowup && <MeetingExternalGuestApproval meetingId={meetingId} />}
                   {canShowFollowup && <MeetingFollowup meetingId={meetingId} />}
                   {/* #6102: which recipients of the follow-up answered it (verified, exact address); the recorder only, and only once a follow-up mail has gone out. */}
                   {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}

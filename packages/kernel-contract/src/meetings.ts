@@ -1991,27 +1991,180 @@ export const zMcpSearchInput = z.strictObject({
 });
 
 
-// The "minutes draft ready" notice of the recorder (#3730): kind, event and mail template. The notice holds no text of the draft and no title: the in-app line is a fixed text that opens the meeting through its
-// subject, and the mail holds a fixed line and the link, so no copy of the title or of the draft exists to erase.
+// The "minutes draft ready" notice of the recorder (#3730) and rich render-time post-meeting summary email (#13619, ADR-0049 Slice 3):
+// outbox events, notifications, and mail_message.payload hold ids, org, path, and language ONLY, never a word of the draft or meeting title.
+// Rich content (Summary, Decisions, Action Items) is held for at most 36 hours in ludy_meetings.summary_mail_preview and read at mail-render
+// time inside the sealed read-only member_briefing context via meetings.summary_ready.mail_content.
 export const SUMMARY_READY_KIND = 'meetings.summary_ready';
 export const SUMMARY_READY_EVENT = 'meetings.summary.ready';
 export const SUMMARY_READY_MAIL_TEMPLATE = 'meetings.summary_ready';
 export const SUMMARY_READY_MAIL_SOURCE = 'meetings.summary_ready';
-// What the API tells the recorder's own command after a summary run was stored as ready: the meeting and the run (the notice's key: one per finished run).
-export const zSummaryReadyRef = z.strictObject({ meetingId: zId, runId: zId });
+export const SUMMARY_READY_MAIL_CONTENT_COMMAND = 'meetings.summary_ready.mail_content';
+
+export const SUMMARY_MAIL_PREVIEW_CAPS = {
+  summaryMax: 8000,
+  decisionsMax: 30,
+  decisionCharsMax: 500,
+  actionItemsMax: 50,
+  actionTitleCharsMax: 300,
+  actionWhoCharsMax: 200,
+  actionWhenCharsMax: 200,
+} as const;
+
+export const zSummaryMailPreviewActionItem = z.strictObject({
+  title: z.string().trim().min(1).max(SUMMARY_MAIL_PREVIEW_CAPS.actionTitleCharsMax),
+  who: z.string().trim().max(SUMMARY_MAIL_PREVIEW_CAPS.actionWhoCharsMax).default(''),
+  when: z.string().trim().max(SUMMARY_MAIL_PREVIEW_CAPS.actionWhenCharsMax).default(''),
+});
+export type SummaryMailPreviewActionItem = z.infer<typeof zSummaryMailPreviewActionItem>;
+
+export const zSummaryMailPreview = z.strictObject({
+  summary: z.string().max(SUMMARY_MAIL_PREVIEW_CAPS.summaryMax),
+  decisions: z.array(z.string().trim().min(1).max(SUMMARY_MAIL_PREVIEW_CAPS.decisionCharsMax)).max(SUMMARY_MAIL_PREVIEW_CAPS.decisionsMax),
+  actionItems: z.array(zSummaryMailPreviewActionItem).max(SUMMARY_MAIL_PREVIEW_CAPS.actionItemsMax),
+});
+export type SummaryMailPreview = z.infer<typeof zSummaryMailPreview>;
+
+function clampCodePoints(value: string, max: number): string {
+  if (value.length <= max) return value;
+  let out = '';
+  let count = 0;
+  for (const ch of value) {
+    if (count >= max || out.length + ch.length > max) break;
+    out += ch;
+    count += 1;
+  }
+  return out.trimEnd();
+}
+
+function cleanPreviewText(raw: unknown, max: number, multiline: boolean): string {
+  if (typeof raw !== 'string') return '';
+  const normalized = multiline ? raw.replace(/\r\n?/g, '\n') : raw;
+  let out = '';
+  for (const ch of normalized) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp === 0 || (cp >= 0xd800 && cp <= 0xdfff)) continue;
+    if (ch === '\n' || ch === '\r') {
+      out += multiline ? '\n' : ' ';
+      continue;
+    }
+    if (ch === '\t' || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return clampCodePoints(out.trim(), max);
+}
+
+/**
+ * Extracts a bounded structured summary preview (summary, decisions, actionItems) from a serialized
+ * meeting summary JSON body (produced by summarizeMeeting) without importing private Vy internals.
+ * Returns undefined when the body is not a valid summary object or contains no renderable content.
+ */
+export function extractSummaryMailPreview(rawBody: string): SummaryMailPreview | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const obj = parsed as Record<string, unknown>;
+  let summary = cleanPreviewText(obj.summary, SUMMARY_MAIL_PREVIEW_CAPS.summaryMax, true);
+  if (summary === '' && Array.isArray(obj.sections)) {
+    const parts: string[] = [];
+    for (const sec of obj.sections) {
+      if (!sec || typeof sec !== 'object' || Array.isArray(sec)) continue;
+      const text = cleanPreviewText((sec as Record<string, unknown>).text, 1200, true);
+      if (text !== '') parts.push(text);
+    }
+    summary = clampCodePoints(parts.join('\n\n'), SUMMARY_MAIL_PREVIEW_CAPS.summaryMax);
+  }
+  const decisions: string[] = [];
+  if (Array.isArray(obj.decisions)) {
+    for (const raw of obj.decisions) {
+      if (decisions.length >= SUMMARY_MAIL_PREVIEW_CAPS.decisionsMax) break;
+      const clean = cleanPreviewText(raw, SUMMARY_MAIL_PREVIEW_CAPS.decisionCharsMax, false);
+      if (clean !== '') decisions.push(clean);
+    }
+  }
+  const actionItems: SummaryMailPreviewActionItem[] = [];
+  const rawItems = Array.isArray(obj.items) ? obj.items : Array.isArray(obj.actionItems) ? obj.actionItems : [];
+  for (const raw of rawItems) {
+    if (actionItems.length >= SUMMARY_MAIL_PREVIEW_CAPS.actionItemsMax) break;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const rec = raw as Record<string, unknown>;
+    const title = cleanPreviewText(rec.title, SUMMARY_MAIL_PREVIEW_CAPS.actionTitleCharsMax, false);
+    if (title === '') continue;
+    actionItems.push({
+      title,
+      who: cleanPreviewText(rec.who, SUMMARY_MAIL_PREVIEW_CAPS.actionWhoCharsMax, false),
+      when: cleanPreviewText(rec.when, SUMMARY_MAIL_PREVIEW_CAPS.actionWhenCharsMax, false),
+    });
+  }
+  if (summary === '' && decisions.length === 0 && actionItems.length === 0) return undefined;
+  const checked = zSummaryMailPreview.safeParse({ summary, decisions, actionItems });
+  return checked.success ? checked.data : undefined;
+}
+
+// What the API tells the recorder's own command after a summary run was stored as ready: the meeting, the run (the notice's key: one per finished run),
+// and an optional bounded structured preview stored in the 36h sealed ludy_meetings.summary_mail_preview table (never in outbox or mail_message).
+export const zSummaryReadyRef = z.strictObject({ meetingId: zId, runId: zId, preview: zSummaryMailPreview.optional() });
 export type SummaryReadyRef = z.infer<typeof zSummaryReadyRef>;
+// What the worker tells the system's twin of that command after an automatic post-call summary was stored as ready (#13392, #13619):
+// the language is the one the meeting's audio was opened with; the recorder is looked up, never passed.
+export const zPostCallSummaryReady = z.strictObject({
+  meetingId: zId,
+  runId: zId,
+  language: z.enum(['vi', 'en']),
+  preview: zSummaryMailPreview.optional(),
+});
+export type PostCallSummaryReady = z.infer<typeof zPostCallSummaryReady>;
 // The outbox event: ids and the meeting's language, never a word. The recorder is the one who made the run (the command checks it), so the worker's notice reads the recipient here.
 export const zSummaryReadyEvent = z.strictObject({ meetingId: zId, runId: zId, recorderUserId: zId, language: z.enum(['vi', 'en']) });
 export type SummaryReadyEvent = z.infer<typeof zSummaryReadyEvent>;
 // The worker's dispatch is told the event's id only and reads the event itself.
 export const zSummaryReadyDispatch = z.strictObject({ eventId: zId });
-// The mail's merge data: the org's name, the app path that opens the meeting, the language. No other key can be stored.
+// The mail's merge data: metadata ONLY (org name, app path, language, and optional runId + recipientUserId binding for sealed render-time fetch). No draft text or title can be stored.
 export const zSummaryReadyMail = z.strictObject({
   lang: z.enum(['vi', 'en']),
   org: z.string().trim().min(1).max(200),
   path: z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/meetings\/[0-9a-f-]{36}$/),
+  runId: zId.optional(),
+  recipientUserId: zId.optional(),
 });
 export type SummaryReadyMail = z.infer<typeof zSummaryReadyMail>;
+
+export const zSummaryReadyMailContentInput = z.strictObject({
+  meetingId: zId,
+  runId: zId,
+});
+export type SummaryReadyMailContentInput = z.infer<typeof zSummaryReadyMailContentInput>;
+
+export const zSummaryReadyMailContent = z.discriminatedUnion('available', [
+  z.strictObject({
+    available: z.literal(true),
+    meetingTitle: z.string().max(200),
+    language: z.enum(['vi', 'en']),
+    isRecorder: z.boolean(),
+    summary: z.string().max(SUMMARY_MAIL_PREVIEW_CAPS.summaryMax),
+    decisions: z.array(z.string().max(SUMMARY_MAIL_PREVIEW_CAPS.decisionCharsMax)).max(SUMMARY_MAIL_PREVIEW_CAPS.decisionsMax),
+    actionItems: z.array(zSummaryMailPreviewActionItem).max(SUMMARY_MAIL_PREVIEW_CAPS.actionItemsMax),
+  }),
+  z.strictObject({
+    available: z.literal(false),
+    fallbackLinkOnly: z.boolean(),
+  }),
+]);
+export type SummaryReadyMailContent = z.infer<typeof zSummaryReadyMailContent>;
+
+// Per-recorder opt-in to automatically email post-meeting summaries to active internal org attendees (#13619): defaults OFF for privacy.
+export const zSummaryMailSettingEmpty = z.strictObject({});
+export const zSummaryMailSettingState = z.strictObject({ sendToInternalAttendees: z.boolean() });
+export type SummaryMailSettingState = z.infer<typeof zSummaryMailSettingState>;
+export const zSummaryMailSettingSet = z.strictObject({ sendToInternalAttendees: z.boolean() });
+export type SummaryMailSettingSet = z.infer<typeof zSummaryMailSettingSet>;
 
 // The wake-up of an agent when the minutes of an org-visible meeting are published (#3803, ADR-0051 decision 4). The outbox event holds the meeting's id and the instant its result was published, and nothing
 // a person typed (no title, no text): `meetings.result.publish` emits it only for a meeting of visibility 'org' when the call published a result. The wake-up body the receiver gets (type MINUTES_WAKE_TYPE) carries
