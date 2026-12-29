@@ -300,15 +300,16 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
           ]);
           const categoryLabel = allowed.has(cat) ? t(`text.flow_budget_cat_${cat}` as never) : cat;
           const pct = n.detail.percentUsed;
-          if (pct) {
-            return t(
-              status === 'over'
-                ? 'text.flow_notice_budget_over'
-                : 'text.flow_notice_budget_warning',
-              { category: categoryLabel, month, percent: pct },
-            );
-          }
-          return t('text.flow_notice_budget_no_cap', { category: categoryLabel, month });
+          const baseText = pct
+            ? t(
+                status === 'over'
+                  ? 'text.flow_notice_budget_over'
+                  : 'text.flow_notice_budget_warning',
+                { category: categoryLabel, month, percent: pct },
+              )
+            : t('text.flow_notice_budget_no_cap', { category: categoryLabel, month });
+          const summary = n.detail.summary?.trim();
+          return summary ? `${baseText} ${summary}` : baseText;
         }
         return t('text.flow_notice');
       }

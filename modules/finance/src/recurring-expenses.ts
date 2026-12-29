@@ -652,6 +652,12 @@ function addDaysIso(isoDate: string, days: number): string {
   return new Date(baseMs + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+function prevMonthYm(periodYm: string): string {
+  const year = Number(periodYm.slice(0, 4));
+  const month = Number(periodYm.slice(5, 7));
+  return new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+}
+
 // Read-only system command invoked by Ludy Flows scheduled sweep to find active recurring fixed-expense
 // templates due for the month that do not yet have a pending/approved/executed draft voucher proposal.
 // Strictly scoped by org_id and legal_entity_id. Never creates vouchers or posts ledger entries.
@@ -673,8 +679,18 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
     const baseMonth = input.month ?? today.slice(0, 7);
     const cutoffDate = addDaysIso(today, input.leadDays);
     const cutoffMonth = cutoffDate.slice(0, 7);
-    const monthsToCheck =
-      !input.month && cutoffMonth > baseMonth ? [baseMonth, cutoffMonth] : [baseMonth];
+    const dayOfToday = Number(today.slice(8, 10));
+    // When no explicit month is given: include the previous month during the first 5 days
+    // so end-of-month templates (day 28..31) survive brief outages, and include the next
+    // month when leadDays crosses a month boundary.
+    const monthsToCheck: string[] = [];
+    if (!input.month && dayOfToday >= 1 && dayOfToday <= 5) {
+      monthsToCheck.push(prevMonthYm(baseMonth));
+    }
+    monthsToCheck.push(baseMonth);
+    if (!input.month && cutoffMonth > baseMonth) {
+      monthsToCheck.push(cutoffMonth);
+    }
     const bookCurrency = await orgBookCurrency(ctx);
     const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
     const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();

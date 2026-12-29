@@ -258,6 +258,7 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
         month: currentMonth,
         threshold: '70',
       });
+      expect(notices.rows[0]?.detail.summary).toContain('75.0%');
     });
 
     const candidate = sweep.candidates.find((c) => c.rawPayload.category === 'ads')!;
@@ -424,13 +425,36 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     );
     expect(afterCandidates).toHaveLength(0);
 
-    // Cross-month leadDays boundary (2026-12-29 + 5 days -> surfaces 2027-01-01 candidate).
+    // Cross-month leadDays boundary using a fixed future date that cannot collide with currentMonth.
     const crossMonth = await worker.execute<FlowRecurringExpenseCandidate[]>(
       'finance.flow.recurring_candidates',
-      { legalEntityId: entityA1, asOfDate: '2026-12-29', leadDays: 5, limit: 25 },
+      { legalEntityId: entityA1, asOfDate: '2031-12-29', leadDays: 5, limit: 25 },
       { orgId: orgA, actor: asSystem },
     );
-    expect(crossMonth.some((c) => c.templateId === dueTpl.id && c.month === '2027-01' && c.voucherDate === '2027-01-01')).toBe(true);
+    expect(crossMonth.some((c) => c.templateId === dueTpl.id && c.month === '2032-01' && c.voucherDate === '2032-01-01')).toBe(true);
+
+    // Grace period check: on the 2nd of a month, an ungenerated day-31 template from the previous month is still surfaced.
+    const endOfMonthTpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: entityA1,
+        label: 'Phí vận hành cuối tháng',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '2000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 31,
+        active: true,
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const graceCandidates = await worker.execute<FlowRecurringExpenseCandidate[]>(
+      'finance.flow.recurring_candidates',
+      { legalEntityId: entityA1, asOfDate: '2032-02-02', leadDays: 0, limit: 25 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(graceCandidates.some((c) => c.templateId === endOfMonthTpl.id && c.month === '2032-01' && c.voucherDate === '2032-01-31')).toBe(true);
 
     // Direct duplicate dispatch with a fresh triggerEventId is refused without incrementing consecutive_fails.
     const dupDispatch = await worker.execute<FlowDispatchResult>(

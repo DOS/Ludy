@@ -5703,6 +5703,13 @@ export const flowDispatch = defineCommand({
             if (typeof threshold === 'number' && Number.isFinite(threshold)) {
               detail.threshold = String(threshold);
             }
+            // Surface the guarded AI or deterministic fallback summary directly in the owner's notice.
+            for (const stepMap of stepOutputs.values()) {
+              const maybeSummary = stepMap.get('summary');
+              if (typeof maybeSummary === 'string' && maybeSummary.trim().length > 0) {
+                detail.summary = maybeSummary.trim().slice(0, 480);
+              }
+            }
           }
           const sent = await notifyMembers(ctx, {
             kind,
@@ -7601,8 +7608,8 @@ export const flowScheduleCandidates = defineCommand({
             : 0;
         const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:rec:`;
-        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
-          SELECT r.idempotency_key
+        const { rows: existingRuns } = await sql<{ idempotency_key: string; status: string }>`
+          SELECT r.idempotency_key, r.status
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -7610,9 +7617,24 @@ export const flowScheduleCandidates = defineCommand({
           ORDER BY r.started_at DESC
           LIMIT 500`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
+        const attemptCountByBase = new Map<string, number>();
+        const activeOrQueuedStatuses = new Set([
+          'queued',
+          'running',
+          'waiting_ai',
+          'waiting_approval',
+          'succeeded',
+          'partial',
+        ]);
         for (const runRow of existingRuns) {
-          if (runRow.idempotency_key.startsWith(keyPrefix)) {
-            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
+          const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
+          const baseKey = tail.replace(/:r\d+$/, '');
+          const nextCount = (attemptCountByBase.get(baseKey) ?? 0) + 1;
+          attemptCountByBase.set(baseKey, nextCount);
+          // Exclude active/queued runs and base keys that already exhausted retry cap (3 retries -> 4 total attempts).
+          if (activeOrQueuedStatuses.has(runRow.status) || nextCount >= 4) {
+            excludeRunKeys.push(baseKey);
           }
         }
         const dueItems = await ctx.run<
@@ -7630,7 +7652,13 @@ export const flowScheduleCandidates = defineCommand({
         });
         for (const row of dueItems) {
           if (candidates.length >= effectiveLimit) break;
-          const idempotencyKey = `${keyPrefix}${compactUuid(row.templateId)}:${row.month}`;
+          const baseKey = `${compactUuid(row.templateId)}:${row.month}`.toLowerCase();
+          const priorAttempts = attemptCountByBase.get(baseKey) ?? 0;
+          if (priorAttempts >= 4) continue;
+          const idempotencyKey =
+            priorAttempts === 0
+              ? `${keyPrefix}${baseKey}`
+              : `${keyPrefix}${baseKey}:r${priorAttempts}`;
           if (await alreadyHasRun(idempotencyKey)) continue;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
