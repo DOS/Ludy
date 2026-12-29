@@ -548,5 +548,15 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(
       validateVyRoutineSummary('Điểm thấp nhất 9999999 vào ngày 2026-12-30.', input),
     ).toBeNull();
+
+    // Negative shortfall amounts must never allow-list the bare positive magnitude.
+    const negInput = {
+      ...input,
+      deterministicCounts: {
+        cash_risk_low_point_amount: '-2000000',
+        cash_risk_low_point_date: '2026-12-30',
+      },
+    };
+    expect(validateVyRoutineSummary('Điểm thấp nhất 2000000 vào ngày 2026-12-30.', negInput)).toBeNull();
   });
 });

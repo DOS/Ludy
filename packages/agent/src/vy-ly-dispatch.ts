@@ -903,7 +903,7 @@ export async function orchestrateVyToLyDispatch(
       (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')
     ) {
       const rawCashNote = await deps.explainCashForecast({
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        legalEntityId: result.legalEntityId,
         language,
       }).catch(() => null);
       cashRiskNote = sanitizeOptionalNote(rawCashNote);
@@ -911,7 +911,7 @@ export async function orchestrateVyToLyDispatch(
     if (deps.draftTaxRiskExplanation && dispatchInput.kind === 'tax_risk_audit_brief') {
       const rawTaxNote = await deps.draftTaxRiskExplanation({
         month: dispatchInput.month,
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        legalEntityId: result.legalEntityId,
         language,
       }).catch(() => null);
       taxRiskExplanationNote = sanitizeOptionalNote(rawTaxNote);

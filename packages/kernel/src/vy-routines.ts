@@ -2999,6 +2999,14 @@ async function executeRoutineDomainReadSql(
               SELECT 1 FROM ludy_finance.stock_move m
                WHERE m.org_id = ${orgId}::uuid
                  AND m.move_date < ${monthNext}::date
+                 AND m.move_date >= COALESCE(
+                   (SELECT pg_catalog.max(p.period_month) + INTERVAL '1 month'
+                      FROM ludy_finance.stock_period p
+                     WHERE p.org_id = m.org_id
+                       AND p.legal_entity_id = m.legal_entity_id
+                       AND p.period_month < ${monthFrom}::date),
+                   DATE '0001-01-01'
+                 )
                  ${finEntitySql('m')}
                  AND NOT EXISTS (
                    SELECT 1 FROM ludy_finance.stock_period sp
@@ -3026,7 +3034,15 @@ async function executeRoutineDomainReadSql(
               ${finEntitySql('v')}
             ORDER BY v.legal_entity_id, v.period, v.created_at DESC, v.id DESC
           ) latest
-          WHERE latest.status = 'filed' AND latest.source IS NOT NULL`.execute(trx),
+          WHERE latest.status = 'filed'
+            AND latest.source IS NOT NULL
+            AND (
+              EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${orgId}::uuid AND e.legal_entity_id = latest.legal_entity_id AND e.entry_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.bank_line bl WHERE bl.org_id = ${orgId}::uuid AND bl.legal_entity_id = latest.legal_entity_id AND bl.value_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = ${orgId}::uuid AND d.legal_entity_id = latest.legal_entity_id AND d.invoice_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${orgId}::uuid AND m.legal_entity_id = latest.legal_entity_id AND m.move_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${orgId}::uuid AND pl.legal_entity_id = latest.legal_entity_id AND pl.status = 'done' AND pl.removed_at IS NULL AND pl.period IN (${targetMonth}, ${quarterPeriod}))
+            )`.execute(trx),
         sql<{ entity_count: string; locked_count: string }>`
           SELECT
             pg_catalog.count(*)::text AS entity_count,
@@ -3046,7 +3062,14 @@ async function executeRoutineDomainReadSql(
                 : restrictedIds
                   ? sql`AND le.id = ANY(${restrictedIds}::uuid[])`
                   : sql``
-            }`.execute(trx),
+            }
+            AND (
+              EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = le.org_id AND e.legal_entity_id = le.id AND e.entry_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.bank_line bl WHERE bl.org_id = le.org_id AND bl.legal_entity_id = le.id AND bl.value_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = le.org_id AND d.legal_entity_id = le.id AND d.invoice_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = le.org_id AND m.legal_entity_id = le.id AND m.move_date <= ${monthLast}::date)
+              OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = le.org_id AND pl.legal_entity_id = le.id AND pl.status = 'done' AND pl.removed_at IS NULL AND pl.period IN (${targetMonth}, ${quarterPeriod}))
+            )`.execute(trx),
       ]);
 
       const pendingProposals = Number(pendingPropRes.rows[0]?.n ?? 0);

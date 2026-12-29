@@ -120,9 +120,13 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
       allowed.add(new Intl.NumberFormat('vi-VN').format(value));
       allowed.add(new Intl.NumberFormat('en-US').format(value));
     } else if (typeof value === 'string' && value.length > 0) {
-      // Allow grounded numeric tokens from string metadata/amounts (e.g. low-point amount/date, close month).
+      // Never allow-list the bare magnitude of a negative numeric string (e.g. '-2000000'), because
+      // validateVyRoutineSummary rejects minus signs and could otherwise pass a shortfall as positive.
+      if (/^-\d+(?:\.\d+)?$/.test(value)) {
+        continue;
+      }
       addFromString(value);
-      if (/^-?\d+(?:\.\d+)?$/.test(value)) {
+      if (/^\d+(?:\.\d+)?$/.test(value)) {
         const numeric = Number(value);
         if (Number.isFinite(numeric)) {
           allowed.add(new Intl.NumberFormat('vi-VN').format(numeric));
