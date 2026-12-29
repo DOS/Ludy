@@ -691,23 +691,46 @@ export function extractCoworkerSegment(
         pendingLocalText.clear();
         pendingText = [];
       } else if (gStart > 0 && prevHasTrailing) {
-        // Bare mention inside an already-claimed clause (e.g. "@Dy gửi báo giá cho @Vy; @Ly chuyển khoản 5 triệu"):
-        // bind it to this clause's preceding text without taking over lastActiveKeys from the previous group.
-        if (!isTrivialTrailingText(gLeading)) {
-          addFor(groupKeys, gLeading);
+        // Bare mention referenced inside an already-claimed clause (e.g. "@Ly chuyển khoản 5 triệu rồi báo @Vy nhé"):
+        // keep only its own trailing modifier (or "@<name>" fallback) so it never inherits the previous group's action
+        // or takes over continuation lines via lastActiveKeys.
+        for (const k of groupKeys) {
+          if (!droppedBareMentions.has(k)) {
+            droppedBareMentions.set(k, gTrailing);
+          }
         }
       } else {
         const localSnippet = [gLeading, gTrailing].filter((s) => s.length > 0).join(' ');
-        for (const k of groupKeys) {
-          pendingMentions.add(k);
-          if (!pendingLocalText.has(k)) {
-            pendingLocalText.set(k, localSnippet);
+        // Only carry bare mentions forward as co-addressees when their local text is empty, connector-only, or
+        // punctuation-only (not thank-you remarks like "Cảm ơn @Vy; @Ly chuyển khoản 5 triệu").
+        if (localSnippet.length === 0 || isConnectorOnlySegment(localSnippet) || PUNCT_ONLY_RE.test(localSnippet)) {
+          for (const k of groupKeys) {
+            pendingMentions.add(k);
+            if (!pendingLocalText.has(k)) {
+              pendingLocalText.set(k, localSnippet);
+            }
+          }
+        } else {
+          for (const k of groupKeys) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, localSnippet);
+            }
           }
         }
       }
 
       prevHasTrailing = gHasTrailing;
       gStart = gEnd + 1;
+    }
+  }
+
+  if (byCoworker.size > 0 && pendingMentions.size > 0) {
+    // Do not let a trailing bare mention still pending at EOF fall back to the whole message when another coworker
+    // already claimed text (e.g. "@Ly chuyển khoản 5 triệu; cảm ơn @Vy nhé").
+    for (const k of pendingMentions) {
+      if (!droppedBareMentions.has(k)) {
+        droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
+      }
     }
   }
 

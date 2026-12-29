@@ -497,12 +497,13 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(bareThenTwoClausesMsg, 'finance')).toBe('chuyển khoản 5 triệu');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(bareThenTwoClausesMsg, 'gm'))).toBeNull();
 
-    // A trailing bare reference does not steal continuation lines from the coworker doing the work.
+    // A trailing bare reference does not steal continuation lines or inherit the previous group's action.
     const trailingRefWithContinuationMsg = '@Dy gửi báo giá cho @Vy\nkèm chiết khấu 5%';
     expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'sales')).toBe(
       'gửi báo giá cho; kèm chiết khấu 5%',
     );
-    expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm')).toBe('gửi báo giá cho');
+    expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm')).toBe('@Vy');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm'))).toBeNull();
 
     // Suffix-style instructions separated by '.' or ',' bind to the following mention group instead of bleeding back.
     for (const sep of ['. ', ', ']) {
@@ -583,26 +584,22 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
 
-    // A bare mention referenced inside an already-claimed clause must not inherit the next clause's R3 action.
+    // A bare mention referenced inside an already-claimed clause must not inherit that clause's or the next clause's action.
     const referredThenR3Msg = '@Dy gửi báo giá cho @Vy; @Ly chuyển khoản 5 triệu';
-    expect(extractCoworkerSegment(referredThenR3Msg, 'gm')).toBe('gửi báo giá cho');
+    expect(extractCoworkerSegment(referredThenR3Msg, 'gm')).toBe('@Vy');
+    expect(extractCoworkerSegment(referredThenR3Msg, 'sales')).toBe('gửi báo giá cho');
     expect(extractCoworkerSegment(referredThenR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
-    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenR3Msg, 'gm'))).not.toMatchObject({
-      risk: 'R3',
-      category: 'money',
-    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenR3Msg, 'gm'))).toBeNull();
     expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenR3Msg, 'finance'))).toMatchObject({
       risk: 'R3',
       category: 'money',
     });
 
     const referredThenSuffixR3Msg = '@Dy gửi báo giá cho @Vy; chuyển khoản 5 triệu @Ly';
-    expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm')).toBe('gửi báo giá cho');
+    expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm')).toBe('@Vy');
+    expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'sales')).toBe('gửi báo giá cho');
     expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
-    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm'))).not.toMatchObject({
-      risk: 'R3',
-      category: 'money',
-    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm'))).toBeNull();
     expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenSuffixR3Msg, 'finance'))).toMatchObject({
       risk: 'R3',
       category: 'money',
@@ -633,16 +630,48 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(greetingAddressedR3Msg, 'finance')).toBe(
       'Chào; chuyển khoản 5 triệu cho ABC rồi báo',
     );
+    expect(extractCoworkerSegment(greetingAddressedR3Msg, 'gm')).toBe('nhé');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingAddressedR3Msg, 'finance'))).toMatchObject({
       risk: 'R3',
       category: 'money',
     });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingAddressedR3Msg, 'gm'))).toBeNull();
 
     const prefaceAddressedR2Msg = 'Nhờ @Dy, gửi báo giá cho khách rồi báo @Vy';
     expect(extractCoworkerSegment(prefaceAddressedR2Msg, 'sales')).toBe('Nhờ; gửi báo giá cho khách rồi báo');
+    expect(extractCoworkerSegment(prefaceAddressedR2Msg, 'gm')).toBe('@Vy');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceAddressedR2Msg, 'sales'))).toMatchObject({
       risk: 'R2',
       category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceAddressedR2Msg, 'gm'))).toBeNull();
+
+    // A trailing thank-you or bare mention at EOF never falls back to another coworker's R3 action.
+    const trailingThanksMsg = '@Ly chuyển khoản 5 triệu; cảm ơn @Vy nhé';
+    expect(extractCoworkerSegment(trailingThanksMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(trailingThanksMsg, 'gm')).toBe('cảm ơn nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingThanksMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingThanksMsg, 'gm'))).toBeNull();
+
+    const trailingNewlineBareMsg = '@Ly chuyển khoản 5 triệu\n@Vy nhé';
+    expect(extractCoworkerSegment(trailingNewlineBareMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(trailingNewlineBareMsg, 'gm')).toBe('nhé');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingNewlineBareMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingNewlineBareMsg, 'gm'))).toBeNull();
+
+    const leadingThanksBeforeR3Msg = 'Cảm ơn @Vy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(leadingThanksBeforeR3Msg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(leadingThanksBeforeR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingThanksBeforeR3Msg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingThanksBeforeR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
     });
 
     // A dropped bare mention with empty local text returns its own non-empty, intent-free mention token.
