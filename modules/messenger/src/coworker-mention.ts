@@ -538,7 +538,9 @@ function isGreetingOrBareVerb(text: string): boolean {
   return singleClause && GREETING_OPENING_NFC_RE.test(trimmed) && !isLeadingInstruction(trimmed);
 }
 
-const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;
+const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if|khi|when|once|after)(?!\p{L})/iu;
+const SOFT_SUFFIX_CONN_NFC_RE =
+  /^\s*(?:và|and|rồi|roi|sau đó|sau do|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})\s*/iu;
 
 function stripLeadingContinuation(
   rawBetween: string,
@@ -660,12 +662,13 @@ export function extractCoworkerSegmentInfo(
     endIdx: number,
     runLeadingIsAction: boolean,
     rawTail: string,
+    runLeadingIsTask = false,
   ): number {
     if (startIdx >= endIdx) return endIdx;
     const { rest: tailRest } = stripLeadingContinuation(rawTail, runLeadingIsAction);
     // Keep the run together when a deferable suffix clause belongs to the next coworker mention.
     if (
-      /^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(tailRest) &&
+      (/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(tailRest) || SOFT_SUFFIX_CONN_NFC_RE.test(tailRest)) &&
       endIdx + 1 < nSpans &&
       canDeferSuffixChain(endIdx, runLeadingIsAction)
     ) {
@@ -700,7 +703,7 @@ export function extractCoworkerSegmentInfo(
     if (lastExplicit >= 0 && (tailHasRisk || (runLeadingIsAction && !tailIsQualifier))) {
       return lastExplicit;
     }
-    if (lastAny >= 0 && runLeadingIsAction && tailIsSeparate) {
+    if (lastAny >= 0 && tailIsSeparate && (runLeadingIsAction || (tailHasRisk && runLeadingIsTask))) {
       return lastAny;
     }
     return endIdx;
@@ -726,12 +729,19 @@ export function extractCoworkerSegmentInfo(
 
       const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
       const { rest: rawBetween } = stripLeadingContinuation(rawBetweenFull, curIsAction);
-      const cleanedBetween = cleanSegmentText(rawBetween).replace(/^[.!?,:\s]+/, '').trim();
       const startsWithHardBreak = /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawBetween);
       const startsWithComma = /^\s*,/.test(rawBetween);
-      if (!startsWithHardBreak && !startsWithComma) break;
+      const softConnMatch =
+        !startsWithHardBreak && !startsWithComma ? rawBetween.match(SOFT_SUFFIX_CONN_NFC_RE) : null;
+      const cleanedBetween = (softConnMatch ? rawBetween.slice(softConnMatch[0].length) : rawBetween)
+        .trim()
+        .replace(/^[,;:\-\s]+/, '')
+        .replace(/[,;:\-\s]+$/, '')
+        .replace(/^[.!?,:\s]+/, '')
+        .trim();
+      if (!startsWithHardBreak && !startsWithComma && !softConnMatch) break;
       if (isTrivialOrClosingRemark(cleanedBetween)) break;
-      if (startsWithComma && !isLeadingInstruction(cleanedBetween)) break;
+      if ((startsWithComma || softConnMatch) && !isLeadingInstruction(cleanedBetween)) break;
       // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
       if (endsWithNonInstructionClause(cleanedBetween)) break;
 
@@ -808,9 +818,10 @@ export function extractCoworkerSegmentInfo(
     const runEnd = runEndFrom[groupStartIdx]!;
     const runAfter = allSpans[runEnd + 1];
     const rawRunTrailing = nfc.slice(allSpans[runEnd]!.end, runAfter ? runAfter.start : nfc.length);
+    const leadingIsTask = hasLeading && isSeparateTaskTail(leadingText);
     let groupEndIdx = runEnd;
     if (leadingIsNonGreeting && !leadingIsSharedContext && groupEndIdx > groupStartIdx) {
-      groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing);
+      groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing, leadingIsTask);
     }
     for (let i = groupStartIdx + 1; i <= groupEndIdx; i += 1) {
       groupKeys.add(allSpans[i]!.key);
@@ -829,13 +840,20 @@ export function extractCoworkerSegmentInfo(
 
     // For suffix-style instructions and 3+ coworker chains separated by ';', newline, sentence terminator ('.', '!', '?'),
     // or ',' (gated on leadingIsNonGreeting when hard break or trailing R2/R3 action, else leadingIsAction for ',').
+    const softTailMatch = !/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(rawTrailing)
+      ? rawTrailing.match(SOFT_SUFFIX_CONN_NFC_RE)
+      : null;
     const canDeferLeading =
       !leadingIsSharedContext &&
       (/^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
         ? leadingIsNonGreeting
         : leadingIsAction);
     if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx, leadingIsAction)) {
-      deferredLeading = trailingText.replace(/^[.!?,:\s]+/, '').trim();
+      deferredLeading = (softTailMatch ? rawTrailing.slice(softTailMatch[0].length) : trailingText)
+        .trim()
+        .replace(/^[.!?,:;\-\s]+/, '')
+        .replace(/[,;:\-\s]+$/, '')
+        .trim();
       trailingText = '';
       hasTrailing = false;
     }
@@ -856,6 +874,10 @@ export function extractCoworkerSegmentInfo(
           !IMPERATIVE_START_RE.test(trailingNoPolite) &&
           (!trailingHasRisk ||
             (!COND_WORD_RE.test(trailingText) && NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim())));
+        const isExplicitNounPhrase =
+          /^(?:cac|nhung|moi|tat ca|toan bo)\s+(?:giao dich|khoan|phieu|hoa don)\b/i.test(
+            stripDiacritics(trailingText).trim(),
+          );
         const chosen =
           isSplitReadVerbObject ||
           actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
@@ -868,7 +890,11 @@ export function extractCoworkerSegmentInfo(
           leadingEndsSentence &&
           !leadingIsAction &&
           isCompletedEventContext(effectiveLeading);
-        classificationSegments.push(omitForClassification ? trailingText : chosen);
+        // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
+        // (e.g. "các giao dịch chuyển khoản"); conditional/mixed risky tails always keep '; '.
+        const chosenForClassification =
+          trailingHasRisk && !(isSplitReadVerbObject && isExplicitNounPhrase) ? semiJoined : chosen;
+        classificationSegments.push(omitForClassification ? trailingText : chosenForClassification);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
         classificationSegments.push(effectiveLeading);
@@ -926,24 +952,6 @@ export function extractCoworkerSegment(
   excludeNames?: ReadonlySet<string>,
 ): string {
   return extractCoworkerSegmentInfo(body, coworkerKey, customNames, excludeNames).prompt;
-}
-
-/**
- * Strips a leading completed-event context sentence (e.g. "Khách ABC đã thanh toán.; kiểm tra công nợ")
- * for R2/R3 intent classification ONLY. Never call this on the model prompt itself, which must retain
- * customer, amount, and event context. Fails closed on "đã duyệt chi" and any clause lacking an explicit
- * completed-event marker on the matched action.
- */
-export function stripCompletedEventContext(segment: string): string {
-  const sepIdx = segment.indexOf('; ');
-  if (sepIdx <= 0) return segment;
-  const lead = segment.slice(0, sepIdx).trim();
-  const tail = segment.slice(sepIdx + 2).trim();
-  if (tail.length === 0) return segment;
-  if (/[.!?]$/.test(lead) && !leadingStartsWithImperative(lead) && isCompletedEventContext(lead)) {
-    return tail;
-  }
-  return segment;
 }
 
 export interface CoworkerActionIntent {

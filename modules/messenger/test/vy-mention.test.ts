@@ -6,7 +6,6 @@ import {
   extractCoworkerPrompt,
   extractCoworkerSegment,
   extractCoworkerSegmentInfo,
-  stripCompletedEventContext,
 } from '../src/coworker-mention.ts';
 import { detectVyMention, extractVyPrompt } from '../src/vy-mention.ts';
 
@@ -918,37 +917,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
 
     // Completed-event context stays in the model prompt and is excluded only during R2/R3 intent classification.
     const paidContextSplitMsg = 'Khách ABC đã thanh toán. @Ly kiểm tra công nợ, @Dy gửi email cảm ơn';
-    const paidFinancePrompt = extractCoworkerSegment(paidContextSplitMsg, 'finance');
-    expect(paidFinancePrompt).toBe('Khách ABC đã thanh toán.; kiểm tra công nợ');
-    expect(detectR2R3ActionIntent(stripCompletedEventContext(paidFinancePrompt))).toBeNull();
-    expect(extractCoworkerSegment(paidContextSplitMsg, 'sales')).toBe('gửi email cảm ơn');
-    expect(
-      detectR2R3ActionIntent(stripCompletedEventContext(extractCoworkerSegment(paidContextSplitMsg, 'sales'))),
-    ).toMatchObject({
+    const paidFinanceInfo = extractCoworkerSegmentInfo(paidContextSplitMsg, 'finance');
+    expect(paidFinanceInfo.prompt).toBe('Khách ABC đã thanh toán.; kiểm tra công nợ');
+    expect(detectR2R3ActionIntent(paidFinanceInfo.classificationText)).toBeNull();
+    const paidSalesInfo = extractCoworkerSegmentInfo(paidContextSplitMsg, 'sales');
+    expect(paidSalesInfo.prompt).toBe('gửi email cảm ơn');
+    expect(detectR2R3ActionIntent(paidSalesInfo.classificationText)).toMatchObject({
       risk: 'R2',
       category: 'outbound',
     });
 
     const paidContextSharedMsg = 'Khách ABC đã thanh toán. @Ly và @Dy kiểm tra công nợ';
     for (const key of ['finance', 'sales'] as const) {
-      const prompt = extractCoworkerSegment(paidContextSharedMsg, key);
-      expect(prompt).toBe('Khách ABC đã thanh toán.; kiểm tra công nợ');
-      expect(detectR2R3ActionIntent(stripCompletedEventContext(prompt))).toBeNull();
+      const info = extractCoworkerSegmentInfo(paidContextSharedMsg, key);
+      expect(info.prompt).toBe('Khách ABC đã thanh toán.; kiểm tra công nợ');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
 
     const paidTransferContextMsg = 'Khách ABC đã chuyển khoản 5 triệu. @Ly và @Dy xử lý giúp anh';
     for (const key of ['finance', 'sales'] as const) {
-      const prompt = extractCoworkerSegment(paidTransferContextMsg, key);
-      expect(prompt).toBe('Khách ABC đã chuyển khoản 5 triệu.; xử lý giúp anh');
-      expect(detectR2R3ActionIntent(stripCompletedEventContext(prompt))).toBeNull();
+      const info = extractCoworkerSegmentInfo(paidTransferContextMsg, key);
+      expect(info.prompt).toBe('Khách ABC đã chuyển khoản 5 triệu.; xử lý giúp anh');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
 
     // "đã duyệt chi" authorizes a future payment and MUST remain R3 in both prompt and intent classification.
     const approvedSpendMsg = 'Anh đã duyệt chi 5 triệu cho ABC. @Ly và @Dy xử lý nhé';
     for (const key of ['finance', 'sales'] as const) {
-      const prompt = extractCoworkerSegment(approvedSpendMsg, key);
-      expect(prompt).toBe('Anh đã duyệt chi 5 triệu cho ABC.; xử lý nhé');
-      expect(detectR2R3ActionIntent(stripCompletedEventContext(prompt))).toMatchObject({
+      const info = extractCoworkerSegmentInfo(approvedSpendMsg, key);
+      expect(info.prompt).toBe('Anh đã duyệt chi 5 triệu cho ABC.; xử lý nhé');
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
         risk: 'R3',
         category: 'money',
       });
@@ -1047,8 +1045,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       'NCC đã gửi hóa đơn đề nghị thanh toán 5 triệu. @Ly và @Dy xử lý',
     ]) {
       for (const key of ['finance', 'sales'] as const) {
-        const prompt = extractCoworkerSegment(pendingReqMsg, key);
-        expect(detectR2R3ActionIntent(stripCompletedEventContext(prompt))).toMatchObject({
+        const info = extractCoworkerSegmentInfo(pendingReqMsg, key);
+        expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
           risk: 'R3',
           category: 'money',
         });
@@ -1136,5 +1134,46 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(info.prompt).toBe('Khách ABC đã thanh toán; kiểm tra công nợ');
       expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
+
+    // Conditional R3 commands after a bare read verb MUST stay gated in classificationText.
+    for (const condMsg of [
+      'Check @Ly the balance when it clears pay the supplier; @Dy gửi báo giá',
+      'Kiểm tra @Ly số dư khi đủ tiền chuyển khoản 5 triệu cho ABC; @Dy gửi báo giá',
+    ]) {
+      const financeInfo = extractCoworkerSegmentInfo(condMsg, 'finance');
+      expect(detectR2R3ActionIntent(financeInfo.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Suffix instructions joined by "và", "rồi", "and", "then" route to the following coworker.
+    for (const [lead, conn, action] of [
+      ['Tóm tắt doanh thu', 'và', 'chuyển khoản 5 triệu cho ABC'],
+      ['Tóm tắt doanh thu', 'rồi', 'chuyển khoản 5 triệu cho ABC'],
+      ['Summarize revenue', 'and', 'wire funds to ABC'],
+      ['Summarize revenue', 'then', 'wire funds to ABC'],
+    ] as const) {
+      const softSuffixMsg = `${lead} @Vy ${conn} ${action} @Ly`;
+      expect(extractCoworkerSegment(softSuffixMsg, 'gm')).toBe(lead);
+      expect(extractCoworkerSegment(softSuffixMsg, 'finance')).toBe(action);
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(softSuffixMsg, 'gm').classificationText)).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(softSuffixMsg, 'finance').classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Plain-space run with an unlisted leading task verb splits cleanly from a following R3 transfer.
+    const plainSpaceTaskR3Msg = 'Cập nhật CRM @Dy @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(plainSpaceTaskR3Msg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(plainSpaceTaskR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(plainSpaceTaskR3Msg, 'sales').classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(plainSpaceTaskR3Msg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

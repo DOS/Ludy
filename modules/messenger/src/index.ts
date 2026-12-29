@@ -12,7 +12,6 @@ export {
   extractCoworkerPrompt,
   extractCoworkerSegment,
   extractCoworkerSegmentInfo,
-  stripCompletedEventContext,
   stripMarkdownCode,
   type CoworkerActionIntent,
   type CoworkerCustomNames,
