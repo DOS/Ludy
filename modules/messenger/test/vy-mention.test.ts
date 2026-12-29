@@ -1890,5 +1890,42 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'outbound',
       });
     }
+
+    // Read verb chained with "rồi", "và", or "sau đó" into "xử lý" MUST fail closed as R3 on an unpaid lead.
+    for (const conn of ['rồi', 'và', 'sau đó']) {
+      const readThenHandleMsg = `Hóa đơn ABC chưa thanh toán. @Ly và @Dy kiểm tra ${conn} xử lý giúp anh`;
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(readThenHandleMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Unpaid lead with polite/particle-only tail MUST stay R3 (not dropped as completed).
+    for (const tail of ['giúp anh nhé', 'nhé']) {
+      const unpaidPoliteMsg = `Hóa đơn ABC chưa thanh toán. @Ly và @Dy ${tail}`;
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(unpaidPoliteMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Non-instruction detail sentence ("Số tiền 5 triệu.") stays with the acting coworker instead of moving to bare @Dy.
+    const detailSentenceMsg = 'Chuyển khoản cho ABC @Ly. Số tiền 5 triệu. @Dy';
+    expect(extractCoworkerSegment(detailSentenceMsg, 'finance')).toContain('5 triệu');
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(detailSentenceMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(detailSentenceMsg, 'sales').classificationText)).toBeNull();
   });
 });

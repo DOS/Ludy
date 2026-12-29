@@ -468,21 +468,23 @@ const QUOTE_TAKING_VERB_NFC_RE = /^(?:gửi|gui|soạn|soan|lập|lap|tạo|tao|
 const QUOTE_CONFLICT_OBJECT_NFC_RE =
   /(?<!\p{L})(?:hợp đồng|hop dong|email|mail|chuyển khoản|chuyen khoan|thanh toán|thanh toan|chi tiền|chi tien|báo cáo|bao cao|tin nhắn|tin nhan)(?!\p{L})/iu;
 
-function isPureReadOnlyTail(text: string): boolean {
+function isPureReadOnlyTail(text: string, allowTrivial = true): boolean {
   const trimmed = text.normalize('NFC').trim();
   if (trimmed.length === 0) return false;
-  if (isTrivialOrClosingRemark(trimmed)) return true;
+  if (isTrivialOrClosingRemark(trimmed)) return allowTrivial;
   if (REFERS_BACK_TO_ACTION_NFC_RE.test(trimmed)) return false;
   // Match bare money verbs on NFC text so the pronoun "chị" never collides with the payment verb "chi".
   if (BARE_MONEY_VERB_NFC_RE.test(trimmed)) return false;
   const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
   const clauses = norm
-    .split(/[.!?;,\n]+/)
-    .map((c) => c.trim())
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.replace(/\s+/g, ' ').trim())
     .filter((c) => c.length > 0);
   return (
     clauses.length > 0 &&
-    clauses.every((c) => READ_OR_DRAFT_ONLY_RE.test(c) && detectR2R3ActionIntent(c) === null)
+    clauses.every(
+      (c) => (READ_OR_DRAFT_ONLY_RE.test(c) || isTrivialOrClosingRemark(c)) && detectR2R3ActionIntent(c) === null,
+    )
   );
 }
 
@@ -576,16 +578,17 @@ const UNPAID_GOVERNED_RISK_ASCII_RE =
 const STATUS_Q_END_RISK_NFC_RE =
   /(?<!\p{L})(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\s*$/iu;
 
-function isCompletedEventContext(text: string): boolean {
+function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'unpaid' {
   const nfc = text.normalize('NFC');
   const rawSentences = nfc.match(/[^.!?\n]+[.!?\n]*/g) ?? [];
   let sawRiskClause = false;
+  let sawUnpaid = false;
   for (const rawSentence of rawSentences) {
     const sentence = rawSentence.trim();
     if (sentence.length === 0) continue;
     const isAscii = isAsciiOnly(sentence);
     const vuaMatches = sentence.match(isAscii ? /\bvua\b/gi : /(?<!\p{L})vừa(?!\p{L})/giu);
-    if (vuaMatches && vuaMatches.length >= 2) return false;
+    if (vuaMatches && vuaMatches.length >= 2) return 'none';
     // Allow "... chưa?" status questions and "chưa <risk>" status statements ONLY for their own sentence;
     // every other sentence still goes through the full directive guard and remainder checks.
     const statusQuestionRe = /(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu;
@@ -594,13 +597,16 @@ function isCompletedEventContext(text: string): boolean {
     const withoutQuestionEnd = isStatusQuestion ? sentence.replace(statusQuestionRe, '').trim() : sentence;
     const withoutUnpaid = withoutQuestionEnd.replace(unpaidRe, ' ');
     const hadUnpaid = withoutUnpaid !== withoutQuestionEnd;
-    if (hadUnpaid) sawRiskClause = true;
+    if (hadUnpaid) {
+      sawRiskClause = true;
+      sawUnpaid = true;
+    }
     const guardTarget = isStatusQuestion
       ? withoutUnpaid.replace(STATUS_Q_END_RISK_NFC_RE, ' ')
       : withoutUnpaid;
     const guardRe = isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE;
     if (guardRe.test(guardTarget) && detectR2R3ActionIntent(sentence) !== null) {
-      return false;
+      return 'none';
     }
     const clauses = withoutQuestionEnd
       .split(/[;,]+/)
@@ -621,16 +627,17 @@ function isCompletedEventContext(text: string): boolean {
       if (clauseHasRisk) {
         sawRiskClause = true;
         if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
-          return false;
+          return 'none';
         }
       }
       // Fail closed on bare money verbs or repeat-action references in ANY clause (even without full R2/R3 phrases).
       if (BARE_MONEY_VERB_NFC_RE.test(remainder) || REFERS_BACK_TO_ACTION_NFC_RE.test(remainder)) {
-        return false;
+        return 'none';
       }
     }
   }
-  return sawRiskClause;
+  if (!sawRiskClause) return 'none';
+  return sawUnpaid ? 'unpaid' : 'completed';
 }
 
 function isLeadingInstruction(text: string): boolean {
@@ -952,6 +959,11 @@ export function extractCoworkerSegmentInfo(
       const rawAfterNext = nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length);
       const nextTrailing = cleanSegmentText(rawAfterNext);
       const nextHasOwnTask = !isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, ''));
+      // Do not defer a non-instruction detail sentence ending in a break (e.g. "Chuyển khoản cho ABC @Ly. Số tiền 5 triệu. @Dy").
+      if (rawBetweenEndsWithBreak && !betweenIsAction && !isTaskWithObject(cleanedBetween)) {
+        stopNonDeferable(curKey);
+        break;
+      }
       const trailingNoteAfterBreak =
         !nextAfter &&
         betweenIsAction &&
@@ -1009,12 +1021,11 @@ export function extractCoworkerSegmentInfo(
     const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
     const leadingEndsSentence =
       groupStartIdx === 0 && (leadingFollowedByNewline || /[.!?]$/.test(rawLeading));
-    const leadingIsCompletedContext =
-      hasLeading &&
-      !hadDeferredLeading &&
-      groupStartIdx === 0 &&
-      !leadingStartsWithImperative(leadingText) &&
-      isCompletedEventContext(leadingText);
+    const leadingContextKind =
+      hasLeading && !hadDeferredLeading && groupStartIdx === 0 && !leadingStartsWithImperative(leadingText)
+        ? classifyCompletedEventContext(leadingText)
+        : 'none';
+    const leadingIsCompletedContext = leadingContextKind !== 'none';
     // For a leading sentence ending in '.', '!', '?', newline, or completed-event context ending in ',',
     // require an imperative start so statements like "Khách ABC đã thanh toán," stay context, not R3 commands.
     const leadingIsAction =
@@ -1113,8 +1124,9 @@ export function extractCoworkerSegmentInfo(
         const chosen = isSplitReadVerbObject || spaceRank > semiRank ? spaceJoined : semiJoined;
         segments.push(chosen);
         // Fail closed: omit a completed-event lead from classificationText ONLY when the coworker's tail
-        // is an explicit read-only/draft query (or trivial particle) with no bare money verb or repeat marker.
-        const omitForClassification = leadingIsCompletedContext && isPureReadOnlyTail(trailingText);
+        // is an explicit read-only/draft query (or trivial particle for 'completed', never for 'unpaid').
+        const omitForClassification =
+          leadingIsCompletedContext && isPureReadOnlyTail(trailingText, leadingContextKind === 'completed');
         // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
         // (e.g. "các giao dịch chuyển khoản"); otherwise pick whichever join has the higher risk rank
         // (ties go to '; ') so a split money verb like "Chuyển @Ly khoản 5 triệu ... rồi gửi email" stays R3.
@@ -1127,7 +1139,7 @@ export function extractCoworkerSegmentInfo(
         classificationSegments.push(omitForClassification ? trailingText : chosenForClassification);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
-        if (!leadingIsCompletedContext) {
+        if (leadingContextKind !== 'completed') {
           classificationSegments.push(effectiveLeading);
         } else if (trailingText.length > 0) {
           classificationSegments.push(trailingText);
