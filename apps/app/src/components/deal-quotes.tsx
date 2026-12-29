@@ -51,6 +51,11 @@ import { DealOrders, QuoteDecisionPanel, canDecideQuote, type QuoteDecisionMode 
 import { PaymentMilestoneEditor } from './payment-milestone-editor.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { QuoteDealOffers } from './quote-deal-offers.tsx';
+import {
+  QuotePdfPreviewDialog,
+  quotePdfFilename,
+  type QuotePdfPreviewTarget,
+} from './quote-pdf-preview.tsx';
 import { QUOTE_SETTINGS_ID } from './quote-settings-card.tsx';
 import { NewLink, QuoteLinks, QuoteSendPanel, quoteLabel, refreshQuoteQueries } from './quote-send.tsx';
 import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
@@ -1887,6 +1892,7 @@ function QuoteRow({
   hasActiveRevision = false,
   onAccepted,
   onOpen,
+  onPreviewPdf,
 }: {
   quote: QuoteSummary;
   slug: string;
@@ -1906,6 +1912,7 @@ function QuoteRow({
   hasActiveRevision?: boolean | undefined;
   onAccepted: (decided: QuoteDecided) => void;
   onOpen: () => void;
+  onPreviewPdf?: (() => void) | undefined;
 }) {
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
@@ -1954,13 +1961,11 @@ function QuoteRow({
   // The quote as a PDF (#2695), for anyone who may read it: the same quote the screen shows, made by the server.
   const pdf = useMutation({
     mutationFn: async () => {
-      const response = await apiFetch(`/api/crm/quotes/${quote.id}/pdf`);
+      const response = await apiFetch(`/api/crm/quotes/${quote.id}/pdf`, slug ? { orgSlug: slug } : {});
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
-      const prefix = isGlobal ? 'quote' : 'bao-gia';
-      const fallbackName = isGlobal ? 'draft' : 'nhap';
-      link.download = `${prefix}-${(quote.number ?? fallbackName).replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
+      link.download = quotePdfFilename(quote, isGlobal);
       link.click();
       URL.revokeObjectURL(url);
     },
@@ -2062,6 +2067,11 @@ function QuoteRow({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {canDecide && <DropdownMenuItem onClick={onOpen}>{t('row.view')}</DropdownMenuItem>}
+                {onPreviewPdf && (
+                  <DropdownMenuItem onClick={onPreviewPdf} data-testid="quote-row-preview-pdf">
+                    {t('row.previewPdf')}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => pdf.mutate()}>{t('row.pdf')}</DropdownMenuItem>
                 {canDecide && paymentStatus === 'unpaid' && (
                   <DropdownMenuItem onClick={() => setDecision((d) => (d === 'decline' ? null : 'decline'))} data-testid="quote-decline-open">
@@ -2243,9 +2253,11 @@ export function DealQuotes({
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId: deal.id } }));
   const [openId, setOpenId] = useState<string | null>(validInitialQuoteId);
   const [sentFor, setSentFor] = useState<({ quoteId: string } & SentState) | null>(null);
+  const [previewQuote, setPreviewQuote] = useState<QuotePdfPreviewTarget | null>(null);
   useEffect(() => {
     setOpenId(validInitialQuoteId);
     setSentFor(null);
+    setPreviewQuote(null);
   }, [deal.id, validInitialQuoteId]);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [kickoffQuote, setKickoffQuote] = useState<QuoteKickoffSource | null>(null);
@@ -2258,6 +2270,9 @@ export function DealQuotes({
   const kpi = useMemo(() => summarizeDealQuotesByCurrency(quotes.data ?? [], dealCurrency), [quotes.data, dealCurrency]);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
+  useEffect(() => {
+    setPreviewQuote(null);
+  }, [slug]);
   // The letterhead is the org's, set once in Settings (#3645); here a hint while there is neither a logo nor a phone or email to print.
   const letterhead = useQuery({ ...orpc.crm.quotes.setting.queryOptions({ input: {} }), enabled: canManage });
   const bare = canManage && letterhead.data !== undefined && letterhead.data.logoFileId === null && !letterhead.data.phone && !letterhead.data.email;
@@ -2485,6 +2500,7 @@ export function DealQuotes({
                 hasActiveRevision={quotes.data?.some((other) => other.revisesId === q.id && other.status !== 'superseded') ?? false}
                 onAccepted={handleQuoteAccepted}
                 onOpen={() => setOpenId(q.id)}
+                onPreviewPdf={() => setPreviewQuote({ id: q.id, number: q.number, label: quoteLabel(q) })}
               />
             );
           })}
@@ -2528,6 +2544,15 @@ export function DealQuotes({
         );
       })()}
       <DealOrders dealId={deal.id} canEdit={canEdit} fallbackCurrency={dealCurrency} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
+      <QuotePdfPreviewDialog
+        open={previewQuote !== null}
+        quote={previewQuote}
+        orgSlug={slug}
+        isGlobal={isGlobalOrg}
+        onOpenChange={(open) => {
+          if (!open) setPreviewQuote(null);
+        }}
+      />
       {projectsEnabled && kickoffQuote !== null && (
         <Suspense fallback={null}>
           <LazyQuoteProjectKickoffDialog
