@@ -308,7 +308,7 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:(?:xin\s+)?(?:chào|chao)|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà|bên|công ty|shop|cửa hàng))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|vào|đến|tới|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|nhân sự|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà|đại lý|bên|công ty|shop|cửa hàng|tài khoản|tk|stk))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
@@ -436,7 +436,7 @@ const CHO_PERSON_VERB_NFC_RE =
   /^cho\s+(?:\S+\s+){1,3}(?:xem|gửi|kiểm tra|cập nhật|ký|duyệt|biết|xử lý|đọc|nhận|mở|chỉnh sửa|sửa)(?!\p{L})/iu;
 
 function normalizeTailForMatch(text: string): string {
-  return text.normalize('NFC').replace(/\s+/g, ' ').replace(/[.!?\s]+$/, '').trim();
+  return trimOuterEdges(text.normalize('NFC').replace(/\s+/g, ' '), true);
 }
 
 function isContinuationTail(text: string): boolean {
@@ -731,11 +731,14 @@ export function extractCoworkerSegmentInfo(
       lastAny = i;
     }
 
-    if (lastHard >= 0 && tailIsSeparate) {
+    if (lastHard >= 0) {
       const hardGap = nfc.slice(allSpans[lastHard]!.end, allSpans[lastHard + 1]!.start);
-      // Always split on explicit ';' when leading is non-greeting (already gated by caller) and tail is a separate task,
-      // while keeping newline splits gated on a recognized action/task lead.
-      if (hardGap.includes(';') || runLeadingIsAction || runLeadingIsTask) {
+      // Split on explicit ';' when leading is non-greeting and tail is either a separate task or not a known qualifier
+      // (preventing R3 bleed onto unlisted verbs like "làm hợp đồng", "thiết kế", "xử lý").
+      if (
+        (hardGap.includes(';') && (tailIsSeparate || !isKnownQualifierTail(tailText))) ||
+        (tailIsSeparate && (runLeadingIsAction || runLeadingIsTask))
+      ) {
         return lastHard;
       }
     }
