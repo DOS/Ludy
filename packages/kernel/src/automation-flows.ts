@@ -18,6 +18,7 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
@@ -2430,19 +2431,17 @@ async function hydrateTriggerSnapshot(
       ) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
-      // Strictly exclude confidential HR contracts, meeting minutes, and private retained envelopes.
+      // Strictly exclude confidential HR contracts, meeting minutes, private retained envelopes,
+      // and source kinds unsupported by sign.flow.propose_draft (e.g. external_archived).
       if (
         row.source_kind === 'hr_contract' ||
         row.source_kind === 'meeting_minutes' ||
-        row.retained_org_visible === false
+        row.retained_org_visible === false ||
+        !(SIGN_FLOW_ALLOWED_SOURCE_KINDS as readonly string[]).includes(row.source_kind)
       ) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
-      const rawExpiry = row.expiry_date as Date | string;
-      const expiryDateIso =
-        rawExpiry instanceof Date
-          ? `${rawExpiry.getUTCFullYear()}-${String(rawExpiry.getUTCMonth() + 1).padStart(2, '0')}-${String(rawExpiry.getUTCDate()).padStart(2, '0')}`
-          : String(rawExpiry).slice(0, 10);
+      const expiryDateIso = row.expiry_date.slice(0, 10);
       const todayVn = vietnamDateIso(now);
       const daysUntilRenewal = Math.max(0, daysBetweenIsoDates(todayVn, expiryDateIso));
       const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
@@ -6034,7 +6033,6 @@ async function loadDryRunSamples(
     }
 
     case 'sign.obligation.renewal_due': {
-      const todayVn = vietnamDateIso(new Date());
       const { rows } = await sql<{
         id: string;
         envelope_id: string;
@@ -6063,12 +6061,13 @@ async function loadDryRunSamples(
           AND o.expiry_date >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
           AND o.expiry_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
           AND e.status = 'completed'
+          AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
           AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
           AND e.retained_org_visible IS DISTINCT FROM false
         ORDER BY o.expiry_date ASC, o.id ASC
         LIMIT ${limit}`.execute(ctx.trx);
       return rows.map((r) => {
-        const daysUntilRenewal = Math.max(0, r.days_left ?? daysBetweenIsoDates(todayVn, r.expiry_date_iso));
+        const daysUntilRenewal = Math.max(0, r.days_left);
         const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
         return {
           recordId: r.id,
@@ -7504,6 +7503,7 @@ export const flowScheduleCandidates = defineCommand({
               AND o.expiry_date >= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
               AND o.expiry_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
               AND e.status = 'completed'
+              AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
               AND e.retained_org_visible IS DISTINCT FROM false
           )

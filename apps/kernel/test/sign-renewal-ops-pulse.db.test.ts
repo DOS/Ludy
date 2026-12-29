@@ -251,11 +251,12 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
       const res = await c.query<{ id: string }>(
         `INSERT INTO ludy_sign.envelope_obligation (
            org_id, envelope_id, counterparty_name, expiry_date, renewal_notice_days, auto_renew,
-           contract_value, currency, status, superseded_by_envelope_id
+           contract_value, currency, status, superseded_by_envelope_id, superseded_at
          ) VALUES (
            $1, $2, $3,
            (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + $4::int,
-           15, true, '125000000', 'VND', $5, $6
+           15, true, '125000000', 'VND', $5, $6,
+           CASE WHEN $6::uuid IS NULL THEN NULL ELSE pg_catalog.now() END
          )
          RETURNING id`,
         [

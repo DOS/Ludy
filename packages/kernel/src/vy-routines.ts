@@ -2611,7 +2611,9 @@ async function executeRoutineDomainReadSql(
       };
     }
     case 'sign_ops_pulse': {
-      if (offApps.has('sign')) {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+      // reads or callers so org-wide counts are never surfaced inside a branch-scoped view.
+      if (offApps.has('sign') || !entityFilter.wholeOrg || entityFilter.targetLegalEntityId !== null) {
         return {
           recordsReadCount: 0,
           counts: {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (12 one-click templates)
+// Curated Vietnamese OPC/SME starter template catalog (13 one-click templates)
 // for Ludy Flows (#13534, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
@@ -666,8 +666,6 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           purpose: 'renewal_brief',
           instruction:
             'Tóm tắt ngắn gọn bằng tiếng Việt thông tin gia hạn hợp đồng đã ký từ siêu dữ liệu không mật để chuẩn bị bản nháp gia hạn.',
-          fallbackText:
-            'Hợp đồng {{trigger.envelope.id}} đến hạn gia hạn vào {{trigger.obligation.expiryDate}} (còn {{trigger.obligation.daysUntilRenewal}} ngày, mốc {{trigger.obligation.bucket}}).',
         },
       },
       {

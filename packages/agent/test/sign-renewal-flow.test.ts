@@ -21,7 +21,7 @@ describe('Wave 37-5 sign renewal brief flow fallback & sign_ops_pulse (#13755)',
     expect(VY_ROUTINE_DRAFT_DOMAIN_READS).toContain('sign_ops_pulse');
   });
 
-  it('uses explicit fallbackText for ai.summarize with purpose renewal_brief when AI is off', () => {
+  it('prefers buildDeterministicRenewalBrief over fallbackText for renewal_brief so no raw UUID leaks', () => {
     const res = runFlowAiDeterministicFallback(
       {
         kind: 'ai.summarize',
@@ -33,7 +33,7 @@ describe('Wave 37-5 sign renewal brief flow fallback & sign_ops_pulse (#13755)',
           'obligation.bucket': 'd7',
           'obligation.daysUntilRenewal': 5,
         },
-        fallbackText: 'Hợp đồng abc đến hạn gia hạn vào 2027-01-03 (còn 5 ngày, mốc d7).',
+        fallbackText: 'Raw UUID 11111111-2222-3333-4444-555555555555 should not leak.',
       },
       'AI_OFF',
     );
@@ -42,9 +42,11 @@ describe('Wave 37-5 sign renewal brief flow fallback & sign_ops_pulse (#13755)',
     expect(res.tokensIn).toBe(0);
     expect(res.tokensOut).toBe(0);
     expect(res.reasonCode).toBe('AI_OFF');
-    expect(res.output).toEqual({
-      summary: 'Hợp đồng abc đến hạn gia hạn vào 2027-01-03 (còn 5 ngày, mốc d7).',
-    });
+    const summary = (res.output as { summary: string }).summary;
+    expect(summary).toContain('1 hợp đồng');
+    expect(summary).not.toContain('11111111-2222-3333-4444-555555555555');
+    expect(summary).not.toMatch(/[\u2013\u2014]/);
+    expect(summary).not.toMatch(/trợ lý|assistant/iu);
   });
 
   it('falls back to buildDeterministicRenewalBrief when fallbackText is omitted (vi and en)', () => {

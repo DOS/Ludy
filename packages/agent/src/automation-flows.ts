@@ -489,13 +489,13 @@ function buildFlowRenewalBriefRequest(req: FlowAiSummarizeRequest): SignRenewalB
 }
 
 function runSummarizeFallback(req: FlowAiSummarizeRequest): FlowAiSummarizeOutput {
-  if (req.fallbackText && req.fallbackText.trim().length > 0) {
-    const safe = plainLine(req.fallbackText, SUMMARIZE_MAX_CHARS);
-    if (safe.length > 0) return { summary: safe };
-  }
   if (req.purpose === 'renewal_brief') {
     const briefLines = buildDeterministicRenewalBrief(buildFlowRenewalBriefRequest(req));
     return { summary: plainLine(briefLines.join(' '), SUMMARIZE_MAX_CHARS) };
+  }
+  if (req.fallbackText && req.fallbackText.trim().length > 0) {
+    const safe = plainLine(req.fallbackText, SUMMARIZE_MAX_CHARS);
+    if (safe.length > 0) return { summary: safe };
   }
   const factParts = Object.entries(req.facts)
     .filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== '')
