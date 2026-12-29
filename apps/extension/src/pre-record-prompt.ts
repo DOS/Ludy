@@ -700,7 +700,10 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
 }
 
 /** Self-contained fallback unmount injected into the tab when messaging fails. Zero outer references. */
-export function unmountPreRecordPromptInTab(expectedCallKey?: string, expectedMountId?: string): boolean {
+export function unmountPreRecordPromptInTab(
+  expectedCallKey?: string | undefined,
+  expectedMountId?: string | undefined,
+): boolean {
   const HOST_ID = 'ludy-pre-record-prompt-host';
   const CONTROLLER_KEY = Symbol.for('ludy.preRecordPrompt.v1');
   const globalBag = globalThis as Record<PropertyKey, unknown>;
@@ -718,7 +721,7 @@ export function unmountPreRecordPromptInTab(expectedCallKey?: string, expectedMo
       // Fall through to host DOM removal.
     }
   }
-  if (typeof expectedCallKey !== 'string' && typeof expectedMountId !== 'string' && typeof document !== 'undefined') {
+  if (typeof document !== 'undefined') {
     const host = document.getElementById(HOST_ID);
     if (host && typeof host.remove === 'function') {
       host.remove();
@@ -808,7 +811,7 @@ export async function unmountPreRecordPromptFromTab(
   }
   const hasScripting = await Promise.resolve(permissionsApi.contains({ permissions: ['scripting'] })).catch(() => false);
   if (hasScripting !== true) return;
-  const args: [expectedCallKey?: string, expectedMountId?: string] =
+  const args: [expectedCallKey?: string | undefined, expectedMountId?: string | undefined] =
     typeof expectedMountId === 'string'
       ? [expectedCallKey, expectedMountId]
       : typeof expectedCallKey === 'string'

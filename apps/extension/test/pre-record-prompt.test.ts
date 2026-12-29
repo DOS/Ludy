@@ -439,6 +439,14 @@ describe('pre-record-prompt Closed Shadow DOM, idempotency, and permission gatin
     expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeDefined();
     expect(unmountPreRecordPromptInTab(configB.callKey)).toBe(true);
     expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
+
+    // Orphaned host with no controller in a fresh isolated world is removed even when expectedCallKey is provided.
+    const orphanHost = dom.docElement.children.length;
+    expect(mountPreRecordPromptInTab(configB)).toBe(true);
+    delete (globalThis as Record<PropertyKey, unknown>)[Symbol.for('ludy.preRecordPrompt.v1')];
+    expect(unmountPreRecordPromptInTab(configB.callKey)).toBe(true);
+    expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
+    expect(dom.docElement.children.length).toBe(orphanHost);
   });
 
   it('refuses injection without scripting + pinned meeting host permission', async () => {
