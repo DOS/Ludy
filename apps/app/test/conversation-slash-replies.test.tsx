@@ -313,6 +313,7 @@ describe('ReplyBox / slash quick-reply popover (#13811)', () => {
 
     const firstOpt = container.querySelector(`[data-testid="slash-reply-option-${R_HELLO}"]`);
     expect(firstOpt?.getAttribute('class')).toContain('max-sm:min-h-11');
+    expect(firstOpt?.getAttribute('tabindex')).toBe('-1');
 
     // Filter with /gia
     await act(async () => {

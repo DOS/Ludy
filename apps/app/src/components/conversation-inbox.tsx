@@ -4206,6 +4206,7 @@ export function ReplyBox({
                                 id={`${slashListboxId}-opt-${reply.id}`}
                                 type="button"
                                 role="option"
+                                tabIndex={-1}
                                 aria-selected={active}
                                 data-testid={`slash-reply-option-${reply.id}`}
                                 className={cn(
@@ -4385,6 +4386,9 @@ export function ReplyBox({
                     setInsertTooLong(!next.fits);
                     if (!next.fits) return false;
                     setText(next.text);
+                    setSlashRange(null);
+                    setSlashHighlight(0);
+                    setSlashTooLong(false);
                     replyInputRef.current?.focus();
                     return true;
                   }}
