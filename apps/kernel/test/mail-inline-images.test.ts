@@ -2,13 +2,17 @@
 // Pictures an email embeds by Content-ID, shown in the mail preview (#13671).
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import type { MailPreviewPart } from '@ludy/kernel-contract';
+import { EXTRACT_LIMITS, mailInlineImageType } from '@ludy/extract-contract';
+import { MAIL_INLINE_PICTURE_TYPES, type MailPreviewPart } from '@ludy/kernel-contract';
 import { mailKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { embedMailInlineImages } from '../src/mail-inline-images.ts';
 
 const ORG = randomUUID();
 const PNG = Buffer.from('89504e470d0a1a0a00', 'hex');
+const JPEG = Buffer.from('ffd8ffe000', 'hex');
+const MiB = 1024 * 1024;
+// A PNG of this many bytes; `mark` keeps two of one size apart.
+const sized = (bytes: number, mark = 0) => Buffer.concat([PNG, Buffer.alloc(bytes - PNG.byteLength, mark)]);
 
 function fixture() {
   const blobs = new Map<string, Uint8Array>();
@@ -38,8 +42,8 @@ describe('embedMailInlineImages', () => {
   it('embeds a named picture, ignoring case and percent-encoding, and keeps the other attributes', async () => {
     const f = fixture();
     const html = '<p>a</p><img src="cid:Shot%401@X.test" alt="logo" width="20" />';
-    expect(await f.embed(html, [f.add('shot@1@x.test', PNG, { contentType: 'image/JPG' })])).toBe(
-      `<p>a</p><img src="${dataUri(PNG, 'image/jpeg')}" alt="logo" width="20" />`,
+    expect(await f.embed(html, [f.add('shot@1@x.test', JPEG, { contentType: 'image/JPG' })])).toBe(
+      `<p>a</p><img src="${dataUri(JPEG, 'image/jpeg')}" alt="logo" width="20" />`,
     );
   });
 
@@ -66,7 +70,7 @@ describe('embedMailInlineImages', () => {
   it('keeps the rest of the email when a picture is missing or its bytes changed', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const f = fixture();
-    const good = Buffer.from('good');
+    const good = PNG;
     const parts = [f.add('gone@x.test', Buffer.from('gone')), f.add('changed@x.test', Buffer.from('changed')), f.add('good@x.test', good)];
     f.blobs.delete(parts[0]!.storageKey);
     f.blobs.set(parts[1]!.storageKey, Buffer.from('CHANGED'));
@@ -79,10 +83,35 @@ describe('embedMailInlineImages', () => {
 
   it('caps the bytes of one preview by use, so a repeated picture cannot make it any size', async () => {
     const f = fixture();
-    const big = Buffer.alloc(EXTRACT_LIMITS.maxMailInlineImageBytes, 1);
+    const big = sized(EXTRACT_LIMITS.maxMailInlineImageBytes);
     const out = await f.embed('<img src="cid:big@x.test" />'.repeat(500), [f.add('big@x.test', big), f.add('small@x.test')]);
     expect(out.split('data:image/png;base64,')).toHaveLength(3);
     expect(out.split('cid:big@x.test')).toHaveLength(499);
     expect(f.reads).toHaveLength(1);
+  });
+
+  it('shows every inline picture before a repeat or a listed file takes the room', async () => {
+    const f = fixture();
+    const shown = (html: string) => Array.from(html.matchAll(/alt="(\w)"/g), (m) => m[1]).filter((id) => !html.includes(`cid:${id}@x.test`));
+    const img = (id: string) => `<img src="cid:${id}@x.test" alt="${id}" />`;
+    const a = f.add('a@x.test', sized(4 * MiB, 1));
+    const b = f.add('b@x.test', sized(2 * MiB, 2));
+    expect(shown(await f.embed([img('a'), img('a'), img('a'), img('b')].join(''), [a, b]))).toContain('b');
+
+    // Inline parts come first in `parts`; the HTML names the listed one first.
+    const [x, y, z] = ['x', 'y', 'z'].map((id, i) => f.add(`${id}@x.test`, sized(5 * MiB, i + 3)));
+    expect(shown(await f.embed([img('z'), img('x'), img('y')].join(''), [x!, y!, z!]))).toEqual(['x', 'y']);
+  });
+
+  it('does not embed bytes that are not the picture they claim to be', async () => {
+    const f = fixture();
+    const html = '<img src="cid:a@x.test" />';
+    expect(await f.embed(html, [f.add('a@x.test', Buffer.from('<svg/>'))])).toBe(html);
+  });
+
+  it('keeps the two lists of picture types the same', () => {
+    for (const type of MAIL_INLINE_PICTURE_TYPES) expect(mailInlineImageType(type)).not.toBeNull();
+    for (const type of ['image/svg+xml', 'image/heic', 'application/pdf']) expect(mailInlineImageType(type)).toBeNull();
+    expect(MAIL_INLINE_PICTURE_TYPES).toHaveLength(6);
   });
 });

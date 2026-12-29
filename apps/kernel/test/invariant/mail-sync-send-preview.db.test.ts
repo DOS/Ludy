@@ -422,6 +422,11 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
         sanitizedHtml: '<img src="cid:other@x.test" alt="o" />',
         attachments: [partOf(secret, { filename: 'other.png', contentType: 'image/png', contentId: 'other@x.test', isInline: true })],
       },
+      // A row as synced before #13671: a PDF marked inline. It is still a file.
+      third: {
+        sanitizedHtml: '<p>Invoice</p>',
+        attachments: [partOf(pdf, { filename: 'old.pdf', contentType: 'application/pdf', contentId: 'old@x.test', isInline: true })],
+      },
     };
     const sandbox = new LudyMailSandboxConnector();
     for (const name of Object.keys(mails)) {
@@ -484,6 +489,18 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     // The PDF is a file to look for; a picture shown in the body is not.
     expect(bySubject.get('first')?.hasAttachments).toBe(true);
     expect(bySubject.get('second')?.hasAttachments).toBe(false);
+    const files = await api.query<Array<{ filename: string }>>(
+      'mail.attachment.list',
+      { mailboxId: mailbox.id, limit: 50 },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(files.map((file) => file.filename).sort()).toEqual(['doc.pdf', 'old.pdf']);
+    const old = await api.query<{ messages: Array<{ attachments: Array<{ isInline: boolean }> }> }>(
+      'mail.thread.get',
+      { threadId: bySubject.get('third')!.id },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(old.messages[0]!.attachments[0]!.isInline).toBe(false);
 
     const detail = await api.query<{ messages: Array<{ id: string }> }>(
       'mail.thread.get',

@@ -11,6 +11,7 @@ import {
   mailCidImageRefs,
   mailInlineImageType,
   normalizeMailCid,
+  sniffMailInlineImage,
   type ExtractedMailAddress,
   type ExtractedMailAttachment,
   type ExtractedMailMime,
@@ -1082,6 +1083,7 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
       referencedCids.has(cid) &&
       !inlineCids.has(cid) &&
       mailInlineImageType(contentType) !== null &&
+      sniffMailInlineImage(rawBuf) !== null &&
       rawBuf.byteLength <= EXTRACT_LIMITS.maxMailInlineImageBytes &&
       inlineBytes + rawBuf.byteLength <= EXTRACT_LIMITS.maxMailInlineImagesTotalBytes;
     if (isInline) {

@@ -7,6 +7,7 @@ import {
   mailInlineImageType,
   normalizeMailCid,
   replaceMailCidImages,
+  sniffMailInlineImage,
 } from '@ludy/extract-contract';
 import type { MailPreviewPart } from '@ludy/kernel-contract';
 import { mailKey, readVerified, type BlobStore } from '@ludy/kernel-runtime';
@@ -17,7 +18,9 @@ import { mailKey, readVerified, type BlobStore } from '@ludy/kernel-runtime';
  * the browser shows as its alt text; the rest of the email still opens.
  *
  * The byte cap counts every use of a picture, not every picture: the sender controls the HTML, and one large picture named
- * thousands of times would otherwise make a response of any size.
+ * thousands of times would otherwise make a response of any size. Each picture's first use is reserved in the order of
+ * `parts` (inline parts first), then repeats take what is left: the reader hides inline parts from the file list, so none
+ * of them may lose its place to a repeat or to a part that is listed anyway.
  */
 export async function embedMailInlineImages(
   sanitizedHtml: string,
@@ -27,39 +30,43 @@ export async function embedMailInlineImages(
   const refs = mailCidImageRefs(sanitizedHtml);
   if (refs.length === 0 || parts.length === 0) return sanitizedHtml;
 
-  const byCid = new Map<string, { part: MailPreviewPart; type: string }>();
+  const referenced = new Set(refs);
+  const chosen = new Map<string, MailPreviewPart>();
+  let plannedBytes = 0;
+  const reserve = (part: MailPreviewPart): boolean => {
+    if (plannedBytes + part.sizeBytes > EXTRACT_LIMITS.maxMailInlineImagesTotalBytes) return false;
+    plannedBytes += part.sizeBytes;
+    return true;
+  };
   for (const part of parts) {
     const cid = normalizeMailCid(part.contentId);
-    const type = mailInlineImageType(part.contentType);
-    if (cid === null || type === null || byCid.has(cid)) continue;
+    if (cid === null || !referenced.has(cid) || chosen.has(cid) || mailInlineImageType(part.contentType) === null) continue;
     if (part.sizeBytes <= 0 || part.sizeBytes > EXTRACT_LIMITS.maxMailInlineImageBytes) continue;
     // The file must be this org's, under the address its hash gives.
     if (part.storageKey.toLowerCase() !== mailKey(deps.orgId.toLowerCase(), part.sha256.toLowerCase())) continue;
-    byCid.set(cid, { part, type });
+    if (reserve(part)) chosen.set(cid, part);
   }
 
-  let plannedBytes = 0;
+  const used = new Set<string>();
   const planned = refs.map((cid) => {
-    const found = cid === null ? undefined : byCid.get(cid);
-    if (cid === null || !found) return null;
-    if (plannedBytes + found.part.sizeBytes > EXTRACT_LIMITS.maxMailInlineImagesTotalBytes) return null;
-    plannedBytes += found.part.sizeBytes;
+    const part = cid === null ? undefined : chosen.get(cid);
+    if (cid === null || !part) return null;
+    if (used.has(cid) && !reserve(part)) return null;
+    used.add(cid);
     return cid;
   });
 
   const sources = new Map<string, string>();
   await Promise.all(
-    [...new Set(planned)].map(async (cid) => {
-      const found = cid === null ? undefined : byCid.get(cid);
-      if (cid === null || !found) return;
-      const { part, type } = found;
+    Array.from(chosen, async ([cid, part]) => {
       try {
         const bytes = await readVerified(
           deps.store,
           { key: part.storageKey, generation: null, sha256: part.sha256.toLowerCase() },
           part.sizeBytes,
         );
-        sources.set(cid, `data:${type};base64,${Buffer.from(bytes).toString('base64')}`);
+        const type = sniffMailInlineImage(bytes);
+        if (type) sources.set(cid, `data:${type};base64,${Buffer.from(bytes).toString('base64')}`);
       } catch (error) {
         console.warn(`[mail-preview] an embedded picture could not be read (${error instanceof Error ? error.name : 'unknown'})`);
       }

@@ -586,6 +586,16 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
       expect(await flags(raw)).toEqual([false, false]);
     });
 
+    it('lists a file that only claims to be a picture', async () => {
+      const raw = mail('<img src="cid:fake@x.test" />', [part('image/png', ['Content-ID: <fake@x.test>'], Buffer.from('%PDF-1.4\n'))]);
+      expect(await flags(raw)).toEqual([false]);
+    });
+
+    it('decodes the cid: URL but not the Content-ID (RFC 2392)', async () => {
+      const raw = mail('<img src="cid:photo%2541@x.test" />', [part('image/png', ['Content-ID: <photo%41@x.test>'])]);
+      expect(await flags(raw)).toEqual([true]);
+    });
+
     it('matches a percent-encoded cid: URL, and marks only the first part of a repeated Content-ID', async () => {
       const raw = mail('<img src="cid:Shot%401@x.test" />', [
         part('image/png', ['Content-ID: <shot@1@x.test>']),
@@ -595,10 +605,11 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
     });
 
     it('lists a picture over the preview caps as a file', async () => {
-      const big = Buffer.alloc(EXTRACT_LIMITS.maxMailInlineImageBytes + 1);
+      const sized = (bytes: number) => Buffer.concat([png, Buffer.alloc(bytes - png.byteLength)]);
+      const big = sized(EXTRACT_LIMITS.maxMailInlineImageBytes + 1);
       expect(await flags(mail('<img src="cid:big@x.test" />', [part('image/png', ['Content-ID: <big@x.test>'], big)]))).toEqual([false]);
 
-      const each = Buffer.alloc(EXTRACT_LIMITS.maxMailInlineImageBytes);
+      const each = sized(EXTRACT_LIMITS.maxMailInlineImageBytes);
       const ids = ['a@x.test', 'b@x.test', 'c@x.test'];
       const raw = mail(
         ids.map((id) => `<img src="cid:${id}" />`).join(''),

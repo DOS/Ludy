@@ -151,8 +151,8 @@ export const EXTRACT_LIMITS = {
   maxMailContentTypeChars: 128,
   maxMailContentIdChars: 255,
   maxMailSignatureMarkdownChars: 8_000,
-  // Pictures an email embeds by Content-ID (#13671). The parser marks a part inline, and the preview embeds it, under these
-  // same caps, so a picture the preview leaves out is listed as a file instead.
+  // Pictures an email embeds by Content-ID (#13671). The parser marks parts inline up to these
+  // caps and the preview reserves room for inline parts first, so a part marked inline always fits in the preview.
   maxMailInlineImageBytes: 5 * MiB,
   maxMailInlineImagesTotalBytes: 12 * MiB,
   // MISA 5-catalog import (.xlsx envelope) and deterministic closing PDF dossier (#13401).
@@ -378,21 +378,34 @@ const MAIL_INLINE_IMAGE_TYPES: ReadonlyMap<string, string> = new Map([
   ['image/webp', 'image/webp'],
 ]);
 
-/** The media type to embed a part as, or null when a mail preview must not embed it. */
+/** The media type to embed a part of this declared type as, or null when a mail preview must not embed it. */
 export function mailInlineImageType(contentType: string): string | null {
   return MAIL_INLINE_IMAGE_TYPES.get(contentType.trim().toLowerCase()) ?? null;
 }
 
-/** One comparable form for a Content-ID and for the percent-encoded cid: URL that names it (RFC 2392). */
-export function normalizeMailCid(raw: string): string | null {
-  let value = raw.trim();
-  try {
-    value = decodeURIComponent(value);
-  } catch {
-    // Not percent-encoded: compare it as written.
-  }
-  value = value.trim().toLowerCase();
+/** The raster picture type the bytes start as, whatever the sender declared; null when they are none of the four. */
+export function sniffMailInlineImage(bytes: Uint8Array): string | null {
+  const head = String.fromCharCode(...bytes.subarray(0, 12));
+  if (head.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return 'image/gif';
+  if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/** A Content-ID in the form references are compared in. */
+export function normalizeMailCid(contentId: string): string | null {
+  const value = contentId.trim().toLowerCase();
   return value.length > 0 && value.length <= EXTRACT_LIMITS.maxMailContentIdChars ? value : null;
+}
+
+// A cid: URL is the percent-encoded Content-ID (RFC 2392), so only the URL is decoded, never the header.
+function mailCidOfUrl(encoded: string): string | null {
+  try {
+    return normalizeMailCid(decodeURIComponent(encoded));
+  } catch {
+    return normalizeMailCid(encoded);
+  }
 }
 
 // Matches only a real <img> tag of sanitized HTML: sanitize-html escapes < and > in text and attribute values, so the scan
@@ -401,7 +414,7 @@ const MAIL_CID_IMG_RE = /(<img\b[^<>]*?\ssrc=")cid:([^"<>]{1,255})"/gi;
 
 /** The normalized Content-ID of every <img src="cid:..."> of sanitized mail HTML, in order, repeats included. */
 export function mailCidImageRefs(sanitizedHtml: string): (string | null)[] {
-  return Array.from(sanitizedHtml.matchAll(MAIL_CID_IMG_RE), (match) => normalizeMailCid(match[2] ?? ''));
+  return Array.from(sanitizedHtml.matchAll(MAIL_CID_IMG_RE), (match) => mailCidOfUrl(match[2] ?? ''));
 }
 
 /** Replaces the source of each <img src="cid:..."> with what `sourceOf` returns for its position; null leaves it as is. */
