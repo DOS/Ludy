@@ -348,6 +348,10 @@ export const summaryReadyNotice = defineCommand({
           return !followupIsExternalAddress(attEmail, orgDomains);
         });
         if (internalEligibleIds.length > 0) {
+          // Serialize concurrent summary-ready runs for the same meeting before checking for existing
+          // attendee summary mails so regenerating a summary in flight never queues duplicates (#13619).
+          const attendeeMailLockKey = `meetings.summary_ready_attendee_mail:${ctx.orgId.toLowerCase()}:${readyMeetingId.toLowerCase()}`;
+          await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${attendeeMailLockKey}, 0))`.execute(ctx.trx);
           // Queue summary emails ONLY for internal attendees (never send them the recorder's "your draft is ready to edit"
           // in-app/push notice while minutes are unpublished), respecting each attendee's meetings.summary_ready mute and
           // deduplicating per (org, meeting, recipientUserId) so regenerating a summary never spams attendees twice.
