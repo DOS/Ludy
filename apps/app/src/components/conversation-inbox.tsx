@@ -3591,7 +3591,7 @@ export function ReplyBox({
   const lastSignalSeqRef = useRef<number>(0);
   // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
   const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
-  const savedRepliesQuery = useSavedRepliesQuery(!masked && detail.reply.allowed && activeMode === 'reply');
+  const savedRepliesQuery = useSavedRepliesQuery(!paused && !masked && detail.reply.allowed && activeMode === 'reply');
   const mentionCandidates = useMemo(
     () => (activeMode === 'note' && mentionRange ? filterMentionMembers(members, mentionRange.query, userId) : []),
     [activeMode, mentionRange, members, userId],
@@ -3604,6 +3604,7 @@ export function ReplyBox({
   const slashOpen =
     activeMode === 'reply' &&
     detail.reply.allowed &&
+    !paused &&
     !masked &&
     slashRange !== null &&
     (slashCandidates.length > 0 || savedRepliesQuery.isLoading || savedRepliesQuery.isError || savedRepliesQuery.available);
@@ -3620,13 +3621,13 @@ export function ReplyBox({
     slashCompositionEndedAtRef.current = -Infinity;
   }, [id]);
   useEffect(() => {
-    if (activeMode !== 'reply') {
+    if (activeMode !== 'reply' || paused) {
       setSlashRange(null);
       setSlashHighlight(0);
       slashComposingRef.current = false;
       slashCompositionEndedAtRef.current = -Infinity;
     }
-  }, [activeMode]);
+  }, [activeMode, paused]);
   useEffect(() => {
     if (!slashHasOptions) return;
     const active = slashCandidates[activeSlashIndex];
@@ -4008,6 +4009,9 @@ export function ReplyBox({
                 timerRef.current?.markActivity(Date.now());
                 setText(next.text);
                 setFrom({});
+                setSlashRange(null);
+                setSlashHighlight(0);
+                setSlashTooLong(false);
               }}
             />
           )}
@@ -4022,6 +4026,9 @@ export function ReplyBox({
                 timerRef.current?.markActivity(Date.now());
                 setText(next.text);
                 setFrom({});
+                setSlashRange(null);
+                setSlashHighlight(0);
+                setSlashTooLong(false);
                 replyInputRef.current?.focus();
                 return true;
               }}
@@ -4256,6 +4263,10 @@ export function ReplyBox({
                   placeholder={t('replyPlaceholder')}
                   className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
                   onFocus={() => timerRef.current?.markActivity(Date.now())}
+                  onBlur={() => {
+                    setSlashRange(null);
+                    setSlashHighlight(0);
+                  }}
                   onCompositionStart={() => {
                     slashComposingRef.current = true;
                     slashCompositionEndedAtRef.current = -Infinity;
@@ -4314,7 +4325,7 @@ export function ReplyBox({
                     }
                     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSlashImeEvent(e, slashComposingRef.current)) {
                       e.preventDefault();
-                      if (slashHasOptions) return;
+                      if (slashOpen && (slashHasOptions || savedRepliesQuery.isLoading)) return;
                       if (text.trim() && !send.isPending) send.mutate();
                     }
                   }}

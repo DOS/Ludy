@@ -446,4 +446,31 @@ describe('ReplyBox / slash quick-reply popover (#13811)', () => {
     });
     expect(container.querySelector('[data-testid="slash-reply-popover"]')).toBeNull();
   });
+
+  it('closes popover on blur and stays hidden when paused', async () => {
+    const pausedContainer = await mount(
+      <ReplyBox detail={baseDetail} seen={1} paused onMoved={() => undefined} />,
+    );
+    const pausedTextarea = pausedContainer.querySelector('[data-testid="conversation-reply-text"]') as unknown as FakeDomNode & {
+      selectionStart?: number;
+    };
+    await act(async () => {
+      typeInReply(pausedTextarea, '/gia');
+    });
+    expect(pausedContainer.querySelector('[data-testid="slash-reply-popover"]')).toBeNull();
+
+    await domHarness.teardownScopedDom();
+    const container = await mount(<ReplyBox detail={baseDetail} seen={1} onMoved={() => undefined} />);
+    const textarea = container.querySelector('[data-testid="conversation-reply-text"]') as unknown as FakeDomNode & {
+      selectionStart?: number;
+    };
+    await act(async () => {
+      typeInReply(textarea, '/gia');
+    });
+    expect(container.querySelector('[data-testid="slash-reply-popover"]')).not.toBeNull();
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="slash-reply-popover"]')).toBeNull();
+  });
 });

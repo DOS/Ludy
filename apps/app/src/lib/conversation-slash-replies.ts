@@ -100,10 +100,16 @@ export function insertSlashReplyToken(
 
 /** Guards Vietnamese/CJK IME composition events across browsers (including keyCode 229). */
 export function isSlashImeEvent(
-  event: { nativeEvent?: { isComposing?: boolean }; keyCode?: number },
+  event: { nativeEvent?: object | null; keyCode?: number | undefined },
   composing: boolean,
 ): boolean {
-  return composing || event.nativeEvent?.isComposing === true || event.keyCode === 229;
+  const native = event.nativeEvent;
+  const nativeComposing =
+    native !== null &&
+    native !== undefined &&
+    'isComposing' in native &&
+    (native as { isComposing?: unknown }).isComposing === true;
+  return composing || nativeComposing || event.keyCode === 229;
 }
 
 /**
