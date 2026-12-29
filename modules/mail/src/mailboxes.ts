@@ -520,11 +520,14 @@ export const mailMailboxUpdate = defineCommand({
     }
 
     // The name and signature are personal data: the audit row says which settings changed, never their text.
+    const changed: string[] = [];
+    if (input.displayName !== undefined) changed.push('displayName');
+    if (input.signatureMarkdown !== undefined) changed.push('signature');
+    if (input.autoAiTriageEnabled !== undefined) changed.push('autoAiTriageEnabled');
     ctx.audit({
       mailboxId: row.id,
       scope: row.scope,
-      displayNameChanged: input.displayName !== undefined,
-      signatureChanged: input.signatureMarkdown !== undefined,
+      changed,
       ...(input.autoAiTriageEnabled !== undefined ? { autoAiTriageEnabled: input.autoAiTriageEnabled } : {}),
     });
     return toMailboxView(row, callerRole);
