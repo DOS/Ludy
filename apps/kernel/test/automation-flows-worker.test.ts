@@ -67,14 +67,15 @@ describe('automation-flows-worker concurrency deferral (#13610)', () => {
       startAfterSeconds: 45,
     });
 
-    expect(
-      nextAutomationFlowDeferral(BASE_EVENT_JOB, {
-        ...DEFERRED_RESULT,
-        status: 'blocked',
-        reasonCode: 'RATE_LIMITED',
-        deferredConcurrency: undefined,
-      }),
-    ).toBeNull();
+    const blockedResult: FlowDispatchResult = {
+      runId: '01900000-0000-7000-8000-000000000300',
+      status: 'blocked',
+      reasonCode: 'RATE_LIMITED',
+      deduplicated: false,
+      stepsExecuted: 0,
+      proposalsEnqueued: [],
+    };
+    expect(nextAutomationFlowDeferral(BASE_EVENT_JOB, blockedResult)).toBeNull();
 
     expect(
       nextAutomationFlowDeferral({ ...BASE_EVENT_JOB, deferOnConcurrencyCap: false }, DEFERRED_RESULT),
