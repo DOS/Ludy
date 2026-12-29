@@ -103,11 +103,12 @@ function isOuterWrapped(
     );
   }
   if (kind === 'italic') {
+    const leadStars = countCharAfter(core, 0, '*');
+    const trailStars = countCharBefore(core, core.length, '*');
     return (
       core.length >= 2 &&
-      core.startsWith('*') &&
-      core.endsWith('*') &&
-      !(core.startsWith('**') && core.endsWith('**')) &&
+      leadStars % 2 === 1 &&
+      trailStars % 2 === 1 &&
       findInlineCloseItalic(core, 1) === core.length - 1
     );
   }
@@ -411,6 +412,8 @@ const SAFE_LINK_RE = /^https?:\/\/[^\s<>()[\]"']+$/i;
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 // Match stripMarkdownCodePreservingOffsets (client + backend) so mention detection and rendering always agree on fences.
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)\s*$/;
+const PLAIN_LANG_RE = /^[\w+#.-]+$/;
 const QUOTE_LINE_RE = /^ {0,3}>(?:\s(.*))?$/;
 const BULLET_LINE_RE = /^ {0,3}[-*]\s+(.+)$/;
 const ORDERED_LINE_RE = /^ {0,3}(0|[1-9]\d{0,8})\.\s+(.+)$/;
@@ -431,11 +434,9 @@ function isSpace(ch: string | undefined): boolean {
 }
 
 function isClosingFence(line: string, markerChar: '`' | '~', markerLen: number): boolean {
-  const trimmed = line.trim();
-  if (trimmed.length < markerLen) return false;
-  let count = 0;
-  while (count < trimmed.length && trimmed[count] === markerChar) count += 1;
-  return count >= markerLen && trimmed.slice(count).trim().length === 0;
+  const match = FENCE_CLOSE_RE.exec(line);
+  if (!match || !match[1]) return false;
+  return match[1][0] === markerChar && match[1].length >= markerLen;
 }
 
 /** Parses a Messenger message body into safe structural blocks in linear O(N) time. */
@@ -489,8 +490,17 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
       const marker = fenceOpen[1];
       const markerChar = marker[0] as '`' | '~';
       const markerLen = marker.length;
-      const lang = (fenceOpen[2] ?? '').trim();
+      const rawInfo = (fenceOpen[2] ?? '').trim();
+      const isPlainLang = rawInfo.length > 0 && PLAIN_LANG_RE.test(rawInfo);
+      const lang = isPlainLang ? rawInfo : '';
       const codeLines: string[] = [];
+      if (rawInfo.length > 0 && !isPlainLang) {
+        // Never hide non-language text placed on the fence opener line (e.g. ```npm install``` or ~~~note).
+        const strippedClosing = rawInfo.endsWith(marker)
+          ? rawInfo.slice(0, -markerLen).trimEnd()
+          : rawInfo;
+        if (strippedClosing.length > 0) codeLines.push(strippedClosing);
+      }
       idx += 1;
       while (idx < lines.length) {
         const candidate = lines[idx]!;

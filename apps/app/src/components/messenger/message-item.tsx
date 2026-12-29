@@ -162,12 +162,17 @@ function MessengerMarkdownBody({
         const key = `blk-${blockIdx}`;
         if (block.kind === 'codeBlock') {
           return (
-            <pre
+            <div
               key={key}
               className="overflow-x-auto rounded-lg border border-border/70 bg-muted/70 px-3 py-2 font-mono text-xs leading-relaxed text-foreground"
             >
-              <code>{block.code}</code>
-            </pre>
+              {block.lang ? (
+                <div className="mb-1 text-xs font-medium text-muted-foreground">{block.lang}</div>
+              ) : null}
+              <pre className="m-0 font-mono text-xs leading-relaxed">
+                <code>{block.code}</code>
+              </pre>
+            </div>
           );
         }
         if (block.kind === 'quote') {

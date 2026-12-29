@@ -216,9 +216,27 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       { kind: 'paragraph', lines: ['>500k cần duyệt'] },
     ]);
 
-    // Fence opener parity with stripMarkdownCodePreservingOffsets: info strings with backticks still open a fence.
+    // Fence opener parity with stripMarkdownCodePreservingOffsets: info strings with backticks still open a fence,
+    // and non-language text after the fence opener is never dropped.
     expect(parseMessengerMarkdownBlocks('```code``` @Ly')).toEqual([
-      { kind: 'codeBlock', code: '', lang: 'code``` @Ly' },
+      { kind: 'codeBlock', code: 'code``` @Ly', lang: '' },
+    ]);
+    expect(parseMessengerMarkdownBlocks('```npm install```')).toEqual([
+      { kind: 'codeBlock', code: 'npm install', lang: '' },
+    ]);
+    expect(parseMessengerMarkdownBlocks('~~~some text')).toEqual([
+      { kind: 'codeBlock', code: 'some text', lang: '' },
+    ]);
+    expect(parseMessengerMarkdownBlocks('```hello')).toEqual([
+      { kind: 'codeBlock', code: '', lang: 'hello' },
+    ]);
+
+    // Closing fence parity: 4+ leading spaces or tabs do NOT close a fence (matches stripMarkdownCodePreservingOffsets).
+    expect(parseMessengerMarkdownBlocks('```\ncode\n    ```\n@Vy help')).toEqual([
+      { kind: 'codeBlock', code: 'code\n    ```\n@Vy help', lang: '' },
+    ]);
+    expect(parseMessengerMarkdownBlocks('```\ncode\n\t```\n@Vy help')).toEqual([
+      { kind: 'codeBlock', code: 'code\n\t```\n@Vy help', lang: '' },
     ]);
 
     const adversarial = '**a '.repeat(200) + '*b '.repeat(200) + '~~c '.repeat(200);
@@ -266,6 +284,12 @@ describe('messenger-markdown pure helpers (#13701)', () => {
 
     const quoteItalic = applyMessengerFormat({ value: '> a\n> b', start: 0, end: 7 }, 'italic');
     expect(quoteItalic.value).toBe('> *a*\n> *b*');
+
+    // Bold -> Italic -> Italic on multi-line selection toggles back to bold cleanly (no ****line1****).
+    const boldItalicMulti = applyMessengerFormat(boldMulti, 'italic');
+    expect(boldItalicMulti.value).toBe('***line1***\n***line2***');
+    expect(applyMessengerFormat(boldItalicMulti, 'italic').value).toBe('**line1**\n**line2**');
+    expect(applyMessengerFormat({ value: '***x***', start: 0, end: 7 }, 'italic').value).toBe('**x**');
   });
 });
 
@@ -370,6 +394,23 @@ describe('MessengerMessageItem safe Markdown rendering (#13701)', () => {
     expect(html).not.toContain('data-mention-kind="coworker"');
     expect(html).toContain('value="5"');
     expect(html).toContain('value="3"');
+
+    // Plain lang label and one-line fenced text remain visible in rendered HTML.
+    const fenceHtml = renderSsr(
+      <MessengerMessageItem
+        slug="acme"
+        message={{ ...baseMessage, body: '```npm install```\n\n```hello', mentions: [] }}
+        gmName="Vy"
+        currentUserId={USER_ME}
+        memberNames={MEMBER_NAMES}
+        coworkers={SAMPLE_CANDIDATES.coworkers}
+        canApprove={true}
+        onToggleReaction={() => {}}
+      />,
+      'vi',
+    );
+    expect(fenceHtml).toContain('npm install');
+    expect(fenceHtml).toContain('hello');
   });
 
   it('escapes raw HTML/XSS payloads and refuses unsafe javascript: / data: links', () => {
