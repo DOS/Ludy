@@ -455,10 +455,10 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     // Private: a field left out keeps its value, and nobody else can change it, the org owner included.
     const connectPrivate = { provider: 'sandbox', emailAddress: 'sender-set@example.com', displayName: 'Sender' };
     const box = await api.execute<MailMailboxView>('mail.mailbox.connect', connectPrivate, { actor: asUser(sender.id), orgId });
-    const signed = await update(sender.id, { mailboxId: box.id, signatureMarkdown: 'Best regards,\r\nSender\u0000' });
-    expect(signed).toMatchObject({ displayName: 'Sender', signatureMarkdown: 'Best regards,\nSender', autoAiTriageEnabled: true, callerRole: 'owner' });
+    const signed = await update(sender.id, { mailboxId: box.id, signatureMarkdown: 'Best regards,\r\n  Sender\u0000' });
+    expect(signed).toMatchObject({ displayName: 'Sender', signatureMarkdown: 'Best regards,\n  Sender', autoAiTriageEnabled: true, callerRole: 'owner' });
     expect(await update(sender.id, { mailboxId: box.id, autoAiTriageEnabled: false })).toMatchObject({
-      signatureMarkdown: 'Best regards,\nSender',
+      signatureMarkdown: 'Best regards,\n  Sender',
       autoAiTriageEnabled: false,
     });
     await expect(update(owner.id, { mailboxId: box.id, displayName: 'Taken' })).rejects.toMatchObject({ status: 404 });
@@ -473,7 +473,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // Reconnecting without a signature keeps the saved one; an empty signature removes it.
     const again = await api.execute<MailMailboxView>('mail.mailbox.connect', connectPrivate, { actor: asUser(sender.id), orgId });
-    expect(again).toMatchObject({ id: box.id, signatureMarkdown: 'Best regards,\nSender', autoAiTriageEnabled: false });
+    expect(again).toMatchObject({ id: box.id, signatureMarkdown: 'Best regards,\n  Sender', autoAiTriageEnabled: false });
     expect((await update(sender.id, { mailboxId: box.id, signatureMarkdown: '' })).signatureMarkdown).toBe('');
 
     // Shared: a manager and an org admin may, a sender and an outsider may not.
