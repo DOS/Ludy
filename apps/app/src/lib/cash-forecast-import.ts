@@ -32,6 +32,7 @@ export type CashForecastImportFileError =
   | 'too_large'
   | 'empty'
   | 'unterminated_quote'
+  | 'row_column_overflow'
   | 'macro'
   | 'formula'
   | 'invalid_xlsx';
@@ -83,6 +84,7 @@ export interface ParsedImportRow {
   rawLabel: string;
   rawAmount: string;
   rawFirstDate: string;
+  rawEndDate: string;
   valid: boolean;
   errors: CashForecastImportRowError[];
   payload: ParsedImportRowPayload | null;
@@ -97,6 +99,7 @@ export interface ParsedImportPreview {
 }
 
 const ZERO = new Decimal(0);
+const MAX_AMOUNT_INT_DIGITS = 15;
 const CONTROL_CHARS_RE = /\p{Cc}/gu;
 const DAY_MS = 86_400_000;
 // Excel 1900 epoch (adjusting for the 1900 leap-year bug): 1899-12-30 UTC.
@@ -176,12 +179,53 @@ export function parseScheduleCsvText(
   const parsedRows: string[][] = [];
   const rowNumbers: number[] = [];
   const cellKinds: Array<Array<'text' | 'number'>> = [];
+  let headerWidth: number | null = null;
+  let rawHeaderWidth = 0;
+  let sliceWidth = 0;
+  let pendingTitleRow: { cells: string[]; rowNo: number } | null = null;
+  let rowColumnOverflow = false;
   let row: string[] = [];
   let value = '';
   let quoted = false;
   let fieldStarted = false;
   let sourceRowNo = 1;
   let truncated = false;
+
+  const commitHeader = (cells: string[], rowNo: number) => {
+    const nonEmptyCount = cells.reduce((acc, cell) => acc + (cell !== '' ? 1 : 0), 0);
+    let lastNonEmpty = -1;
+    for (let k = cells.length - 1; k >= 0; k--) {
+      if (cells[k] !== '') {
+        lastNonEmpty = k;
+        break;
+      }
+    }
+    rawHeaderWidth = cells.length;
+    // Ignore trailing blank header delimiters when at least 3 columns are named so `label,date,amount,,` cannot hide unquoted amount splits.
+    headerWidth = nonEmptyCount >= 3 ? lastNonEmpty + 1 : cells.length;
+    sliceWidth = Math.min(headerWidth, CASH_FORECAST_IMPORT_COLUMNS_MAX);
+    const headerSlice = cells.slice(0, sliceWidth);
+    parsedRows.push(headerSlice);
+    rowNumbers.push(rowNo);
+    cellKinds.push(headerSlice.map(() => 'text'));
+  };
+
+  const pushDataRow = (cells: string[], rowNo: number) => {
+    if (headerWidth === null) return;
+    if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
+      // Check both total cell count against the raw header width and non-empty cells past the trimmed header width
+      // so unquoted splits cannot hide behind blank trailing optional columns (`label,date,amount,note` + `Rent,2026-12-31,500,000,`).
+      if (cells.length > rawHeaderWidth || cells.slice(headerWidth).some((cell) => cell !== '')) {
+        rowColumnOverflow = true;
+      }
+      const sliced = cells.slice(0, sliceWidth);
+      parsedRows.push(sliced);
+      rowNumbers.push(rowNo);
+      cellKinds.push(sliced.map(() => 'text'));
+    } else {
+      truncated = true;
+    }
+  };
 
   const pushCell = () => {
     row.push(stripControls(value));
@@ -191,13 +235,26 @@ export function parseScheduleCsvText(
   const pushRow = () => {
     pushCell();
     if (row.some((cell) => cell !== '')) {
-      if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
-        const sliced = row.slice(0, CASH_FORECAST_IMPORT_COLUMNS_MAX);
-        parsedRows.push(sliced);
-        rowNumbers.push(sourceRowNo);
-        cellKinds.push(sliced.map(() => 'text'));
+      if (headerWidth === null) {
+        const nonEmptyCount = row.reduce((acc, cell) => acc + (cell !== '' ? 1 : 0), 0);
+        if (pendingTitleRow === null && row.length === 1) {
+          pendingTitleRow = { cells: row, rowNo: sourceRowNo };
+        } else if (pendingTitleRow !== null) {
+          // Skip a single-cell title banner above a real multi-column header row (`Plan 2026\nlabel,date,amount\n...`).
+          if (nonEmptyCount >= 3 && !looksLikeDataHeaderRow(row)) {
+            pendingTitleRow = null;
+            commitHeader(row, sourceRowNo);
+          } else {
+            const title = pendingTitleRow;
+            pendingTitleRow = null;
+            commitHeader(title.cells, title.rowNo);
+            pushDataRow(row, sourceRowNo);
+          }
+        } else {
+          commitHeader(row, sourceRowNo);
+        }
       } else {
-        truncated = true;
+        pushDataRow(row, sourceRowNo);
       }
     }
     row = [];
@@ -229,11 +286,10 @@ export function parseScheduleCsvText(
   }
   if (quoted) return { ok: false, error: 'unterminated_quote' };
   if (fieldStarted || value !== '' || row.length > 0) pushRow();
+  if (rowColumnOverflow) return { ok: false, error: 'row_column_overflow' };
 
   if (parsedRows.length < 2) return { ok: false, error: 'empty' };
   const headers = (parsedRows[0] ?? []).map((h, idx) => h.slice(0, CASH_FORECAST_IMPORT_HEADER_MAX) || `Column ${idx + 1}`);
-  const width = Math.min(Math.max(headers.length, ...parsedRows.slice(1).map((r) => r.length)), CASH_FORECAST_IMPORT_COLUMNS_MAX);
-  while (headers.length < width) headers.push(`Column ${headers.length + 1}`);
   return {
     ok: true,
     table: {
@@ -538,12 +594,14 @@ export function parseImportAmount(
 
   if (sourceKind === 'number') {
     // Native XLSX numeric cells store IEEE-754 floats (e.g. "1234.5599999999999" or "1.5E+7"):
-    // round to 15 significant digits before expanding and checking currency minor units (matches project-budget-line-import-dialog.tsx).
+    // guard exponent bounds before calling toFixed() so extreme values like 1e300 cannot hang the UI,
+    // then round to 15 significant digits before checking currency minor units (matches project-budget-line-import-dialog.tsx).
     if (!/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(body)) return null;
     try {
       const dec = new Decimal(body);
       if (!dec.isFinite() || dec.lessThanOrEqualTo(0)) return null;
-      const expanded = dec.toSignificantDigits(15, Decimal.ROUND_HALF_UP).toFixed();
+      if (dec.e > MAX_AMOUNT_INT_DIGITS - 1 || dec.e < -(units + 1)) return null;
+      const expanded = dec.toSignificantDigits(MAX_AMOUNT_INT_DIGITS, Decimal.ROUND_HALF_UP).toFixed();
       canonicalText = expanded.includes('.') ? expanded.replace(/\.?0+$/, '') : expanded;
     } catch {
       return null;
@@ -592,7 +650,7 @@ export function parseImportAmount(
   const trimmedInt = intDigits.replace(/^0+/, '') || '0';
   // Check precision against untrimmed fractional digits on text cells so trailing zeros never hide an invalid scale.
   const scaleCheckFrac = sourceKind === 'number' ? fracDigits.replace(/0+$/, '') : fracDigits;
-  if (trimmedInt.length > 15 || scaleCheckFrac.length > units) return null;
+  if (trimmedInt.length > MAX_AMOUNT_INT_DIGITS || scaleCheckFrac.length > units) return null;
 
   const normalized = scaleCheckFrac === '' ? trimmedInt : `${trimmedInt}.${scaleCheckFrac}`;
   const value = new Decimal(normalized);
@@ -749,6 +807,7 @@ export function parseCashForecastImportRows(
         rawLabel,
         rawAmount,
         rawFirstDate,
+        rawEndDate,
         valid: true,
         errors: [],
         payload: {
@@ -768,6 +827,7 @@ export function parseCashForecastImportRows(
         rawLabel,
         rawAmount,
         rawFirstDate,
+        rawEndDate,
         valid: false,
         errors,
         payload: null,
