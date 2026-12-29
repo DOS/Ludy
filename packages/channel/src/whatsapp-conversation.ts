@@ -443,7 +443,7 @@ export class WhatsAppConversations implements ConversationAdapter {
           json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: 'text', text: { preview_url: false, body: input.text } },
         });
         const id = answer.messages?.[0]?.id;
-        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' };
         externalIds.push(id);
       } catch (error) {
         return sendError(error);

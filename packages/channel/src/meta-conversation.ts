@@ -799,7 +799,7 @@ export class FacebookPageConversations implements ConversationAdapter {
             json: { ...messagingMeta, message: { text: input.text } },
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-          if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+          if (!msgId) return { kind: 'unknown', code: attachments.length > 0 ? 'FB_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
           externalIds.push(msgId.slice(0, MESSAGE_ID_MAX));
         } catch (error) {
           return messengerCallError(error);
@@ -1222,7 +1222,7 @@ export class InstagramConversations implements ConversationAdapter {
             json: { ...messagingMeta, message: { text: input.text } },
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-          if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
+          if (!msgId) return { kind: 'unknown', code: attachments.length > 0 ? 'IG_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
           externalIds.push(msgId.slice(0, MESSAGE_ID_MAX));
         } catch (error) {
           return messengerCallError(error);

@@ -641,7 +641,7 @@ export class ZaloConversations implements ConversationAdapter {
         });
         // Zalo took it but did not say what it is called: it went out, but the echo cannot be matched to it by id.
         const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
-        if (!id) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
+        if (!id) return { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' };
         externalIds.push(id);
       } catch (error) {
         return conversationError(error);

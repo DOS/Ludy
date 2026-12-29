@@ -438,7 +438,7 @@ export class TelegramConversations implements ConversationAdapter {
       try {
         const sent = await this.client.call<{ message_id?: unknown }>(s.botToken, 'sendMessage', { chat_id: chatId, text: input.text, ...bizArgs });
         const id = idText(sent?.message_id);
-        if (!id) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
+        if (!id) return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' };
         externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
         return replyFailure(error);

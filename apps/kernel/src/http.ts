@@ -6254,6 +6254,7 @@ export function createHttpApp(deps: HttpDeps) {
   // Shared upload caps and concurrency limiters reused by both /api/files and /api/v1/social/media (#409, #432, #13453).
   const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
   const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
+  const webChatDownloads = new ConcurrencyLimiter({ total: 16, perKey: 4 });
   const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
   const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
 
@@ -11014,7 +11015,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (!Number.isSafeInteger(meta.sizeBytes) || meta.sizeBytes <= 0 || meta.sizeBytes > maxCap) {
           return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
         }
-        const releaseLarge = meta.sizeBytes > 2 * 1024 * 1024 ? large.tryAcquire(widgetKey) : () => undefined;
+        const releaseLarge = meta.sizeBytes > 2 * 1024 * 1024 ? webChatDownloads.tryAcquire(sha256Hex(token)) : () => undefined;
         if (!releaseLarge) {
           webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'));
           throw busy(c);
