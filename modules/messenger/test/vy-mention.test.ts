@@ -487,5 +487,53 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Real leading instruction followed by a cc/recipient mention must NOT defer the transfer to the cc target.
+    for (const sep of [', ', '\n']) {
+      const ccTransferMsg = `Kiểm tra số dư @Ly${sep}chuyển khoản 5 triệu cho ABC, cc @Vy`;
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(ccTransferMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(ccTransferMsg, 'gm'))).toBeNull();
+    }
+
+    // Suffix chain separated by commas ending in a prefix clause routes each action accurately.
+    for (const sep of ['; ', '\n', ', ']) {
+      const chainPrefixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly, @Dy gửi báo giá`;
+      expect(extractCoworkerSegment(chainPrefixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(chainPrefixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(extractCoworkerSegment(chainPrefixMsg, 'sales')).toBe('gửi báo giá');
+    }
+
+    // "Nhờ chi tiền..." preserves the payment verb "chi" (must not be stripped as pronoun "chị").
+    const payVerbWithPrefaceMsg = 'Nhờ chi tiền cho NCC @Ly, @Dy gửi báo giá';
+    expect(extractCoworkerSegment(payVerbWithPrefaceMsg, 'finance')).toBe('Nhờ chi tiền cho NCC');
+    expect(extractCoworkerSegment(payVerbWithPrefaceMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(payVerbWithPrefaceMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(payVerbWithPrefaceMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Non-noun trailing R3 clause after a bare read verb stays gated as R3 (never space-joined into exemption).
+    const immediateTransferMsg = 'Kiểm tra @Ly lập tức chuyển khoản 5 triệu cho ABC; @Dy gửi báo giá';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(immediateTransferMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Unlisted leading verb separated by ',' splits cleanly from a following R3 action.
+    const unlistedLeadingCommaMsg = 'Cập nhật CRM @Dy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(unlistedLeadingCommaMsg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(unlistedLeadingCommaMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedLeadingCommaMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedLeadingCommaMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

@@ -305,8 +305,12 @@ export function extractCoworkerPrompt(
 const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
 const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
-const GREETING_OR_PREFACE_LEAD_RE =
-  /^(?:(?:chao|alo|hi|hello|hey)(?:\s+(?:team|moi nguoi|anh|chi|em|cac ban))?|(?:nho|team|moi nguoi)(?:\s+(?:anh|chi|em|cac ban))?)[,!.:;\s]*/iu;
+const GREETING_OR_PREFACE_LEAD_NFC_RE =
+  /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
+const ENDS_WITH_RECIPIENT_OR_CC_RE =
+  /\b(?:cc|bcc|fyi|cho|voi|gui|bao|nhan|hoi|to|for|with|notify|tell|ask|copy)\s*$/i;
+const NOUN_OBJECT_LEAD_RE =
+  /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
   /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
 const CLOSING_REMARK_RE = /^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi|team))?[.!,\s]*$/i;
@@ -354,13 +358,14 @@ function isContinuationTail(text: string): boolean {
 }
 
 function stripGreetingPrefix(text: string): string {
-  let cur = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  // Strip greetings/prefaces on NFC text so the pronoun "chị" never consumes the payment verb "chi".
+  let cur = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 3; i += 1) {
-    const next = cur.replace(GREETING_OR_PREFACE_LEAD_RE, '').trim();
+    const next = cur.replace(GREETING_OR_PREFACE_LEAD_NFC_RE, '').trim();
     if (next === cur) break;
     cur = next;
   }
-  return cur;
+  return stripDiacritics(cur).replace(/\s+/g, ' ').trim();
 }
 
 function isLeadingInstruction(text: string): boolean {
@@ -418,8 +423,26 @@ function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], from
     if (!startsWithSemiOrNl && !startsWithComma) return false;
     if (isTrivialOrClosingRemark(cleanedBetween)) return false;
     if (startsWithComma && !isLeadingInstruction(cleanedBetween)) return false;
+    // Do not defer a clause that ends in a cc or recipient marker (e.g. "..., cc @Vy" or "... cho @Dy").
+    const betweenNorm = stripDiacritics(cleanedBetween).replace(/\s+/g, ' ').trim();
+    if (ENDS_WITH_RECIPIENT_OR_CC_RE.test(betweenNorm)) return false;
 
-    const nextEnd = getAdjacentRunEnd(nfc, allSpans, curEnd + 1, true);
+    const betweenIsAction = isLeadingInstruction(cleanedBetween);
+    let nextEnd = curEnd + 1;
+    while (nextEnd + 1 < allSpans.length) {
+      const gap = nfc.slice(allSpans[nextEnd]!.end, allSpans[nextEnd + 1]!.start);
+      if (/[;\n]/.test(gap)) break;
+      if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
+      if (betweenIsAction) {
+        const tailAfterNext = getAdjacentRunTrailing(nfc, allSpans, nextEnd + 1);
+        const gapNorm = stripDiacritics(gap).toLowerCase();
+        const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
+        if (hasExplicitSep && !isTrivialTrailingText(tailAfterNext) && !isContinuationTail(tailAfterNext)) {
+          break;
+        }
+      }
+      nextEnd += 1;
+    }
     const nextAfter = allSpans[nextEnd + 1];
     const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
     if (isTrivialOrClosingRemark(nextTrailing)) return true;
@@ -481,13 +504,17 @@ export function extractCoworkerSegment(
         // "Chào team\n@Vy\n@Ly\ntóm tắt doanh thu" and "Tóm tắt doanh thu\n@Vy\n@Ly nhé" stay shared).
         if (/[;\n]/.test(gap)) {
           if (runHasText) break;
-        } else if (leadingIsAction) {
-          // Break across an explicit ',', 'và', or 'and' separator when the following run carries a
-          // non-continuation clause (so "Chuyển khoản 5 triệu @Ly, @Dy cập nhật CRM" and
-          // "Chuyển khoản 5 triệu @Ly, @Dy @Uy gửi báo giá" split cleanly).
+        } else {
+          // Break across an explicit ',', 'và', or 'and' separator when the leading instruction is an action
+          // (or any non-greeting followed by an R2/R3 action) and the following run is not a continuation tail.
           const gapNorm = stripDiacritics(gap).toLowerCase();
           const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
-          if (hasExplicitSep && runHasText && !isContinuationTail(runTrailing)) {
+          if (
+            hasExplicitSep &&
+            runHasText &&
+            !isContinuationTail(runTrailing) &&
+            (leadingIsAction || detectR2R3ActionIntent(runTrailing) !== null)
+          ) {
             break;
           }
         }
@@ -516,10 +543,12 @@ export function extractCoworkerSegment(
         const semiJoined = `${leadingText}; ${trailingText}`;
         const spaceJoined = `${leadingText} ${trailingText}`;
         const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
+        const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
         const isSplitReadVerbObject =
           !/^\s*[,;:\n]/.test(rawTrailing) &&
           BARE_READ_VERB_RE.test(stripDiacritics(leadingText).trim()) &&
-          !IMPERATIVE_START_RE.test(trailingNoPolite);
+          !IMPERATIVE_START_RE.test(trailingNoPolite) &&
+          (!trailingHasRisk || NOUN_OBJECT_LEAD_RE.test(stripDiacritics(trailingText).trim()));
         const chosen =
           isSplitReadVerbObject ||
           actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
