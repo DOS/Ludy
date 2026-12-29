@@ -1123,3 +1123,166 @@ export function resolveCalendarShortcut(
       return null;
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drag-reschedule and bottom-edge duration resize helpers (#13875)
+
+export const EVENT_DRAG_THRESHOLD_PX = 6;
+export const EVENT_MIN_DURATION_MINUTES = 15;
+export const EVENT_SNAP_MINUTES = 15;
+
+export function isCalendarItemEditableForDrag(
+  item: CalendarGridItem,
+  canEditCalendar: boolean,
+): boolean {
+  return (
+    canEditCalendar &&
+    !item.allDay &&
+    item.layer === 'my_calendar' &&
+    item.source === 'calendar_event' &&
+    item.editable === true &&
+    item.id.startsWith('ev:')
+  );
+}
+
+export interface EventDragTimeResult {
+  readonly startsAt: string;
+  readonly endsAt: string;
+  readonly targetYmd: string;
+  readonly previewStartMinute: number;
+  readonly previewEndMinute: number;
+  readonly durationMinutes: number;
+}
+
+function previewEndMinuteOnDay(
+  dayStartMs: number,
+  dayEndMs: number,
+  itemStartMs: number,
+  itemEndMs: number,
+  previewStartMinute: number,
+  timeZone: string,
+): number {
+  if (itemEndMs >= dayEndMs) return 1440;
+  if (itemEndMs <= dayStartMs) return Math.min(1440, previewStartMinute + EVENT_MIN_DURATION_MINUTES);
+  const endParts = zonedPartsOf(new Date(itemEndMs), timeZone);
+  const clockEnd = endParts.hour * 60 + endParts.minute;
+  // On DST fall-back repeated hours, a later instant can carry an equal or earlier local clock minute.
+  const resolvedEnd =
+    clockEnd > previewStartMinute
+      ? clockEnd
+      : previewStartMinute + Math.round((itemEndMs - Math.max(dayStartMs, itemStartMs)) / 60_000);
+  return Math.min(1440, Math.max(previewStartMinute + EVENT_MIN_DURATION_MINUTES, resolvedEnd));
+}
+
+export function resolveEventMoveRange(params: {
+  readonly item: CalendarGridItem;
+  readonly targetYmd: string;
+  readonly timeZone: string;
+  readonly deltaY: number;
+  readonly hourHeightPx: number;
+}): EventDragTimeResult {
+  const { item, targetYmd, timeZone, deltaY, hourHeightPx } = params;
+  const itemStartMs = Date.parse(item.startsAt);
+  const itemEndMs = Date.parse(item.endsAt);
+  const durationMs =
+    Number.isFinite(itemStartMs) && Number.isFinite(itemEndMs) && itemEndMs > itemStartMs
+      ? itemEndMs - itemStartMs
+      : 30 * 60_000;
+  const safeStartMs = Number.isFinite(itemStartMs) ? itemStartMs : Date.now();
+  const startParts = zonedPartsOf(new Date(safeStartMs), timeZone);
+  const anchorStartMinute = startParts.hour * 60 + startParts.minute;
+  const deltaMin =
+    Number.isFinite(deltaY) && Number.isFinite(hourHeightPx) && hourHeightPx > 0
+      ? Math.round((deltaY / hourHeightPx) * (60 / EVENT_SNAP_MINUTES)) * EVENT_SNAP_MINUTES
+      : 0;
+  const snappedStartMinute = Math.max(
+    0,
+    Math.min(
+      1440 - EVENT_SNAP_MINUTES,
+      Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
+    ),
+  );
+  const nextStartMs = localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+  const nextEndMs = nextStartMs + durationMs;
+  const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(targetYmd, timeZone);
+  const resolvedStartParts = zonedPartsOf(new Date(nextStartMs), timeZone);
+  const previewStartMinute =
+    resolvedStartParts.ymd === targetYmd
+      ? Math.max(0, Math.min(1440 - EVENT_SNAP_MINUTES, resolvedStartParts.hour * 60 + resolvedStartParts.minute))
+      : snappedStartMinute;
+  const previewEndMinute = previewEndMinuteOnDay(
+    dayStartMs,
+    dayEndMs,
+    nextStartMs,
+    nextEndMs,
+    previewStartMinute,
+    timeZone,
+  );
+  return {
+    startsAt: new Date(nextStartMs).toISOString(),
+    endsAt: new Date(nextEndMs).toISOString(),
+    targetYmd,
+    previewStartMinute,
+    previewEndMinute,
+    durationMinutes: Math.max(1, Math.round(durationMs / 60_000)),
+  };
+}
+
+export function resolveEventResizeRange(params: {
+  readonly item: CalendarGridItem;
+  readonly dayYmd: string;
+  readonly timeZone: string;
+  readonly deltaMinutes: number;
+}): EventDragTimeResult {
+  const { item, dayYmd, timeZone, deltaMinutes } = params;
+  const itemStartMs = Date.parse(item.startsAt);
+  const itemEndMs = Date.parse(item.endsAt);
+  const safeStartMs = Number.isFinite(itemStartMs) ? itemStartMs : Date.now();
+  const safeEndMs = Number.isFinite(itemEndMs) && itemEndMs > safeStartMs ? itemEndMs : safeStartMs + 30 * 60_000;
+  const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(dayYmd, timeZone);
+  const currentDurationMin = (safeEndMs - safeStartMs) / 60_000;
+  const snappedDeltaMin = Number.isFinite(deltaMinutes)
+    ? Math.round(deltaMinutes / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES
+    : 0;
+  const rawNextDurationMin =
+    Math.round((currentDurationMin + snappedDeltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES;
+  const minDurationMin =
+    safeStartMs < dayStartMs
+      ? Math.max(
+          EVENT_MIN_DURATION_MINUTES,
+          Math.ceil((dayStartMs + EVENT_MIN_DURATION_MINUTES * 60_000 - safeStartMs) / 60_000),
+        )
+      : EVENT_MIN_DURATION_MINUTES;
+  const maxDurationMin = Math.max(
+    minDurationMin,
+    Math.floor((dayEndMs - safeStartMs) / 60_000),
+  );
+  const nextDurationMin = Math.max(
+    minDurationMin,
+    Math.min(maxDurationMin, rawNextDurationMin),
+  );
+  const nextEndMs = safeStartMs + nextDurationMin * 60_000;
+  const previewStartMinute =
+    safeStartMs <= dayStartMs
+      ? 0
+      : (() => {
+          const sp = zonedPartsOf(new Date(safeStartMs), timeZone);
+          return Math.max(0, Math.min(1439, sp.hour * 60 + sp.minute));
+        })();
+  const previewEndMinute = previewEndMinuteOnDay(
+    dayStartMs,
+    dayEndMs,
+    safeStartMs,
+    nextEndMs,
+    previewStartMinute,
+    timeZone,
+  );
+  return {
+    startsAt: new Date(safeStartMs).toISOString(),
+    endsAt: new Date(nextEndMs).toISOString(),
+    targetYmd: dayYmd,
+    previewStartMinute,
+    previewEndMinute,
+    durationMinutes: nextDurationMin,
+  };
+}

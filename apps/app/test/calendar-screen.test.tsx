@@ -27,6 +27,7 @@ import {
   areSameTimeZone,
   formatSecondaryHourLabel,
   hasOverlappingTimedItems,
+  isCalendarItemEditableForDrag,
   isValidIanaTimeZone,
   listAvailableTimeZones,
   nonWorkingBandsForDay,
@@ -36,6 +37,8 @@ import {
   readCalendarSecondaryTzPref,
   resolveCalendarShortcut,
   resolveDragMinuteRange,
+  resolveEventMoveRange,
+  resolveEventResizeRange,
   snapOffsetToQuarterMinute,
   syncMiniMonthFromAnchor,
   visibleRangeForView,
@@ -43,11 +46,15 @@ import {
   writeCalendarSecondaryTzPref,
 } from '../src/components/calendar/calendar-layout.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
+import { currentToasts } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   search: { view: 'week' as 'day' | 'week' | 'month', date: '2026-06-10' },
+  role: 'owner' as 'owner' | 'member' | 'viewer',
+  currentOrg: 'acme' as string | null,
+  updateEventImpl: null as ((input: Record<string, unknown>) => Promise<unknown>) | null,
   navigateCalls: [] as Array<{ to: string; search?: { view?: string; date?: string } }>,
   connectStartCalls: [] as Array<Record<string, unknown>>,
   addEventCalls: [] as Array<Record<string, unknown>>,
@@ -174,7 +181,7 @@ vi.mock('../src/lib/api.ts', async () => {
       return {
         userId: '00000000-0000-4000-8000-0000000000u1',
         email: 'lan@acme.test',
-        orgs: [{ orgId: '00000000-0000-4000-8000-0000000000a1', slug: 'acme', name: 'Acme', role: 'owner' }],
+        orgs: [{ orgId: '00000000-0000-4000-8000-0000000000a1', slug: 'acme', name: 'Acme', role: state.role }],
       };
     }
     if (key === 'calendar.unifiedRange') {
@@ -282,6 +289,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
         updateEvent: async (input: Record<string, unknown>) => {
           state.updateEventCalls.push(input);
+          if (state.updateEventImpl) return state.updateEventImpl(input);
           return {
             id: String(input.eventId),
             startsAt: String(input.startsAt ?? '2026-06-10T02:00:00.000Z'),
@@ -309,7 +317,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
       },
     },
-    getCurrentOrg: () => 'acme',
+    getCurrentOrg: () => state.currentOrg,
     fetchStreamTicket: async () => 'test-ticket',
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
@@ -619,6 +627,112 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(safeCalendarJoinUrl('data:text/html,<script>1</script>')).toBeNull();
     expect(safeCalendarJoinUrl('https://user:pass@meet.google.com/abc')).toBeNull();
   });
+
+  it('computes 15-min drag move, cross-day DST reschedule, min 15-min resize clamp, and read-only editability guards (#13875)', () => {
+    const editableEvent = makeItem({
+      id: 'ev:drag-1',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2026-06-10T02:00:00.000Z', // 09:00 VN
+      endsAt: '2026-06-10T03:00:00.000Z', // 10:00 VN
+      allDay: false,
+      editable: true,
+    });
+    expect(isCalendarItemEditableForDrag(editableEvent, true)).toBe(true);
+    expect(isCalendarItemEditableForDrag(editableEvent, false)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, allDay: true }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, editable: false }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'finance_tax', source: 'tax_deadline' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'hr_events', source: 'hr_leave' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'crm_bookings', source: 'crm_booking' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'my_tasks', source: 'todo' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'meetings', source: 'external_agenda' }, true)).toBe(false);
+
+    // 1. Vertical move by +15 min (+12px at 48px/hr) snaps cleanly and preserves 60-min duration
+    const movedDown = resolveEventMoveRange({
+      item: editableEvent,
+      targetYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaY: 12,
+      hourHeightPx: 48,
+    });
+    expect(movedDown.startsAt).toBe('2026-06-10T02:15:00.000Z');
+    expect(movedDown.endsAt).toBe('2026-06-10T03:15:00.000Z');
+    expect(movedDown.durationMinutes).toBe(60);
+
+    // 2. Cross-day move across DST spring-forward in America/New_York (2027-03-12 EST -> 2027-03-14 EDT)
+    // 09:00 EST (14:00Z) dragged to 2027-03-14 keeps 09:00 local EDT (13:00Z) and exact 60-min duration (14:00Z)
+    const nyEvent = makeItem({
+      id: 'ev:ny-1',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-03-12T14:00:00.000Z',
+      endsAt: '2027-03-12T15:00:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const movedSpring = resolveEventMoveRange({
+      item: nyEvent,
+      targetYmd: '2027-03-14',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(movedSpring.startsAt).toBe('2027-03-14T13:00:00.000Z');
+    expect(movedSpring.endsAt).toBe('2027-03-14T14:00:00.000Z');
+    expect(movedSpring.previewStartMinute).toBe(540);
+    expect(movedSpring.previewEndMinute).toBe(600);
+
+    // 3. Resize duration clamps strictly to >= 15 min even when dragging far upward
+    const shrunk = resolveEventResizeRange({
+      item: editableEvent,
+      dayYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: -90,
+    });
+    expect(shrunk.durationMinutes).toBe(15);
+    expect(shrunk.startsAt).toBe('2026-06-10T02:00:00.000Z');
+    expect(shrunk.endsAt).toBe('2026-06-10T02:15:00.000Z');
+
+    // 4. Resize on DST fall-back repeated hour preserves exact elapsed minutes (01:30 EDT -> 01:30 EST = 60m)
+    const fallBackEvent = makeItem({
+      id: 'ev:ny-fall',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-11-07T05:30:00.000Z',
+      endsAt: '2027-11-07T06:30:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const fallBackExpanded = resolveEventResizeRange({
+      item: fallBackEvent,
+      dayYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaMinutes: 30,
+    });
+    expect(fallBackExpanded.durationMinutes).toBe(90);
+    expect(fallBackExpanded.endsAt).toBe('2027-11-07T07:00:00.000Z');
+
+    // 5. Continuation day resize cannot shrink event off that day column
+    const overnight = makeItem({
+      id: 'ev:overnight',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2026-06-10T15:00:00.000Z', // 22:00 VN
+      endsAt: '2026-06-10T19:00:00.000Z', // 02:00 VN on 2026-06-11
+      timeZone: 'Asia/Ho_Chi_Minh',
+      editable: true,
+    });
+    const shrunkContinuation = resolveEventResizeRange({
+      item: overnight,
+      dayYmd: '2026-06-11',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: -180,
+    });
+    expect(shrunkContinuation.previewStartMinute).toBe(0);
+    expect(shrunkContinuation.previewEndMinute).toBe(15);
+    expect(shrunkContinuation.endsAt).toBe('2026-06-10T17:15:00.000Z'); // 00:15 VN on 2026-06-11
+  });
 });
 
 describe('CalendarPage mounted DOM (#13243)', () => {
@@ -633,6 +747,9 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     state.qc.clear();
     state.search = { view: 'week', date: '2026-06-10' };
+    state.role = 'owner';
+    state.currentOrg = 'acme';
+    state.updateEventImpl = null;
     state.navigateCalls = [];
     state.connectStartCalls = [];
     state.addEventCalls = [];
@@ -1647,5 +1764,263 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(state.updateEventCalls).toHaveLength(2);
     expect(state.updateEventCalls[1]?.eventId).toBe(withLinkEventId);
     expect(state.updateEventCalls[1]?.joinUrl).toBeNull();
+  });
+
+  it('supports drag reschedule (vertical + cross-day), click threshold, Escape cancel, bottom-edge resize, read-only guards, and error rollback (#13875)', async () => {
+    const editableId = '00000000-0000-4000-8000-0000000000d1';
+    const readonlyTaxId = 'tax:vat-2026-06';
+    const readonlyLeaveId = 'hr:leave-1';
+    const readonlyBookingId = 'bk:1';
+    const initialStart = '2026-06-10T09:00:00.000Z';
+    const initialEnd = '2026-06-10T10:00:00.000Z';
+    state.items = [
+      makeItem({
+        id: `ev:${editableId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Product Planning',
+        startsAt: initialStart,
+        endsAt: initialEnd,
+        editable: true,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyTaxId,
+        layer: 'finance_tax',
+        source: 'tax_deadline',
+        title: 'VAT Filing Due',
+        startsAt: '2026-06-10T11:00:00.000Z',
+        endsAt: '2026-06-10T12:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyLeaveId,
+        layer: 'hr_events',
+        source: 'hr_leave',
+        title: 'Approved Leave',
+        startsAt: '2026-06-10T13:00:00.000Z',
+        endsAt: '2026-06-10T14:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyBookingId,
+        layer: 'crm_bookings',
+        source: 'crm_booking',
+        title: 'Customer Demo',
+        startsAt: '2026-06-10T15:00:00.000Z',
+        endsAt: '2026-06-10T16:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    const renderTree = () => (
+      <QueryClientProvider client={state.qc}>
+        <I18nProvider>
+          <TooltipProvider>
+            <CalendarPage />
+          </TooltipProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root!.render(renderTree());
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const card = container.querySelector(`[data-testid="calendar-event-card-ev:${editableId}"]`) as FakeDomNode | null;
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute('data-editable')).toBe('true');
+
+    // 1. Read-only layers never become draggable or expose resize handles
+    for (const roId of [readonlyTaxId, readonlyLeaveId, readonlyBookingId]) {
+      const roCard = container.querySelector(`[data-testid="calendar-event-card-${roId}"]`) as FakeDomNode | null;
+      expect(roCard).not.toBeNull();
+      expect(roCard!.getAttribute('data-editable')).toBe('false');
+      expect(container.querySelector(`[data-testid="calendar-event-resize-handle-${roId}"]`)).toBeNull();
+      await act(async () => {
+        roCard!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 10, clientX: 250, clientY: 100, bubbles: true });
+        roCard!.dispatchEvent({ type: 'pointermove', pointerId: 10, clientX: 250, clientY: 148, bubbles: true });
+        roCard!.dispatchEvent({ type: 'pointerup', pointerId: 10, clientX: 250, clientY: 148, bubbles: true });
+      });
+    }
+    expect(state.updateEventCalls).toHaveLength(0);
+
+    // 2. Sub-threshold movement (< 6px) + click opens popover cleanly without mutating
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 250, clientY: 203, bubbles: true });
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 250, clientY: 203, bubbles: true });
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(state.updateEventCalls).toHaveLength(0);
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).not.toBeNull();
+    // Close popover
+    const dialogEl = globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]') as FakeDomNode | null;
+    const dialogBtns = dialogEl?.querySelectorAll('button') ?? [];
+    await act(async () => {
+      if (dialogBtns[dialogBtns.length - 1]) clickNode(dialogBtns[dialogBtns.length - 1]!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    // 3. Escape cancels mid-drag without calling updateEvent or opening popover
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 250, clientY: 248, bubbles: true });
+    });
+    expect(container.querySelector('[data-testid="calendar-event-drag-preview"]')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true } as unknown as Event);
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 250, clientY: 248, bubbles: true });
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(container.querySelector('[data-testid="calendar-event-drag-preview"]')).toBeNull();
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).toBeNull();
+    expect(state.updateEventCalls).toHaveLength(0);
+
+    // 4. Cross-day + vertical drag in Week view commits ONLY { eventId, startsAt, endsAt } (preserving joinUrl)
+    const dayCols = container.querySelector('[data-testid="calendar-day-columns"]') as FakeDomNode | null;
+    expect(dayCols).not.toBeNull();
+    dayCols!.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 24 * 48,
+      left: 0,
+      right: 700,
+      width: 700,
+      height: 24 * 48,
+      x: 0,
+      y: 0,
+    });
+    state.updateEventImpl = async (input) => {
+      const nextStartsAt = String(input.startsAt);
+      const nextEndsAt = String(input.endsAt);
+      state.items = state.items.map((it) =>
+        it.id === `ev:${editableId}` ? { ...it, startsAt: nextStartsAt, endsAt: nextEndsAt } : it,
+      );
+      return {
+        id: editableId,
+        startsAt: nextStartsAt,
+        endsAt: nextEndsAt,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Product Planning',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        attendees: [],
+      };
+    };
+
+    // Column 2 (2026-06-10) is x=200..299; column 3 (2026-06-11) is x=300..399; +24px = +30 min
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 350, clientY: 224, bubbles: true });
+    });
+    const crossPreview = container.querySelector('[data-testid="calendar-event-drag-preview"]');
+    expect(crossPreview?.getAttribute('data-target-ymd')).toBe('2026-06-11');
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 350, clientY: 224, bubbles: true });
+      // Synthetic click right after drag release must be suppressed
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).toBeNull();
+    expect(state.updateEventCalls).toHaveLength(1);
+    const moveCall = state.updateEventCalls[0]!;
+    expect(Object.keys(moveCall).sort()).toEqual(['endsAt', 'eventId', 'startsAt']);
+    expect(Date.parse(String(moveCall.startsAt)) - Date.parse(initialStart)).toBe((24 * 60 + 30) * 60_000);
+    expect(Date.parse(String(moveCall.endsAt)) - Date.parse(String(moveCall.startsAt))).toBe(60 * 60_000);
+
+    // 5. Bottom-edge resize handle drag increases duration by +30 min (+24px at 48px/hr)
+    const resizeHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(resizeHandle).not.toBeNull();
+    await act(async () => {
+      resizeHandle!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 5, clientX: 350, clientY: 300, bubbles: true });
+      resizeHandle!.dispatchEvent({ type: 'pointermove', pointerId: 5, clientX: 350, clientY: 324, bubbles: true });
+      resizeHandle!.dispatchEvent({ type: 'pointerup', pointerId: 5, clientX: 350, clientY: 324, bubbles: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    const resizeCall = state.updateEventCalls[1]!;
+    expect(Date.parse(String(resizeCall.endsAt)) - Date.parse(String(resizeCall.startsAt))).toBe(90 * 60_000);
+
+    // 6. Keyboard ArrowDown / ArrowUp on resize handle adjusts duration by +/-15 min (90 -> 105 -> 90 min)
+    const resizeHandleAfter = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      resizeHandleAfter!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(3);
+    const kbExpandCall = state.updateEventCalls[2]!;
+    expect(Date.parse(String(kbExpandCall.endsAt)) - Date.parse(String(kbExpandCall.startsAt))).toBe(105 * 60_000);
+
+    const resizeHandleShrink = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      resizeHandleShrink!.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(4);
+    const kbResizeCall = state.updateEventCalls[3]!;
+    expect(Date.parse(String(kbResizeCall.endsAt)) - Date.parse(String(kbResizeCall.startsAt))).toBe(90 * 60_000);
+
+    // 7. Failed updateEvent optimistically moves then rolls back card timestamp and emits an error toast
+    const savedStart = String(kbResizeCall.startsAt);
+    const savedEnd = String(kbResizeCall.endsAt);
+    let rejectUpdate!: (err: Error) => void;
+    state.updateEventImpl = () =>
+      new Promise((_resolve, reject) => {
+        rejectUpdate = reject;
+      });
+    const cardBeforeFail = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      cardBeforeFail!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 6, clientX: 350, clientY: 200, bubbles: true });
+      cardBeforeFail!.dispatchEvent({ type: 'pointermove', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      cardBeforeFail!.dispatchEvent({ type: 'pointerup', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const cardInFlight = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(cardInFlight?.getAttribute('data-starts-at')).not.toBe(savedStart);
+    await act(async () => {
+      rejectUpdate(new Error('Server rejected reschedule'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    const cardAfterFail = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(cardAfterFail?.getAttribute('data-starts-at')).toBe(savedStart);
+    expect(cardAfterFail?.getAttribute('data-ends-at')).toBe(savedEnd);
+    expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Server rejected reschedule'))).toBe(true);
+
+    // 8. Viewer role cannot drag or resize even editable-flagged items
+    state.role = 'viewer';
+    await act(async () => {
+      await state.qc.invalidateQueries();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const viewerCard = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(viewerCard?.getAttribute('data-editable')).toBe('false');
+    expect(container.querySelector(`[data-testid="calendar-event-resize-handle-ev:${editableId}"]`)).toBeNull();
   });
 });

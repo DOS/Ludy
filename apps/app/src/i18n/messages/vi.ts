@@ -84239,6 +84239,13 @@ export const vi = {
     updatedEventToast: 'Đã cập nhật sự kiện',
     cancelledEventToast: 'Đã hủy sự kiện',
     rsvpUpdatedToast: 'Đã cập nhật phản hồi tham gia',
+    drag: {
+      movedToast: 'Đã dời lịch sự kiện',
+      resizedToast: 'Đã cập nhật thời lượng sự kiện',
+      updateFailedToast: 'Không thể cập nhật khung giờ sự kiện.',
+      resizeHandleAria: 'Thay đổi thời lượng cho {title}',
+      durationMinutes: '{minutes} phút',
+    },
     popover: {
       close: 'Đóng chi tiết sự kiện',
       timeZone: 'Múi giờ: {zone}',

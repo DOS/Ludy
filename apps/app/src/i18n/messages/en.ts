@@ -84233,6 +84233,13 @@ export const en = {
     updatedEventToast: 'Event updated',
     cancelledEventToast: 'Event cancelled',
     rsvpUpdatedToast: 'RSVP updated',
+    drag: {
+      movedToast: 'Event rescheduled',
+      resizedToast: 'Event duration updated',
+      updateFailedToast: 'Could not update event time.',
+      resizeHandleAria: 'Resize duration for {title}',
+      durationMinutes: '{minutes} min',
+    },
     popover: {
       close: 'Close event details',
       timeZone: 'Time zone: {zone}',
