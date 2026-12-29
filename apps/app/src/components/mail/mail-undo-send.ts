@@ -81,6 +81,41 @@ export function removeFailedUndoSend<TMeta>(
   return list.filter((item) => item.id !== id);
 }
 
+// In-memory store keyed by orgSlug so a send that fails after leaving Mail (or switching orgs)
+// is never discarded silently and reappears immediately when the user returns to that org's Mail.
+const failedUndoSendsByOrg = new Map<string, FailedUndoSendRecord<unknown>[]>();
+const failedUndoSendListeners = new Set<() => void>();
+
+function emitFailedUndoSends(): void {
+  for (const listener of failedUndoSendListeners) listener();
+}
+
+export function getFailedUndoSendsForOrg<TMeta>(orgSlug: string): FailedUndoSendRecord<TMeta>[] {
+  return (failedUndoSendsByOrg.get(orgSlug) ?? []) as FailedUndoSendRecord<TMeta>[];
+}
+
+export function saveFailedUndoSendForOrg<TMeta>(orgSlug: string, entry: FailedUndoSendRecord<TMeta>): void {
+  const current = getFailedUndoSendsForOrg<TMeta>(orgSlug);
+  failedUndoSendsByOrg.set(orgSlug, upsertFailedUndoSend(current, entry) as FailedUndoSendRecord<unknown>[]);
+  emitFailedUndoSends();
+}
+
+export function deleteFailedUndoSendForOrg(orgSlug: string, id: number): void {
+  const current = failedUndoSendsByOrg.get(orgSlug);
+  if (!current) return;
+  const next = removeFailedUndoSend(current, id);
+  if (next.length === 0) failedUndoSendsByOrg.delete(orgSlug);
+  else failedUndoSendsByOrg.set(orgSlug, next);
+  emitFailedUndoSends();
+}
+
+export function subscribeFailedUndoSends(listener: () => void): () => void {
+  failedUndoSendListeners.add(listener);
+  return () => {
+    failedUndoSendListeners.delete(listener);
+  };
+}
+
 export type MailUndoSendStatus = 'pending' | 'cancelled' | 'flushed';
 
 export interface MailUndoSendEntry<T> {

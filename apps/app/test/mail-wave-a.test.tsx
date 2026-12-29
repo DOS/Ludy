@@ -55,10 +55,13 @@ import {
 import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
 import {
   createUndoSendController,
+  deleteFailedUndoSendForOrg,
+  getFailedUndoSendsForOrg,
   mergeDraftWithSavedMetadata,
   pickNewerSavedDraft,
   remainingUndoSeconds,
   removeFailedUndoSend,
+  saveFailedUndoSendForOrg,
   upsertFailedUndoSend,
 } from '../src/components/mail/mail-undo-send.ts';
 import type { MailComposerDraft, MailThreadSummaryView } from '../src/components/mail/types.ts';
@@ -351,6 +354,19 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
     expect(list).toHaveLength(2);
     list = removeFailedUndoSend(list, 10);
     expect(list.map((i) => i.id)).toEqual([11]);
+
+    // Org-scoped persistent store isolates org A vs org B across route unmounts.
+    saveFailedUndoSendForOrg('org-a', {
+      id: 99,
+      mailboxId: 'mb-a',
+      subject: 'Org A invoice',
+      errorMessage: 'Offline',
+      meta: { draft: EMPTY_DRAFT },
+    });
+    expect(getFailedUndoSendsForOrg('org-a').map((i) => i.id)).toEqual([99]);
+    expect(getFailedUndoSendsForOrg('org-b')).toEqual([]);
+    deleteFailedUndoSendForOrg('org-a', 99);
+    expect(getFailedUndoSendsForOrg('org-a')).toEqual([]);
   });
 });
 

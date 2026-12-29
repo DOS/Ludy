@@ -41,11 +41,13 @@ import {
 import { buildMailContactSuggestions } from '../components/mail/mail-contact-suggestions.ts';
 import {
   createUndoSendController,
+  deleteFailedUndoSendForOrg,
+  getFailedUndoSendsForOrg,
   MAIL_UNDO_SEND_DELAY_MS,
   mergeDraftWithSavedMetadata,
   pickNewerSavedDraft,
-  removeFailedUndoSend,
-  upsertFailedUndoSend,
+  saveFailedUndoSendForOrg,
+  subscribeFailedUndoSends,
   type FailedUndoSendRecord,
   type MailUndoSendController,
 } from '../components/mail/mail-undo-send.ts';
@@ -108,7 +110,7 @@ import type {
 } from '../components/mail/types.ts';
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { client, clientForOrg, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
@@ -143,6 +145,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 interface QueuedUndoSend {
+  orgSlug: string;
   payload: MailComposerSendPayload;
   draftSnapshot: MailComposerDraft;
   originMailboxId: string;
@@ -246,7 +249,7 @@ export function MailPage() {
       chainToken: number | null;
       conflict: MailDraftConflict | null;
     }>[]
-  >([]);
+  >(() => getFailedUndoSendsForOrg(slug));
   const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
     Record<
       string,
@@ -310,6 +313,8 @@ export function MailPage() {
   const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<string>>(new Set());
   const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
   const activeMailboxIdRef = useRef<string | null>(null);
+  const activeOrgSlugRef = useRef<string>(slug);
+  activeOrgSlugRef.current = slug;
   const draftStateByTokenRef = useRef<
     Map<
       number,
@@ -1319,7 +1324,8 @@ export function MailPage() {
             contentId: null,
           }));
 
-        const saved = await client.mail.draftSave({
+        const api = clientForOrg(queued.orgSlug);
+      const saved = await api.mail.draftSave({
           mailboxId,
           ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
           ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
@@ -2341,17 +2347,14 @@ export function MailPage() {
   const restoreOrParkFailedSend = useCallback(
     (queued: QueuedUndoSend, errMsg: string, conflict: MailDraftConflict | null) => {
       const recoveredDraft = mergeQueuedDraftWithLatest(queued);
-      if (!mountedRef.current) {
-        toast(
-          t('undoSendFailedBanner', {
-            subject: queued.payload.subject.trim() || t('sendConfirmNoSubject'),
-            reason: errMsg,
-          }),
-          'error',
-        );
-        return;
-      }
-      if (!latestDraftRef.current && activeMailboxIdRef.current === queued.originMailboxId) {
+      const subjectText = queued.payload.subject.trim() || t('sendConfirmNoSubject');
+      if (
+        mountedRef.current &&
+        activeOrgSlugRef.current === queued.orgSlug &&
+        !latestDraftRef.current &&
+        activeMailboxIdRef.current === queued.originMailboxId
+      ) {
+        setSyncBanner(undefined);
         restoreDraftIntoComposer({
           draft: recoveredDraft,
           replyContext: queued.originReplyContext,
@@ -2362,20 +2365,23 @@ export function MailPage() {
         return;
       }
 
-      setFailedUndoSends((prev) =>
-        upsertFailedUndoSend(prev, {
-          id: queued.sessionId,
-          mailboxId: queued.originMailboxId,
-          subject: queued.payload.subject.trim() || t('sendConfirmNoSubject'),
-          errorMessage: errMsg,
-          meta: {
-            draft: recoveredDraft,
-            replyContext: queued.originReplyContext,
-            chainToken: queued.chainToken,
-            conflict,
-          },
-        }),
-      );
+      saveFailedUndoSendForOrg(queued.orgSlug, {
+        id: queued.sessionId,
+        mailboxId: queued.originMailboxId,
+        subject: subjectText,
+        errorMessage: errMsg,
+        meta: {
+          draft: recoveredDraft,
+          replyContext: queued.originReplyContext,
+          chainToken: queued.chainToken,
+          conflict,
+        },
+      });
+      if (!mountedRef.current || activeOrgSlugRef.current !== queued.orgSlug) {
+        toast(t('undoSendFailedBanner', { subject: subjectText, reason: errMsg }), 'error');
+        return;
+      }
+      setSyncBanner(undefined);
       setActionError(errMsg);
     },
     [mergeQueuedDraftWithLatest, restoreDraftIntoComposer, t],
@@ -2415,7 +2421,8 @@ export function MailPage() {
           isInline: false,
           contentId: null,
         }));
-      const saved = await client.mail.draftSave({
+      const api = clientForOrg(queued.orgSlug);
+      const saved = await api.mail.draftSave({
         mailboxId: queued.originMailboxId,
         ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
         ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
@@ -2487,12 +2494,13 @@ export function MailPage() {
         const saved = await persistQueuedDraftSnapshot(queued, true);
         trackedDraftIds.add(saved.message.id);
         inFlightSendDraftIdsRef.current.add(saved.message.id);
-        await client.mail.messageSend({
+        const api = clientForOrg(queued.orgSlug);
+        await api.mail.messageSend({
           messageId: saved.message.id,
           expectedDraftVersion: saved.draftVersion,
           expectedContentHash: saved.draftContentHash,
         });
-        if (mountedRef.current) {
+        if (mountedRef.current && activeOrgSlugRef.current === queued.orgSlug) {
           setActionError(null);
           setSyncBanner({ state: 'synced', message: t('sendQueuedAnnouncement') });
           invalidateMailQueries();
@@ -2566,6 +2574,7 @@ export function MailPage() {
           return allocated;
         })();
       const queued: QueuedUndoSend = {
+        orgSlug: slug,
         payload: pending.payload,
         draftSnapshot,
         originMailboxId: activeMailboxId,
@@ -2609,7 +2618,11 @@ export function MailPage() {
       void prevQueue
         .catch(() => undefined)
         .then(() => persistQueuedDraftSnapshot(queued, false))
-        .catch(() => undefined)
+        .catch((err) => {
+          if (mountedRef.current && activeOrgSlugRef.current === queued.orgSlug) {
+            setActionError(errorMessage(err) || t('sendFailedAnnouncement'));
+          }
+        })
         .finally(() => releasePreSave());
 
       const controller = createUndoSendController<QueuedUndoSend>({
@@ -2630,21 +2643,19 @@ export function MailPage() {
           setUndoSendUi(null);
           const mergedDraft = mergeQueuedDraftWithLatest(entry);
           if (activeMailboxIdRef.current !== entry.originMailboxId || latestDraftRef.current) {
-            setFailedUndoSends((prev) =>
-              upsertFailedUndoSend(prev, {
-                id: entry.sessionId,
-                mailboxId: entry.originMailboxId,
-                subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
-                errorMessage: t('undoSendCancelled'),
-                cancelled: true,
-                meta: {
-                  draft: mergedDraft,
-                  replyContext: entry.originReplyContext,
-                  chainToken: entry.chainToken,
-                  conflict: null,
-                },
-              }),
-            );
+            saveFailedUndoSendForOrg(entry.orgSlug, {
+              id: entry.sessionId,
+              mailboxId: entry.originMailboxId,
+              subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
+              errorMessage: t('undoSendCancelled'),
+              cancelled: true,
+              meta: {
+                draft: mergedDraft,
+                replyContext: entry.originReplyContext,
+                chainToken: entry.chainToken,
+                conflict: null,
+              },
+            });
             setSyncBanner({ state: 'synced', message: t('undoSendCancelled') });
             return;
           }
@@ -2678,10 +2689,19 @@ export function MailPage() {
       persistQueuedDraftSnapshot,
       restoreDraftIntoComposer,
       signatures,
+      slug,
       t,
       threadDetailQuery.data,
     ],
   );
+
+  // Keep failedUndoSends synchronized with the org-scoped in-memory store across route unmounts and org switches.
+  useEffect(() => {
+    setFailedUndoSends(getFailedUndoSendsForOrg(slug));
+    return subscribeFailedUndoSends(() => {
+      setFailedUndoSends(getFailedUndoSendsForOrg(slug));
+    });
+  }, [slug]);
 
   // Tick visible Undo Send countdown every 250ms while active.
   useEffect(() => {
@@ -2706,7 +2726,10 @@ export function MailPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (undoSendControllerRef.current?.status() === 'pending') {
+      if (
+        undoSendControllerRef.current?.status() === 'pending' ||
+        inFlightSendSessionsRef.current.size > 0
+      ) {
         event.preventDefault();
         event.returnValue = '';
       }
@@ -2975,13 +2998,13 @@ export function MailPage() {
                 data-testid={`mail-failed-undo-reopen-${item.id}`}
                 onClick={() => {
                   if (latestDraftRef.current) return;
-                  setFailedUndoSends((prev) => removeFailedUndoSend(prev, item.id));
+                  deleteFailedUndoSendForOrg(slug, item.id);
                   restoreDraftIntoComposer({
                     draft: item.meta.draft,
                     replyContext: item.meta.replyContext,
                     chainToken: item.meta.chainToken,
                     conflict: item.meta.conflict,
-                    errMsg: item.errorMessage,
+                    errMsg: item.cancelled ? null : item.errorMessage,
                   });
                 }}
               >
@@ -2993,7 +3016,7 @@ export function MailPage() {
                 variant="ghost"
                 className="max-md:min-h-11"
                 data-testid={`mail-failed-undo-dismiss-${item.id}`}
-                onClick={() => setFailedUndoSends((prev) => removeFailedUndoSend(prev, item.id))}
+                onClick={() => deleteFailedUndoSendForOrg(slug, item.id)}
               >
                 {t('undoSendFailedDismiss')}
               </Button>

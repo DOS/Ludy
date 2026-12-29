@@ -237,7 +237,9 @@ function RecipientChipField({
                   // Keep focus inside the input so onBlur does not commit the partial text first.
                   event.preventDefault();
                 }}
-                onMouseEnter={() => setActiveIndex(idx)}
+                onMouseMove={() => {
+                  if (activeIndex !== idx) setActiveIndex(idx);
+                }}
                 onClick={() => handleSelectSuggestion(item)}
                 className={cn(
                   'flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs transition-colors max-md:min-h-11',
