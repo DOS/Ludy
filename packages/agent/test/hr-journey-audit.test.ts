@@ -498,25 +498,55 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(overdueBreakdownOut.usedAi).toBe(true);
     expect(overdueBreakdownOut.ai).toEqual({ ok: true, reason: 'ok' });
 
-    const swappedBreakdownOut = await runHrJourneyAudit(
-      {
-        ...SAMPLE_ONBOARDING_FACT,
-        totalItems: 6,
-        completedItems: 1,
-        overdueItems: 5,
-        overdueByMilestone: { day_1: 1, day_30: 4 },
-      },
-      {
-        generate: async () => ({
-          output: {
-            summary: 'Đã hoàn thành 1/6 bước, 5 quá hạn (4 ở ngày 1, 1 ở ngày 30).',
-            proposedTemplateKeys: ['onb_d30_training_basics'],
-          },
-        }),
-      },
-    );
-    expect(swappedBreakdownOut.usedAi).toBe(false);
-    expect(swappedBreakdownOut.ai).toEqual({ ok: false, reason: 'refused' });
+    const ratioAtDay1Out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Đã hoàn thành 1/3 bước ở ngày 1.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(ratioAtDay1Out.usedAi).toBe(true);
+    expect(ratioAtDay1Out.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const wordRatioAtDay1Out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Đã hoàn thành 1 trên 3 bước ở ngày 1.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(wordRatioAtDay1Out.usedAi).toBe(true);
+    expect(wordRatioAtDay1Out.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const swappedBreakdownCases = [
+      'Đã hoàn thành 1/6 bước, 5 quá hạn (4 ở ngày 1, 1 ở ngày 30).',
+      'Đã hoàn thành 1/6 bước, 5 quá hạn (4 bước quá hạn ở ngày 1, 1 bước quá hạn ở ngày 30).',
+      'Completed 1/6 steps, 5 overdue (4 steps overdue on day 1, 1 step overdue on day 30).',
+      'Completed 1/6 steps, 5 overdue (4 overdue steps on day 1, 1 overdue step on day 30).',
+    ];
+    for (const summary of swappedBreakdownCases) {
+      const swappedBreakdownOut = await runHrJourneyAudit(
+        {
+          ...SAMPLE_ONBOARDING_FACT,
+          totalItems: 6,
+          completedItems: 1,
+          overdueItems: 5,
+          overdueByMilestone: { day_1: 1, day_30: 4 },
+        },
+        {
+          generate: async () => ({
+            output: { summary, proposedTemplateKeys: ['onb_d30_training_basics'] },
+          }),
+        },
+      );
+      expect(swappedBreakdownOut.usedAi, `expected refused for: ${summary}`).toBe(false);
+      expect(swappedBreakdownOut.ai, `expected refused for: ${summary}`).toEqual({
+        ok: false,
+        reason: 'refused',
+      });
+    }
   });
 
   it('refuses contextual mismatches, spelled-out counts, ungrounded integers, decimals, formatted numbers, non-ASCII digits, and onboarding milestones on exit journeys', async () => {
@@ -552,8 +582,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       '3 steps are overdue.',
       'Thiếu 3 nhóm việc.',
       '3 categories are missing.',
+      '3 missing categories.',
       'Thiếu 5 mốc hội nhập.',
       '5 milestones are missing.',
+      '1 missing milestone.',
       'Còn 30 bước quá hạn.',
       'Còn 30 nhóm việc.',
       'Ngày 1, 30 bước quá hạn.',

@@ -199,6 +199,7 @@ const RATIO_RE =
 const SPELLED_COUNT_NOUN_RE =
   /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 
+const NUM_TOKEN = '(\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d+)?)';
 const ONB_MS = '(?:1|30|60|90)';
 const ONB_MS_RANGE_SEP = '\\s*[-/\u2013]\\s*';
 const ONB_MS_LIST_SEP =
@@ -234,7 +235,7 @@ const SUFFIX_OVERDUE_AFTER_RE = new RegExp(
   'iu',
 );
 const OVERDUE_BY_MILESTONE_RE = new RegExp(
-  `${NUM_TOKEN}\\s+(?:(?:bước|mục|việc|steps?|items?|tasks?)\\s+)?(?:ở|tại|at|on)\\s+(?:mốc\\s+ngày|mốc|ngày|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}\\s+(?:(?:quá\\s+hạn|overdue)\\s+)?(?:(?:bước|mục|việc|steps?|items?|tasks?)\\s+)?(?:(?:đang|are|is)\\s+)?(?:(?:quá\\s+hạn|overdue)\\s+)?(?:ở|tại|at|on)\\s+(?:mốc\\s+ngày|mốc|ngày|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 
@@ -249,7 +250,6 @@ function stripSafeOnboardingSuffixMilestones(text: string): string {
   });
 }
 
-const NUM_TOKEN = '(\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d+)?)';
 const GAP_WORD = '(?!(?:và|va|and|nhưng|but|or|hoặc|hoac|còn|với|with)(?![\\p{L}\\p{N}]))[\\p{L}-]+';
 const OVERDUE_BEFORE_RE = new RegExp(
   `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:quá\\s+hạn|overdue)(?![\\p{L}\\p{N}])`,
@@ -300,12 +300,20 @@ const MISSING_CATEGORY_BEFORE_RE = new RegExp(
   `${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,2}\\s+(?:nhóm|categor(?:y|ies))(?:\\s+[\\p{L}-]+){0,2}\\s+(?:thiếu|missing)(?![\\p{L}\\p{N}])`,
   'giu',
 );
+const MISSING_CATEGORY_ADJ_RE = new RegExp(
+  `${NUM_TOKEN}\\s+missing\\s+(?:[\\p{L}-]+\\s+){0,2}categor(?:y|ies)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
 const MISSING_MILESTONE_AFTER_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:thiếu|missing)\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,2}\\s+(?:mốc|milestones?)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const MISSING_MILESTONE_BEFORE_RE = new RegExp(
   `${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,2}\\s+(?:mốc|milestones?)(?:\\s+[\\p{L}-]+){0,2}\\s+(?:thiếu|missing)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+const MISSING_MILESTONE_ADJ_RE = new RegExp(
+  `${NUM_TOKEN}\\s+missing\\s+(?:[\\p{L}-]+\\s+){0,2}milestones?(?![\\p{L}\\p{N}])`,
   'giu',
 );
 
@@ -372,8 +380,10 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
 
   let rest = normalized;
   if (grounding.allowOnboardingMilestones) {
-    // Bind "<n> ở/tại/at/on ngày/day <m>" to the exact overdueByMilestone entry before stripping milestone text.
-    for (const match of rest.matchAll(OVERDUE_BY_MILESTONE_RE)) {
+    // Bind "<n> ... ở/tại/at/on ngày/day <m>" to the exact overdueByMilestone entry before stripping milestone text.
+    // Run on a copy with ratios stripped so "1/3 bước ở ngày 1" or "1 trên 3 bước ở ngày 1" never misreads denominator 3 as a count.
+    const restNoRatios = rest.replace(RATIO_RE, ' ; ');
+    for (const match of restNoRatios.matchAll(OVERDUE_BY_MILESTONE_RE)) {
       const countToken = match[1];
       const dayToken = match[2];
       if (!countToken || !dayToken) return true;
@@ -440,11 +450,17 @@ function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean
   for (const match of rest.matchAll(MISSING_CATEGORY_BEFORE_RE)) {
     if (match[1] !== expectedMissingCategories) return true;
   }
+  for (const match of rest.matchAll(MISSING_CATEGORY_ADJ_RE)) {
+    if (match[1] !== expectedMissingCategories) return true;
+  }
   const expectedMissingMilestones = String(grounding.missingMilestoneCount);
   for (const match of rest.matchAll(MISSING_MILESTONE_AFTER_RE)) {
     if (match[1] !== expectedMissingMilestones) return true;
   }
   for (const match of rest.matchAll(MISSING_MILESTONE_BEFORE_RE)) {
+    if (match[1] !== expectedMissingMilestones) return true;
+  }
+  for (const match of rest.matchAll(MISSING_MILESTONE_ADJ_RE)) {
     if (match[1] !== expectedMissingMilestones) return true;
   }
 
