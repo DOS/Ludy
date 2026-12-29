@@ -391,8 +391,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(meetClientMsg, 'sales')).toBe('gặp khách ABC');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(meetClientMsg, 'sales'))).toBeNull();
 
-    // Suffix-style instructions separated by ';', newline, or ',' bind to their own coworker (including 3+ chains).
-    for (const sep of ['; ', '\n', ', ']) {
+    // Suffix-style instructions separated by ';', newline, ',', or '.' bind to their own coworker (including 3+ chains).
+    for (const sep of ['; ', '\n', ', ', '. ']) {
       const suffixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly`;
       expect(extractCoworkerSegment(suffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
       expect(extractCoworkerSegment(suffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
@@ -580,5 +580,32 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(extractCoworkerSegment(condReadNounR3Msg, 'sales')).toBe('gửi báo giá');
+
+    // Formatted amounts and payment-note tails still defer accurately in suffix style.
+    for (const amount of ['5.000.000đ', '5,000,000']) {
+      const formattedAmountMsg = `Tóm tắt doanh thu @Vy; chuyển khoản ${amount} cho ABC @Ly`;
+      expect(extractCoworkerSegment(formattedAmountMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(formattedAmountMsg, 'finance')).toBe(`chuyển khoản ${amount} cho ABC`);
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(formattedAmountMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    const paymentNoteSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu cho ABC, nội dung tiền hàng @Ly';
+    expect(extractCoworkerSegment(paymentNoteSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(paymentNoteSuffixMsg, 'finance')).toBe(
+      'chuyển khoản 5 triệu cho ABC, nội dung tiền hàng',
+    );
+
+    // Polite tail with pronoun after the last mention still routes suffix instructions accurately.
+    const politePronounTailMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly nhé em';
+    expect(extractCoworkerSegment(politePronounTailMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(politePronounTailMsg, 'finance')).toBe('chuyển khoản 5 triệu; nhé em');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(politePronounTailMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(politePronounTailMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

@@ -313,7 +313,25 @@ const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
   /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
-const CLOSING_REMARK_RE = /^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi|team))?[.!,\s]*$/i;
+const NON_DEFERRABLE_TAIL_RE =
+  /^(?:bao cao|cam on|thanks|thank you|xin y kien|tham khao|gui tham khao|fyi|cc|bcc)\s*[.!,\s]*$/i;
+const POLITE_TAIL_NFC_TOKEN_SET = new Set([
+  'nhé',
+  'nhe',
+  'nha',
+  'ạ',
+  'với',
+  'đi',
+  'nào',
+  'em',
+  'anh',
+  'chị',
+  'bạn',
+  'giúp',
+  'please',
+  'pls',
+  'plz',
+]);
 const BARE_READ_VERB_RE =
   /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)$/i;
 const IMPERATIVE_START_RE =
@@ -382,37 +400,6 @@ function isGreetingOrBareVerb(text: string): boolean {
   return stripped.length === 0 || BARE_READ_VERB_RE.test(stripped);
 }
 
-function isTrivialOrClosingRemark(cleaned: string): boolean {
-  if (isTrivialTrailingText(cleaned)) return true;
-  const norm = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
-  return CLOSING_REMARK_RE.test(norm);
-}
-
-function getAdjacentRunEnd(
-  nfc: string,
-  allSpans: readonly MatchedSpan[],
-  startIdx: number,
-  stopAtSemiOrNewline = false,
-): number {
-  let runEnd = startIdx;
-  while (runEnd + 1 < allSpans.length) {
-    const gap = nfc.slice(allSpans[runEnd]!.end, allSpans[runEnd + 1]!.start);
-    if (stopAtSemiOrNewline && /[;\n]/.test(gap)) break;
-    if (isConnectorOnlyGap(cleanSegmentText(gap))) {
-      runEnd += 1;
-      continue;
-    }
-    break;
-  }
-  return runEnd;
-}
-
-function getAdjacentRunTrailing(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): string {
-  const runEnd = getAdjacentRunEnd(nfc, allSpans, startIdx);
-  const after = allSpans[runEnd + 1];
-  return cleanSegmentText(nfc.slice(allSpans[runEnd]!.end, after ? after.start : nfc.length));
-}
-
 const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;
 
 function stripLeadingContinuation(rawBetween: string): { rest: string; leadMod: string } {
@@ -431,8 +418,23 @@ function stripLeadingContinuation(rawBetween: string): { rest: string; leadMod: 
   return { rest: rawBetween, leadMod: '' };
 }
 
+function isTrivialOrClosingRemark(cleaned: string): boolean {
+  if (isTrivialTrailingText(cleaned)) return true;
+  const nfcLower = cleaned.normalize('NFC').toLowerCase().trim();
+  const norm = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+  if (/^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi|team))?[.!,\s]*$/i.test(norm)) {
+    return true;
+  }
+  // Match pronouns on NFC text so the verb "chi" is never treated as the pronoun "chị".
+  const tokens = nfcLower.replace(/[.!?,;:/&+\-()]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every((tok) => POLITE_TAIL_NFC_TOKEN_SET.has(tok));
+}
+
 function endsWithNonInstructionClause(cleanedBetween: string): boolean {
-  const norm = stripDiacritics(cleanedBetween).replace(/\s+/g, ' ').trim();
+  const norm = stripDiacritics(cleanedBetween)
+    .replace(/(\d)[.,:](?=\d)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (ENDS_WITH_RECIPIENT_OR_CC_RE.test(norm)) return true;
   const parts = norm
     .split(CLAUSE_SPLIT_RE)
@@ -440,46 +442,7 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     .filter((p) => p.length > 0);
   if (parts.length > 1) {
     const last = parts[parts.length - 1]!;
-    if (!isLeadingInstruction(last)) return true;
-  }
-  return false;
-}
-
-function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], fromEndIdx: number): boolean {
-  let curEnd = fromEndIdx;
-  while (curEnd + 1 < allSpans.length) {
-    const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
-    const { rest: rawBetween } = curEnd === fromEndIdx ? { rest: rawBetweenFull } : stripLeadingContinuation(rawBetweenFull);
-    const cleanedBetween = cleanSegmentText(rawBetween);
-    const startsWithSemiOrNl = /^\s*[;\n]/.test(rawBetween);
-    const startsWithComma = /^\s*,/.test(rawBetween);
-    if (!startsWithSemiOrNl && !startsWithComma) return false;
-    if (isTrivialOrClosingRemark(cleanedBetween)) return false;
-    if (startsWithComma && !isLeadingInstruction(cleanedBetween)) return false;
-    // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
-    if (endsWithNonInstructionClause(cleanedBetween)) return false;
-
-    const betweenIsAction = isLeadingInstruction(cleanedBetween);
-    let nextEnd = curEnd + 1;
-    while (nextEnd + 1 < allSpans.length) {
-      const gap = nfc.slice(allSpans[nextEnd]!.end, allSpans[nextEnd + 1]!.start);
-      if (/[;\n]/.test(gap)) break;
-      if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
-      if (betweenIsAction) {
-        const tailAfterNext = getAdjacentRunTrailing(nfc, allSpans, nextEnd + 1);
-        const gapNorm = stripDiacritics(gap).toLowerCase();
-        const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
-        if (hasExplicitSep && !isTrivialTrailingText(tailAfterNext) && !isContinuationTail(tailAfterNext)) {
-          break;
-        }
-      }
-      nextEnd += 1;
-    }
-    const nextAfter = allSpans[nextEnd + 1];
-    const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
-    if (isTrivialOrClosingRemark(nextTrailing) || (!nextAfter && isContinuationTail(nextTrailing))) return true;
-    if (!nextAfter) return false;
-    curEnd = nextEnd;
+    if (NON_DEFERRABLE_TAIL_RE.test(last) || ENDS_WITH_RECIPIENT_OR_CC_RE.test(last)) return true;
   }
   return false;
 }
@@ -516,6 +479,65 @@ export function extractCoworkerSegment(
     const endIdx = runEndFrom[startIdx]!;
     const after = allSpans[endIdx + 1];
     return cleanSegmentText(nfc.slice(allSpans[endIdx]!.end, after ? after.start : nfc.length));
+  };
+
+  // Memoize suffix-chain deferability by span index so the entire scan remains O(n).
+  const canDeferCache = new Map<number, boolean>();
+  const canDeferSuffixChain = (fromEndIdx: number): boolean => {
+    const cached = canDeferCache.get(fromEndIdx);
+    if (cached !== undefined) return cached;
+
+    const visited: number[] = [];
+    let curEnd = fromEndIdx;
+    let result = false;
+    while (curEnd + 1 < nSpans) {
+      const prior = canDeferCache.get(curEnd);
+      if (prior !== undefined) {
+        result = prior;
+        break;
+      }
+      visited.push(curEnd);
+
+      const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
+      const { rest: rawBetween } =
+        curEnd === fromEndIdx ? { rest: rawBetweenFull } : stripLeadingContinuation(rawBetweenFull);
+      const cleanedBetween = cleanSegmentText(rawBetween).replace(/^[.!?,:\s]+/, '').trim();
+      const startsWithHardBreak = /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawBetween);
+      const startsWithComma = /^\s*,/.test(rawBetween);
+      if (!startsWithHardBreak && !startsWithComma) break;
+      if (isTrivialOrClosingRemark(cleanedBetween)) break;
+      if (startsWithComma && !isLeadingInstruction(cleanedBetween)) break;
+      // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
+      if (endsWithNonInstructionClause(cleanedBetween)) break;
+
+      const betweenIsAction = isLeadingInstruction(cleanedBetween);
+      let nextEnd = curEnd + 1;
+      while (nextEnd + 1 < nSpans) {
+        const gap = nfc.slice(allSpans[nextEnd]!.end, allSpans[nextEnd + 1]!.start);
+        if (/[;\n]/.test(gap)) break;
+        if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
+        if (betweenIsAction) {
+          const tailAfterNext = runTrailingFrom(nextEnd + 1);
+          const gapNorm = stripDiacritics(gap).toLowerCase();
+          const hasExplicitSep = gap.includes(',') || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm);
+          if (hasExplicitSep && !isTrivialTrailingText(tailAfterNext) && !isContinuationTail(tailAfterNext)) {
+            break;
+          }
+        }
+        nextEnd += 1;
+      }
+      const nextAfter = allSpans[nextEnd + 1];
+      const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
+      if (isTrivialOrClosingRemark(nextTrailing) || (!nextAfter && isContinuationTail(nextTrailing))) {
+        result = true;
+        break;
+      }
+      if (!nextAfter) break;
+      curEnd = nextEnd;
+    }
+
+    for (const idx of visited) canDeferCache.set(idx, result);
+    return result;
   };
 
   const segments: string[] = [];
@@ -578,14 +600,14 @@ export function extractCoworkerSegment(
     let hasTrailing = !isTrivialTrailingText(trailingText);
     const effectiveLeading = leadMod.length > 0 ? `${leadingText}; ${leadMod}` : leadingText;
 
-    // For suffix-style instructions and 3+ coworker chains separated by ';', newline, or ',' (gated on
-    // leadingIsNonGreeting when the trailing clause itself is an R2/R3 action, else leadingIsAction for ',').
+    // For suffix-style instructions and 3+ coworker chains separated by ';', newline, sentence terminator ('.', '!', '?'),
+    // or ',' (gated on leadingIsNonGreeting when hard break or trailing R2/R3 action, else leadingIsAction for ',').
     const canDeferLeading =
-      /^\s*[;\n]/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
+      /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
         ? leadingIsNonGreeting
         : leadingIsAction;
-    if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(nfc, allSpans, groupEndIdx)) {
-      deferredLeading = trailingText;
+    if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx)) {
+      deferredLeading = trailingText.replace(/^[.!?,:\s]+/, '').trim();
       trailingText = '';
       hasTrailing = false;
     }
