@@ -112,7 +112,9 @@ function RecipientChipField({
   const showSuggestions = dropdownOpen && filteredSuggestions.length > 0;
 
   useEffect(() => {
-    setActiveIndex(filteredSuggestions.length > 0 ? 0 : -1);
+    // Keep activeIndex at -1 until the user explicitly navigates with Arrow keys or hovers,
+    // so pressing Enter on a valid typed email (e.g. "an@acme.vn") never swaps in a substring match ("lan@acme.vn").
+    setActiveIndex(-1);
   }, [filteredSuggestions.length, inputValue]);
 
   const handleSelectSuggestion = (item: MailContactSuggestion) => {

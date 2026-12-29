@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Wave A Ludy Mail features (#13801):
 // 1. Attachment preview MIME & magic-byte safety (HTML/SVG/XML/spoofed payloads blocked, PDF/raster allowed)
-// 2. Undo Send single-shot cancel / flush / timer expiry / dispose guarantees
-// 3. Contact autocomplete deduplication, Vietnamese diacritic folding, ranking & exclusion
-// 4. MailComposer autocomplete keyboard/click UI + free-typed email fallback
-// 5. MailThreadList Select All (none / partial indeterminate / all) & row hover quick actions
+// 2. CSP-safe pdf.js <canvas> PDF preview (zero <iframe>, multi-page + zoom) & raster image zoom
+// 3. Undo Send single-shot cancel / flush / timer expiry / dispose, metadata merge, and isolated failed-send store
+// 4. Contact autocomplete deduplication, Vietnamese diacritic folding, ranking & exclusion
+// 5. MailComposer autocomplete keyboard/Enter behavior (valid typed email never overwritten by substring match)
+// 6. MailThreadList Select All (partial indeterminate / full uncheck) & desktop hover quick actions
 import { act, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IntlProvider } from 'use-intl';
@@ -29,8 +30,18 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+const mockRenderPage = vi.fn(async () => ({ width: 600, height: 800 }));
+const mockDestroy = vi.fn(async () => undefined);
+vi.mock('../src/lib/sign-pdf.ts', () => ({
+  loadPdfDocument: vi.fn(async () => ({
+    pageCount: 2,
+    getPageSize: async () => ({ width: 600, height: 800 }),
+    renderPage: mockRenderPage,
+    destroy: mockDestroy,
+  })),
+}));
+
 import {
-  MAIL_PDF_PREVIEW_SANDBOX,
   MailAttachmentPreviewDialog,
   base64ToBytes,
   classifyAttachmentPreview,
@@ -44,7 +55,10 @@ import {
 import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
 import {
   createUndoSendController,
+  mergeDraftWithSavedMetadata,
   remainingUndoSeconds,
+  removeFailedUndoSend,
+  upsertFailedUndoSend,
 } from '../src/components/mail/mail-undo-send.ts';
 import type { MailComposerDraft, MailThreadSummaryView } from '../src/components/mail/types.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -205,14 +219,9 @@ describe('Mail Wave A attachment preview safety (#13801)', () => {
     const decoded = base64ToBytes(btoa('%PDF-1.4'));
     expect(verifyAttachmentMagicBytes('pdf', decoded)).toBe('application/pdf');
   });
-
-  it('keeps PDF iframe sandbox free of allow-scripts + allow-same-origin combination', () => {
-    expect(MAIL_PDF_PREVIEW_SANDBOX.includes('allow-scripts')).toBe(false);
-    expect(MAIL_PDF_PREVIEW_SANDBOX.includes('allow-same-origin')).toBe(false);
-  });
 });
 
-describe('Mail Wave A Undo Send controller (#13801)', () => {
+describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
   it('cancels before delay with zero flushes and ignores repeated cancel/flush', () => {
     const fake = makeFakeTimers();
     const onFlush = vi.fn();
@@ -291,6 +300,46 @@ describe('Mail Wave A Undo Send controller (#13801)', () => {
     expect(onFlush3).toHaveBeenCalledTimes(1);
     expect(onFlush3).toHaveBeenCalledWith('unmount');
   });
+
+  it('merges newer server-saved draft metadata when restoring after Undo or failure', () => {
+    const merged = mergeDraftWithSavedMetadata(
+      { ...EMPTY_DRAFT, subject: 'Draft v1', draftId: null, draftVersion: 1, draftContentHash: '' },
+      {
+        draftId: 'msg-saved-1',
+        threadId: 'th-saved-1',
+        draftVersion: 3,
+        draftContentHash: 'hash-v3',
+        attachments: [
+          { id: 'att-1', filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1200 },
+        ],
+      },
+    );
+    expect(merged.draftId).toBe('msg-saved-1');
+    expect(merged.threadId).toBe('th-saved-1');
+    expect(merged.draftVersion).toBe(3);
+    expect(merged.draftContentHash).toBe('hash-v3');
+    expect(merged.attachments.map((a) => a.id)).toEqual(['att-1']);
+  });
+
+  it('keeps failed background sends isolated and removes only explicit id', () => {
+    let list = upsertFailedUndoSend([], {
+      id: 10,
+      mailboxId: 'mb-1',
+      subject: 'Invoice',
+      errorMessage: 'Network error',
+      meta: { draft: EMPTY_DRAFT },
+    });
+    list = upsertFailedUndoSend(list, {
+      id: 11,
+      mailboxId: 'mb-1',
+      subject: 'Quote',
+      errorMessage: 'Timeout',
+      meta: { draft: EMPTY_DRAFT },
+    });
+    expect(list).toHaveLength(2);
+    list = removeFailedUndoSend(list, 10);
+    expect(list.map((i) => i.id)).toEqual([11]);
+  });
 });
 
 describe('Mail Wave A contact autocomplete helpers (#13801)', () => {
@@ -337,6 +386,8 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
   const harness = createScopedDomHarness();
 
   afterEach(async () => {
+    mockRenderPage.mockClear();
+    mockDestroy.mockClear();
     await harness.teardownScopedDom();
   });
 
@@ -389,8 +440,9 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     });
   });
 
-  it('renders safe PDF in a sandboxed iframe and safe PNG with zoom controls', async () => {
+  it('renders safe PDF with pdf.js canvas (no iframe) and safe PNG with zoom controls', async () => {
     const { container, root } = createContainer();
+    const pdfBytes = new Uint8Array(new TextEncoder().encode('%PDF-1.7\n'));
 
     await act(async () => {
       root.render(
@@ -404,18 +456,21 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
               sizeBytes: 4096,
             }}
             previewKind="pdf"
-            blobUrl="blob:pdf-url"
+            blobUrl={null}
+            pdfBytes={pdfBytes}
             onOpenChange={() => undefined}
             onDownload={() => undefined}
           />
         </IntlProvider>,
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    const iframe = container.querySelector('[data-testid="mail-attachment-preview-pdf"]');
-    expect(iframe).not.toBeNull();
-    expect(iframe?.getAttribute('sandbox')).toBe(MAIL_PDF_PREVIEW_SANDBOX);
-    expect(iframe?.getAttribute('referrerpolicy') ?? iframe?.getAttribute('referrerPolicy')).toBe('no-referrer');
+    const canvas = container.querySelector('[data-testid="mail-attachment-preview-pdf"]');
+    expect(canvas).not.toBeNull();
+    expect(canvas?.tagName).toBe('CANVAS');
+    expect(container.querySelector('iframe')).toBeNull();
 
     await act(async () => {
       root.render(
@@ -451,60 +506,60 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     });
   });
 
-  it('selects matching autocomplete suggestion via keyboard Enter and falls back to free-typed email', async () => {
+  it('commits valid typed email even when it is a substring of a suggestion, and selects via ArrowDown+Enter', async () => {
     const { container, root } = createContainer();
-    const onSend = vi.fn();
 
     await act(async () => {
       root.render(
         <MailComposer
           initialDraft={EMPTY_DRAFT}
           contactSuggestions={[
+            { email: 'lan@acme.vn', name: 'Trần Lan', source: 'crm' },
             { email: 'an@congty.vn', name: 'Nguyễn An', source: 'member' },
-            { email: 'anh@khach.vn', name: 'Trần Anh', source: 'crm' },
           ]}
-          onSend={onSend}
+          onSend={() => undefined}
         />,
       );
     });
 
     const toInput = container.querySelector('[data-testid="mail-composer-to-input"]')!;
+
+    // Typing "an@acme.vn" when "lan@acme.vn" matches as a substring MUST commit "an@acme.vn" on Enter!
     await act(async () => {
       toInput.dispatchEvent({ type: 'focus', bubbles: true });
+      setInputValue(toInput, 'an@acme.vn');
+    });
+    await act(async () => {
+      pressKey(toInput, 'Enter');
+    });
+    expect(container.querySelector('[data-testid="mail-chip-to-an@acme.vn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-lan@acme.vn"]')).toBeNull();
+
+    // Explicit ArrowDown + Enter selects the suggestion.
+    await act(async () => {
       setInputValue(toInput, 'an');
     });
-
     expect(container.querySelector('[data-testid="mail-composer-to-suggestions"]')).not.toBeNull();
-
-    // Move to second option and commit with Enter.
     await act(async () => {
       pressKey(toInput, 'ArrowDown');
     });
     await act(async () => {
       pressKey(toInput, 'Enter');
     });
-
-    expect(container.querySelector('[data-testid="mail-chip-to-anh@khach.vn"]')).not.toBeNull();
-
-    // Free-typed email with no match still commits safely on Enter.
-    await act(async () => {
-      setInputValue(toInput, 'moi@external.example');
-    });
-    await act(async () => {
-      pressKey(toInput, 'Enter');
-    });
-
-    expect(container.querySelector('[data-testid="mail-chip-to-moi@external.example"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-an@congty.vn"]')).not.toBeNull();
 
     // Picking a suggestion after a comma preserves the leading valid email.
     await act(async () => {
-      setInputValue(toInput, 'truoc@doi-tac.vn, an');
+      setInputValue(toInput, 'truoc@doi-tac.vn, lan');
+    });
+    await act(async () => {
+      pressKey(toInput, 'ArrowDown');
     });
     await act(async () => {
       pressKey(toInput, 'Enter');
     });
     expect(container.querySelector('[data-testid="mail-chip-to-truoc@doi-tac.vn"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="mail-chip-to-an@congty.vn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-lan@acme.vn"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();
@@ -551,7 +606,6 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     });
     expect(onToggleSelectAll).toHaveBeenCalledWith(true);
 
-    // Full selection clears all when toggled off.
     await act(async () => {
       root.render(
         <MailThreadList

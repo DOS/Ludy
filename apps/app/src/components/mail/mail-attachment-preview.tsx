@@ -3,9 +3,10 @@
 // - Allows inline preview ONLY for verified PDFs (magic bytes %PDF-) and raster images
 //   (JPEG, PNG, WebP, GIF magic bytes).
 // - Explicitly blocks HTML, SVG, XML, JS, CSS, and unknown MIME types (forces download only).
-// - Uses a sandboxed <iframe> (no allow-scripts, no allow-same-origin) with referrerPolicy="no-referrer"
-//   for PDFs and a zoomable <img> for raster images. Caller owns revoking blobUrl on close/unmount.
-import { useEffect, useState } from 'react';
+// - Renders PDFs with Ludy's pure-JS, zero-WASM unpdf/pdfjs <canvas> helper (lib/sign-pdf.ts)
+//   so strict CSP (object-src 'none', frame-src without blob:) and sandboxed viewers never block it.
+// - Renders raster images in a zoomable <img>. Caller owns revoking blobUrl on close/unmount.
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
@@ -18,13 +19,11 @@ import {
   DialogTitle,
 } from '@ludy/ui/components/dialog';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import type { PdfDocumentHandle } from '../../lib/sign-pdf.ts';
 import { MailAlertIcon, MailPaperclipIcon } from './mail-icons.tsx';
 import { formatAttachmentSize, sanitizeAttachmentFilename } from './mail-utils.ts';
 
 export type MailAttachmentPreviewKind = 'pdf' | 'image' | 'download_only';
-
-/** Strictly sandboxed PDF iframe policy: never combines allow-scripts with allow-same-origin. */
-export const MAIL_PDF_PREVIEW_SANDBOX = 'allow-popups';
 
 const SAFE_RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set([
   'image/jpeg',
@@ -76,6 +75,7 @@ const BLOCKED_INLINE_EXTS: ReadonlySet<string> = new Set([
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 250;
 const ZOOM_STEP = 25;
+const PDF_BASE_SCALE = 1.25;
 
 function normalizeMime(contentType: string | null | undefined): string {
   if (!contentType) return '';
@@ -190,6 +190,7 @@ export interface MailAttachmentPreviewDialogProps {
   attachment: MailAttachmentPreviewItem | null;
   previewKind: MailAttachmentPreviewKind;
   blobUrl: string | null;
+  pdfBytes?: Uint8Array<ArrayBuffer> | null | undefined;
   loading?: boolean | undefined;
   error?: string | null | undefined;
   onOpenChange: (open: boolean) => void;
@@ -201,6 +202,7 @@ export function MailAttachmentPreviewDialog({
   attachment,
   previewKind,
   blobUrl,
+  pdfBytes = null,
   loading = false,
   error = null,
   onOpenChange,
@@ -208,10 +210,10 @@ export function MailAttachmentPreviewDialog({
 }: MailAttachmentPreviewDialogProps) {
   const t = useTranslations('ludyMail');
   const [zoomPercent, setZoomPercent] = useState(100);
-
-  useEffect(() => {
-    setZoomPercent(100);
-  }, [attachment?.id, open]);
+  const [pdfDoc, setPdfDoc] = useState<PdfDocumentHandle | null>(null);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfFailed, setPdfFailed] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const safeName = attachment ? sanitizeAttachmentFilename(attachment.filename) : '';
   const sizeText = attachment ? formatAttachmentSize(attachment.sizeBytes) : '';
@@ -222,6 +224,82 @@ export function MailAttachmentPreviewDialog({
         ? 'download_only'
         : previewKind
     : 'download_only';
+
+  useEffect(() => {
+    setZoomPercent(100);
+    setPdfPage(1);
+    setPdfFailed(false);
+  }, [attachment?.id, open]);
+
+  // Load PDF bytes via Ludy's CSP-safe, zero-WASM pdf.js helper (lib/sign-pdf.ts).
+  useEffect(() => {
+    if (!open || effectiveKind !== 'pdf' || !pdfBytes) {
+      setPdfDoc(null);
+      return;
+    }
+    let cancelled = false;
+    let activeHandle: PdfDocumentHandle | null = null;
+    setPdfFailed(false);
+
+    void import('../../lib/sign-pdf.ts')
+      .then(({ loadPdfDocument }) => loadPdfDocument(pdfBytes))
+      .then((handle) => {
+        if (cancelled) {
+          void handle.destroy();
+          return;
+        }
+        activeHandle = handle;
+        setPdfDoc(handle);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPdfDoc(null);
+          setPdfFailed(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      setPdfDoc(null);
+      if (activeHandle) {
+        void activeHandle.destroy();
+        activeHandle = null;
+      }
+    };
+  }, [open, effectiveKind, pdfBytes, attachment?.id]);
+
+  // Render the active PDF page to the canvas whenever document, page, or zoom changes.
+  useEffect(() => {
+    if (!open || effectiveKind !== 'pdf' || !pdfDoc) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    const scale = PDF_BASE_SCALE * (zoomPercent / 100);
+
+    void pdfDoc
+      .renderPage(pdfPage, canvas, scale, controller.signal)
+      .then(() => {
+        if (cancelled || controller.signal.aborted) return;
+        setPdfFailed(false);
+      })
+      .catch(() => {
+        if (cancelled || controller.signal.aborted) return;
+        setPdfFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, effectiveKind, pdfDoc, pdfPage, zoomPercent]);
+
+  const totalPages = Math.max(1, pdfDoc?.pageCount ?? 1);
+  const canZoom =
+    !loading &&
+    !error &&
+    ((effectiveKind === 'image' && Boolean(blobUrl)) ||
+      (effectiveKind === 'pdf' && Boolean(pdfBytes) && !pdfFailed));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -258,18 +336,54 @@ export function MailAttachmentPreviewDialog({
               <MailAlertIcon className="size-6 text-warning" />
               <p className="max-w-md text-sm text-muted-foreground">{t('previewBlockedNotice')}</p>
             </div>
-          ) : effectiveKind === 'pdf' && blobUrl ? (
-            <div className="flex flex-col gap-2">
-              <iframe
-                src={blobUrl}
-                sandbox={MAIL_PDF_PREVIEW_SANDBOX}
-                referrerPolicy="no-referrer"
-                title={safeName}
-                data-testid="mail-attachment-preview-pdf"
-                className="h-[60dvh] w-full rounded-md border border-border bg-image-surface"
-              />
-              <p className="text-center text-xs text-muted-foreground">{t('previewPdfFallbackHint')}</p>
-            </div>
+          ) : effectiveKind === 'pdf' && pdfBytes ? (
+            pdfFailed ? (
+              <div
+                className="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center"
+                data-testid="mail-attachment-preview-pdf-fallback"
+              >
+                <MailAlertIcon className="size-6 text-warning" />
+                <p className="max-w-md text-sm text-muted-foreground">{t('previewPdfFallbackHint')}</p>
+              </div>
+            ) : (
+              <div className="flex min-h-64 flex-col items-center gap-2 overflow-auto p-2">
+                <canvas
+                  ref={canvasRef}
+                  aria-label={safeName}
+                  data-testid="mail-attachment-preview-pdf"
+                  className="max-w-none rounded-md border border-border bg-image-surface shadow-xs"
+                />
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-2 pt-1 text-xs">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={pdfPage <= 1}
+                      onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+                      data-testid="mail-attachment-preview-pdf-prev"
+                      className="max-md:min-h-11"
+                    >
+                      {t('previewPdfPrevPage')}
+                    </Button>
+                    <span className="tabular-nums text-muted-foreground" data-testid="mail-attachment-preview-pdf-page">
+                      {t('previewPdfPageIndicator', { page: pdfPage, total: totalPages })}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={pdfPage >= totalPages}
+                      onClick={() => setPdfPage((p) => Math.min(totalPages, p + 1))}
+                      data-testid="mail-attachment-preview-pdf-next"
+                      className="max-md:min-h-11"
+                    >
+                      {t('previewPdfNextPage')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
           ) : effectiveKind === 'image' && blobUrl ? (
             <div className="flex min-h-64 items-center justify-center overflow-auto p-2">
               <img
@@ -292,7 +406,7 @@ export function MailAttachmentPreviewDialog({
 
         <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
           <div className="flex items-center gap-1">
-            {effectiveKind === 'image' && blobUrl && !loading && !error && (
+            {canZoom && (
               <>
                 <Button
                   type="button"

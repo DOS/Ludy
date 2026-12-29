@@ -6,7 +6,67 @@
 //   and NEVER calls onCancel.
 // - Zero silent drops: callers attach beforeunload while pending and call flush() on SPA unmount.
 
+import { mergeSavedAttachments } from './mail-mappers.ts';
+import type { MailComposerDraft } from './types.ts';
+
 export const MAIL_UNDO_SEND_DELAY_MS = 6_000;
+
+export interface SavedDraftMetadata {
+  draftId: string;
+  threadId: string | null;
+  draftVersion: number;
+  draftContentHash: string;
+  attachments: MailComposerDraft['attachments'];
+}
+
+/**
+ * Merges a draft snapshot with newer server-saved metadata recorded while a save was in flight.
+ * Shared by Undo restore and failed-send recovery so neither path ever creates a duplicate draft
+ * or regresses draftVersion.
+ */
+export function mergeDraftWithSavedMetadata(
+  baseDraft: MailComposerDraft,
+  latestSaved: SavedDraftMetadata | undefined,
+  removedKeys?: ReadonlySet<string> | undefined,
+): MailComposerDraft {
+  if (!latestSaved || (baseDraft.draftId && baseDraft.draftId !== latestSaved.draftId)) {
+    return baseDraft;
+  }
+  return {
+    ...baseDraft,
+    draftId: latestSaved.draftId,
+    threadId: baseDraft.threadId ?? latestSaved.threadId,
+    draftVersion: Math.max(baseDraft.draftVersion, latestSaved.draftVersion),
+    draftContentHash:
+      latestSaved.draftVersion >= baseDraft.draftVersion
+        ? latestSaved.draftContentHash
+        : baseDraft.draftContentHash,
+    attachments: mergeSavedAttachments(baseDraft.attachments, latestSaved.attachments, removedKeys),
+  };
+}
+
+export interface FailedUndoSendRecord<TMeta = unknown> {
+  id: number;
+  mailboxId: string;
+  subject: string;
+  errorMessage: string;
+  meta: TMeta;
+}
+
+export function upsertFailedUndoSend<TMeta>(
+  list: readonly FailedUndoSendRecord<TMeta>[],
+  entry: FailedUndoSendRecord<TMeta>,
+): FailedUndoSendRecord<TMeta>[] {
+  const withoutSame = list.filter((item) => item.id !== entry.id);
+  return [...withoutSame, entry];
+}
+
+export function removeFailedUndoSend<TMeta>(
+  list: readonly FailedUndoSendRecord<TMeta>[],
+  id: number,
+): FailedUndoSendRecord<TMeta>[] {
+  return list.filter((item) => item.id !== id);
+}
 
 export type MailUndoSendStatus = 'pending' | 'cancelled' | 'flushed';
 

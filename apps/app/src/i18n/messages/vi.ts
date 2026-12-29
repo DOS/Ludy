@@ -84826,7 +84826,10 @@ export const vi = {
     previewTitle: 'Xem trước tệp đính kèm',
     previewClose: 'Đóng xem trước',
     previewBlockedNotice: 'Loại tệp này không được xem trực tiếp để đảm bảo an toàn. Hãy tải xuống để mở.',
-    previewPdfFallbackHint: 'Nếu trình duyệt không hiển thị PDF trong khung này, hãy bấm Tải xuống bên dưới.',
+    previewPdfFallbackHint: 'Nếu tệp PDF không hiển thị rõ, hãy bấm Tải xuống bên dưới.',
+    previewPdfPrevPage: 'Trang trước',
+    previewPdfNextPage: 'Trang sau',
+    previewPdfPageIndicator: 'Trang {page, number} / {total, number}',
     previewZoomIn: 'Phóng to',
     previewZoomOut: 'Thu nhỏ',
     previewZoomReset: 'Đặt lại tỷ lệ thu phóng',
@@ -84835,6 +84838,9 @@ export const vi = {
     undoSendBtn: 'Hoàn tác',
     undoSendNowBtn: 'Gửi ngay',
     undoSendCancelled: 'Đã hoàn tác gửi email. Bản nháp đã được khôi phục.',
+    undoSendFailedReopen: 'Mở lại bản nháp',
+    undoSendFailedDismiss: 'Bỏ qua',
+    undoSendFailedBanner: 'Không gửi được thư "{subject}": {reason}',
   },
 } as const;
 export type Messages = typeof vi;
