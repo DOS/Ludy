@@ -137,15 +137,17 @@ async function listAllRevokeTargets(
   const all: HostedRevokeTargetRow[] = [];
   let afterId: string | null = null;
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
-    const { rows } = await sql<HostedRevokeTargetRow>`
+    const result: { rows: HostedRevokeTargetRow[] } = await sql<HostedRevokeTargetRow>`
       SELECT mailbox_id, hosted_domain_id, domain, domain_status, tenant_status, failing_since, ownership_lost_since,
              claim_release_started_at, claim_release_deleting_at,
              provisioning_provider, email_address, status, hosted_aliases, hosted_revoke_requested_at
       FROM ludy_mail.hosted_mailboxes_for_revoke(${orgId}::uuid, ${hostedDomainId}::uuid, ${mailboxIds}::uuid[], ${afterId}::uuid)
     `.execute(workerDb);
+    const rows: HostedRevokeTargetRow[] = result.rows;
     all.push(...rows);
     if (rows.length < REVOKE_PAGE_SIZE) break;
-    afterId = rows[rows.length - 1]!.mailbox_id;
+    const last: HostedRevokeTargetRow = rows[rows.length - 1]!;
+    afterId = last.mailbox_id;
   }
   return all;
 }
@@ -159,23 +161,45 @@ async function listAllExternalAliases(
   let afterMailboxId: string | null = null;
   let afterAlias: string | null = null;
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
-    const { rows } = await sql<HostedExternalAliasRow>`
+    const result: { rows: HostedExternalAliasRow[] } = await sql<HostedExternalAliasRow>`
       SELECT mailbox_id, email_address, alias_address, provisioning_provider,
              domain_status, failing_since, ownership_lost_since, claim_release_started_at, claim_release_deleting_at
       FROM ludy_mail.hosted_domain_external_aliases(
         ${orgId}::uuid,
         ${hostedDomainId}::uuid,
         ${afterMailboxId}::uuid,
-        ${afterAlias}::text
+        ${afterAlias}::text,
+        NULL::uuid
       )
     `.execute(workerDb);
+    const rows: HostedExternalAliasRow[] = result.rows;
     all.push(...rows);
     if (rows.length < REVOKE_PAGE_SIZE) break;
-    const last = rows[rows.length - 1]!;
+    const last: HostedExternalAliasRow = rows[rows.length - 1]!;
     afterMailboxId = last.mailbox_id;
     afterAlias = last.alias_address;
   }
   return all;
+}
+
+async function listExternalAliasesForMailbox(
+  workerDb: Db,
+  orgId: string,
+  hostedDomainId: string,
+  mailboxId: string,
+): Promise<HostedExternalAliasRow[]> {
+  const result: { rows: HostedExternalAliasRow[] } = await sql<HostedExternalAliasRow>`
+    SELECT mailbox_id, email_address, alias_address, provisioning_provider,
+           domain_status, failing_since, ownership_lost_since, claim_release_started_at, claim_release_deleting_at
+    FROM ludy_mail.hosted_domain_external_aliases(
+      ${orgId}::uuid,
+      ${hostedDomainId}::uuid,
+      NULL::uuid,
+      NULL::text,
+      ${mailboxId}::uuid
+    )
+  `.execute(workerDb);
+  return result.rows;
 }
 
 export async function runMailHostedRevokeJob(
@@ -255,52 +279,77 @@ export async function runMailHostedRevokeJob(
 
     let detachedAliasCount = 0;
     let deletedCount = 0;
-    if (adapter) {
-      for (const alias of externalAliases) {
-        if (alias.provisioning_provider !== adapter.provider) continue;
-        // Re-verify the releasing domain still holds claim_release_deleting_at before touching upstream
-        // so a duplicate/overlapping job never mutates a domain after release finished (#13566).
-        const liveAliases = await listAllExternalAliases(deps.workerDb, job.orgId, job.hostedDomainId);
-        const stillLive = liveAliases.some(
+    const detachedExternalAliases: Array<{ mailboxId: string; aliasAddress: string }> = [];
+    const revokedMailboxIds: string[] = [];
+
+    for (const alias of externalAliases) {
+      if (alias.provisioning_provider === 'external_imap') {
+        const liveRows = await listExternalAliasesForMailbox(
+          deps.workerDb,
+          job.orgId,
+          job.hostedDomainId,
+          alias.mailbox_id,
+        );
+        const stillLive = liveRows.some(
           (a) =>
-            a.mailbox_id === alias.mailbox_id &&
             a.alias_address.toLowerCase() === alias.alias_address.toLowerCase() &&
             a.domain_status === 'failing' &&
             a.claim_release_deleting_at !== null,
         );
         if (!stillLive) continue;
-        try {
-          await adapter.removeAlias({
-            mailboxAddress: alias.email_address,
-            aliasAddress: alias.alias_address,
-            idempotent: true,
-          });
-        } catch (error) {
-          if (!isNotFoundProvisioningError(error)) throw error;
-        }
-        detachedAliasCount += 1;
+        detachedExternalAliases.push({ mailboxId: alias.mailbox_id, aliasAddress: alias.alias_address });
+        continue;
       }
+      if (!adapter || alias.provisioning_provider !== adapter.provider) continue;
+      // Re-verify the releasing domain still holds claim_release_deleting_at in O(1) before touching upstream
+      // so a duplicate/overlapping job never mutates a domain after release finished (#13566).
+      const liveRows = await listExternalAliasesForMailbox(
+        deps.workerDb,
+        job.orgId,
+        job.hostedDomainId,
+        alias.mailbox_id,
+      );
+      const stillLive = liveRows.some(
+        (a) =>
+          a.alias_address.toLowerCase() === alias.alias_address.toLowerCase() &&
+          a.domain_status === 'failing' &&
+          a.claim_release_deleting_at !== null,
+      );
+      if (!stillLive) continue;
+      try {
+        await adapter.removeAlias({
+          mailboxAddress: alias.email_address,
+          aliasAddress: alias.alias_address,
+          idempotent: true,
+        });
+      } catch (error) {
+        if (!isNotFoundProvisioningError(error)) throw error;
+      }
+      detachedAliasCount += 1;
+      detachedExternalAliases.push({ mailboxId: alias.mailbox_id, aliasAddress: alias.alias_address });
+    }
 
-      for (const target of targets) {
-        if (target.provisioning_provider !== adapter.provider) continue;
-        // Re-verify target is still live and domain is still in claim_release_deleting_at before deleting
-        // so a stale/overlapping job can never delete a principal re-created by another org (#13566).
+    for (const target of targets) {
+      if (target.provisioning_provider === 'external_imap') {
         const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, job.hostedDomainId, [target.mailbox_id]);
         const fresh = freshRows[0];
         if (!fresh || fresh.domain_status !== 'failing' || fresh.claim_release_deleting_at === null) continue;
-        await adapter.deleteMailbox({
-          address: fresh.email_address,
-          idempotent: true,
-        });
-        deletedCount += 1;
+        revokedMailboxIds.push(fresh.mailbox_id);
+        continue;
       }
+      if (!adapter || target.provisioning_provider !== adapter.provider) continue;
+      // Re-verify target is still live and domain is still in claim_release_deleting_at before deleting
+      // so a stale/overlapping job can never delete a principal re-created by another org (#13566).
+      const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, job.hostedDomainId, [target.mailbox_id]);
+      const fresh = freshRows[0];
+      if (!fresh || fresh.domain_status !== 'failing' || fresh.claim_release_deleting_at === null) continue;
+      await adapter.deleteMailbox({
+        address: fresh.email_address,
+        idempotent: true,
+      });
+      deletedCount += 1;
+      revokedMailboxIds.push(fresh.mailbox_id);
     }
-
-    const revokedMailboxIds = targets.map((t) => t.mailbox_id);
-    const detachedExternalAliases = externalAliases.map((a) => ({
-      mailboxId: a.mailbox_id,
-      aliasAddress: a.alias_address,
-    }));
     let completed: MailHostedDomainCompleteClaimReleaseResult;
     try {
       completed = await deps.runtime.execute<MailHostedDomainCompleteClaimReleaseResult>(
@@ -534,7 +583,8 @@ export async function runMailHostedRevokeJob(
       // Re-read tenant status immediately before each mailbox so a delayed retry never touches an org reopened to 'active' (#13566).
       const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
       const fresh = freshRows[0];
-      if (!fresh || fresh.tenant_status !== 'offboarding') break;
+      if (!fresh) continue;
+      if (fresh.tenant_status !== 'offboarding') break;
 
       const rotatedAt = new Date(nowFn()).toISOString();
       let acknowledged = false;
@@ -606,12 +656,13 @@ export async function runMailHostedRevokeJob(
       }
 
       // Record status='suspended' in DB (runsWhenOff) so if staff later reopen the org, admins can resume & reset cleanly.
-      if (suspendedHere || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
+      const needsSuspendDb = (suspendedHere || acknowledged) && fresh.status !== 'suspended';
+      if (needsSuspendDb || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
         await deps.runtime.execute(
           'mail.hosted_mailbox.ack_revoke',
           {
             mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
-            suspendMailboxIds: suspendedHere ? [fresh.mailbox_id] : [],
+            suspendMailboxIds: needsSuspendDb ? [fresh.mailbox_id] : [],
             rotatedAt,
             notifyManagers: false,
           },

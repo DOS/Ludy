@@ -21,6 +21,7 @@ export const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set([
   'ads.pause.queued',
   'kernel.member.removed',
   'kernel.member.role_changed',
+  'mail.hosted_domain.claim_release_requested',
   'mail.hosted_mailbox.member_offboard_revoke_requested',
   'mail.mailbox.disconnect_requested',
   'sign.envelope.completed',

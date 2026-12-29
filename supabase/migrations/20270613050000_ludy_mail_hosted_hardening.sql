@@ -304,7 +304,8 @@ CREATE OR REPLACE FUNCTION ludy_mail.hosted_domain_external_aliases(
   p_org_id uuid,
   p_hosted_domain_id uuid,
   p_after_mailbox_id uuid DEFAULT NULL,
-  p_after_alias text DEFAULT NULL
+  p_after_alias text DEFAULT NULL,
+  p_mailbox_id uuid DEFAULT NULL
 )
 RETURNS TABLE (
   mailbox_id uuid,
@@ -364,6 +365,7 @@ BEGIN
     AND m.hosted_domain_id IS NOT NULL
     AND m.hosted_domain_id <> p_hosted_domain_id
     AND m.status <> 'disconnected'
+    AND (p_mailbox_id IS NULL OR m.id = p_mailbox_id)
     AND pg_catalog.right(pg_catalog.lower(a.alias_address), pg_catalog.length(v_suffix)) = v_suffix
     AND (
       p_after_mailbox_id IS NULL
@@ -375,7 +377,7 @@ END $$;
 
 REVOKE ALL ON FUNCTION
   ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid),
-  ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text)
+  ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text, uuid)
 FROM PUBLIC;
 
 DO $$
@@ -388,7 +390,7 @@ BEGIN
        OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid), ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid), ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text, uuid) FROM %I',
       v_role
     );
   END LOOP;
@@ -396,5 +398,5 @@ END $$;
 
 GRANT EXECUTE ON FUNCTION
   ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid),
-  ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text)
+  ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text, uuid)
 TO ludy_worker;

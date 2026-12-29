@@ -470,34 +470,8 @@ export const mailHostedDomainRecordCheck = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
-  writes: [
-    tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', [
-      'status',
-      'mx_verified',
-      'spf_verified',
-      'dkim_verified',
-      'dmarc_verified',
-      'dmarc_policy',
-      'mx_diagnostic',
-      'spf_diagnostic',
-      'dkim_diagnostic',
-      'dmarc_diagnostic',
-      'check_error',
-      'held_elsewhere',
-      'mx_verified_at',
-      'spf_verified_at',
-      'dkim_verified_at',
-      'dmarc_verified_at',
-      'checked_at',
-      'verified_at',
-      'failing_since',
-      'unavailable_since',
-      'ownership_lost_since',
-      'claim_release_started_at',
-      'next_check_at',
-      'updated_at',
-    ]),
-  ],
+  // System-only worker command that updates ludy_mail.hosted_domain and inserts pre-release
+  // owner/admin warnings into ludy_kernel.notification (#13566).
   handler: async (ctx, input): Promise<{ status: MailHostedDomainStatus; releaseQueued?: boolean }> => {
     requireSystem(ctx);
 
@@ -2112,7 +2086,7 @@ export const mailHostedMailboxAckRevoke = defineCommand({
 
     const locked = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'email_address', 'status', 'hosted_revoke_requested_at'])
+      .select(['id', 'email_address', 'status', 'hosted_revoke_requested_at', 'hosted_revoke_requested_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', allIds)
       .where('scope', '=', 'shared')
@@ -2125,17 +2099,24 @@ export const mailHostedMailboxAckRevoke = defineCommand({
     let acknowledgedCount = 0;
     let suspendedCount = 0;
     for (const box of locked) {
+      // Never wipe hosted_revoke_requested_user_ids here: mail.mailbox.revoke_for_member removes each
+      // departed user individually via array_remove, so keeping non-empty pending user ids intact ensures
+      // a concurrently departing second user is never dropped before zero-member auto-suspend runs (#13566).
+      const pendingUsers = Array.isArray(box.hosted_revoke_requested_user_ids)
+        ? box.hosted_revoke_requested_user_ids
+        : [];
       const shouldAck =
         ackSet.has(box.id) &&
         box.hosted_revoke_requested_at !== null &&
-        new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime();
+        new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime() &&
+        pendingUsers.length === 0;
       const shouldSuspend = suspendSet.has(box.id) && box.status !== 'suspended';
       if (shouldAck || shouldSuspend) {
         await ctx.trx
           .updateTable('ludy_mail.mailbox_account')
           .set({
             ...(shouldSuspend ? { status: 'suspended' } : {}),
-            ...(shouldAck ? { hosted_revoke_requested_at: null, hosted_revoke_requested_user_ids: [] } : {}),
+            ...(shouldAck ? { hosted_revoke_requested_at: null } : {}),
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
