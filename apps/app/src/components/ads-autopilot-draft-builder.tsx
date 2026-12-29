@@ -47,7 +47,7 @@ import {
   type TextCounterSpec,
 } from '../lib/ads-campaigns.ts';
 import { pictureFields, picturesForBrief, sameAdTexts } from '../lib/ads-autopilot-pictures.ts';
-import { briefWithProduct, customerPrice, productBrief } from '../lib/ads-autopilot-product.ts';
+import { adPrice, briefWithProduct, customerPrice, productBrief } from '../lib/ads-autopilot-product.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { tidyMoneyInput } from '../lib/money-input.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -243,8 +243,12 @@ export function AutopilotProductPicker({
   return (
     <Field
       label={t('autopilotBuilder.productLabel')}
-      hint={t('autopilotBuilder.productHint')}
-      error={full ? t('autopilotBuilder.productTooLong') : undefined}
+      // Not a field error: it does not stop the form, so it must not take the focus from a field that does.
+      hint={
+        <span role="status" className={full ? 'text-warning' : undefined}>
+          {full ? t('autopilotBuilder.productTooLong') : t('autopilotBuilder.productHint')}
+        </span>
+      }
       className="md:col-span-2"
     >
       {(control) => (
@@ -360,7 +364,7 @@ export function AdsAutopilotDraftBuilder({
     let text = '';
     if (chosen && org.data) {
       const price = customerPrice(chosen, org.data.baseCurrency);
-      const amount = price && `${f.money(price.amount, org.data.baseCurrency)}${chosen.unit ? `/${chosen.unit}` : ''}`;
+      const amount = price && `${adPrice(f.money(price.amount, org.data.baseCurrency), org.data.baseCurrency)}${chosen.unit ? `/${chosen.unit}` : ''}`;
       text = productBrief(
         chosen,
         price && amount ? (price.withVat ? t('autopilotBuilder.productPriceVat', { price: amount }) : t('autopilotBuilder.productPrice', { price: amount })) : null,
@@ -670,8 +674,10 @@ export function AdsAutopilotDraftBuilder({
                 onChange={(e) => {
                   setBrief(e.target.value);
                   setProductTooLong(false);
-                  // An emptied brief has no product in it, so the same one can be chosen again.
-                  if (e.target.value.trim() === '') setProduct({ id: '', text: '' });
+                  // The person deleted the product's text: the same product can be chosen again.
+                  if (product.id !== '' && !e.target.value.includes(products.find((p) => p.id === product.id)?.name.replace(/\s+/g, ' ').trim() ?? product.text)) {
+                    setProduct({ id: '', text: '' });
+                  }
                 }}
                 data-testid="autopilot-brief-input"
               />

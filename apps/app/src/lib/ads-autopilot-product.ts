@@ -26,12 +26,20 @@ export function customerPrice(product: Pick<ProductForBrief, 'unitPrice' | 'vatR
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
-/** The brief text of a product: its name first (the no-AI drafter makes the headline of the first sentence), then its description and price. */
+/** A formatted price as ads write it: "218.900đ", not "218.900 ₫". The drafter's figure check knows both spellings from this one, but not this one from the other. */
+export function adPrice(formatted: string, currency: string): string {
+  return currency === 'VND' ? `${formatted.replace(/[₫\s]/g, '')}đ` : oneLine(formatted);
+}
+
+/**
+ * The brief text of a product: its name first (the no-AI drafter makes the headline of the first sentence), then its description and price.
+ * The last sentence has no period of its own, because that drafter goes on after it with one.
+ */
 export function productBrief(product: Pick<ProductForBrief, 'name' | 'description'>, priceText: string | null): string {
   const name = oneLine(product.name);
   const description = oneLine(product.description);
   const parts = [name, description.toLowerCase() === name.toLowerCase() ? '' : description, priceText ? oneLine(priceText) : ''];
-  return parts.filter((part) => part !== '').map(sentence).join(' ');
+  return parts.filter((part) => part !== '').map(sentence).join(' ').replace(/\.$/, '');
 }
 
 /**
@@ -39,7 +47,7 @@ export function productBrief(product: Pick<ProductForBrief, 'name' | 'descriptio
  * Null when it does not fit: a brief cut in the middle could lose a digit of the price.
  */
 export function briefWithProduct(brief: string, previous: string, next: string): string | null {
-  const at = previous === '' ? -1 : brief.indexOf(previous);
+  const at = previous === '' ? -1 : brief.lastIndexOf(previous);
   const before = at < 0 ? brief : brief.slice(0, at);
   const after = at < 0 ? '' : brief.slice(at + previous.length);
   const result = [before, next, after].map((part) => part.trim()).filter((part) => part !== '').join('\n');

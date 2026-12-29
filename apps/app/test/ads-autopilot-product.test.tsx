@@ -17,7 +17,7 @@ vi.mock('../src/lib/api.ts', () => ({
 }));
 vi.mock('../src/components/two-factor.tsx', () => ({ StepUpDialog: () => null }));
 
-const { briefWithProduct, customerPrice, productBrief } = await import('../src/lib/ads-autopilot-product.ts');
+const { adPrice, briefWithProduct, customerPrice, productBrief } = await import('../src/lib/ads-autopilot-product.ts');
 const { AutopilotProductPicker } = await import('../src/components/ads-autopilot-draft-builder.tsx');
 
 describe('customerPrice', () => {
@@ -41,13 +41,21 @@ describe('customerPrice', () => {
   });
 });
 
+describe('adPrice', () => {
+  it('spells dong the way ads do, in both languages, and leaves other currencies', () => {
+    expect(adPrice('218.900\u00a0₫', 'VND')).toBe('218.900đ');
+    expect(adPrice('₫218,900', 'VND')).toBe('218,900đ');
+    expect(adPrice('$21.99', 'USD')).toBe('$21.99');
+  });
+});
+
 describe('productBrief', () => {
   it('writes the name, the description and the price as sentences on one line', () => {
-    expect(productBrief({ name: 'Cà phê mộc', description: 'Rang mộc,\n gói 500g.' }, 'Giá 218.900\u00a0₫/gói')).toBe('Cà phê mộc. Rang mộc, gói 500g. Giá 218.900 ₫/gói.');
+    expect(productBrief({ name: 'Cà phê mộc', description: 'Rang mộc,\n gói 500g.' }, 'Giá 218.900đ/gói')).toBe('Cà phê mộc. Rang mộc, gói 500g. Giá 218.900đ/gói');
   });
 
   it('does not repeat a description that is the name, and leaves out a missing price', () => {
-    expect(productBrief({ name: 'Cà phê mộc', description: 'cà phê mộc' }, null)).toBe('Cà phê mộc.');
+    expect(productBrief({ name: 'Cà phê mộc', description: 'cà phê mộc' }, null)).toBe('Cà phê mộc');
   });
 });
 
@@ -60,6 +68,10 @@ describe('briefWithProduct', () => {
   it('replaces or removes only the text the picker wrote', () => {
     expect(briefWithProduct('Khuyến mãi\nCà phê.\nGiao nhanh', 'Cà phê.', 'Trà $& sen.')).toBe('Khuyến mãi\nTrà $& sen.\nGiao nhanh');
     expect(briefWithProduct('Khuyến mãi\nCà phê.', 'Cà phê.', '')).toBe('Khuyến mãi');
+  });
+
+  it('replaces its own text, not the same words typed before it', () => {
+    expect(briefWithProduct('Giảm giá Cà phê\nCà phê', 'Cà phê', 'Trà sen')).toBe('Giảm giá Cà phê\nTrà sen');
   });
 
   it('keeps a product text the person has edited', () => {
