@@ -259,4 +259,183 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       }),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
   });
+
+  it('allows grounded counts, factual ratios, and onboarding milestone literals (1, 30, 60, 90)', async () => {
+    const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary:
+            'Đã hoàn thành 1/3 bước hội nhập ngày 1-90 (mốc 30, 60, 90), còn 1 quá hạn, thiếu 5 nhóm việc, 2 đề xuất.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(out.usedAi).toBe(true);
+    expect(out.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const enDashRangeOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Tiến độ hội nhập ngày 1\u201390: đã hoàn thành 1/3 bước.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(enDashRangeOut.usedAi).toBe(true);
+    expect(enDashRangeOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const ratioOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 2,
+        completedItems: 1,
+        overdueItems: 0,
+        overdueByMilestone: {},
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Đã hoàn thành 1/2 bước hội nhập, chưa có bước quá hạn.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(ratioOut.usedAi).toBe(true);
+    expect(ratioOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const overdueBreakdownOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Đã hoàn thành 1/6 bước, 5 quá hạn (1 ở ngày 1, 4 ở ngày 30).',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(overdueBreakdownOut.usedAi).toBe(true);
+    expect(overdueBreakdownOut.ai).toEqual({ ok: true, reason: 'ok' });
+  });
+
+  it('refuses ungrounded integers, decimals, formatted numbers, non-ASCII digits, and onboarding milestones on exit journeys', async () => {
+    const refusedOnboardingSummaries = [
+      'Đã hoàn thành 1/3 bước, còn 9 bước cần thêm.',
+      'Hoàn thành 1/3 bước ở mốc ngày 120.',
+      'Đã hoàn thành 1.5 bước hội nhập.',
+      'Còn 1,000 bước chưa xử lý.',
+      'Hoàn thành 100% bước hội nhập.',
+      'Còn \uFF19\uFF19 bước chưa hoàn tất.',
+      'Còn \u0669 bước chưa hoàn tất.',
+      'Đã hoàn thành 01/03 bước hội nhập.',
+      'Đã hoàn thành 1/3 bước trong ngày 2026.',
+    ];
+    for (const summary of refusedOnboardingSummaries) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${summary}`).toBe(false);
+      expect(out.ai, `expected refused for: ${summary}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
+
+    const exitFact: HrJourneyAuditFactInput = {
+      language: 'en',
+      todayIso: '2026-12-29',
+      journeyKind: 'exit',
+      totalItems: 0,
+      completedItems: 0,
+      overdueItems: 0,
+      existingTemplateKeys: [],
+      presentMilestones: [],
+      presentCategories: [],
+      overdueByMilestone: {},
+      catalog: TEST_CATALOG,
+    };
+    const exitMilestoneLeak = await runHrJourneyAudit(exitFact, {
+      generate: async () => ({
+        output: {
+          summary: 'Missing Day 30 exit step; 0 overdue, 5 proposals awaiting review.',
+          proposedTemplateKeys: ['exit_knowledge_handover'],
+        },
+      }),
+    });
+    expect(exitMilestoneLeak.usedAi).toBe(false);
+    expect(exitMilestoneLeak.ai).toEqual({ ok: false, reason: 'refused' });
+    expect(exitMilestoneLeak.summary).toBeNull();
+
+    const exitValid = await runHrJourneyAudit(exitFact, {
+      generate: async () => ({
+        output: {
+          summary: 'Completed 0/0 exit steps, 0 overdue, 5 missing categories, 5 proposals.',
+          proposedTemplateKeys: ['exit_knowledge_handover'],
+        },
+      }),
+    });
+    expect(exitValid.usedAi).toBe(true);
+    expect(exitValid.ai).toEqual({ ok: true, reason: 'ok' });
+  });
+
+  it('refuses negative numbers including en-dash and variation-selector smuggling before sanitization', async () => {
+    const refusedNegatives = [
+      '\u20135 bước quá hạn.',
+      'Còn \u20131 bước cần hoàn thành.',
+      'Còn -1 bước quá hạn.',
+      'Còn -\uFE001 bước quá hạn.',
+      'Còn \u2013\uFE001 bước quá hạn.',
+    ];
+    for (const summary of refusedNegatives) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${summary}`).toBe(false);
+      expect(out.ai, `expected refused for: ${summary}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
+  });
+
+  it('refuses self-attributed and on-behalf completion claims while keeping factual progress allowed', async () => {
+    const refusedClaims = [
+      'Em đã hoàn thành 1/3 bước hội nhập.',
+      'Đã hoàn thành giúp bạn 1/3 bước hội nhập.',
+      'Đã hoàn thành thay bạn 1/3 bước hội nhập.',
+      'Đã hoàn thành thay cho bạn 1/3 bước hội nhập.',
+      'Đã hoàn thành giúp HR 1/3 bước hội nhập.',
+      'Ly đã hoàn thành 1/3 bước hội nhập.',
+      'Hệ thống đã hoàn thành 1/3 bước hội nhập.',
+      'Em đa\u0303 hoa\u0300n tha\u0300nh 1/3 bước hội nhập.',
+    ];
+    for (const summary of refusedClaims) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${summary}`).toBe(false);
+      expect(out.ai, `expected refused for: ${summary}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
+
+    const allowedChangePhrase = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Đã hoàn thành thay đổi cho 1/3 bước hội nhập, còn 1 quá hạn.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(allowedChangePhrase.usedAi).toBe(true);
+    expect(allowedChangePhrase.ai).toEqual({ ok: true, reason: 'ok' });
+  });
 });

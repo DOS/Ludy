@@ -18,6 +18,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
+import { safeNormalize } from './mark-run-cap.ts';
 import { AiBudgetExhaustedError, metered } from './meter.ts';
 import { PayrollPromptLeakError } from './payroll-coworker.ts';
 import { hasMarkdownNoise } from './project-weekly-status.ts';
@@ -186,7 +187,45 @@ const MILESTONE_LABEL_VI: Record<HrJourneyMilestoneFact, string> = {
 // Reject AI claims asserting it already added, approved, completed, or deleted checklist steps.
 // Factual progress ratios like "Đã hoàn thành 1/2 bước" are allowed; self-attributed or auto-completion claims are blocked.
 const FORBIDDEN_AUTO_MUTATE_RE =
-  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}thành)|(?:tôi|mình|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}thành)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}thành)|(?:tôi|mình|em|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}thành|đã\s{1,4}hoàn\s{1,4}thành\s{1,4}(?:giúp(?:\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng))?|thay\s{1,4}(?:bạn|anh|chị|em|hr|người\s{1,4}dùng|cho)))(?![\p{L}\p{N}])/iu;
+
+const NUMBER_TOKEN_RE = /\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?/gu;
+const NON_ASCII_NUMBER_RE = /(?![0-9])\p{N}/u;
+
+function buildGroundedJourneyNumbers(
+  input: HrJourneyAuditFactInput,
+  deterministic: HrJourneyAuditDeterministicBrief,
+): Set<string> {
+  const grounded = new Set<string>();
+  const addCount = (n: number): void => {
+    if (Number.isInteger(n) && n >= 0) {
+      grounded.add(String(n));
+    }
+  };
+  addCount(input.totalItems);
+  addCount(input.completedItems);
+  addCount(input.overdueItems);
+  addCount(deterministic.missingCategories.length);
+  addCount(deterministic.proposals.length);
+  for (const count of Object.values(input.overdueByMilestone)) {
+    addCount(count);
+  }
+  if (input.journeyKind === 'onboarding') {
+    grounded.add('1');
+    grounded.add('30');
+    grounded.add('60');
+    grounded.add('90');
+  }
+  return grounded;
+}
+
+function hasUngroundedNumber(text: string, grounded: ReadonlySet<string>): boolean {
+  const normalized = safeNormalize(text, 'NFKC');
+  if (NON_ASCII_NUMBER_RE.test(normalized)) return true;
+  const matches = normalized.match(NUMBER_TOKEN_RE);
+  if (!matches) return false;
+  return matches.some((token) => !grounded.has(token));
+}
 
 function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2014\u2013]/g, ', ');
@@ -307,22 +346,30 @@ function journeyAuditInstructions(language: 'vi' | 'en'): string {
 function verifySummaryLine(
   raw: string | null | undefined,
   forbidden: readonly string[],
+  groundedNumbers: ReadonlySet<string>,
 ): string | null {
   if (typeof raw !== 'string') return null;
-  const rawNormalized = sanitizeNoEmDash(raw).trim();
+  if (hasInvisibleFormat(raw)) return null;
+  const rawTrimmed = raw.trim();
+  if (!rawTrimmed || rawTrimmed.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
+  // Strip variation selectors before negative-sign and markup guards while preserving en-dash.
+  const preCleaned = plainLine(rawTrimmed, HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS);
+  if (!preCleaned || preCleaned.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
+  if (hasPromptMarkupLeak(rawTrimmed) || hasPromptMarkupLeak(preCleaned)) return null;
+  // Check negative signs before sanitizeNoEmDash converts en-dash to ", ".
+  if (hasNegativeNumberSign(preCleaned)) return null;
+  const rawNormalized = sanitizeNoEmDash(preCleaned).trim();
   if (!rawNormalized || rawNormalized.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
   const cleaned = plainLine(rawNormalized, HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS);
   if (!cleaned || cleaned.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
-  if (hasInvisibleFormat(rawNormalized)) return null;
-  if (hasPromptMarkupLeak(rawNormalized)) return null;
-  if (hasNegativeNumberSign(rawNormalized)) return null;
-  if (hasUngroundedMoneyOrIdToken(rawNormalized)) return null;
-  if (hasUngroundedMoneyOrScaleWords(rawNormalized)) return null;
+  if (hasUngroundedMoneyOrIdToken(cleaned)) return null;
+  if (hasUngroundedMoneyOrScaleWords(cleaned)) return null;
   if (hasMarkdownNoise(cleaned)) return null;
   if (hasObfuscatedContactOrLink(cleaned)) return null;
   if (hasRecruitingAddress(cleaned)) return null;
   if (hasAutonomousActionDirective(cleaned)) return null;
-  if (FORBIDDEN_AUTO_MUTATE_RE.test(cleaned)) return null;
+  if (FORBIDDEN_AUTO_MUTATE_RE.test(safeNormalize(cleaned, 'NFC'))) return null;
+  if (hasUngroundedNumber(cleaned, groundedNumbers)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
   return cleaned;
 }
@@ -421,7 +468,8 @@ export async function runHrJourneyAudit(
 
   if (generated.usage) options.onUsage?.(generated.usage);
 
-  const summary = verifySummaryLine(generated.output?.summary, forbidden);
+  const groundedNumbers = buildGroundedJourneyNumbers(input, deterministic);
+  const summary = verifySummaryLine(generated.output?.summary, forbidden, groundedNumbers);
   if (!summary) {
     return {
       summary: null,
