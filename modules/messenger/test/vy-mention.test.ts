@@ -823,5 +823,64 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R2',
       category: 'outbound',
     });
+
+    // Leading R3 action splits cleanly from any non-modifier trailing verb (even outside read/R2/R3 regexes).
+    const moneyThenDraftQuoteMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, @Dy soạn báo giá';
+    expect(extractCoworkerSegment(moneyThenDraftQuoteMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(moneyThenDraftQuoteMsg, 'sales')).toBe('soạn báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(moneyThenDraftQuoteMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(moneyThenDraftQuoteMsg, 'sales'))).toBeNull();
+
+    // Suffix chain ending in a prefix-style split group routes each action to its own coworker.
+    for (const sep of [', ', ' và ']) {
+      const chainToPrefixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly, @Dy gửi báo giá`;
+      expect(extractCoworkerSegment(chainToPrefixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(chainToPrefixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(extractCoworkerSegment(chainToPrefixMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(chainToPrefixMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(chainToPrefixMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(chainToPrefixMsg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Suffix deferral also recognizes 'rồi', 'sau đó', and 'then'.
+    for (const sep of [' rồi ', ' sau đó ', ' then ']) {
+      const seqSuffixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu cho ABC @Ly`;
+      expect(extractCoworkerSegment(seqSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(seqSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqSuffixMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqSuffixMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Trailing 'rồi nhắn' reference must not defer a money instruction to the referenced coworker.
+    const notifyRefMsg = 'Tóm tắt doanh thu @Ly, chuyển khoản 5 triệu cho ABC rồi nhắn @Vy';
+    expect(extractCoworkerSegment(notifyRefMsg, 'finance')).toContain('chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(notifyRefMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Pending leading money line is not consumed by a thank-you ';' clause before a later coworker clause.
+    const pendingMoneyBeforeThanksSemiMsg = 'Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy; @Ly kiểm tra số dư';
+    expect(extractCoworkerSegment(pendingMoneyBeforeThanksSemiMsg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(pendingMoneyBeforeThanksSemiMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; kiểm tra số dư',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMoneyBeforeThanksSemiMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMoneyBeforeThanksSemiMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

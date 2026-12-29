@@ -318,11 +318,14 @@ const TAIL_PARTICLE_SET = new Set([
 ]);
 const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
 const THANKS_LEAD_RE = /^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi))?[,!.\s]*$/i;
-const ENDS_WITH_REFERENCE_RE = /\b(?:roi bao|bao cho|gui cho|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
+const ENDS_WITH_REFERENCE_RE =
+  /\b(?:roi bao|bao cho|gui cho|bao lai|nhan|gui|nhac|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
-const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and)(?=[\s,:]|$))/;
-const LEADING_CONJ_STRIP_RE = /^(?:và|va|and)(?=[\s,:]|$)[,:\s]*/i;
+const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and|roi|sau do|then)(?=[\s,:]|$))/;
+const LEADING_CONJ_STRIP_RE = /^(?:và|va|and|rồi|roi|sau đó|sau do|then)(?=[\s,:]|$)[,:\s]*/i;
+const CONTINUATION_MODIFIER_RE =
+  /^(?:(?:xu ly|lam|thuc hien|thanh toan|chuyen)\s+)?(?:ngay|gap|som|luon|hom nay|nay|truoc|sau|da|nhe|nha|giup|em|anh|chi|minh|toi|a|voi|please|pls|asap|now|soon|first|today|urgently|immediately|\s|[.!?,])+$/;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -564,11 +567,16 @@ export function extractCoworkerSegment(
       }
       const nextLast = clauseSpans[nextEnd]!;
       const nextAfter = clauseSpans[nextEnd + 1];
-      const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clauseEnd));
+      const nextTrailingRaw = nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clauseEnd);
+      const nextTrailing = cleanSegmentText(nextTrailingRaw);
       if (isTrivialTrailingText(nextTrailing) || !isIndependentActionClause(nextTrailing)) {
         return true;
       }
-      if (!nextAfter) return false;
+      if (!nextAfter) {
+        // Support suffix chains ending in a prefix-style split group like
+        // "Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu @Ly, @Dy gửi báo giá".
+        return findActionSplitIndex(nfc, clauseSpans.slice(curEnd + 1, nextEnd + 1), nextTrailingRaw) > 0;
+      }
       curEnd = nextEnd;
     }
     return false;
@@ -671,12 +679,17 @@ export function extractCoworkerSegment(
         gHasTrailing = false;
       }
 
+      const leadingForSplit = joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]);
+      const trailingIsSplittable =
+        isIndependentActionClause(gTrailing) ||
+        (detectR2R3ActionIntent(leadingForSplit) !== null &&
+          !CONTINUATION_MODIFIER_RE.test(stripDiacritics(gTrailing).toLowerCase()));
       const splitIdx =
-        gStart === 0 &&
+        (gStart === 0 || hadDeferredTrailing) &&
         gHasUnclaimedLeading &&
         gHasTrailing &&
-        isSplittableLeadingAction(joinCoworkerSegments([...pendingText, gLeading])) &&
-        isIndependentActionClause(gTrailing)
+        isSplittableLeadingAction(leadingForSplit) &&
+        trailingIsSplittable
           ? findActionSplitIndex(nfc, groupSpans, gTrailingRaw)
           : -1;
 
@@ -761,14 +774,30 @@ export function extractCoworkerSegment(
         lastActiveKeys = targetKeys;
         lastLeadingOnlyText = !gHasTrailing ? chosen : null;
       } else if (pendingText.length > 0) {
-        const pendingJoined = joinCoworkerSegments(pendingText);
-        addFor(groupKeys, pendingJoined);
-        lastActiveKeys = groupKeys;
-        lastLeadingOnlyText = pendingJoined;
-        pendingMentions = new Set();
-        pendingLocalText.clear();
-        pendingFallbackText.clear();
-        pendingText = [];
+        const hasLaterMention = gNext !== undefined || spanIdx < allSpans.length;
+        if (
+          gStart === 0 &&
+          !gHasTrailing &&
+          hasLaterMention &&
+          THANKS_LEAD_RE.test(stripDiacritics(clauseLeading))
+        ) {
+          // Do not let a thanked coworker claim pending leading instructions before a later coworker clause
+          // (e.g. "Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy; @Ly kiểm tra số dư").
+          for (const k of groupKeys) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, clauseLeading);
+            }
+          }
+        } else {
+          const pendingJoined = joinCoworkerSegments(pendingText);
+          addFor(groupKeys, pendingJoined);
+          lastActiveKeys = groupKeys;
+          lastLeadingOnlyText = pendingJoined;
+          pendingMentions = new Set();
+          pendingLocalText.clear();
+          pendingFallbackText.clear();
+          pendingText = [];
+        }
       } else if (gStart > 0 && prevHasTrailing) {
         // Bare mention referenced inside an already-claimed clause (e.g. "@Ly chuyển khoản 5 triệu rồi báo @Vy nhé"):
         // keep only its own trailing modifier (or "@<name>" fallback) so it never inherits the previous group's action
