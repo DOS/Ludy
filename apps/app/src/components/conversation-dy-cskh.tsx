@@ -114,6 +114,7 @@ export function hotLeadCandidates(items: readonly ConversationSummary[]): Conver
  */
 export function useHotLeads(items: readonly ConversationSummary[], enabled: boolean): ReadonlyMap<string, DyHotLead> {
   const orgSlug = activeOrg();
+  const crmInstalled = Boolean(installedModules()?.includes('crm'));
   const dyClient = (client as { crm?: { dyCskh?: Partial<typeof client.crm.dyCskh> } }).crm?.dyCskh;
   const read = dyClient?.hotLeads;
   const candidates = hotLeadCandidates(items);
@@ -133,7 +134,7 @@ export function useHotLeads(items: readonly ConversationSummary[], enabled: bool
       typeof read === 'function' &&
       candidates.length > 0 &&
       Boolean(orgSlug) &&
-      Boolean(installedModules()?.includes('crm')),
+      crmInstalled,
     // The marks stay while the list is read again for a new message in the same org.
     placeholderData: (previous: DyHotLead[] | undefined, previousQuery) =>
       previousQuery?.queryKey[1] === orgSlug ? previous : undefined,
@@ -144,11 +145,18 @@ export function useHotLeads(items: readonly ConversationSummary[], enabled: bool
     retry: false,
     refetchOnWindowFocus: enabled,
   });
+  if (!crmInstalled || !orgSlug) return NO_HOT_LEADS;
   const leads: unknown = result.data;
   if (!Array.isArray(leads) || leads.length === 0) return NO_HOT_LEADS;
   const shown = new Set(candidates.map((c) => c.id));
   return new Map((leads as DyHotLead[]).filter((lead) => shown.has(lead.conversationId)).map((lead) => [lead.conversationId, lead]));
 }
+
+const hasMatchingRowVersion = (queryKey: readonly unknown[], conversationId: string, lastSeq: number): boolean => {
+  const rowsKey = queryKey[2];
+  if (typeof rowsKey !== 'string' || !rowsKey) return false;
+  return rowsKey.split(',').includes(`${conversationId}:${lastSeq}`);
+};
 
 /** The leads of a list after one thread got a new score: that thread's mark is set or dropped, the rest stay. */
 export function withTriagedLead(leads: DyHotLead[] | undefined, conversationId: string, triage: DyConversationTriage): DyHotLead[] | undefined {
@@ -159,6 +167,7 @@ export function withTriagedLead(leads: DyHotLead[] | undefined, conversationId: 
 }
 
 // The score the open thread shows is shown in the list at once (a teammate may have saved it since), without reading the whole list again.
+// Only lists containing the exact `(conversationId, lastSeq)` version are updated so a stale in-flight score cannot overwrite newer messages.
 const showTriageInList = (
   orgSlug: string | null | undefined,
   orgEpoch: number | undefined,
@@ -167,7 +176,10 @@ const showTriageInList = (
 ): void => {
   if (!orgSlug || !isSameOrgEpoch(orgSlug, orgEpoch)) return;
   queryClient.setQueriesData<DyHotLead[]>(
-    { queryKey: [...HOT_LEADS_KEY, orgSlug] },
+    {
+      queryKey: [...HOT_LEADS_KEY, orgSlug],
+      predicate: (query) => hasMatchingRowVersion(query.queryKey, conversationId, triage.lastSeq),
+    },
     (leads) => withTriagedLead(leads, conversationId, triage),
   );
 };
@@ -244,12 +256,12 @@ export function DyTriageBadge({
     },
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (res, _vars, context) => {
-      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      if (!context || !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       queryClient.setQueryData(
         ['crm', 'dyCskh', 'triage', orgSlug, conversation.id, conversation.lastSeq, uiLocale],
         res.triage,
       );
-      showTriageInList(context?.org ?? orgSlug, context?.orgEpoch, conversation.id, res.triage);
+      showTriageInList(context.org, context.orgEpoch, conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
     },
   });

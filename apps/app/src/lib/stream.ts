@@ -255,10 +255,16 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'conversations.postCounts' ||
         path === 'conversations.youtubeComments' ||
         path === 'conversations.workloadDigest' ||
-        path === 'crm.dyCskh.staleDealsList' ||
-        path === 'crm.dyCskh.hotLeads'
+        path === 'crm.dyCskh.staleDealsList'
       ) {
         return true;
+      }
+      if (path === 'crm.dyCskh.hotLeads') {
+        if (id === STREAM_HINT_MANY_ID) return true;
+        const rowsKey = query.queryKey[2];
+        if (typeof rowsKey !== 'string' || !rowsKey) return false;
+        const prefix = `${id}:`;
+        return rowsKey.split(',').some((entry) => entry.startsWith(prefix));
       }
       if (path === 'crm.deals.timeline') {
         if (id === STREAM_HINT_MANY_ID) return true;

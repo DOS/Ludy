@@ -362,11 +362,13 @@ describe('hot leads in the conversation list (#13721)', () => {
     expect(wrap(<Probe items={[row('a')]} />, 'en')).toContain('Hot lead');
   });
 
-  it('drops the mark once the row is resolved or labelled as something else, and keeps it while the list is paused', () => {
+  it('drops the mark once the row is resolved or labelled as something else or CRM is off, and keeps it while the list is paused', () => {
     state.hotLeads = [{ conversationId: 'a', intent: 'sales_lead', score: 80 }];
     expect(wrap(<Probe items={[row('a', { status: 'resolved' }), row('b')]} />)).not.toContain('conversation-hot-lead');
     expect(wrap(<Probe items={[row('a', { intent: 'spam' }), row('b')]} />)).not.toContain('conversation-hot-lead');
     expect(wrap(<Probe items={[row('a')]} enabled={false} />)).toContain('conversation-hot-lead');
+    state.modules = ['kernel', 'social'];
+    expect(wrap(<Probe items={[row('a')]} />)).not.toContain('conversation-hot-lead');
   });
 
   it('follows the score saved from an open thread, and gives way to a suggestion that says otherwise', () => {
@@ -395,7 +397,7 @@ describe('hot leads in the conversation list (#13721)', () => {
     expect(leads.map((l) => l.conversationId)).toEqual(['c0', 'c50', 'c100']);
   });
 
-  it('scopes list triage cache updates to the active org and ignores stale org epochs', async () => {
+  it('scopes list triage cache updates to the active org and matching lastSeq, and ignores stale org epochs', async () => {
     const triage: DyConversationTriage = {
       intent: 'pricing_quote',
       score: 90,
@@ -409,7 +411,15 @@ describe('hot leads in the conversation list (#13721)', () => {
     state.triageConversation.mockImplementationOnce(async () => ({ triage }));
     wrap(<DyTriageBadge conversation={row('a')} canWrite />);
     await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn();
-    expect(state.setQueriesDataCalls).toEqual([{ filters: { queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] } }]);
+    expect(state.setQueriesDataCalls).toHaveLength(1);
+    const filters = state.setQueriesDataCalls[0]?.filters as {
+      queryKey: unknown;
+      predicate: (query: { queryKey: readonly unknown[] }) => boolean;
+    };
+    expect(filters.queryKey).toEqual([...HOT_LEADS_KEY, 'ludy-shop']);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'a:1,b:2'] })).toBe(true);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'a:2,b:2'] })).toBe(false);
+    expect(filters.predicate({ queryKey: [...HOT_LEADS_KEY, 'ludy-shop', 'b:1'] })).toBe(false);
 
     state.setQueriesDataCalls = [];
     state.triageConversation.mockImplementationOnce(async () => {
