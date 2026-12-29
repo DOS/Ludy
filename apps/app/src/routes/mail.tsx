@@ -43,6 +43,7 @@ import {
   createUndoSendController,
   MAIL_UNDO_SEND_DELAY_MS,
   mergeDraftWithSavedMetadata,
+  pickNewerSavedDraft,
   removeFailedUndoSend,
   upsertFailedUndoSend,
   type FailedUndoSendRecord,
@@ -1223,23 +1224,45 @@ export function MailPage() {
         const sameSession = sessionId === composerSessionIdRef.current;
         const latest = sameSession ? latestDraftRef.current : null;
         const effectiveChainToken = parkedOrigin?.chainToken ?? (sameSession ? activeChainTokenRef.current : null);
-        const recorded =
-          (!sameSession ? draftStateBySessionRef.current.get(sessionId) : undefined) ??
-          (effectiveChainToken !== null ? draftStateByTokenRef.current.get(effectiveChainToken) : undefined);
-        const effectiveDraft =
+        const tokenRecorded =
+          effectiveChainToken !== null ? draftStateByTokenRef.current.get(effectiveChainToken) : undefined;
+        const recorded = !sameSession
+          ? (draftStateBySessionRef.current.get(sessionId) ?? tokenRecorded)
+          : tokenRecorded;
+        const baseLatest =
           latest &&
-          (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
+          recorded &&
+          (!latest.draftId ||
+            (latest.draftId === recorded.draftId && recorded.draftVersion > latest.draftVersion))
+            ? {
+                ...latest,
+                draftId: recorded.draftId,
+                threadId: latest.threadId ?? recorded.threadId,
+                draftVersion: recorded.draftVersion,
+                draftContentHash: recorded.draftContentHash,
+                attachments: mergeSavedAttachments(
+                  latest.attachments,
+                  recorded.attachments,
+                  effectiveChainToken !== null
+                    ? removedAttachmentsByTokenRef.current.get(effectiveChainToken)
+                    : undefined,
+                ),
+              }
+            : latest;
+        const effectiveDraft =
+          baseLatest &&
+          (!draft.draftId || !baseLatest.draftId || draft.draftId === baseLatest.draftId)
             ? {
                 ...draft,
-                draftId: latest.draftId ?? draft.draftId,
-                threadId: latest.threadId ?? draft.threadId ?? null,
-                draftVersion: Math.max(draft.draftVersion, latest.draftVersion),
+                draftId: baseLatest.draftId ?? draft.draftId,
+                threadId: baseLatest.threadId ?? draft.threadId ?? null,
+                draftVersion: Math.max(draft.draftVersion, baseLatest.draftVersion),
                 draftContentHash:
-                  latest.draftVersion >= draft.draftVersion
-                    ? latest.draftContentHash
+                  baseLatest.draftVersion >= draft.draftVersion
+                    ? baseLatest.draftContentHash
                     : draft.draftContentHash,
                 attachments:
-                  latest.draftVersion > draft.draftVersion ? latest.attachments : draft.attachments,
+                  baseLatest.draftVersion > draft.draftVersion ? baseLatest.attachments : draft.attachments,
               }
             : recorded &&
                 (!draft.draftId || draft.draftId === recorded.draftId)
@@ -2265,9 +2288,10 @@ export function MailPage() {
   );
 
   const mergeQueuedDraftWithLatest = useCallback((queued: QueuedUndoSend): MailComposerDraft => {
-    const latestSaved =
-      (queued.chainToken !== null ? draftStateByTokenRef.current.get(queued.chainToken) : undefined) ??
-      draftStateBySessionRef.current.get(queued.sessionId);
+    const tokenEntry =
+      queued.chainToken !== null ? draftStateByTokenRef.current.get(queued.chainToken) : undefined;
+    const sessionEntry = draftStateBySessionRef.current.get(queued.sessionId);
+    const latestSaved = pickNewerSavedDraft(tokenEntry, sessionEntry);
     const removedKeys =
       queued.chainToken !== null ? removedAttachmentsByTokenRef.current.get(queued.chainToken) : undefined;
     return mergeDraftWithSavedMetadata(queued.draftSnapshot, latestSaved, removedKeys);
@@ -2418,6 +2442,22 @@ export function MailPage() {
       if (queued.chainToken !== null) {
         draftStateByTokenRef.current.set(queued.chainToken, savedEntry);
       }
+      // If Undo restored this same logical draft while pre-save was in flight,
+      // push the server draftId/version into the open composer so the next autosave updates in place.
+      if (
+        mountedRef.current &&
+        queued.chainToken !== null &&
+        activeChainTokenRef.current === queued.chainToken &&
+        latestDraftRef.current &&
+        (!latestDraftRef.current.draftId || latestDraftRef.current.draftId === savedEntry.draftId)
+      ) {
+        const removedKeys = removedAttachmentsByTokenRef.current.get(queued.chainToken);
+        const synced = mergeDraftWithSavedMetadata(latestDraftRef.current, savedEntry, removedKeys);
+        latestDraftRef.current = synced;
+        setComposerDraft((prev) =>
+          prev ? mergeDraftWithSavedMetadata(prev, savedEntry, removedKeys) : prev,
+        );
+      }
       return saved;
     },
     [mergeQueuedDraftWithLatest, recordSessionDraftState],
@@ -2534,8 +2574,10 @@ export function MailPage() {
         signaturesSnapshot: signatures,
       };
 
-      // Close composer cleanly while Undo Send holds the snapshot.
+      // Close composer cleanly and advance the session id while Undo Send holds the snapshot,
+      // so stale AI replies or edits from the old session cannot hijack the closed composer.
       setPendingSend(null);
+      composerSessionIdRef.current += 1;
       activeDraftTokenRef.current = null;
       activeChainTokenRef.current = null;
       activeSendOriginSessionRef.current = null;
@@ -2574,9 +2616,27 @@ export function MailPage() {
           }
           if (!mountedRef.current) return;
           setUndoSendUi(null);
-          if (activeMailboxIdRef.current !== entry.originMailboxId) return;
+          const mergedDraft = mergeQueuedDraftWithLatest(entry);
+          if (activeMailboxIdRef.current !== entry.originMailboxId || latestDraftRef.current) {
+            setFailedUndoSends((prev) =>
+              upsertFailedUndoSend(prev, {
+                id: entry.sessionId,
+                mailboxId: entry.originMailboxId,
+                subject: entry.payload.subject.trim() || t('sendConfirmNoSubject'),
+                errorMessage: t('undoSendCancelled'),
+                meta: {
+                  draft: mergedDraft,
+                  replyContext: entry.originReplyContext,
+                  chainToken: entry.chainToken,
+                  conflict: null,
+                },
+              }),
+            );
+            setSyncBanner({ state: 'synced', message: t('undoSendCancelled') });
+            return;
+          }
           restoreDraftIntoComposer({
-            draft: mergeQueuedDraftWithLatest(entry),
+            draft: mergedDraft,
             replyContext: entry.originReplyContext,
             chainToken: entry.chainToken,
             conflict: null,
@@ -3249,6 +3309,15 @@ export function MailPage() {
             setComposerConflict(null);
           }}
           onEditDraft={(messageId) => {
+            const pendingCtrl = undoSendControllerRef.current;
+            if (
+              pendingCtrl &&
+              pendingCtrl.status() === 'pending' &&
+              mergeQueuedDraftWithLatest(pendingCtrl.entry.payload).draftId === messageId
+            ) {
+              pendingCtrl.cancel();
+              return;
+            }
             const serverDraft = threadDetailQuery.data?.messages.find(
               (m) => m.id === messageId && m.status === 'draft',
             );
@@ -3264,7 +3333,21 @@ export function MailPage() {
           }}
           onDiscardDraft={(messageId) => {
             const saved = threadDetailQuery.data?.messages.find((m) => m.id === messageId && m.status === 'draft');
-            if (saved) setPendingDiscard({ kind: 'saved', messageId, draftVersion: saved.draftVersion });
+            if (!saved) return;
+            const pendingCtrl = undoSendControllerRef.current;
+            if (pendingCtrl && pendingCtrl.status() === 'pending') {
+              const pendingMerged = mergeQueuedDraftWithLatest(pendingCtrl.entry.payload);
+              if (pendingMerged.draftId === messageId) {
+                pendingCtrl.cancel();
+                setPendingDiscard({
+                  kind: 'saved',
+                  messageId,
+                  draftVersion: Math.max(saved.draftVersion, pendingMerged.draftVersion),
+                });
+                return;
+              }
+            }
+            setPendingDiscard({ kind: 'saved', messageId, draftVersion: saved.draftVersion });
           }}
           onDiscardComposer={() =>
             setPendingDiscard({ kind: 'composer', sessionId: composerSessionIdRef.current })

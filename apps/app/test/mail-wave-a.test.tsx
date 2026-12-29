@@ -56,6 +56,7 @@ import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
 import {
   createUndoSendController,
   mergeDraftWithSavedMetadata,
+  pickNewerSavedDraft,
   remainingUndoSeconds,
   removeFailedUndoSend,
   upsertFailedUndoSend,
@@ -319,6 +320,17 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
     expect(merged.draftVersion).toBe(3);
     expect(merged.draftContentHash).toBe('hash-v3');
     expect(merged.attachments.map((a) => a.id)).toEqual(['att-1']);
+
+    const newerSession = pickNewerSavedDraft(
+      { draftId: 'msg-1', threadId: 'th-1', draftVersion: 2, draftContentHash: 'h2', attachments: [] },
+      { draftId: 'msg-1', threadId: 'th-1', draftVersion: 4, draftContentHash: 'h4', attachments: [] },
+    );
+    expect(newerSession?.draftVersion).toBe(4);
+    const newerToken = pickNewerSavedDraft(
+      { draftId: 'msg-1', threadId: 'th-1', draftVersion: 5, draftContentHash: 'h5', attachments: [] },
+      { draftId: 'msg-1', threadId: 'th-1', draftVersion: 4, draftContentHash: 'h4', attachments: [] },
+    );
+    expect(newerToken?.draftVersion).toBe(5);
   });
 
   it('keeps failed background sends isolated and removes only explicit id', () => {

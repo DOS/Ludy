@@ -24,6 +24,18 @@ export interface SavedDraftMetadata {
  * Shared by Undo restore and failed-send recovery so neither path ever creates a duplicate draft
  * or regresses draftVersion.
  */
+export function pickNewerSavedDraft(
+  tokenEntry: SavedDraftMetadata | undefined,
+  sessionEntry: SavedDraftMetadata | undefined,
+): SavedDraftMetadata | undefined {
+  if (!tokenEntry) return sessionEntry;
+  if (!sessionEntry) return tokenEntry;
+  if (tokenEntry.draftId === sessionEntry.draftId) {
+    return tokenEntry.draftVersion > sessionEntry.draftVersion ? tokenEntry : sessionEntry;
+  }
+  return sessionEntry;
+}
+
 export function mergeDraftWithSavedMetadata(
   baseDraft: MailComposerDraft,
   latestSaved: SavedDraftMetadata | undefined,
