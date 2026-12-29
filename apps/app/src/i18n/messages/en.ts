@@ -26817,7 +26817,7 @@ export const en = {
       customerRequired: 'Select or add a customer before creating a quote.',
       dealSectionLabel: 'Linked deal',
       dealModeLabel: 'Choose how to link a deal',
-      existingDealsCount: '{count, plural, one {# deal} other {# deals}}',
+      existingDealsCount: '{count} deals',
       loadingDeals: 'Checking deals for this customer...',
       dealsLoadError: 'Could not load deals for this customer.',
       modeExisting: 'Use existing deal',

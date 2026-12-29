@@ -390,10 +390,9 @@ describe('QuoteCreateDialog (#13863)', () => {
       'existing deal select visible',
     );
 
-    const html = container.innerHTML;
-    expect(html).not.toContain(' title=');
-    expect(html).not.toMatch(/[—–]/);
-    expect(html).toContain('max-md:min-h-11');
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+    expect(container.textContent).not.toMatch(/[—–]/);
+    expect(container.querySelector('[data-testid="quote-create-submit"]')!.className).toContain('max-md:min-h-11');
     expect((container.querySelector('[data-testid="quote-create-currency"]') as FakeDomNode).value).toBe('USD');
 
     // Override currency and verify mismatch hint appears.
@@ -491,7 +490,8 @@ describe('QuoteCreateDialog (#13863)', () => {
       expect(mutationErrors).toHaveLength(1);
       expect((mutationErrors[0] as { code?: string; status?: number }).code).toBe('MFA_REQUIRED');
       expect((mutationErrors[0] as { code?: string; status?: number }).status).toBe(403);
-      expect(container.innerHTML).toContain(`/acme/deals/${CREATED_DEAL.id}?tab=quotes`);
+      const partialNotice = container.querySelector('[data-testid="quote-create-partial-deal-notice"]');
+      expect(partialNotice?.querySelector('a')?.getAttribute('href')).toBe(`/acme/deals/${CREATED_DEAL.id}?tab=quotes`);
       expect((container.querySelector('[data-testid="quote-create-mode-new"]') as FakeDomNode).disabled).toBe(true);
       expect(container.querySelector('[data-testid="quote-create-submit"]')!.textContent).toBe('Retry draft quote');
 
@@ -609,5 +609,55 @@ describe('QuoteCreateDialog (#13863)', () => {
       resolveSave(makeDraftQuote(OPEN_DEAL.id, PARTY_WITH_DEAL.id, 'USD'));
     });
     await waitUntil(() => onCreated.mock.calls.length === 1, 'onCreated after deferred save resolves');
+  });
+
+  it('refreshes caches without navigating when unmounted while save is pending', async () => {
+    let resolveSave!: (quote: Quote) => void;
+    const promise = new Promise<Quote>((resolve) => {
+      resolveSave = resolve;
+    });
+    state.quoteSaveDeferred = { promise, resolve: resolveSave, reject: () => undefined };
+    const onOpenChange = vi.fn();
+    const onCreated = vi.fn();
+    const { container, root } = mount(domHarness);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.queryClient}>
+          <I18nProvider>
+            <QuoteCreateDialog
+              open
+              onOpenChange={onOpenChange}
+              slug="acme"
+              orgBaseCurrency="EUR"
+              onCreated={onCreated}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="pick-party-with-deal"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="quote-create-deal-select"]') !== null,
+      'existing deal select visible',
+    );
+    await act(async () => {
+      submitForm(container.querySelector('[data-testid="quote-create-form"]')!);
+    });
+    await waitUntil(() => state.quoteSaveCalls.length === 1, 'save started');
+
+    // Simulate browser Back unmounting the dialog before the request completes.
+    await act(async () => {
+      root.render(null);
+    });
+    await act(async () => {
+      resolveSave(makeDraftQuote(OPEN_DEAL.id, PARTY_WITH_DEAL.id, 'USD'));
+    });
+    await waitUntil(() => state.refreshQuotesCalls === 1, 'cache refreshed after unmount');
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

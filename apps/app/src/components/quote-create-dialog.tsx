@@ -214,10 +214,8 @@ function QuoteCreateDialogBody({
     onSettled: () => {
       onBusyChange(false);
     },
-    onSuccess: ({ quote }) => {
+    onSuccess: () => {
       refreshQuoteQueries();
-      onClose();
-      onCreated(quote);
     },
   });
 
@@ -255,14 +253,22 @@ function QuoteCreateDialogBody({
       if (formRef.current) focusFirstInvalid(formRef.current);
       return;
     }
-    createMutation.mutate({
-      mode: effectiveMode,
-      partyId: party.id,
-      existingDealId: effectiveMode === 'existing' ? (selectedDeal?.id ?? null) : null,
-      newDealTitle: effectiveDealTitle.trim(),
-      currency: effectiveCurrency,
-      notes: notes.trim(),
-    });
+    createMutation.mutate(
+      {
+        mode: effectiveMode,
+        partyId: party.id,
+        existingDealId: effectiveMode === 'existing' ? (selectedDeal?.id ?? null) : null,
+        newDealTitle: effectiveDealTitle.trim(),
+        currency: effectiveCurrency,
+        notes: notes.trim(),
+      },
+      {
+        onSuccess: ({ quote }) => {
+          onClose();
+          onCreated(quote);
+        },
+      },
+    );
   };
 
   const displayError = createMutation.error;
