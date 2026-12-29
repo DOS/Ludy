@@ -59,7 +59,7 @@ export const hrmVi = {
       {
         id: 'bang-luong-va-hach-toan',
         title: 'Bảng lương nháp, bảo hiểm, thuế và phân quyền kín lương',
-        lead: 'Tính nháp trên quy tắc đang chờ kế toán xác nhận. Chủ doanh nghiệp xem chi tiết; khi mở chốt kỳ, kế toán chỉ thấy tổng.',
+        lead: 'Tính nháp trên quy tắc đang chờ kế toán xác nhận. Chủ doanh nghiệp xem chi tiết; khi tính năng chốt kỳ ra mắt, kế toán chỉ thấy tổng.',
         points: [
           'Tính nháp lương gộp, 5 quỹ BHXH/BHYT/BHTN, giảm trừ gia cảnh, thuế TNCN, lương tháng 13 và trợ cấp thôi việc',
           'Phân quyền kín lương cá nhân: chỉ chủ doanh nghiệp và quản trị viên mở được chi tiết lương từng người',
@@ -124,7 +124,7 @@ export const hrmVi = {
       },
       {
         title: 'Công ty có kế toán nội bộ hoặc dịch vụ',
-        body: 'Chủ công ty giữ bảng lương nháp chi tiết ở Ludy HRM; khi mở chốt kỳ lương, kế toán chỉ xem tổng chi phí theo bộ phận.',
+        body: 'Chủ công ty giữ bảng lương nháp chi tiết ở Ludy HRM; khi tính năng chốt kỳ lương ra mắt, kế toán chỉ xem tổng chi phí theo bộ phận.',
       },
       {
         title: 'Đội ngũ tự cài đặt',
@@ -185,12 +185,12 @@ export const hrmVi = {
       lyNote: 'Mã E1 tăng ca tăng 24% so với tháng 09 nhưng vẫn dưới trần 40 giờ. Hợp đồng thử việc mã E3 còn 9 ngày.',
       privacyBadge: 'Không gửi tên thật, CCCD hay số tài khoản cho AI',
       handoffTitle: 'Hạch toán sang Ludy Finance (sắp ra mắt)',
-      handoffSub: 'Minh họa bút toán tổng hợp khi mở chốt kỳ lương',
+      handoffSub: 'Minh họa bút toán tổng hợp khi tính năng chốt kỳ lương ra mắt',
       handoffLines: [
         ['Chi phí lương & bảo hiểm theo bộ phận', '222.748.000 ₫'],
         ['Phải trả lương (167,1 tr), BHXH & thuế (55,6 tr)', '222.748.000 ₫'],
       ],
-      gateNote: 'Khi mở chốt lương, kế toán chỉ thấy tổng bộ phận, không lộ lương cá nhân',
+      gateNote: 'Khi tính năng chốt kỳ lương ra mắt, kế toán chỉ thấy tổng bộ phận, không lộ lương cá nhân',
     },
     records: {
       title: 'Hồ sơ mã hóa riêng & theo dõi hợp đồng',

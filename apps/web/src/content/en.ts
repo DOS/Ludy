@@ -520,7 +520,7 @@ export const en: Dictionary = {
         { action: 'Parse XML/PDF invoices, run 5 checks, and draft entries', owner: `${N.finance}`, tier: 'autonomous' as const },
         { action: 'Triage inbox threads, flag payroll variances, and review clauses', owner: `${N.sales} · ${N.finance} · ${N.gm}`, tier: 'autonomous' as const },
         { action: 'Send customer replies, email campaigns, and social posts (1-click)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
-        { action: 'Post journal entries to ledger (2FA); pay-run close opens after confirmation', owner: `${N.finance}`, tier: 'approval' as const },
+        { action: 'Post journal entries to ledger (2FA); pay-run close opens after rule confirmation', owner: `${N.finance}`, tier: 'approval' as const },
         { action: 'Edit or delete posted books and sealed contracts', owner: 'Kernel', tier: 'locked' as const },
         { action: 'Invite members, alter roles, raise budget, or disable kill switch', owner: 'Kernel', tier: 'locked' as const },
       ],
