@@ -1548,12 +1548,8 @@ export const messengerMessageDelete = defineCommand({
       .returning(MESSAGE_COLUMNS)
       .executeTakeFirstOrThrow()) as MessageRow;
 
-    const editedAtts =
-      updated.has_attachments && updated.deleted_at === null
-        ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [updated.id])).get(updated.id) ?? []
-        : [];
     ctx.audit({ channelId: updated.channel_id, messageId: updated.id });
-    return toMessageView(updated, [], null, editedAtts);
+    return toMessageView(updated, [], null);
   },
 });
 
