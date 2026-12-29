@@ -109,14 +109,14 @@ function isOuterWrapped(
       core.length >= 2 &&
       leadStars % 2 === 1 &&
       trailStars % 2 === 1 &&
-      findInlineCloseItalic(core, 1) === core.length - 1
+      computeItalicMatches(core).get(0) === core.length - 1
     );
   }
   if (core.length < len * 2 || !core.startsWith(marker) || !core.endsWith(marker)) {
     return false;
   }
   const ch = kind === 'bold' ? '*' : '~';
-  return findInlineCloseDouble(core, len, ch) === core.length - len;
+  return computeDoubleDelimiterMatches(core, ch).get(0) === core.length - len;
 }
 
 function wrapSingleSegment(
@@ -277,13 +277,164 @@ function toggleCodeBlock(edit: MessengerTextEdit): MessengerTextEdit {
   };
 }
 
+const FORMAT_MARKER_RUNS = ['***', '**', '~~', '*', '`'] as const;
+
+function countTrailingChar(value: string, ch: string): number {
+  let count = 0;
+  while (value.length - count - 1 >= 0 && value[value.length - count - 1] === ch) count += 1;
+  return count;
+}
+
+function countLeadingChar(value: string, ch: string): number {
+  let count = 0;
+  while (count < value.length && value[count] === ch) count += 1;
+  return count;
+}
+
+function countStandaloneMarkerOnLine(lineBefore: string, marker: string): number {
+  const ch = marker[0]!;
+  const targetLen = marker.length;
+  let count = 0;
+  let i = 0;
+  while (i < lineBefore.length) {
+    if (ch !== '`' && lineBefore[i] === '`') {
+      i = skipInlineCodeSpan(lineBefore, i, null, 0);
+      continue;
+    }
+    if (lineBefore[i] === ch) {
+      let runEnd = i + 1;
+      while (runEnd < lineBefore.length && lineBefore[runEnd] === ch) runEnd += 1;
+      const runLen = runEnd - i;
+      if (runLen === targetLen) count += 1;
+      i = runEnd;
+      continue;
+    }
+    i += 1;
+  }
+  return count;
+}
+
+/**
+ * Returns true when triggering the `@` button should insert a separating space before `@`.
+ * Avoids inserting a leading space directly inside empty/paired inline format markers
+ * (e.g. `**|**`, `*|*`, `~~|~~`, `` `|` ``, `***|***`) so Markdown formatting stays valid.
+ */
+export function needsSpaceBeforeMentionTrigger(before: string, after: string): boolean {
+  if (before.length === 0 || /\s$/.test(before)) return false;
+  const last = before[before.length - 1];
+  const next = after[0];
+  if (last === next && (last === '*' || last === '~' || last === '`')) {
+    const trailLen = countTrailingChar(before, last);
+    const leadLen = countLeadingChar(after, last);
+    if (trailLen === leadLen) {
+      if (last === '`') return false;
+      if (last === '*' && trailLen >= 1 && trailLen <= 3) return false;
+      if (last === '~' && trailLen === 2) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Detects an immediately-following closing format marker (`***`, `**`, `~~`, `*`, or backtick run)
+ * when the caret sits inside an unclosed matching opener on the current line.
+ */
+function detectClosingFormatMarkerWithSkip(
+  lineBefore: string,
+  after: string,
+  consumed: ReadonlyMap<string, number>,
+): string | null {
+  if (after.length === 0) return null;
+
+  if (after[0] === '`') {
+    const leadLen = countLeadingChar(after, '`');
+    const marker = '`'.repeat(leadLen);
+    const remaining = countStandaloneMarkerOnLine(lineBefore, marker) - (consumed.get(marker) ?? 0);
+    return remaining > 0 && remaining % 2 === 1 ? marker : null;
+  }
+
+  for (const marker of FORMAT_MARKER_RUNS) {
+    if (marker === '`') continue;
+    const ch = marker[0]!;
+    if (after[0] !== ch) continue;
+    if (countLeadingChar(after, ch) !== marker.length) continue;
+    const remaining = countStandaloneMarkerOnLine(lineBefore, marker) - (consumed.get(marker) ?? 0);
+    if (remaining > 0 && remaining % 2 === 1) {
+      return marker;
+    }
+  }
+  return null;
+}
+
+export function detectClosingFormatMarker(before: string, after: string): string | null {
+  if (after.length === 0) return null;
+  const lineStart = before.lastIndexOf('\n') + 1;
+  // Strip any leading list/quote prefix so a `* ` bullet marker is never counted as an italic opener.
+  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
+  return detectClosingFormatMarkerWithSkip(lineBefore, after, new Map());
+}
+
+/**
+ * Inserts a picked `@mention` cleanly when sitting directly before one or more closing inline format
+ * markers (e.g. `**@|**`, `** @|**`, `**~~@|~~**`, `` **`@|`** ``, `~~@|~~`, `*@|*`, `` `@|` ``) by
+ * placing the trailing space outside all matched closing markers and trimming any stray space
+ * immediately after an empty innermost opener.
+ * Returns null if no closing marker applies so callers can fall back to standard `insertMentionToken`.
+ */
+export function insertMentionInsideFormatMarkers(
+  text: string,
+  start: number,
+  end: number,
+  displayName: string,
+  maxLength = 10_000,
+): { nextText: string; nextCursor: number; token: string } | null {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
+  const consumed = new Map<string, number>();
+  const closingMarkers: string[] = [];
+  let afterRest = after;
+
+  while (afterRest.length > 0) {
+    const marker = detectClosingFormatMarkerWithSkip(lineBefore, afterRest, consumed);
+    if (!marker) break;
+    closingMarkers.push(marker);
+    consumed.set(marker, (consumed.get(marker) ?? 0) + 1);
+    afterRest = afterRest.slice(marker.length);
+  }
+  if (closingMarkers.length === 0) return null;
+
+  const firstMarker = closingMarkers[0]!;
+  const closingSuffix = closingMarkers.join('');
+  const cleanName = displayName.normalize('NFC').trim().replace(/\s+/g, ' ');
+  if (cleanName.length === 0) return null;
+  const token = `@${cleanName}`;
+  const safeBefore =
+    lineBefore.endsWith(`${firstMarker} `) &&
+    countStandaloneMarkerOnLine(lineBefore, firstMarker) % 2 === 1
+      ? before.slice(0, -1)
+      : before;
+  const trailing = afterRest.length > 0 && /^\s/.test(afterRest) ? '' : ' ';
+  const nextText = `${safeBefore}${token}${closingSuffix}${trailing}${afterRest}`;
+  if (nextText.length > maxLength) return null;
+  const cursorAdvance =
+    trailing.length > 0 ? 1 : afterRest[0] === ' ' || afterRest[0] === '\t' ? 1 : 0;
+  const nextCursor = safeBefore.length + token.length + closingSuffix.length + cursorAdvance;
+  return { nextText, nextCursor, token };
+}
+
 function toggleBulletList(edit: MessengerTextEdit): MessengerTextEdit {
   const [from, to] = lineSpan(edit.value, edit.start, edit.end);
   const rawLines = edit.value.slice(from, to).split('\n');
-  const allBullets = rawLines.every((l) => BULLET_PREFIX_RE.test(l));
-  const nextLines = rawLines.map((l) =>
-    allBullets ? l.replace(BULLET_PREFIX_RE, '') : `- ${l.replace(ANY_LIST_PREFIX_RE, '')}`,
-  );
+  const nonEmptyLines = rawLines.filter((l) => l.trim().length > 0);
+  if (nonEmptyLines.length === 0 && rawLines.length > 1) return edit;
+  const hasNonEmpty = nonEmptyLines.length > 0;
+  const allBullets = hasNonEmpty && nonEmptyLines.every((l) => BULLET_PREFIX_RE.test(l));
+  const nextLines = rawLines.map((l) => {
+    if (hasNonEmpty && l.trim().length === 0) return l;
+    return allBullets ? l.replace(BULLET_PREFIX_RE, '') : `- ${l.replace(ANY_LIST_PREFIX_RE, '')}`;
+  });
   const nextBlock = nextLines.join('\n');
   const value = edit.value.slice(0, from) + nextBlock + edit.value.slice(to);
   if (edit.start === edit.end) {
@@ -299,10 +450,17 @@ function toggleBulletList(edit: MessengerTextEdit): MessengerTextEdit {
 function toggleNumberedList(edit: MessengerTextEdit): MessengerTextEdit {
   const [from, to] = lineSpan(edit.value, edit.start, edit.end);
   const rawLines = edit.value.slice(from, to).split('\n');
-  const allNumbered = rawLines.every((l) => NUMBERED_PREFIX_RE.test(l));
-  const nextLines = rawLines.map((l, idx) =>
-    allNumbered ? l.replace(NUMBERED_PREFIX_RE, '') : `${idx + 1}. ${l.replace(ANY_LIST_PREFIX_RE, '')}`,
-  );
+  const nonEmptyLines = rawLines.filter((l) => l.trim().length > 0);
+  if (nonEmptyLines.length === 0 && rawLines.length > 1) return edit;
+  const hasNonEmpty = nonEmptyLines.length > 0;
+  const allNumbered = hasNonEmpty && nonEmptyLines.every((l) => NUMBERED_PREFIX_RE.test(l));
+  let itemNumber = 0;
+  const nextLines = rawLines.map((l) => {
+    if (hasNonEmpty && l.trim().length === 0) return l;
+    if (allNumbered) return l.replace(NUMBERED_PREFIX_RE, '');
+    itemNumber += 1;
+    return `${itemNumber}. ${l.replace(ANY_LIST_PREFIX_RE, '')}`;
+  });
   const nextBlock = nextLines.join('\n');
   const value = edit.value.slice(0, from) + nextBlock + edit.value.slice(to);
   if (edit.start === edit.end) {
@@ -400,8 +558,13 @@ export type MessengerMarkdownBlock =
   | { readonly kind: 'ul'; readonly items: readonly string[] }
   | { readonly kind: 'ol'; readonly start: number; readonly items: readonly MessengerOrderedListItem[] };
 
+export interface MessengerMarkdownBlockWithMask {
+  readonly block: MessengerMarkdownBlock;
+  readonly masks: readonly string[];
+}
+
 export type MessengerInlineNode =
-  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'text'; readonly text: string; readonly codeMasked?: boolean | undefined }
   | { readonly kind: 'code'; readonly code: string }
   | { readonly kind: 'bold'; readonly children: readonly MessengerInlineNode[] }
   | { readonly kind: 'italic'; readonly children: readonly MessengerInlineNode[] }
@@ -410,6 +573,8 @@ export type MessengerInlineNode =
 
 const SAFE_LINK_RE = /^https?:\/\/[^\s<>()[\]"']+$/i;
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+const LETTER_CHAR_RE = /\p{L}/u;
+const MAX_NESTED_DOUBLE_DEPTH = 2;
 // Match stripMarkdownCodePreservingOffsets (client + backend) so mention detection and rendering always agree on fences.
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)\s*$/;
@@ -439,38 +604,69 @@ function isClosingFence(line: string, markerChar: '`' | '~', markerLen: number):
   return match[1][0] === markerChar && match[1].length >= markerLen;
 }
 
-/** Parses a Messenger message body into safe structural blocks in linear O(N) time. */
-export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdownBlock[] {
-  const cleaned = stripUnsafeControls(rawText).replace(/\r\n|\r/g, '\n');
+function parseBlocksInternal(
+  cleaned: string,
+  masked: string | null,
+): MessengerMarkdownBlockWithMask[] {
   if (cleaned.length === 0) return [];
   const lines = cleaned.split('\n');
-  const blocks: MessengerMarkdownBlock[] = [];
+  const lineOffsets: number[] = [];
+  let runningOffset = 0;
+  for (const line of lines) {
+    lineOffsets.push(runningOffset);
+    runningOffset += line.length + 1;
+  }
+
+  const results: MessengerMarkdownBlockWithMask[] = [];
 
   let paragraphLines: string[] = [];
+  let paragraphMasks: string[] = [];
   let quoteLines: string[] = [];
+  let quoteMasks: string[] = [];
   let ulItems: string[] = [];
+  let ulMasks: string[] = [];
   let olItems: MessengerOrderedListItem[] = [];
+  let olMasks: string[] = [];
   let olStart = 1;
+
+  const maskSlice = (start: number, end: number): string =>
+    masked !== null ? masked.slice(start, end) : cleaned.slice(start, end);
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
-    blocks.push({ kind: 'paragraph', lines: paragraphLines });
+    results.push({
+      block: { kind: 'paragraph', lines: paragraphLines },
+      masks: masked !== null ? [paragraphMasks.join('\n')] : [],
+    });
     paragraphLines = [];
+    paragraphMasks = [];
   };
   const flushQuote = () => {
     if (quoteLines.length === 0) return;
-    blocks.push({ kind: 'quote', lines: quoteLines });
+    results.push({
+      block: { kind: 'quote', lines: quoteLines },
+      masks: masked !== null ? [quoteMasks.join('\n')] : [],
+    });
     quoteLines = [];
+    quoteMasks = [];
   };
   const flushUl = () => {
     if (ulItems.length === 0) return;
-    blocks.push({ kind: 'ul', items: ulItems });
+    results.push({
+      block: { kind: 'ul', items: ulItems },
+      masks: masked !== null ? ulMasks : [],
+    });
     ulItems = [];
+    ulMasks = [];
   };
   const flushOl = () => {
     if (olItems.length === 0) return;
-    blocks.push({ kind: 'ol', start: olStart, items: olItems });
+    results.push({
+      block: { kind: 'ol', start: olStart, items: olItems },
+      masks: masked !== null ? olMasks : [],
+    });
     olItems = [];
+    olMasks = [];
     olStart = 1;
   };
   const flushAll = () => {
@@ -483,6 +679,7 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
   let idx = 0;
   while (idx < lines.length) {
     const line = lines[idx]!;
+    const lineOffset = lineOffsets[idx]!;
 
     const fenceOpen = FENCE_OPEN_RE.exec(line);
     if (fenceOpen && fenceOpen[1]) {
@@ -511,7 +708,7 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
         codeLines.push(candidate);
         idx += 1;
       }
-      blocks.push({ kind: 'codeBlock', code: codeLines.join('\n'), lang });
+      results.push({ block: { kind: 'codeBlock', code: codeLines.join('\n'), lang }, masks: [] });
       continue;
     }
 
@@ -526,7 +723,12 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
       flushParagraph();
       flushUl();
       flushOl();
-      quoteLines.push(quoteMatch[1] ?? '');
+      const content = quoteMatch[1] ?? '';
+      quoteLines.push(content);
+      if (masked !== null) {
+        const contentStart = lineOffset + line.length - content.length;
+        quoteMasks.push(maskSlice(contentStart, lineOffset + line.length));
+      }
       idx += 1;
       continue;
     }
@@ -536,7 +738,12 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
       flushParagraph();
       flushQuote();
       flushOl();
-      ulItems.push(bulletMatch[1]);
+      const content = bulletMatch[1];
+      ulItems.push(content);
+      if (masked !== null) {
+        const contentStart = lineOffset + line.length - content.length;
+        ulMasks.push(maskSlice(contentStart, lineOffset + line.length));
+      }
       idx += 1;
       continue;
     }
@@ -551,7 +758,12 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
       if (olItems.length === 0) {
         olStart = itemValue;
       }
-      olItems.push({ value: itemValue, text: orderedMatch[2] });
+      const content = orderedMatch[2];
+      olItems.push({ value: itemValue, text: content });
+      if (masked !== null) {
+        const contentStart = lineOffset + line.length - content.length;
+        olMasks.push(maskSlice(contentStart, lineOffset + line.length));
+      }
       idx += 1;
       continue;
     }
@@ -560,11 +772,35 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
     flushUl();
     flushOl();
     paragraphLines.push(line);
+    if (masked !== null) {
+      paragraphMasks.push(maskSlice(lineOffset, lineOffset + line.length));
+    }
     idx += 1;
   }
 
   flushAll();
-  return blocks;
+  return results;
+}
+
+/** Parses a Messenger message body into safe structural blocks in linear O(N) time. */
+export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdownBlock[] {
+  const cleaned = stripUnsafeControls(rawText).replace(/\r\n|\r/g, '\n');
+  return parseBlocksInternal(cleaned, null).map((entry) => entry.block);
+}
+
+/**
+ * Parses blocks while preserving whole-body code-mask slices so cross-block inline code spans
+ * (e.g. `` - `a\n- @Vy b` ``) keep exact mention masking parity with `stripMarkdownCodePreservingOffsets`.
+ */
+export function parseMessengerMarkdownBlocksWithCodeMask(
+  rawText: string,
+  stripCode: (text: string) => string,
+): MessengerMarkdownBlockWithMask[] {
+  const cleaned = stripUnsafeControls(rawText.normalize('NFC')).replace(/\r\n|\r/g, '\n');
+  if (cleaned.length === 0) return [];
+  const candidateMask = stripCode(cleaned);
+  const masked = candidateMask.length === cleaned.length ? candidateMask : null;
+  return parseBlocksInternal(cleaned, masked);
 }
 
 function hasWordBoundaryBefore(text: string, index: number): boolean {
@@ -577,9 +813,39 @@ function hasWordBoundaryAfter(text: string, endIndex: number): boolean {
   return !WORD_CHAR_RE.test(text[endIndex] ?? '');
 }
 
-function skipInlineCodeSpan(text: string, start: number): number {
-  let tickLen = 1;
-  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1;
+function canAttemptInlineOpen(text: string, openIndex: number, runEnd: number): boolean {
+  if (hasWordBoundaryBefore(text, openIndex)) return true;
+  // Intraword openers require a preceding letter AND a following word character so footnote/required
+  // markers (`Họ tên*, SĐT*, email*`) and math punctuation (`a*(b)*(c)`) never open emphasis.
+  return LETTER_CHAR_RE.test(text[openIndex - 1] ?? '') && WORD_CHAR_RE.test(text[runEnd] ?? '');
+}
+
+function isInlineBoundaryPairAllowed(text: string, openIndex: number, closeRunEnd: number): boolean {
+  const openBound = hasWordBoundaryBefore(text, openIndex);
+  const closeBound = hasWordBoundaryAfter(text, closeRunEnd);
+  if (openBound && closeBound) return true;
+  if (!openBound && !closeBound) return false;
+  if (!openBound) return LETTER_CHAR_RE.test(text[openIndex - 1] ?? '');
+  return LETTER_CHAR_RE.test(text[closeRunEnd] ?? '');
+}
+
+function isRangeCodeMaskedInWholeBody(
+  text: string,
+  from: number,
+  to: number,
+  wholeMasked: string,
+  maskBaseOffset: number,
+): boolean {
+  for (let k = from; k < to; k += 1) {
+    const ch = text[k];
+    if (ch !== ' ' && ch !== '\n' && wholeMasked[maskBaseOffset + k] === ch) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findMatchingBacktickClose(text: string, start: number, tickLen: number): number {
   const needle = '`'.repeat(tickLen);
   let close = text.indexOf(needle, start + tickLen);
   while (close !== -1) {
@@ -588,70 +854,223 @@ function skipInlineCodeSpan(text: string, start: number): number {
     if (!beforeTick && !afterTick) break;
     close = text.indexOf(needle, close + tickLen);
   }
-  return close !== -1 ? close + tickLen : start + tickLen;
+  return close;
 }
 
-function findInlineCloseDouble(text: string, start: number, ch: '*' | '~'): number {
-  let i = start;
+function skipInlineCodeSpan(
+  text: string,
+  start: number,
+  wholeMasked: string | null,
+  maskBaseOffset: number,
+): number {
+  let tickLen = 1;
+  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1;
+  const close = findMatchingBacktickClose(text, start, tickLen);
+  if (close === -1) return start + tickLen;
+  if (
+    wholeMasked !== null &&
+    !isRangeCodeMaskedInWholeBody(text, start, close + tickLen, wholeMasked, maskBaseOffset)
+  ) {
+    // Backtick closed a span opened in an earlier block; skip only this run so later code/mentions stay aligned.
+    return start + tickLen;
+  }
+  return close + tickLen;
+}
+
+/**
+ * Precomputes balanced double-delimiter matches (`**` or `~~`) in a single O(N) pass using a stack
+ * so nested spans (`****a** and **b****`), partial-word spans (`hel**lo**`), and unbalanced/intraword
+ * noise (`**Lưu ý: **quan trọng** và **gấp**`, `foo**bar**baz and **x**`) never suppress later spans.
+ */
+function computeDoubleDelimiterMatches(
+  text: string,
+  ch: '*' | '~',
+  wholeMasked: string | null = null,
+  maskBaseOffset = 0,
+): Map<number, number> {
+  const matches = new Map<number, number>();
+  const stack: number[] = [];
+  let i = 0;
+
   while (i < text.length) {
     if (text[i] === '`') {
-      i = skipInlineCodeSpan(text, i);
+      i = skipInlineCodeSpan(text, i, wholeMasked, maskBaseOffset);
       continue;
     }
     if (text[i] === ch && text[i + 1] === ch) {
       let runEnd = i + 2;
       while (runEnd < text.length && text[runEnd] === ch) runEnd += 1;
-      const closeAt = runEnd - 2;
-      if (closeAt > start && !isSpace(text[closeAt - 1]) && hasWordBoundaryAfter(text, runEnd)) {
-        return closeAt;
+      const runLen = runEnd - i;
+      const pairs = Math.floor(runLen / 2);
+      const canClose = i > 0 && !isSpace(text[i - 1]);
+      const canOpen = runEnd < text.length && !isSpace(text[runEnd]);
+      const offsetOdd = runLen % 2;
+
+      let remainingPairs = pairs;
+      let rejectedClose = false;
+
+      if (canClose) {
+        let closeIdx = i + offsetOdd;
+        while (remainingPairs > 0 && stack.length > 0) {
+          const openIndex = stack[stack.length - 1]!;
+          if (isInlineBoundaryPairAllowed(text, openIndex, runEnd)) {
+            stack.pop();
+            matches.set(openIndex, closeIdx);
+            closeIdx += 2;
+            remainingPairs -= 1;
+          } else {
+            // Only discard an intraword opener that failed its closing boundary check (e.g. `foo**bar**baz`);
+            // keep word-boundary openers (e.g. `**Size 2**3 cm**`) on the stack so valid later closes match.
+            if (!hasWordBoundaryBefore(text, openIndex)) {
+              stack.pop();
+            }
+            rejectedClose = true;
+            break;
+          }
+        }
+      }
+
+      if (canOpen && !rejectedClose && remainingPairs > 0 && canAttemptInlineOpen(text, i, runEnd)) {
+        const pushStart = runEnd - remainingPairs * 2 - offsetOdd;
+        for (let p = 0; p < remainingPairs; p += 1) {
+          stack.push(pushStart + p * 2);
+        }
+      }
+
+      i = runEnd;
+      continue;
+    }
+    i += 1;
+  }
+
+  return matches;
+}
+
+/**
+ * Precomputes single-asterisk italic matches in a single O(N) pass using a stack.
+ * Even `*` runs (`**`, `****`) are skipped as bold markers; odd runs contribute one italic `*`.
+ * Guarantees strictly linear time even on repeated rejected candidates (e.g. ` *a*1`).
+ */
+function computeItalicMatches(
+  text: string,
+  wholeMasked: string | null = null,
+  maskBaseOffset = 0,
+): Map<number, number> {
+  const matches = new Map<number, number>();
+  const stack: number[] = [];
+  let i = 0;
+
+  while (i < text.length) {
+    if (text[i] === '`') {
+      i = skipInlineCodeSpan(text, i, wholeMasked, maskBaseOffset);
+      continue;
+    }
+    if (text[i] === '*') {
+      let runEnd = i + 1;
+      while (runEnd < text.length && text[runEnd] === '*') runEnd += 1;
+      const runLen = runEnd - i;
+      if (runLen % 2 === 1) {
+        const canClose = i > 0 && !isSpace(text[i - 1]);
+        const canOpen = runEnd < text.length && !isSpace(text[runEnd]);
+        let closed = false;
+        let rejectedClose = false;
+
+        if (canClose && stack.length > 0) {
+          const openIndex = stack[stack.length - 1]!;
+          if (isInlineBoundaryPairAllowed(text, openIndex, runEnd)) {
+            stack.pop();
+            matches.set(openIndex, runEnd - 1);
+            closed = true;
+          } else {
+            if (!hasWordBoundaryBefore(text, openIndex)) {
+              stack.pop();
+            }
+            rejectedClose = true;
+          }
+        }
+
+        if (canOpen && !closed && !rejectedClose && canAttemptInlineOpen(text, i, runEnd)) {
+          stack.push(i);
+        }
       }
       i = runEnd;
       continue;
     }
     i += 1;
   }
-  return -1;
-}
 
-function findInlineCloseItalic(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    if (text[i] === '`') {
-      i = skipInlineCodeSpan(text, i);
-      continue;
-    }
-    if (text[i] === '*' && text[i + 1] === '*') {
-      i += 2;
-      continue;
-    }
-    if (text[i] === '*' && i > start && !isSpace(text[i - 1]) && hasWordBoundaryAfter(text, i + 1)) {
-      return i;
-    }
-    i += 1;
-  }
-  return -1;
+  return matches;
 }
 
 interface InlineParseOptions {
-  readonly allowBold: boolean;
+  readonly boldDepth: number;
   readonly allowItalic: boolean;
-  readonly allowStrike: boolean;
+  readonly strikeDepth: number;
   readonly allowLink: boolean;
 }
 
-function parseInlineWithOptions(text: string, options: InlineParseOptions): MessengerInlineNode[] {
+interface InlineMatchTables {
+  boldMatches: Map<number, number> | null;
+  strikeMatches: Map<number, number> | null;
+}
+
+function pushPlainWithMask(
+  nodes: MessengerInlineNode[],
+  text: string,
+  from: number,
+  to: number,
+  wholeMasked: string | null,
+  maskBaseOffset: number,
+): void {
+  if (to <= from) return;
+  if (wholeMasked === null) {
+    nodes.push({ kind: 'text', text: text.slice(from, to) });
+    return;
+  }
+  let runStart = from;
+  let runMasked = wholeMasked[maskBaseOffset + from] !== text[from];
+  for (let k = from + 1; k < to; k += 1) {
+    const curMasked = wholeMasked[maskBaseOffset + k] !== text[k];
+    if (curMasked !== runMasked) {
+      nodes.push({
+        kind: 'text',
+        text: text.slice(runStart, k),
+        ...(runMasked ? { codeMasked: true } : {}),
+      });
+      runStart = k;
+      runMasked = curMasked;
+    }
+  }
+  nodes.push({
+    kind: 'text',
+    text: text.slice(runStart, to),
+    ...(runMasked ? { codeMasked: true } : {}),
+  });
+}
+
+function parseInlineWithOptions(
+  text: string,
+  options: InlineParseOptions,
+  wholeMasked: string | null,
+  maskBaseOffset: number,
+  matchBaseOffset: number,
+  rootText: string,
+  tables: InlineMatchTables,
+): MessengerInlineNode[] {
   const nodes: MessengerInlineNode[] = [];
   let plainStart = 0;
   let i = 0;
   let noMoreBacktick = false;
-  let noMoreBold = !options.allowBold;
-  let noMoreItalic = !options.allowItalic;
-  let noMoreStrike = !options.allowStrike;
   let noMoreLink = !options.allowLink;
+  // Compute italic matches per slice (not rootText) so trailing `*` inside a bold/strike slice
+  // (e.g. `**bold *both***`) resolves cleanly. Bounded by MAX_NESTED_DOUBLE_DEPTH, so still O(N).
+  let localItalicMatches: Map<number, number> | null = null;
+  const allowBold = options.boldDepth < MAX_NESTED_DOUBLE_DEPTH;
+  const allowStrike = options.strikeDepth < MAX_NESTED_DOUBLE_DEPTH;
+  const allowItalic = options.allowItalic;
 
   const flushPlain = (to: number) => {
-    if (to <= plainStart) return;
-    nodes.push({ kind: 'text', text: text.slice(plainStart, to) });
+    pushPlainWithMask(nodes, text, plainStart, to, wholeMasked, maskBaseOffset);
   };
 
   while (i < text.length) {
@@ -660,16 +1079,18 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
     if (ch === '`' && !noMoreBacktick) {
       let tickLen = 1;
       while (i + tickLen < text.length && text[i + tickLen] === '`') tickLen += 1;
-      const needle = '`'.repeat(tickLen);
-      let close = text.indexOf(needle, i + tickLen);
-      while (close !== -1) {
-        const beforeTick = close > 0 && text[close - 1] === '`';
-        const afterTick = close + tickLen < text.length && text[close + tickLen] === '`';
-        if (!beforeTick && !afterTick) break;
-        close = text.indexOf(needle, close + tickLen);
-      }
+      const close = findMatchingBacktickClose(text, i, tickLen);
       if (close === -1) {
         if (tickLen === 1) noMoreBacktick = true;
+        i += tickLen;
+        continue;
+      }
+      if (
+        wholeMasked !== null &&
+        !isRangeCodeMaskedInWholeBody(text, i, close + tickLen, wholeMasked, maskBaseOffset)
+      ) {
+        // Closing backtick from a cross-block code span: never pair it with a later backtick in this item
+        // (e.g. `` - `a\n- b` @Ly `c` `` must keep `@Ly` outside code and render `c` as code).
         i += tickLen;
         continue;
       }
@@ -685,81 +1106,116 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
     }
 
     if (ch === '~' && text[i + 1] === '~') {
-      if (
-        !noMoreStrike &&
-        hasWordBoundaryBefore(text, i) &&
-        i + 2 < text.length &&
-        !isSpace(text[i + 2])
-      ) {
-        const close = findInlineCloseDouble(text, i + 2, '~');
-        if (close !== -1) {
-          flushPlain(i);
-          nodes.push({
-            kind: 'strike',
-            children: parseInlineWithOptions(text.slice(i + 2, close), {
-              ...options,
-              allowStrike: false,
-            }),
-          });
-          i = close + 2;
-          plainStart = i;
-          continue;
+      if (allowStrike && i + 2 < text.length && !isSpace(text[i + 2])) {
+        if (tables.strikeMatches === null) {
+          tables.strikeMatches = computeDoubleDelimiterMatches(
+            rootText,
+            '~',
+            wholeMasked,
+            maskBaseOffset - matchBaseOffset,
+          );
         }
-        noMoreStrike = true;
+        const absClose = tables.strikeMatches.get(matchBaseOffset + i);
+        if (absClose !== undefined) {
+          const close = absClose - matchBaseOffset;
+          if (close > i + 2 && close <= text.length - 2) {
+            flushPlain(i);
+            nodes.push({
+              kind: 'strike',
+              children: parseInlineWithOptions(
+                text.slice(i + 2, close),
+                {
+                  ...options,
+                  strikeDepth: options.strikeDepth + 1,
+                },
+                wholeMasked,
+                maskBaseOffset + i + 2,
+                matchBaseOffset + i + 2,
+                rootText,
+                tables,
+              ),
+            });
+            i = close + 2;
+            plainStart = i;
+            continue;
+          }
+        }
       }
       i += 2;
       continue;
     }
 
     if (ch === '*' && text[i + 1] === '*') {
-      if (
-        !noMoreBold &&
-        hasWordBoundaryBefore(text, i) &&
-        i + 2 < text.length &&
-        !isSpace(text[i + 2])
-      ) {
-        const close = findInlineCloseDouble(text, i + 2, '*');
-        if (close !== -1) {
-          flushPlain(i);
-          nodes.push({
-            kind: 'bold',
-            children: parseInlineWithOptions(text.slice(i + 2, close), {
-              ...options,
-              allowBold: false,
-            }),
-          });
-          i = close + 2;
-          plainStart = i;
-          continue;
+      if (allowBold && i + 2 < text.length && !isSpace(text[i + 2])) {
+        if (tables.boldMatches === null) {
+          tables.boldMatches = computeDoubleDelimiterMatches(
+            rootText,
+            '*',
+            wholeMasked,
+            maskBaseOffset - matchBaseOffset,
+          );
         }
-        noMoreBold = true;
+        const absClose = tables.boldMatches.get(matchBaseOffset + i);
+        if (absClose !== undefined) {
+          const close = absClose - matchBaseOffset;
+          if (close > i + 2 && close <= text.length - 2) {
+            flushPlain(i);
+            nodes.push({
+              kind: 'bold',
+              children: parseInlineWithOptions(
+                text.slice(i + 2, close),
+                {
+                  ...options,
+                  boldDepth: options.boldDepth + 1,
+                },
+                wholeMasked,
+                maskBaseOffset + i + 2,
+                matchBaseOffset + i + 2,
+                rootText,
+                tables,
+              ),
+            });
+            i = close + 2;
+            plainStart = i;
+            continue;
+          }
+        }
       }
       i += 2;
       continue;
     }
 
     if (ch === '*' && text[i + 1] !== '*') {
-      if (
-        !noMoreItalic &&
-        hasWordBoundaryBefore(text, i) &&
-        i + 1 < text.length &&
-        !isSpace(text[i + 1])
-      ) {
-        const close = findInlineCloseItalic(text, i + 1);
-        if (close !== -1) {
+      if (allowItalic && i + 1 < text.length && !isSpace(text[i + 1])) {
+        if (localItalicMatches === null) {
+          localItalicMatches = computeItalicMatches(text, wholeMasked, maskBaseOffset);
+        }
+        const close = localItalicMatches.get(i);
+        if (close !== undefined && close > i + 1 && close <= text.length - 1) {
           flushPlain(i);
+          const childText = text.slice(i + 1, close);
+          // Compute fresh match tables on the italic child slice so trailing bold inside italic
+          // (e.g. `*italic **both***`) resolves relative to the child slice without losing its close.
+          // Because italic cannot nest, child slices are disjoint and total work stays linear O(N).
           nodes.push({
             kind: 'italic',
-            children: parseInlineWithOptions(text.slice(i + 1, close), {
-              ...options,
-              allowItalic: false,
-            }),
+            children: parseInlineWithOptions(
+              childText,
+              {
+                ...options,
+                allowItalic: false,
+              },
+              wholeMasked,
+              maskBaseOffset + i + 1,
+              0,
+              childText,
+              { boldMatches: null, strikeMatches: null },
+            ),
           });
           i = close + 1;
           plainStart = i;
           continue;
         }
-        noMoreItalic = true;
       }
       i += 1;
       continue;
@@ -802,10 +1258,44 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
 /** Parses inline Messenger Markdown (bold, italic, strike, code, safe http(s) links) in O(N) time. */
 export function parseMessengerInlineNodes(text: string): MessengerInlineNode[] {
   if (text.length === 0) return [];
-  return parseInlineWithOptions(text, {
-    allowBold: true,
-    allowItalic: true,
-    allowStrike: true,
-    allowLink: true,
-  });
+  return parseInlineWithOptions(
+    text,
+    {
+      boldDepth: 0,
+      allowItalic: true,
+      strikeDepth: 0,
+      allowLink: true,
+    },
+    null,
+    0,
+    0,
+    text,
+    { boldMatches: null, strikeMatches: null },
+  );
+}
+
+/**
+ * Parses inline Messenger Markdown while tagging text segments masked by whole-body code spans
+ * so cross-block inline code (e.g. `` - `a\n- @Vy b` ``) never renders false `@mention` pills.
+ */
+export function parseMessengerInlineNodesWithCodeMask(
+  text: string,
+  maskedText: string | undefined,
+): MessengerInlineNode[] {
+  if (text.length === 0) return [];
+  const useMask = maskedText !== undefined && maskedText.length === text.length && maskedText !== text;
+  return parseInlineWithOptions(
+    text,
+    {
+      boldDepth: 0,
+      allowItalic: true,
+      strikeDepth: 0,
+      allowLink: true,
+    },
+    useMask ? maskedText : null,
+    0,
+    0,
+    text,
+    { boldMatches: null, strikeMatches: null },
+  );
 }
