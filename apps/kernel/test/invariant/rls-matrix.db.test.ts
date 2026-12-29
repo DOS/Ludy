@@ -321,6 +321,8 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13588 (Vy Workspace v2 Slice 4, Step 0; Refs #13271): per-member Vy topic channels, sealed to the owning member in a user context only (own_member_vy_channel). Lands before its table.
+  'ludy_kernel.member_vy_channel',
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
@@ -578,6 +580,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_nav_prefs', () => 'false'], // A member's own pinned AppRail sub-apps preference (#12196); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
+  ['ludy_kernel.member_vy_channel', () => 'false'], // A member's own Vy topic channels (#13588, Step 0); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
   ['ludy_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
   ['ludy_kernel.native_push_device', () => 'false'], // A member's own mobile native push registrations (#4883): device token bound to session_id, read by that member alone in a user context; an agent context reads none.
@@ -912,6 +915,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_kernel.member_coworker_attachment', 'false'],
   // A member's own external coworker chat threads (#5681): the member alone, in a user context; worker system context and agents read and write nothing.
   ['ludy_kernel.member_coworker_thread', 'false'],
+  // A member's own Vy topic channels (#13588, Step 0): the member alone, in a user context; worker system context and agents read and write nothing.
+  ['ludy_kernel.member_vy_channel', 'false'],
   ['ludy_kernel.member_vy_memory', 'false'],
   // One run's result for one member (ADR-0049 decision 3): the member's alone, the system context's included; only named definers expire or purge it.
   ['ludy_kernel.member_vy_result', 'false'],
@@ -10719,6 +10724,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A permission one member holds or lacks beyond their role presets (ADR-0049 decision 10): written only by the audited command kernel.member.permission.set, so tenant roles write it through that command, not directly.
   'ludy_kernel.member_permission_override': {
     make: (o) => ({ row: { org_id: o.id, user_id: o.owner, permission: 'vy.use', allowed: 'false', set_by: o.owner } }),
+  },
+  // A member's own Vy topic channel (#13588, Step 0): sealed to that member by a restrictive own_member_vy_channel policy (user context only),
+  // with column-level UPDATE (name, scope_project_id, scope_app, archived_at, updated_at) granted to ludy_tenant. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.member_vy_channel': {
+    update: { set: 'name = name', blindSet: "name = 'rls-blind-probe'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        member_user_id: o.owner,
+        name: `RLS matrix channel ${tag()}`,
+      },
+    }),
   },
   // What Vy keeps about one member (ADR-0049 decision 3): an entry the member made or confirmed, sealed to that member by a restrictive policy.
   'ludy_kernel.member_vy_memory': {
