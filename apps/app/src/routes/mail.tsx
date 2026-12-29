@@ -191,6 +191,18 @@ export function MailPage() {
   const savePendingRef = useRef(false);
   const sendInFlightRef = useRef(false);
   const draftOpQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const draftStateBySessionRef = useRef<
+    Map<
+      number,
+      {
+        draftId: string;
+        threadId: string | null;
+        draftVersion: number;
+        draftContentHash: string;
+        attachments: MailComposerDraft['attachments'];
+      }
+    >
+  >(new Map());
   const activeAttachmentUploadsRef = useRef(0);
   const uploadFailureCounterRef = useRef(0);
   const lastUploadErrorRef = useRef<string | null>(null);
@@ -847,6 +859,31 @@ export function MailPage() {
       });
   }, [activeMailbox, invalidateMailQueries, search.thread, threadDetailQuery.data?.thread]);
 
+  const recordSessionDraftState = useCallback(
+    (
+      sessionId: number,
+      entry: {
+        draftId: string;
+        threadId: string | null;
+        draftVersion: number;
+        draftContentHash: string;
+        attachments: MailComposerDraft['attachments'];
+      },
+    ) => {
+      const map = draftStateBySessionRef.current;
+      const existing = map.get(sessionId);
+      if (existing && existing.draftId === entry.draftId && existing.draftVersion > entry.draftVersion) {
+        return;
+      }
+      map.set(sessionId, entry);
+      if (map.size > 8) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+      }
+    },
+    [],
+  );
+
   // Save draft helper (used for manual save, debounced auto-save, overwrite, and pre-send freeze).
   const saveDraftMutation = useMutation({
     mutationFn: async ({
@@ -886,6 +923,7 @@ export function MailPage() {
         }
         const sameSession = sessionId === composerSessionIdRef.current;
         const latest = sameSession ? latestDraftRef.current : null;
+        const recorded = !sameSession ? draftStateBySessionRef.current.get(sessionId) : undefined;
         const effectiveDraft =
           latest &&
           (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
@@ -901,7 +939,23 @@ export function MailPage() {
                 attachments:
                   latest.draftVersion > draft.draftVersion ? latest.attachments : draft.attachments,
               }
-            : draft;
+            : recorded &&
+                (!draft.draftId || draft.draftId === recorded.draftId)
+              ? {
+                  ...draft,
+                  draftId: recorded.draftId,
+                  threadId: recorded.threadId ?? draft.threadId ?? null,
+                  draftVersion: Math.max(draft.draftVersion, recorded.draftVersion),
+                  draftContentHash:
+                    recorded.draftVersion >= draft.draftVersion
+                      ? recorded.draftContentHash
+                      : draft.draftContentHash,
+                  attachments:
+                    recorded.draftVersion > draft.draftVersion
+                      ? recorded.attachments
+                      : draft.attachments,
+                }
+              : draft;
 
         const finalBody = applySignature
           ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
@@ -953,6 +1007,13 @@ export function MailPage() {
             ? { attachments: attachmentsPayload }
             : {}),
         });
+        recordSessionDraftState(sessionId, {
+          draftId: saved.message.id,
+          threadId: saved.threadId,
+          draftVersion: saved.draftVersion,
+          draftContentHash: saved.draftContentHash,
+          attachments: effectiveDraft.attachments,
+        });
         if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
           latestDraftRef.current = {
             ...latestDraftRef.current,
@@ -1002,7 +1063,12 @@ export function MailPage() {
       invalidateMailQueries();
     },
     onError: (err, vars) => {
-      if (vars.sessionId !== composerSessionIdRef.current) return;
+      if (vars.sessionId !== composerSessionIdRef.current) {
+        if (vars.explicit) {
+          setActionError(errorMessage(err));
+        }
+        return;
+      }
       const msg = errorMessage(err);
       const conflict = extractDraftConflict(err, msg);
       if (conflict) {
@@ -1256,6 +1322,7 @@ export function MailPage() {
         // Read and encode file bytes before joining the unified draft FIFO queue
         // so no await occurs between acquiring the slot, reading draftVersion, and uploading.
         const buffer = await file.arrayBuffer();
+        if (sessionId !== composerSessionIdRef.current) return;
         const contentBase64 = arrayBufferToBase64(buffer);
         const previousOp = draftOpQueueRef.current;
         let releaseOp: () => void = () => undefined;
@@ -1264,12 +1331,12 @@ export function MailPage() {
         });
         try {
           await previousOp.catch(() => undefined);
+          if (sessionId !== composerSessionIdRef.current) return;
           if (autosaveTimerRef.current) {
             clearTimeout(autosaveTimerRef.current);
             autosaveTimerRef.current = null;
             pendingAutosaveSessionAfterUploadRef.current = sessionId;
           }
-          if (sessionId !== composerSessionIdRef.current) return;
           const currentDraft = latestDraftRef.current ?? composerDraft;
           if (!currentDraft) return;
           if (composerConflictRef.current) {
@@ -1305,7 +1372,6 @@ export function MailPage() {
             contentBase64,
             expectedDraftVersion: draftVersion,
           });
-          if (sessionId !== composerSessionIdRef.current) return;
           const uploadedAttachment = {
             id: uploaded.attachment.id,
             filename: uploaded.attachment.filename,
@@ -1314,6 +1380,28 @@ export function MailPage() {
             sha256: uploaded.attachment.sha256,
             storageKey: uploaded.attachment.storageKey,
           };
+          const priorSessionAttachments =
+            sessionId === composerSessionIdRef.current && latestDraftRef.current
+              ? latestDraftRef.current.attachments
+              : (draftStateBySessionRef.current.get(sessionId)?.attachments ??
+                currentDraft.attachments);
+          const mergedSessionAttachments = priorSessionAttachments.some(
+            (a) => a.id === uploadedAttachment.id,
+          )
+            ? priorSessionAttachments
+            : [...priorSessionAttachments, uploadedAttachment];
+          recordSessionDraftState(sessionId, {
+            draftId: messageId,
+            threadId:
+              draftThreadId ??
+              draftStateBySessionRef.current.get(sessionId)?.threadId ??
+              currentDraft.threadId ??
+              null,
+            draftVersion: uploaded.draftVersion,
+            draftContentHash: uploaded.draftContentHash,
+            attachments: mergedSessionAttachments,
+          });
+          if (sessionId !== composerSessionIdRef.current) return;
           if (latestDraftRef.current) {
             const hasAtt = latestDraftRef.current.attachments.some(
               (a) => a.id === uploadedAttachment.id,
@@ -1389,14 +1477,21 @@ export function MailPage() {
             autosaveTimerRef.current === null &&
             sessionId === composerSessionIdRef.current &&
             !composerConflictRef.current &&
-            latestDraftRef.current?.draftId
+            latestDraftRef.current
           ) {
             scheduleDebouncedAutosave(sessionId, 500);
           }
         }
       }
     },
-    [activeMailboxId, composerDraft, saveDraftMutation, scheduleDebouncedAutosave, t],
+    [
+      activeMailboxId,
+      composerDraft,
+      recordSessionDraftState,
+      saveDraftMutation,
+      scheduleDebouncedAutosave,
+      t,
+    ],
   );
 
   const handleDownloadAttachment = useCallback(
