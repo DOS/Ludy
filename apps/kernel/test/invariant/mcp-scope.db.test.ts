@@ -387,6 +387,14 @@ const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 // `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857), and `kernel.mcp.today:ludy.read` / `kernel.mcp.proposals:ludy.read` / `kernel.mcp.tasks:ludy.read` (#13268, Step 0 #13270) graduated into REACHABLE in Step 1.
 const KERNEL_READS_PENDING: readonly string[] = [];
 
+// Step 0 two-step allowance (#13753, Wave 37-3): strictly read-only, PDPL-safe HRM company-grant MCP reads (counts, masked aliases, and day buckets only; zero salary/ID/bank/contact PII, zero sensitive or pre-exit undisclosed journey items, zero HR write tools).
+// Optional before Step 1 registers them; graduates into REACHABLE in Step 1.
+const HR_READS: readonly string[] = [
+  'hr.mcp.pending_approvals:ludy.read',
+  'hr.mcp.lifecycle_alerts:ludy.read',
+  'hr.mcp.journey_gaps:ludy.read',
+];
+
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
 
@@ -610,7 +618,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n) && !KERNEL_WAKE_READS_PENDING.includes(n) && !KERNEL_READS_PENDING.includes(n) && !MEMBER_PRIVATE_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n) && !KERNEL_WAKE_READS_PENDING.includes(n) && !KERNEL_READS_PENDING.includes(n) && !MEMBER_PRIVATE_READS.includes(n) && !HR_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
