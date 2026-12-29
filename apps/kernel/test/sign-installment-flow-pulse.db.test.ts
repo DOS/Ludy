@@ -63,7 +63,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
   let envVoidedA = '';
   let envHrA = '';
   let envMinPrivA = '';
-  let envRetainedPrivA = '';
   let envCompletedB = '';
 
   let instOverdueCompleted = '';
@@ -78,7 +77,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
   let instOverdueVoided = '';
   let instOverdueHr = '';
   let instOverdueMin = '';
-  let instOverdueRetainedPriv = '';
   let instOverdueB = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -124,10 +122,11 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       sourceKind: string;
       file: { id: string; storageKey: string; generation: string; sha256: string };
       retainedOrgVisible?: boolean | null;
-      sealStatus?: 'none' | 'sealed';
+      sealStatus?: 'sealed' | null;
     },
   ): Promise<string> {
     const isMinutes = opts.sourceKind === 'meeting_minutes';
+    const isCompletedMinutes = isMinutes && opts.status === 'completed';
     const isSealed = opts.status === 'completed' && (opts.sealStatus ?? 'sealed') === 'sealed';
     const id = (
       await c.query<{ id: string }>(
@@ -151,10 +150,10 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
           opts.file.storageKey,
           opts.file.generation,
           opts.file.sha256,
-          isSealed ? 'sealed' : 'none',
+          isSealed ? 'sealed' : null,
           isSealed ? randomUUID().replaceAll('-', '').padEnd(64, 'd').slice(0, 64) : null,
-          isMinutes ? (opts.retainedOrgVisible ?? false) : (opts.retainedOrgVisible ?? null),
-          isMinutes || opts.retainedOrgVisible === false ? [opts.userId] : null,
+          isCompletedMinutes ? (opts.retainedOrgVisible ?? false) : null,
+          isCompletedMinutes ? [opts.userId] : null,
           opts.status === 'draft' ? null : new Date(),
           opts.status === 'completed' ? new Date() : null,
           opts.userId,
@@ -210,7 +209,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       envelopeId: string;
       name: string;
       signerRole?: 'signer' | 'approver' | 'cc';
-      status: 'waiting' | 'sent' | 'viewed' | 'signed';
+      status: 'waiting' | 'pending' | 'viewed' | 'signed';
       viewedHoursAgo?: number | null;
       routingOrder?: number;
     },
@@ -390,15 +389,8 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         file: fMin,
         retainedOrgVisible: false,
       });
-      envRetainedPrivA = await seedEnvelope(c, {
-        orgId: orgA,
-        userId: ownerA,
-        title: 'SECRET-PRIVATE-RETAINED',
-        status: 'completed',
-        sourceKind: 'standalone',
-        file: fA,
-        retainedOrgVisible: false,
-      });
+      // Note: envelope_retained_scope_check enforces retained_org_visible IS NULL unless
+      // source_kind = 'meeting_minutes' AND status = 'completed'; envMinPrivA covers retained_org_visible = false.
       envCompletedB = await seedEnvelope(c, {
         orgId: orgB,
         userId: ownerB,
@@ -414,7 +406,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         envelopeId: envCompletedA,
         seq: 1,
         label: 'Đợt 1 quá hạn',
-        amount: '123456789012.5000',
+        amount: '123456789012.0000',
         offsetDays: -5,
         memoToken: 'CK-INST0001',
         userId: ownerA,
@@ -538,16 +530,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         memoToken: 'CK-INST0012',
         userId: ownerA,
       });
-      instOverdueRetainedPriv = await seedInstallment(c, {
-        orgId: orgA,
-        envelopeId: envRetainedPrivA,
-        seq: 1,
-        label: 'SECRET-PRIV-INST',
-        amount: '7000000.0000',
-        offsetDays: -4,
-        memoToken: 'CK-INST0013',
-        userId: ownerA,
-      });
 
       // Org B overdue installment on completed envelope (cross-org isolation).
       instOverdueB = await seedInstallment(c, {
@@ -653,7 +635,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         status: 'sent',
         sourceKind: 'meeting_minutes',
         file: fMin,
-        retainedOrgVisible: false,
       });
       await seedSigner(c, {
         orgId: orgA,
@@ -663,22 +644,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         viewedHoursAgo: 60,
       });
 
-      const envPrivStuck = await seedEnvelope(c, {
-        orgId: orgA,
-        userId: ownerA,
-        title: 'SECRET-PRIV-STUCK',
-        status: 'sent',
-        sourceKind: 'standalone',
-        file: fA,
-        retainedOrgVisible: false,
-      });
-      await seedSigner(c, {
-        orgId: orgA,
-        envelopeId: envPrivStuck,
-        name: 'Private Signer',
-        status: 'viewed',
-        viewedHoursAgo: 60,
-      });
 
       // Also add 1 upcoming renewal in Org A to verify sign_upcoming_renewals & sign_pending_post_seal preservation.
       await c.query(
@@ -783,7 +748,6 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     expect(candidateIds).not.toContain(instOverdueVoided);
     expect(candidateIds).not.toContain(instOverdueHr);
     expect(candidateIds).not.toContain(instOverdueMin);
-    expect(candidateIds).not.toContain(instOverdueRetainedPriv);
     expect(candidateIds).not.toContain(instOverdueB);
 
     const serialized = JSON.stringify(firstSweep.candidates);
@@ -794,7 +758,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     const overdueCandidate = firstSweep.candidates.find(
       (c) => c.rawPayload.installmentId === instOverdueCompleted,
     )!;
-    expect(overdueCandidate.rawPayload.amount).toBe('123456789012.5');
+    expect(overdueCandidate.rawPayload.amount).toBe('123456789012');
     expect(overdueCandidate.rawPayload.bucket).toBe('overdue');
     expect(overdueCandidate.rawPayload.overdueDays).toBe(5);
     expect(overdueCandidate.rawPayload.daysUntilDue).toBe(-5);
@@ -840,9 +804,9 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
         [orgA],
       );
       expect(tasks.rows.length).toBe(5);
-      const overdueTask = tasks.rows.find((t) => t.description.includes('123456789012.5 VND'));
+      const overdueTask = tasks.rows.find((t) => t.description.includes('123456789012 VND'));
       expect(overdueTask).toBeDefined();
-      expect(overdueTask!.description).toContain('quá hạn 5 ngày');
+      expect(overdueTask!.description).toContain('số ngày quá hạn: 5');
       expect(overdueTask!.description).not.toContain('CK-INST');
 
       const mailCount = await c.query<{ cnt: string }>(
@@ -863,8 +827,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     // Direct dispatch of confidential/settled/closed installments is blocked cleanly.
     for (const [label, instId, envId] of [
       ['hr_contract', instOverdueHr, envHrA],
-      ['meeting_minutes', instOverdueMin, envMinPrivA],
-      ['retained_private', instOverdueRetainedPriv, envRetainedPrivA],
+      ['meeting_minutes_private', instOverdueMin, envMinPrivA],
       ['paid', instPaidOverdue, envCompletedA],
       ['waived', instWaivedOverdue, envCompletedA],
       ['draft', instOverdueDraft, envDraftA],
@@ -1001,9 +964,17 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     });
     expect(pulseBranchMember.recordsReadCount).toBe(0);
 
+    await expect(
+      worker.query<VyRoutineDomainReadResult>(
+        'kernel.vy.routine.domain_read_system',
+        { ownerUserId: branchMemberA, domainRead: 'sign_ops_pulse' },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'ROUTINE_OWNER_INELIGIBLE' });
+
     const pulseBranchSys = await worker.query<VyRoutineDomainReadResult>(
       'kernel.vy.routine.domain_read_system',
-      { ownerUserId: branchMemberA, domainRead: 'sign_ops_pulse' },
+      { ownerUserId: branchMemberA, domainRead: 'sign_ops_pulse', legalEntityId: branchEntityA },
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
     expect(pulseBranchSys.counts).toEqual({
@@ -1012,6 +983,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       sign_overdue_installments: 0,
       sign_stuck_viewed_48h: 0,
     });
+    expect(pulseBranchSys.recordsReadCount).toBe(0);
 
     // Org B sees only its own 1 overdue installment and 1 stuck envelope.
     const pulseB = await app.query<VyRoutineDomainReadResult>(

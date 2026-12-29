@@ -719,7 +719,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title:
             'Rà soát đợt thanh toán #{{trigger.installment.seq}} ({{trigger.installment.bucket}}, hạn {{trigger.installment.dueDate}})',
           description:
-            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, quá hạn {{trigger.installment.overdueDays}} ngày). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
+            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
