@@ -9,6 +9,7 @@ import {
   extractDroppedFiles,
   hasDraggedFiles,
   insertPlainTextLink,
+  partitionDroppedFilesBySize,
   validateMailLinkUrl,
 } from '../src/components/mail/mail-composer-format.ts';
 import { MailComposer } from '../src/components/mail/mail-composer.tsx';
@@ -244,6 +245,13 @@ describe('mail-composer-format helpers (#13883)', () => {
         files: [sampleFile] as unknown as FileList,
       }),
     ).toEqual([sampleFile]);
+
+    const smallFile = { name: 'ok.pdf', size: 100 };
+    const largeFile = { name: 'huge.pdf', size: 700 * 1024 + 1 };
+    expect(partitionDroppedFilesBySize([smallFile, largeFile], 700 * 1024)).toEqual({
+      accepted: [smallFile],
+      oversized: [largeFile],
+    });
   });
 });
 
@@ -441,6 +449,60 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
     expect(container.querySelector('[data-testid="mail-composer-dropzone-overlay"]')).toBeNull();
     expect(onDropFiles).toHaveBeenCalledTimes(1);
     expect(onDropFiles).toHaveBeenCalledWith([file]);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('prevents browser navigation and hides drop overlay when read-only, sending, or in conflict', async () => {
+    const { container, root } = createContainer();
+    const onDropFiles = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={SAMPLE_DRAFT}
+          conflict={{ code: 'DRAFT_CONFLICT', message: 'Conflict' }}
+          onDropFiles={onDropFiles}
+          onSend={() => undefined}
+        />,
+      );
+    });
+
+    const composer = container.querySelector('[data-testid="mail-composer"]')!;
+    const dragTransfer = { types: ['Files'], files: [], dropEffect: 'copy' };
+    let enterNotCancelled = true;
+    let overNotCancelled = true;
+    await act(async () => {
+      enterNotCancelled = composer.dispatchEvent({
+        type: 'dragenter',
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dragTransfer,
+      });
+      overNotCancelled = composer.dispatchEvent({
+        type: 'dragover',
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dragTransfer,
+      });
+    });
+    expect(enterNotCancelled).toBe(false);
+    expect(overNotCancelled).toBe(false);
+    expect(dragTransfer.dropEffect).toBe('none');
+    expect(container.querySelector('[data-testid="mail-composer-dropzone-overlay"]')).toBeNull();
+
+    const file = new File(['%PDF-1.7'], 'blocked.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      composer.dispatchEvent({
+        type: 'drop',
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: { types: ['Files'], files: [file] },
+      });
+    });
+    expect(onDropFiles).not.toHaveBeenCalled();
 
     await act(async () => {
       root.unmount();

@@ -566,21 +566,31 @@ export function MailComposer({
     }
   };
 
-  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending;
+  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict;
+
+  useEffect(() => {
+    if (!canDropAttachments && isDraggingFiles) {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    }
+  }, [canDropAttachments, isDraggingFiles]);
 
   const handleComposerDragEnter = (event: DragEvent<HTMLElement>) => {
-    if (!canDropAttachments || !hasDraggedFiles(event.dataTransfer)) return;
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    // Keep the composer as a drop target for file drags so disabled/sending states cannot navigate away.
     event.preventDefault();
+    if (!canDropAttachments) return;
     dragDepthRef.current += 1;
     setIsDraggingFiles(true);
   };
 
   const handleComposerDragOver = (event: DragEvent<HTMLElement>) => {
-    if (!canDropAttachments || !hasDraggedFiles(event.dataTransfer)) return;
+    if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
     if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'copy';
+      event.dataTransfer.dropEffect = canDropAttachments ? 'copy' : 'none';
     }
+    if (!canDropAttachments) return;
     if (!isDraggingFiles) setIsDraggingFiles(true);
   };
 

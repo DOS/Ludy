@@ -11,6 +11,7 @@ export {
   extractDroppedFiles,
   hasDraggedFiles,
   insertPlainTextLink,
+  partitionDroppedFilesBySize,
   validateMailLinkUrl,
   type MailLinkValidationError,
   type MailLinkValidationResult,

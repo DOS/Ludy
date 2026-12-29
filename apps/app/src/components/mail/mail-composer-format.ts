@@ -267,3 +267,23 @@ export function extractDroppedFiles(
   if (!dataTransfer || !dataTransfer.files || !hasDraggedFiles(dataTransfer)) return [];
   return Array.from(dataTransfer.files);
 }
+
+/**
+ * Splits dropped files into accepted and oversized batches synchronously before any async upload starts,
+ * so oversized-file rejections are reported immediately and never lost behind later draft saves.
+ */
+export function partitionDroppedFilesBySize<T extends { size: number }>(
+  files: readonly T[],
+  maxBytes: number,
+): { accepted: T[]; oversized: T[] } {
+  const accepted: T[] = [];
+  const oversized: T[] = [];
+  for (const file of files) {
+    if (file.size > maxBytes) {
+      oversized.push(file);
+    } else {
+      accepted.push(file);
+    }
+  }
+  return { accepted, oversized };
+}

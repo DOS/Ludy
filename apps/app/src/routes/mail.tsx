@@ -38,6 +38,7 @@ import {
   type MailAttachmentPreviewItem,
   type MailAttachmentPreviewKind,
 } from '../components/mail/mail-attachment-preview.tsx';
+import { partitionDroppedFilesBySize } from '../components/mail/mail-composer-format.ts';
 import { buildMailContactSuggestions } from '../components/mail/mail-contact-suggestions.ts';
 import { buildEmlFilename, buildThreadEml, downloadEmlFile } from '../components/mail/mail-export.ts';
 import {
@@ -307,6 +308,7 @@ export function MailPage() {
   const activeAttachmentUploadsRef = useRef(0);
   const uploadFailureCounterRef = useRef(0);
   const lastUploadErrorRef = useRef<string | null>(null);
+  const sessionAttachmentErrorRef = useRef<{ sessionId: number; message: string } | null>(null);
   const pendingAutosaveSessionAfterUploadRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
@@ -1811,6 +1813,7 @@ export function MailPage() {
       setComposerDraft(null);
       latestDraftRef.current = null;
       setComposerConflict(null);
+      sessionAttachmentErrorRef.current = null;
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('sendQueuedAnnouncement') });
       invalidateMailQueries();
@@ -2127,24 +2130,39 @@ export function MailPage() {
     }
   }, [activeMailboxId, activeThreadId, composerDraft, invalidateMailQueries, t]);
 
+  const recordAttachmentError = useCallback(
+    (sessionId: number, msg: string, batchErrors?: string[]) => {
+      uploadFailureCounterRef.current += 1;
+      let combined = msg;
+      if (batchErrors) {
+        if (!batchErrors.includes(msg)) batchErrors.push(msg);
+        combined = batchErrors.join(' ');
+      }
+      lastUploadErrorRef.current = combined;
+      if (sessionId === composerSessionIdRef.current) {
+        sessionAttachmentErrorRef.current = { sessionId, message: combined };
+        setActionError(combined);
+      }
+    },
+    [],
+  );
+
   const uploadSingleAttachmentFile = useCallback(
     async (
       file: File,
       expectedSessionId?: number,
-      deferredErrors?: string[],
+      batchErrors?: string[],
     ): Promise<boolean> => {
-      const reportError = (msg: string) => {
-        if (deferredErrors) {
-          deferredErrors.push(msg);
-        } else {
-          setActionError(msg);
-        }
-      };
       if (!activeMailboxId) return false;
       const sessionId = expectedSessionId ?? composerSessionIdRef.current;
       if (sessionId !== composerSessionIdRef.current) return false;
+      const reportError = (msg: string) => {
+        recordAttachmentError(sessionId, msg, batchErrors);
+      };
       if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
-        reportError(t('attachmentsUploadTooLarge'));
+        reportError(
+          `${t('attachmentsUploadTooLarge')} (${sanitizeAttachmentFilename(file.name)})`,
+        );
         return true;
       }
       if (!latestDraftRef.current && !composerDraft) return false;
@@ -2177,8 +2195,6 @@ export function MailPage() {
           const currentDraft = latestDraftRef.current ?? composerDraft;
           if (!currentDraft) return false;
           if (composerConflictRef.current) {
-            uploadFailureCounterRef.current += 1;
-            lastUploadErrorRef.current = t('attachmentsUploadError');
             reportError(t('attachmentsUploadError'));
             return false;
           }
@@ -2191,6 +2207,7 @@ export function MailPage() {
               draft: currentDraft,
               sessionId,
               skipQueue: true,
+              background: true,
             });
             if (sessionId !== composerSessionIdRef.current) return false;
             messageId = saved.message.id;
@@ -2302,13 +2319,13 @@ export function MailPage() {
         }
       } catch (err) {
         if (sessionId !== composerSessionIdRef.current) return false;
-        uploadFailureCounterRef.current += 1;
         const msg = errorMessage(err);
-        lastUploadErrorRef.current = msg || t('attachmentsUploadError');
         const conflict = extractDraftConflict(err, msg);
         if (conflict) {
           composerConflictRef.current = conflict;
           setComposerConflict(conflict);
+          uploadFailureCounterRef.current += 1;
+          lastUploadErrorRef.current = msg || t('attachmentsUploadError');
           return false;
         }
         reportError(msg || t('attachmentsUploadError'));
@@ -2337,6 +2354,7 @@ export function MailPage() {
     [
       activeMailboxId,
       composerDraft,
+      recordAttachmentError,
       recordSessionDraftState,
       saveDraftMutation,
       scheduleDebouncedAutosave,
@@ -2346,29 +2364,72 @@ export function MailPage() {
 
   const uploadAttachmentFiles = useCallback(
     async (files: readonly File[]) => {
+      if (files.length === 0) return;
       const startSessionId = composerSessionIdRef.current;
-      const deferredErrors: string[] = [];
-      for (const file of files) {
-        if (composerSessionIdRef.current !== startSessionId || composerConflictRef.current) {
+      const batchErrors: string[] = [];
+      const { accepted, oversized } = partitionDroppedFilesBySize(
+        files,
+        MAIL_RPC_ATTACHMENT_MAX_BYTES,
+      );
+      if (oversized.length > 0) {
+        const names = oversized.map((f) => sanitizeAttachmentFilename(f.name)).join(', ');
+        recordAttachmentError(
+          startSessionId,
+          `${t('attachmentsUploadTooLarge')} (${names})`,
+          batchErrors,
+        );
+      }
+      if (composerConflictRef.current && accepted.length > 0) {
+        const skippedNames = accepted.map((f) => sanitizeAttachmentFilename(f.name)).join(', ');
+        recordAttachmentError(
+          startSessionId,
+          `${t('attachmentsUploadError')} (${skippedNames})`,
+          batchErrors,
+        );
+        return;
+      }
+      for (let i = 0; i < accepted.length; i += 1) {
+        if (composerSessionIdRef.current !== startSessionId) {
+          break;
+        }
+        if (composerConflictRef.current) {
+          const skippedNames = accepted
+            .slice(i)
+            .map((f) => sanitizeAttachmentFilename(f.name))
+            .join(', ');
+          recordAttachmentError(
+            startSessionId,
+            `${t('attachmentsUploadError')} (${skippedNames})`,
+            batchErrors,
+          );
           break;
         }
         const okToContinue = await uploadSingleAttachmentFile(
-          file,
+          accepted[i]!,
           startSessionId,
-          deferredErrors,
+          batchErrors,
         );
-        if (!okToContinue) break;
-      }
-      if (
-        deferredErrors.length > 0 &&
-        composerSessionIdRef.current === startSessionId &&
-        !composerConflictRef.current
-      ) {
-        const uniqueErrors = [...new Set(deferredErrors)];
-        setActionError(uniqueErrors.join(' '));
+        if (!okToContinue) {
+          if (
+            composerConflictRef.current &&
+            composerSessionIdRef.current === startSessionId &&
+            i + 1 < accepted.length
+          ) {
+            const skippedNames = accepted
+              .slice(i + 1)
+              .map((f) => sanitizeAttachmentFilename(f.name))
+              .join(', ');
+            recordAttachmentError(
+              startSessionId,
+              `${t('attachmentsUploadError')} (${skippedNames})`,
+              batchErrors,
+            );
+          }
+          break;
+        }
       }
     },
-    [uploadSingleAttachmentFile],
+    [recordAttachmentError, t, uploadSingleAttachmentFile],
   );
 
   const handleFileInputChange = useCallback(
@@ -2695,6 +2756,7 @@ export function MailPage() {
       setComposerDraft(null);
       latestDraftRef.current = null;
       setComposerConflict(null);
+      sessionAttachmentErrorRef.current = null;
       setActionError(null);
 
       // Persist an unsigned copy into the server Drafts queue before the countdown begins
@@ -3128,7 +3190,10 @@ export function MailPage() {
               variant="ghost"
               aria-label={t('closeError')}
               className="max-md:min-h-11 max-md:min-w-11"
-              onClick={() => setActionError(null)}
+              onClick={() => {
+                sessionAttachmentErrorRef.current = null;
+                setActionError(null);
+              }}
             >
               <NavIcon name="close" className="size-3.5" />
             </Button>
@@ -3568,6 +3633,13 @@ export function MailPage() {
             }
           }}
           onSendEmail={(payload) => {
+            if (
+              sessionAttachmentErrorRef.current &&
+              sessionAttachmentErrorRef.current.sessionId === composerSessionIdRef.current
+            ) {
+              setActionError(sessionAttachmentErrorRef.current.message);
+              return;
+            }
             if (autosaveTimerRef.current) {
               clearTimeout(autosaveTimerRef.current);
               autosaveTimerRef.current = null;
