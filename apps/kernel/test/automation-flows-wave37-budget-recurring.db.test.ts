@@ -258,7 +258,8 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
         month: currentMonth,
         threshold: '70',
       });
-      expect(notices.rows[0]?.detail.summary).toContain('75.0%');
+      // Default AI-off fallback must not duplicate the localized base notice.
+      expect(notices.rows[0]?.detail.summary).toBeUndefined();
     });
 
     const candidate = sweep.candidates.find((c) => c.rawPayload.category === 'ads')!;
@@ -455,6 +456,90 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
       { orgId: orgA, actor: asSystem },
     );
     expect(graceCandidates.some((c) => c.templateId === endOfMonthTpl.id && c.month === '2032-01' && c.voucherDate === '2032-01-31')).toBe(true);
+
+    // Negative grace check 1: a day-5 template from the previous month is older than the 5-day window and must NOT backfill.
+    const day5Tpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: entityA1,
+        label: 'Phí ngày 5 tháng trước',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+        active: true,
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const graceCheckNoDay5 = await worker.execute<FlowRecurringExpenseCandidate[]>(
+      'finance.flow.recurring_candidates',
+      { legalEntityId: entityA1, asOfDate: '2032-02-02', leadDays: 0, limit: 25 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(graceCheckNoDay5.some((c) => c.templateId === day5Tpl.id && c.month === '2032-01')).toBe(false);
+
+    // Negative grace check 2: never backfill bills before the flow's enabledSinceDate or template created_at.
+    const graceBlockedByEnabled = await worker.execute<FlowRecurringExpenseCandidate[]>(
+      'finance.flow.recurring_candidates',
+      { legalEntityId: entityA1, asOfDate: '2032-02-02', enabledSinceDate: '2032-02-01', leadDays: 0, limit: 25 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(graceBlockedByEnabled.some((c) => c.templateId === endOfMonthTpl.id && c.month === '2032-01')).toBe(false);
+
+    // Daily retry backoff test using a dedicated due template: a failed run 1h ago suppresses immediate retry,
+    // while the same failed run aged past 24h yields :r1.
+    const retryTpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: entityA1,
+        label: 'Phí thử nghiệm retry',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '300000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const retryKeyBase = `sched:${flow.id}:rec:${retryTpl.id.replace(/-/g, '').toLowerCase()}:${currentMonth}`;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, flow_id, flow_version, trigger_event_id, trigger_event_type, idempotency_key,
+           causation_root_event_id, acting_user_id, status, reason_code, started_at, finished_at
+         ) VALUES (
+           $1, $2, 1, $3, 'finance.recurring_expense.due', $4,
+           $3, $5, 'failed', 'PERIOD_LOCKED', pg_catalog.now() - interval '1 hour', pg_catalog.now() - interval '1 hour'
+         )`,
+        [orgA, flow.id, randomUUID(), retryKeyBase, ownerA],
+      );
+    });
+    const sweepRecentFail = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepRecentFail.candidates.some((c) => c.idempotencyKey.startsWith(retryKeyBase))).toBe(false);
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.automation_flow_run
+            SET started_at = pg_catalog.now() - interval '25 hours',
+                finished_at = pg_catalog.now() - interval '25 hours'
+          WHERE org_id = $1 AND flow_id = $2 AND idempotency_key = $3`,
+        [orgA, flow.id, retryKeyBase],
+      );
+    });
+    const sweepRetryDue = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepRetryDue.candidates.some((c) => c.idempotencyKey === `${retryKeyBase}:r1`)).toBe(true);
 
     // Direct duplicate dispatch with a fresh triggerEventId is refused without incrementing consecutive_fails.
     const dupDispatch = await worker.execute<FlowDispatchResult>(

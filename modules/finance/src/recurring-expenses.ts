@@ -667,6 +667,7 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
     legalEntityId: zId.nullable().optional(),
     month: zExpenseBudgetMonth.optional(),
     asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    enabledSinceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     leadDays: z.number().int().min(0).max(14).default(0),
     limit: z.number().int().min(1).max(50).default(25),
     excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
@@ -679,15 +680,15 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
     const baseMonth = input.month ?? today.slice(0, 7);
     const cutoffDate = addDaysIso(today, input.leadDays);
     const cutoffMonth = cutoffDate.slice(0, 7);
+    const graceMinDate = addDaysIso(today, -5);
     const dayOfToday = Number(today.slice(8, 10));
-    // When no explicit month is given: include the previous month during the first 5 days
-    // so end-of-month templates (day 28..31) survive brief outages, and include the next
-    // month when leadDays crosses a month boundary.
-    const monthsToCheck: string[] = [];
+    // Always evaluate the current month first so grace-window catch-ups never starve bills due today.
+    // For the previous month (days 1..5), only surface recent bills (voucherDate >= today - 5 days),
+    // never before the template existed or before the flow was enabled.
+    const monthsToCheck: string[] = [baseMonth];
     if (!input.month && dayOfToday >= 1 && dayOfToday <= 5) {
       monthsToCheck.push(prevMonthYm(baseMonth));
     }
-    monthsToCheck.push(baseMonth);
     if (!input.month && cutoffMonth > baseMonth) {
       monthsToCheck.push(cutoffMonth);
     }
@@ -712,6 +713,7 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
 
     const results: FlowRecurringExpenseCandidate[] = [];
     for (const month of monthsToCheck) {
+      const isPrevGraceMonth = month < baseMonth;
       for (const entity of entityIds) {
         if (results.length >= input.limit) break;
         const { rows } = await sql<{
@@ -727,6 +729,7 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
           day_of_month: number;
           cost_object_kind: CostObjectKind | null;
           cost_object_code: string | null;
+          created_vn_date: string;
         }>`
           SELECT
             t.id,
@@ -740,7 +743,8 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
             t.cash_account,
             t.day_of_month,
             t.cost_object_kind,
-            t.cost_object_code
+            t.cost_object_code,
+            pg_catalog.to_char(t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS created_vn_date
           FROM ludy_finance.recurring_expense_template t
           WHERE t.org_id = ${ctx.orgId}
             AND t.legal_entity_id = ${entity}
@@ -763,6 +767,11 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
           if (results.length >= input.limit) break;
           const voucherDate = clampDayToMonth(month, Number(row.day_of_month));
           if (voucherDate > cutoffDate) continue;
+          if (isPrevGraceMonth) {
+            if (voucherDate < graceMinDate) continue;
+            if (row.created_vn_date > voucherDate) continue;
+            if (input.enabledSinceDate && voucherDate < input.enabledSinceDate) continue;
+          }
           const runKey = `${compactUuid(row.id)}:${month}`.toLowerCase();
           if (excludedRunKeys.has(runKey)) continue;
           const costObject = costObjectOf(row) ?? null;

@@ -4971,6 +4971,7 @@ export const flowDispatch = defineCommand({
                   ? { subject: 'Ludy Flow', body: fallbackText }
                   : { fields: {} };
           stepOutputs.set(step.id, new Map(Object.entries(fallbackOutput)));
+          priorStepModes.set(step.id, 'ai_fallback');
           if (fallbackTainted) taintedStepIds.add(step.id);
           await insertStepRun({
             stepIndex,
@@ -5703,9 +5704,15 @@ export const flowDispatch = defineCommand({
             if (typeof threshold === 'number' && Number.isFinite(threshold)) {
               detail.threshold = String(threshold);
             }
-            // Surface the guarded AI or deterministic fallback summary directly in the owner's notice.
-            for (const stepMap of stepOutputs.values()) {
-              const maybeSummary = stepMap.get('summary');
+            // Surface the guarded AI output or a custom fallback text in the owner's notice.
+            // Default deterministic fallback stays omitted because the localized base notice already states the threshold.
+            for (const priorStep of steps) {
+              const mode = priorStepModes.get(priorStep.id);
+              const hasCustomFallback =
+                typeof priorStep.config.fallbackText === 'string' &&
+                priorStep.config.fallbackText.trim().length > 0;
+              if (mode !== 'ai_executed' && !(mode === 'ai_fallback' && hasCustomFallback)) continue;
+              const maybeSummary = stepOutputs.get(priorStep.id)?.get('summary');
               if (typeof maybeSummary === 'string' && maybeSummary.trim().length > 0) {
                 detail.summary = maybeSummary.trim().slice(0, 480);
               }
@@ -5786,6 +5793,7 @@ export const flowDispatch = defineCommand({
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
         'RECURRING_ALREADY_GENERATED',
+        'PERIOD_LOCKED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -7608,8 +7616,8 @@ export const flowScheduleCandidates = defineCommand({
             : 0;
         const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:rec:`;
-        const { rows: existingRuns } = await sql<{ idempotency_key: string; status: string }>`
-          SELECT r.idempotency_key, r.status
+        const { rows: existingRuns } = await sql<{ idempotency_key: string; status: string; started_at: Date | string }>`
+          SELECT r.idempotency_key, r.status, r.started_at
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -7618,6 +7626,7 @@ export const flowScheduleCandidates = defineCommand({
           LIMIT 500`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         const attemptCountByBase = new Map<string, number>();
+        const latestAttemptMsByBase = new Map<string, number>();
         const activeOrQueuedStatuses = new Set([
           'queued',
           'running',
@@ -7626,17 +7635,30 @@ export const flowScheduleCandidates = defineCommand({
           'succeeded',
           'partial',
         ]);
+        const RETRY_BACKOFF_MS = 24 * 60 * 60 * 1000;
+        const nowMs = ctx.now.getTime();
         for (const runRow of existingRuns) {
           if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
           const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
           const baseKey = tail.replace(/:r\d+$/, '');
           const nextCount = (attemptCountByBase.get(baseKey) ?? 0) + 1;
           attemptCountByBase.set(baseKey, nextCount);
-          // Exclude active/queued runs and base keys that already exhausted retry cap (3 retries -> 4 total attempts).
-          if (activeOrQueuedStatuses.has(runRow.status) || nextCount >= 4) {
+          const startedMs = new Date(runRow.started_at).getTime();
+          const prevLatest = latestAttemptMsByBase.get(baseKey) ?? 0;
+          if (Number.isFinite(startedMs) && startedMs > prevLatest) {
+            latestAttemptMsByBase.set(baseKey, startedMs);
+          }
+          // Exclude active/queued runs, base keys that exhausted retry cap (3 retries -> 4 total attempts),
+          // or failed/blocked/skipped runs still within the 24-hour retry backoff window.
+          const latestMs = latestAttemptMsByBase.get(baseKey) ?? 0;
+          const inBackoff = Number.isFinite(latestMs) && latestMs > 0 && nowMs - latestMs < RETRY_BACKOFF_MS;
+          if (activeOrQueuedStatuses.has(runRow.status) || nextCount >= 4 || inBackoff) {
             excludeRunKeys.push(baseKey);
           }
         }
+        const enabledSinceDate = flow.enabled_at
+          ? vietnamDateIso(flow.enabled_at instanceof Date ? flow.enabled_at : new Date(flow.enabled_at))
+          : undefined;
         const dueItems = await ctx.run<
           Array<{
             readonly templateId: string;
@@ -7646,6 +7668,7 @@ export const flowScheduleCandidates = defineCommand({
           }>
         >('finance.flow.recurring_candidates', {
           legalEntityId: flow.legal_entity_id,
+          ...(enabledSinceDate ? { enabledSinceDate } : {}),
           leadDays,
           limit: Math.min(25, effectiveLimit * 5),
           excludeRunKeys,
