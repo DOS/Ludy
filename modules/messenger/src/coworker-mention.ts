@@ -369,8 +369,33 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
   return 1;
 }
 
+const POLITE_PREFACE_NFC_TOKEN_SET = new Set([
+  'vui_lòng',
+  'giúp',
+  'nhờ',
+  'cần',
+  'xin',
+  'hãy',
+  'anh',
+  'chị',
+  'em',
+  'tôi',
+  'mình',
+  'bạn',
+  'hai',
+  'ba',
+  'các',
+  'cả',
+  'nhà',
+  'mọi',
+  'người',
+  'team',
+  'please',
+  'pls',
+  'plz',
+]);
 const MODIFIER_ONLY_TAIL_NFC_RE =
-  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,2}[.!?\s]*$/iu;
+  /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|(?:tuần|tháng|quý|năm)\s+(?:này|trước|sau|nay|\d{1,4}(?:[/-]\d{2,4})?)|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|(?:ngày\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls)){0,2}[.!?\s]*$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
 const STRICT_SEQ_CONNECTOR_NFC_RE =
@@ -408,9 +433,21 @@ function isLeadingInstruction(text: string): boolean {
 function isGreetingOrBareVerb(text: string): boolean {
   const stripped = stripGreetingPrefix(text);
   if (stripped.length === 0 || BARE_READ_VERB_RE.test(stripped)) return true;
-  // Treat single-clause greetings/vocatives ("Chào buổi sáng", "Mọi người ơi", "Team ơi") and heading lines
-  // ending in ":" (e.g. "Việc hôm nay:") as shared prefaces when they are not instructions.
+  // Treat single-clause greetings/vocatives ("Chào buổi sáng", "Mọi người ơi", "Team ơi"), polite-only prefaces
+  // ("Vui lòng", "Anh nhờ", "Giúp anh", "Nhờ hai bạn"), and heading lines ending in ":" as shared prefaces.
+  // Match preface tokens on NFC text so the pronoun "chị" never matches the payment verb "chi".
   const trimmed = text.trim();
+  const prefaceTokens = trimmed
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/(?<!\p{L})vui lòng(?!\p{L})/giu, 'vui_lòng')
+    .replace(/[.!?,;:/&+\-()]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (prefaceTokens.length > 0 && prefaceTokens.every((tok) => POLITE_PREFACE_NFC_TOKEN_SET.has(tok))) {
+    return true;
+  }
   if (trimmed.endsWith(':') && !isLeadingInstruction(trimmed)) return true;
   const singleClause = !/[,;:.!?\n]\s*\S/.test(trimmed);
   return singleClause && GREETING_OPENING_NFC_RE.test(trimmed) && !isLeadingInstruction(trimmed);
@@ -652,9 +689,10 @@ export function extractCoworkerSegment(
     // For suffix-style instructions and 3+ coworker chains separated by ';', newline, sentence terminator ('.', '!', '?'),
     // or ',' (gated on leadingIsNonGreeting when hard break or trailing R2/R3 action, else leadingIsAction for ',').
     const canDeferLeading =
-      /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
+      !leadingIsSharedContext &&
+      (/^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
         ? leadingIsNonGreeting
-        : leadingIsAction;
+        : leadingIsAction);
     if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx)) {
       deferredLeading = trailingText.replace(/^[.!?,:\s]+/, '').trim();
       trailingText = '';

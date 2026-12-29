@@ -808,5 +808,35 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
     }
+
+    // Polite-only prefaces keep the shared R3 instruction on every coworker across 'và' and ',' separators.
+    for (const preface of ['Vui lòng', 'Anh nhờ', 'Giúp anh', 'Nhờ hai bạn', 'Anh cần']) {
+      for (const sep of [' và ', ', ']) {
+        const prefaceMsg = `${preface} @Ly${sep}@Dy chuyển khoản 5 triệu cho ABC`;
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceMsg, 'finance'))).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+        expect(detectR2R3ActionIntent(extractCoworkerSegment(prefaceMsg, 'sales'))).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // A context sentence must not defer an R3 action onto a referenced coworker.
+    const contextNoDeferMsg = 'Hóa đơn ABC đến hạn hôm nay. @Ly, chuyển khoản 5 triệu cho nhân viên @Dy';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(contextNoDeferMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(contextNoDeferMsg, 'sales'))).toBeNull();
+
+    // Numeric periods and dated tails keep the shared leading instruction on every coworker.
+    for (const period of ['tháng 12', 'quý 3', 'năm 2026', 'ngày 29/12']) {
+      const numericPeriodMsg = `Tóm tắt doanh thu @Vy và @Ly ${period}`;
+      expect(extractCoworkerSegment(numericPeriodMsg, 'gm')).toBe(`Tóm tắt doanh thu; ${period}`);
+      expect(extractCoworkerSegment(numericPeriodMsg, 'finance')).toBe(`Tóm tắt doanh thu; ${period}`);
+    }
   });
 });
