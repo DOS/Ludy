@@ -78,6 +78,7 @@ import {
   findActiveMentionRange,
   insertMentionAtRange,
   mentionCandidateLabel,
+  mentionInsertLabel,
   pruneMentionedUserIds,
   resolveMentionDisplayNames,
   splitConfirmedMentions,
@@ -396,7 +397,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
   const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [pendingFiles, setPendingFiles] = useState<PendingCommentFile[]>([]);
-  const [retryQueue, setRetryQueue] = useState<{ commentId: string; files: PendingCommentFile[] } | null>(null);
+  const [retryQueues, setRetryQueues] = useState<Array<{ commentId: string; files: PendingCommentFile[] }>>([]);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<unknown>(null);
 
@@ -434,9 +435,10 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
     }
   }, [clampedActiveIndex, mentionMenuOpen, suggestions]);
 
+  const retryFilesCount = retryQueues.reduce((acc, q) => acc + q.files.length, 0);
   const remainingAttachmentSlots = Math.max(
     0,
-    PROJECT_TASK_ATTACHMENTS_MAX - existingAttachmentCount - pendingFiles.length - (retryQueue?.files.length ?? 0),
+    PROJECT_TASK_ATTACHMENTS_MAX - existingAttachmentCount - pendingFiles.length - retryFilesCount,
   );
 
   const syncActiveMention = useCallback(
@@ -497,25 +499,27 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
     });
   }, []);
 
-  const dismissRetryQueue = useCallback(() => {
-    setRetryQueue((prev) => {
-      if (prev) {
-        for (const item of prev.files) {
+  const dismissRetryQueue = useCallback((commentId: string) => {
+    setRetryQueues((prev) => {
+      const target = prev.find((q) => q.commentId === commentId);
+      if (target) {
+        for (const item of target.files) {
           if (item.previewUrl) {
             URL.revokeObjectURL(item.previewUrl);
             pendingUrlsRef.current.delete(item.previewUrl);
           }
         }
       }
-      return null;
+      const next = prev.filter((q) => q.commentId !== commentId);
+      if (next.length === 0) setAttachError(null);
+      return next;
     });
-    setAttachError(null);
   }, []);
 
   const selectMentionMember = useCallback(
     (member: OrgMemberItem) => {
       if (!activeMention) return;
-      const label = mentionCandidateLabel(member);
+      const label = mentionInsertLabel(member, members);
       const { nextText, nextCaret } = insertMentionAtRange(body, activeMention, label);
       selectedMentionsRef.current.set(member.userId, label);
       setBody(nextText);
@@ -532,7 +536,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
         });
       }
     },
-    [activeMention, body],
+    [activeMention, body, members],
   );
 
   const triggerMentionInsert = useCallback(() => {
@@ -582,7 +586,10 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
             pendingUrlsRef.current.delete(item.previewUrl);
           }
         }
-        setRetryQueue((prev) => (prev?.commentId === targetCommentId ? null : prev));
+        setRetryQueues((prev) => {
+          const next = prev.filter((q) => q.commentId !== targetCommentId);
+          return next.length === prev.length ? prev : next;
+        });
         refresh();
         return;
       }
@@ -593,7 +600,13 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
           pendingUrlsRef.current.delete(item.previewUrl);
         }
       }
-      setRetryQueue({ commentId: targetCommentId, files: failed });
+      setRetryQueues((prev) => {
+        const idx = prev.findIndex((q) => q.commentId === targetCommentId);
+        if (idx >= 0) {
+          return prev.map((q, i) => (i === idx ? { commentId: targetCommentId, files: failed } : q));
+        }
+        return [...prev, { commentId: targetCommentId, files: failed }];
+      });
       setAttachError(lastErr);
       refresh();
     },
@@ -695,19 +708,20 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
 
   return (
     <div className="space-y-2">
-      {retryQueue !== null && (
+      {retryQueues.map((queue) => (
         <div
+          key={queue.commentId}
           data-testid="task-comment-retry-queue"
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
         >
-          <span>{t('commentComposer.uploadRetryHint', { count: retryQueue.files.length })}</span>
+          <span>{t('commentComposer.uploadRetryHint', { count: queue.files.length })}</span>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               size="sm"
               variant="outline"
               disabled={isBusy}
-              onClick={() => void uploadFilesForComment(retryQueue.commentId, retryQueue.files)}
+              onClick={() => void uploadFilesForComment(queue.commentId, queue.files)}
               data-testid="task-comment-attachment-retry"
               className="min-h-11 px-2.5 text-xs md:min-h-7"
             >
@@ -718,7 +732,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
               size="sm"
               variant="ghost"
               disabled={isBusy}
-              onClick={dismissRetryQueue}
+              onClick={() => dismissRetryQueue(queue.commentId)}
               data-testid="task-comment-attachment-dismiss"
               className="min-h-11 px-2 text-xs md:min-h-7"
             >
@@ -726,7 +740,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
             </Button>
           </div>
         </div>
-      )}
+      ))}
       <form
         className="relative space-y-2 rounded-lg border border-border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40"
         onSubmit={(event) => {

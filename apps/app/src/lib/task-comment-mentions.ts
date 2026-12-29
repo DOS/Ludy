@@ -37,6 +37,25 @@ export function mentionCandidateLabel(member: MentionCandidate): string {
 }
 
 /**
+ * Returns a display label for inserting `@mention` into draft text.
+ * Disambiguates with email when two members share the same display name so removing one never notifies the other.
+ */
+export function mentionInsertLabel(
+  member: MentionCandidate,
+  members: readonly MentionCandidate[],
+): string {
+  const base = mentionCandidateLabel(member);
+  const normBase = normalizeMentionSearch(base);
+  const hasCollision = members.some(
+    (other) => other.userId !== member.userId && normalizeMentionSearch(mentionCandidateLabel(other)) === normBase,
+  );
+  if (hasCollision && member.email.trim()) {
+    return `${base} (${member.email.trim()})`;
+  }
+  return base;
+}
+
+/**
  * Finds the active `@query` mention token ending at `caret`, if any.
  * Requires '@' at start-of-string or immediately after whitespace/opening punctuation.
  */
@@ -112,20 +131,6 @@ function hasMentionBoundary(text: string, start: number, end: number): boolean {
   return true;
 }
 
-function containsConfirmedMentionToken(body: string, label: string): boolean {
-  const cleanLabel = label.trim();
-  if (!cleanLabel) return false;
-  const needle = `@${cleanLabel}`;
-  let offset = 0;
-  while (offset <= body.length - needle.length) {
-    const idx = body.indexOf(needle, offset);
-    if (idx < 0) return false;
-    if (hasMentionBoundary(body, idx, idx + needle.length)) return true;
-    offset = idx + 1;
-  }
-  return false;
-}
-
 /**
  * Splits a posted task comment into plain text and confirmed `@mention` spans.
  * Unlike Comms' fallback highlighter, unconfirmed `@word` tokens stay plain text.
@@ -178,19 +183,24 @@ export function splitConfirmedMentions(
 }
 
 /**
- * Returns deduped user IDs whose inserted `@name` still appears in `body` on valid token boundaries
- * (capped at TASK_COMMENT_MENTIONS_MAX), so removing `@An` while keeping `@Anh` prunes `An`.
+ * Returns deduped user IDs whose inserted `@name` matches a longest-match confirmed mention span in `body`
+ * (capped at TASK_COMMENT_MENTIONS_MAX), so removing `@An` or `@Anh` while keeping `@Anh Lê` prunes the removed one.
  */
 export function pruneMentionedUserIds(
   body: string,
   selected: ReadonlyMap<string, string>,
 ): string[] {
   if (!body || selected.size === 0) return [];
+  const matchedTokens = new Set<string>();
+  for (const seg of splitConfirmedMentions(body, [...selected.values()])) {
+    if (seg.isMention) matchedTokens.add(seg.text);
+  }
   const out: string[] = [];
   const seen = new Set<string>();
   for (const [userId, label] of selected.entries()) {
     if (seen.has(userId)) continue;
-    if (containsConfirmedMentionToken(body, label)) {
+    const clean = label.trim();
+    if (clean && matchedTokens.has(`@${clean}`)) {
       seen.add(userId);
       out.push(userId);
       if (out.length >= TASK_COMMENT_MENTIONS_MAX) break;
@@ -199,17 +209,21 @@ export function pruneMentionedUserIds(
   return out;
 }
 
-/** Resolves mention display labels for highlighting in posted task comments. */
+/** Resolves mention display labels (plus disambiguated `name (email)` forms) for highlighting posted task comments. */
 export function resolveMentionDisplayNames(
   mentionedUserIds: readonly string[] | undefined,
   members: readonly MentionCandidate[],
 ): string[] {
   if (!mentionedUserIds || mentionedUserIds.length === 0) return [];
-  const byId = new Map(members.map((m) => [m.userId, mentionCandidateLabel(m)]));
+  const byId = new Map(members.map((m) => [m.userId, m]));
   const names: string[] = [];
   for (const uid of mentionedUserIds) {
-    const label = byId.get(uid);
-    if (label) names.push(label);
+    const member = byId.get(uid);
+    if (!member) continue;
+    const base = mentionCandidateLabel(member);
+    const disambiguated = mentionInsertLabel(member, members);
+    names.push(base);
+    if (disambiguated !== base) names.push(disambiguated);
   }
   return names;
 }

@@ -15,6 +15,7 @@ import {
   filterMentionCandidates,
   findActiveMentionRange,
   insertMentionAtRange,
+  mentionInsertLabel,
   normalizeMentionSearch,
   pruneMentionedUserIds,
   resolveMentionDisplayNames,
@@ -241,6 +242,16 @@ describe('task-comment-mentions helpers (#13813)', () => {
     expect(pruneMentionedUserIds('Gửi @Anh Lê xem nhé', selected)).toEqual(['u-2']);
     expect(pruneMentionedUserIds('Gửi @Anh xem nhé', selected)).toEqual(['u-5']);
     expect(resolveMentionDisplayNames(['u-1', 'u-99'], MEMBERS)).toEqual(['Đức Nguyễn']);
+  });
+
+  it('disambiguates duplicate display names with email when inserting mentions', () => {
+    const dupes = [
+      { userId: 'u-a', displayName: 'Anh Lê', email: 'anh1@example.com' },
+      { userId: 'u-b', displayName: 'Anh Lê', email: 'anh2@example.com' },
+    ];
+    expect(mentionInsertLabel(dupes[0]!, dupes)).toBe('Anh Lê (anh1@example.com)');
+    expect(mentionInsertLabel(dupes[1]!, dupes)).toBe('Anh Lê (anh2@example.com)');
+    expect(mentionInsertLabel(MEMBERS[0]!, MEMBERS)).toBe('Đức Nguyễn');
   });
 
   it('highlights only confirmed mention names without falsely styling arbitrary @words', () => {
