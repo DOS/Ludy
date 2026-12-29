@@ -532,6 +532,46 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
       id: 'today:conversations:conversation:zalo-1',
       href: '/acme/social/inbox?c=zalo-1',
     });
+
+    // Distinct unknown providers sharing channelUnanswered.other never collapse into one bucket.
+    const unknownProviders = vyActivityItemsToVyRailItems({
+      slug: 'acme',
+      items: ['sandbox', 'custom_x'].map((provider) => ({
+        id: `today:conversations:channel:${provider}`,
+        subjectType: 'today_signal' as const,
+        subjectId: `channel:${provider}`,
+        group: 'active' as const,
+        lifecycleStatus: 'needs_attention' as const,
+        title: 'conversations.channelUnanswered.other',
+        titleKey: 'conversations.channelUnanswered.other',
+        titleParams: { count: 2 },
+        coworkerKey: 'sales' as const,
+        coworkerName: 'Dy',
+        severity: null,
+        amount: null,
+        currency: null,
+        dueAt: null,
+        updatedAt: '2026-12-29T08:34:00Z',
+        count: 2,
+        hasProposal: false,
+        proposalId: null,
+        taskId: null,
+        linkedThreadId: null,
+        deepLink: `/social/inbox?status=new`,
+        inspectable: false,
+      })),
+      resolveTodayTitleKey: (key, params) => `${key}:${String(params?.count ?? 1)}`,
+      resolveHrWatchTitleKey: (key) => key,
+      formatMoney: (amount) => amount,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (d) => d,
+    });
+    expect(unknownProviders.map((r) => r.id)).toEqual([
+      'today:conversations:channel:sandbox',
+      'today:conversations:channel:custom_x',
+    ]);
   });
 
   it('uses date-only format for non-message deadlines with T00:00:00+07:00 and date-time format for conversation messages (#13663)', () => {
@@ -668,6 +708,8 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     expect(isZeroAmountLabel('0 ₫')).toBe(true);
     expect(isZeroAmountLabel('$0.00')).toBe(true);
     expect(isZeroAmountLabel('0.00')).toBe(true);
+    expect(isZeroAmountLabel('₫')).toBe(true);
+    expect(isZeroAmountLabel('N/A')).toBe(true);
     expect(isZeroAmountLabel('1.250.000 ₫')).toBe(false);
     expect(isZeroAmountLabel('$0.01')).toBe(false);
 
@@ -692,6 +734,7 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
 
     expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
     expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'en')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    expect(formatCompactDateTime('2025-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2}\/25 \d{2}:\d{2}$/);
     expect(formatCompactDateTime(null, 'vi')).toBe('');
   });
 

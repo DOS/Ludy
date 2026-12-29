@@ -69,11 +69,11 @@ export function isZeroDecimalAmount(amount: string | null | undefined): boolean 
   return trimmed.length > 0 && ZERO_DECIMAL_RE.test(trimmed);
 }
 
-/** Returns true when a formatted money label is empty or contains only zero digits (e.g. "0 đ", "0.00", "$0.00"). */
+/** Returns true when a formatted money label is empty, has no digits, or contains only zero digits (e.g. "0 đ", "0.00", "$0.00", "₫"). */
 export function isZeroAmountLabel(label: string | null | undefined): boolean {
   if (!label) return true;
   const digits = label.replace(/[^\d]/g, '');
-  if (digits.length === 0) return false;
+  if (digits.length === 0) return true;
   return /^0+$/.test(digits);
 }
 
@@ -128,6 +128,7 @@ function dedupeAndGroupTodayEntries(
 
   const out: VyRailItem[] = [];
   const groupIndexByKey = new Map<string, number>();
+  const groupIsAggregate = new Map<string, boolean>();
 
   for (const entry of entries) {
     const { item, titleKey, titleParams } = entry;
@@ -140,16 +141,23 @@ function dedupeAndGroupTodayEntries(
 
     let groupKey: string | null = null;
     let groupedProvider: string | null = null;
+    let isAggregate = false;
     if (item.source === 'today') {
+      const channelIdMatch = /^today:conversations:channel:(.+)$/.exec(item.id);
       if (titleKey === 'conversations.oneUnanswered' || titleKey === 'conversations.channelUnanswered') {
-        const provider = typeof titleParams?.provider === 'string' && titleParams.provider.length > 0
-          ? titleParams.provider
-          : 'other';
+        const provider =
+          channelIdMatch?.[1] ??
+          (typeof titleParams?.provider === 'string' && titleParams.provider.length > 0
+            ? titleParams.provider
+            : 'other');
         groupedProvider = provider;
+        isAggregate = titleKey === 'conversations.channelUnanswered';
         groupKey = `conv-provider:${item.section}:${provider}`;
       } else if (titleKey?.startsWith('conversations.channelUnanswered.')) {
-        const provider = titleKey.slice('conversations.channelUnanswered.'.length) || 'other';
+        // Prefer the raw provider from item.id so distinct unknown providers (e.g. sandbox, custom_x) never collide in 'other'.
+        const provider = channelIdMatch?.[1] ?? (titleKey.slice('conversations.channelUnanswered.'.length) || 'other');
         groupedProvider = provider;
+        isAggregate = true;
         groupKey = `conv-provider:${item.section}:${provider}`;
       } else if (item.id.startsWith('today:conversations:conversation:')) {
         groupKey = `conv-title:${item.section}:${item.title}`;
@@ -166,12 +174,19 @@ function dedupeAndGroupTodayEntries(
     const existingIdx = groupIndexByKey.get(groupKey);
     if (existingIdx === undefined) {
       groupIndexByKey.set(groupKey, out.length);
+      groupIsAggregate.set(groupKey, isAggregate);
       out.push(item);
       continue;
     }
 
     const prev = out[existingIdx]!;
-    const totalCount = (prev.count ?? 1) + (item.count ?? 1);
+    const prevWasAggregate = groupIsAggregate.get(groupKey) === true;
+    // Avoid double-counting if a mixed payload pairs an aggregate channel row with an individual conversation row.
+    const totalCount =
+      prevWasAggregate !== isAggregate
+        ? Math.max(prev.count ?? 1, item.count ?? 1)
+        : (prev.count ?? 1) + (item.count ?? 1);
+    groupIsAggregate.set(groupKey, prevWasAggregate || isAggregate);
     const mergedSeverity = higherSeverity(prev.severity, item.severity);
     const mergedHref =
       prev.href && item.href && prev.href === item.href

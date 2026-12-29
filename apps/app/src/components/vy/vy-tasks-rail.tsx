@@ -587,7 +587,7 @@ export function VyTasksRail({
                                 PHONE_TARGET,
                               )}
                             >
-                              <div className="flex w-full items-center gap-2">
+                              <span className="flex w-full items-center gap-2">
                                 <span
                                   aria-hidden="true"
                                   className={cn(
@@ -607,15 +607,15 @@ export function VyTasksRail({
                                     {item.count}
                                   </span>
                                 )}
-                              </div>
+                              </span>
 
-                              {line2 ? (
-                                <p
+                              {line2.trim().length > 0 ? (
+                                <span
                                   data-testid="vy-rail-item-meta"
-                                  className="truncate pl-3.5 text-xs text-muted-foreground tabular-nums"
+                                  className="block truncate pl-3.5 text-xs text-muted-foreground tabular-nums"
                                 >
                                   {line2}
-                                </p>
+                                </span>
                               ) : null}
                             </button>
 

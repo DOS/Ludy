@@ -688,7 +688,7 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
 
     const watchButtons = container.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
     expect(watchButtons).toHaveLength(2);
-    expect(container.textContent).toContain('Ly');
+    expect(container.textContent).not.toContain('Ly chuẩn bị');
 
     await act(async () => {
       watchButtons[0]!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
