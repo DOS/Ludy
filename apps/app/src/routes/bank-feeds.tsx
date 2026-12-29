@@ -18,6 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { ConnectGocardlessForm, ConnectPlaidForm, ConnectStripeForm, ConnectWiseForm } from '../components/finance/global-bank-feed-forms.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -928,13 +929,17 @@ export function BankFeedsCard({
   offers = { sandbox: true, tingee: false },
   isGlobal,
   orgSlug,
+  layout = 'drawer',
 }: {
   role: Role;
   offers?: FeedOffers;
   isGlobal?: boolean | undefined;
   orgSlug?: string | undefined;
+  layout?: 'drawer' | 'inline';
 }) {
   const t = useTranslations('bankFeeds');
+  const tDrawer = useTranslations('integrationsHub.drawer');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const todayYmd = vietnamToday();
   const canManage = role === 'owner' || role === 'admin';
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canManage });
@@ -986,10 +991,9 @@ export function BankFeedsCard({
   const failure = connections.error ?? accounts.error ?? chart.error ?? entities.error;
   // Read again only what failed, so the retry does not refetch what is already shown.
   const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
-  return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+  const activeCount = scopedConnections.filter((c) => c.status === 'active').length;
+  const body = (
+    <>
       <p className="sr-only" role="status" aria-live="polite" data-testid="bank-feeds-live-status">
         {failure ? '' : loading ? t('title') : `${t('title')}: ${scopedConnections.length}`}
       </p>
@@ -1022,6 +1026,58 @@ export function BankFeedsCard({
       {!loading && offers.plaid && <ConnectPlaidForm />}
       {!loading && offers.gocardless && <ConnectGocardlessForm orgSlug={orgSlug} />}
       {!loading && offers.sandbox && <ConnectForm />}
-    </Card>
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card className="block p-4" role="region" aria-label={t('title')}>
+        <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="region"
+        ariaLabel={t('title')}
+        testId="bank-feeds-summary-card"
+        triggerTestId="bank-feeds-open-drawer"
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          loading
+            ? undefined
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        meta={scopedConnections.length > 0 ? <span>{scopedConnections.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={tDrawer('configure')}
+        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          activeCount > 0
+            ? tDrawer('connectedSummary', { count: String(activeCount) })
+            : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        closeLabel={tDrawer('closeLabel')}
+        size="xl"
+        testId="bank-feeds-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }

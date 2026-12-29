@@ -22,10 +22,12 @@ export function IntegrationsSection({
   role,
   orgSlug,
   isGlobalPack = false,
+  cardLayout = 'drawer',
 }: {
   role: Role;
   orgSlug: string;
   isGlobalPack?: boolean | undefined;
+  cardLayout?: 'drawer' | 'inline';
 }) {
   const t = useTranslations('integrations');
   const headingId = useId();
@@ -68,6 +70,7 @@ export function IntegrationsSection({
           <BankFeedsCard
             key={`bank-feeds:${orgSlug}`}
             role={role}
+            layout={cardLayout}
             isGlobal={isGlobalPack}
             orgSlug={orgSlug}
             offers={{
@@ -84,9 +87,9 @@ export function IntegrationsSection({
         {bank && !isGlobalPack && (
           <TingeeCollectionCard key={`tingee-collection:${orgSlug}`} role={role} tingeeOffered={tingeeOffered} />
         )}
-        {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} />}
-        {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} />}
-        {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} />}
+        {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} layout={cardLayout} />}
+        {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} layout={cardLayout} />}
+        {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} layout={cardLayout} />}
       </div>
     </section>
   );

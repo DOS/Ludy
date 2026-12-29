@@ -89,7 +89,7 @@ function card(role: Role, seed: Seed = {}, offers?: { sandbox: boolean; tingee: 
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <BankFeedsCard role={role} {...(offers ? { offers } : {})} />
+        <BankFeedsCard role={role} layout="inline" {...(offers ? { offers } : {})} />
       </IntlProvider>
     </QueryClientProvider>,
   );

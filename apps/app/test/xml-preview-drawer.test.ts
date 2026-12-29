@@ -322,3 +322,120 @@ describe('Issue #8359 XML Preview Drawer localized file-type badges', () => {
     expect(enTypes.image).toBe('Image');
   });
 });
+
+describe('Wave 39-1 CQT visual renderer XML metadata & XSS safety (#13829)', () => {
+  const RENDERER_SOURCE = readFileSync(
+    fileURLToPath(new URL('../src/components/finance/cqt-einvoice-visual-renderer.tsx', import.meta.url)),
+    'utf8',
+  );
+
+  beforeEach(() => {
+    vi.stubGlobal('DOMParser', FakeXmlDomParser);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('extracts KHMSHDon, KHHDon, MCCQT, bank accounts, discount columns, THTTLTSuat VAT breakdown, and signingTime', () => {
+    const xml = `
+      <HDon>
+        <DLHDon>
+          <TTChung>
+            <KHMSHDon>1</KHMSHDon>
+            <KHHDon>C26TAA</KHHDon>
+            <SHDon>0000321</SHDon>
+            <NLap>2026-12-20</NLap>
+            <DVTTe>VND</DVTTe>
+            <HTTToan>TM/CK</HTTToan>
+          </TTChung>
+          <NDHDon>
+            <NBan>
+              <Ten>Cong ty TNHH Thu Nghiem</Ten>
+              <MST>0101234564</MST>
+              <DChi>Ha Noi</DChi>
+              <STKNHang>0011001234567</STKNHang>
+              <TNHang>Vietcombank</TNHang>
+            </NBan>
+            <NMua>
+              <Ten>Cong ty Mua Hang</Ten>
+              <MST>0309876546</MST>
+              <DChi>TP.HCM</DChi>
+            </NMua>
+            <DSHHDVu>
+              <HHDVu>
+                <TChat>1</TChat>
+                <STT>1</STT>
+                <THHDVu>Phan mem ke toan</THHDVu>
+                <DVTinh>Goi</DVTinh>
+                <SLuong>1</SLuong>
+                <DGia>10000000</DGia>
+                <TLCKhau>10</TLCKhau>
+                <STCKhau>1000000</STCKhau>
+                <TSuat>8%</TSuat>
+                <ThTien>9000000</ThTien>
+              </HHDVu>
+            </DSHHDVu>
+            <TToan>
+              <THTTLTSuat>
+                <LTSuat>
+                  <TSuat>8%</TSuat>
+                  <ThTien>9000000</ThTien>
+                  <TThue>720000</TThue>
+                </LTSuat>
+              </THTTLTSuat>
+              <TgTTCKTMai>1000000</TgTTCKTMai>
+              <TgTCThue>9000000</TgTCThue>
+              <TgTThue>720000</TgTThue>
+              <TgTTTBSo>9720000</TgTTTBSo>
+              <TgTTTBChu>Chin trieu bay tram hai muoi nghin dong</TgTTTBChu>
+            </TToan>
+          </NDHDon>
+        </DLHDon>
+        <MCCQT>00123456789ABCDEF</MCCQT>
+        <DSCKS>
+          <NBan>
+            <Signature>
+              <Object>
+                <SigningTime>2026-12-20T09:15:00Z</SigningTime>
+              </Object>
+              <KeyInfo>
+                <X509SubjectName>CN=Cong ty TNHH Thu Nghiem,O=VN</X509SubjectName>
+              </KeyInfo>
+            </Signature>
+          </NBan>
+        </DSCKS>
+      </HDon>
+    `;
+
+    const parsed = parseEInvoiceXmlPreview(xml);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.formCode).toBe('1');
+    expect(parsed?.symbol).toBe('C26TAA');
+    expect(parsed?.paymentMethod).toBe('TM/CK');
+    expect(parsed?.taxAuthorityCode).toBe('00123456789ABCDEF');
+    expect(parsed?.seller.bankAccount).toBe('0011001234567');
+    expect(parsed?.seller.bankName).toBe('Vietcombank');
+    expect(parsed?.lines[0]?.discountRate).toBe('10');
+    expect(parsed?.lines[0]?.discountAmount).toBe('1000000');
+    expect(parsed?.vatBreakdown).toEqual([
+      { vatRate: '8%', taxableAmount: '9000000', vatAmount: '720000' },
+    ]);
+    expect(parsed?.tradeDiscountTotal).toBe('1000000');
+    expect(parsed?.totalInWords).toBe('Chin trieu bay tram hai muoi nghin dong');
+    expect(parsed?.signature).toEqual({
+      signingTime: '2026-12-20T09:15:00Z',
+      signerName: 'Cong ty TNHH Thu Nghiem',
+    });
+  });
+
+  it('keeps CqtEInvoiceVisualRenderer free of dangerous HTML/XSLT APIs and uses SPDX header', () => {
+    expect(RENDERER_SOURCE.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+    expect(RENDERER_SOURCE).not.toMatch(/dangerouslySetInnerHTML/);
+    expect(RENDERER_SOURCE).not.toMatch(/XSLTProcessor/);
+    expect(RENDERER_SOURCE).not.toMatch(/srcDoc/i);
+    expect(RENDERER_SOURCE).not.toMatch(/innerHTML/);
+    expect(RENDERER_SOURCE).not.toContain('\u2014');
+    expect(DRAWER_SOURCE).toContain('CqtEInvoiceVisualRenderer');
+  });
+});

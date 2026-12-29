@@ -20,6 +20,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { ChecklistInfoPopover } from '../components/finance/checklist-info-popover.tsx';
 import {
   DEFAULT_SHORTCUT_ENTRIES,
   ShortcutLegendDialog,
@@ -418,6 +419,38 @@ export function IntakePage() {
       />
 
       <AiEfficiencyStrip legalEntityId={legalEntityId} />
+
+      <Card data-testid="intake-quick-checklist">
+        <CardContent className="py-3">
+          <p className="mb-2 text-xs font-semibold text-foreground">{t('quickChecklist.title')}</p>
+          <ul className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+            {(
+              [
+                { key: 'xml', label: t('quickChecklist.xmlLabel'), info: t('quickChecklist.xmlInfoLabel'), example: t('quickChecklist.xmlExample') },
+                { key: 'pdf', label: t('quickChecklist.pdfLabel'), info: t('quickChecklist.pdfInfoLabel'), example: t('quickChecklist.pdfExample') },
+                { key: 'bank', label: t('quickChecklist.bankLabel'), info: t('quickChecklist.bankInfoLabel'), example: t('quickChecklist.bankExample') },
+                { key: 'portal', label: t('quickChecklist.portalLabel'), info: t('quickChecklist.portalInfoLabel'), example: t('quickChecklist.portalExample') },
+              ] as const
+            ).map((tip) => (
+              <li
+                key={tip.key}
+                className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs text-foreground"
+              >
+                <span className="min-w-0 font-medium break-words">{tip.label}</span>
+                <ChecklistInfoPopover
+                  label={tip.info}
+                  title={tip.label}
+                  side="bottom"
+                  align="end"
+                  testId={`intake-checklist-info-${tip.key}`}
+                >
+                  <p className="text-xs leading-relaxed text-foreground">{tip.example}</p>
+                </ChecklistInfoPopover>
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
 
       {canApproveBatch ? (
         <Card>

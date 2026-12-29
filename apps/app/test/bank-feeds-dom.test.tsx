@@ -241,7 +241,7 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     const node: ReactNode = (
       <QueryClientProvider client={testState.queryClient}>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
-          <BankFeedsCard role={role} {...(options.offers ? { offers: options.offers } : {})} />
+          <BankFeedsCard role={role} layout="inline" {...(options.offers ? { offers: options.offers } : {})} />
         </IntlProvider>
       </QueryClientProvider>
     );

@@ -13,6 +13,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { IntegrationConfigDrawer } from '../components/finance/integration-config-drawer.tsx';
 import { ErrorText, LoadError, PageCanvas, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { aiConnectionsVisible } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -237,10 +238,12 @@ function NativeIntegrationCard({
   item,
   orgSlug,
   canManage,
+  onInspect,
 }: {
   item: NativeIntegrationItem;
   orgSlug: string;
   canManage: boolean;
+  onInspect: (item: NativeIntegrationItem) => void;
 }) {
   const t = useTranslations('integrationsHub');
   const badgeVariant = item.status === 'connected' ? 'success' : 'secondary';
@@ -274,26 +277,38 @@ function NativeIntegrationCard({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="text-xs text-muted-foreground">{t(`categories.${item.category}` as never)}</span>
-        {item.status === 'module_off' ? (
-          <Link
-            to="/$slug/settings/apps"
-            params={{ slug: orgSlug }}
-            className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11`}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11"
+            onClick={() => onInspect(item)}
+            data-testid={`integration-drawer-trigger-${item.id}`}
           >
-            {actionLabel}
-          </Link>
-        ) : item.adminManaged && !canManage ? (
-          <span className="text-xs text-subtle-foreground">{t('actions.adminOnly')}</span>
-        ) : (
-          <Link
-            to={item.to}
-            params={{ slug: orgSlug }}
-            {...(item.hash ? { hash: item.hash } : {})}
-            className={`${buttonVariants({ variant: item.status === 'connected' ? 'outline' : 'default', size: 'sm' })} min-h-11`}
-          >
-            {actionLabel}
-          </Link>
-        )}
+            {t('drawer.viewDetails')}
+          </Button>
+          {item.status === 'module_off' ? (
+            <Link
+              to="/$slug/settings/apps"
+              params={{ slug: orgSlug }}
+              className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11`}
+            >
+              {actionLabel}
+            </Link>
+          ) : item.adminManaged && !canManage ? (
+            <span className="text-xs text-subtle-foreground">{t('actions.adminOnly')}</span>
+          ) : (
+            <Link
+              to={item.to}
+              params={{ slug: orgSlug }}
+              {...(item.hash ? { hash: item.hash } : {})}
+              className={`${buttonVariants({ variant: item.status === 'connected' ? 'outline' : 'default', size: 'sm' })} min-h-11`}
+            >
+              {actionLabel}
+            </Link>
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -304,6 +319,7 @@ export function SettingsIntegrationsHubPage() {
   const t = useTranslations('integrationsHub');
   const [selectedCategory, setSelectedCategory] = useState<'all' | IntegrationCategory>('all');
   const [search, setSearch] = useState('');
+  const [activeDrawerItem, setActiveDrawerItem] = useState<NativeIntegrationItem | null>(null);
 
   const org = useQuery(orpc.org.get.queryOptions());
   const modules = installedModules();
@@ -537,7 +553,13 @@ export function SettingsIntegrationsHubPage() {
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {filteredItems.map((item) => (
-                <NativeIntegrationCard key={item.id} item={item} orgSlug={org.data.slug} canManage={canManage} />
+                <NativeIntegrationCard
+                  key={item.id}
+                  item={item}
+                  orgSlug={org.data.slug}
+                  canManage={canManage}
+                  onInspect={setActiveDrawerItem}
+                />
               ))}
             </div>
           )}
@@ -551,6 +573,86 @@ export function SettingsIntegrationsHubPage() {
           />
         )}
       </div>
+
+      <IntegrationConfigDrawer
+        open={activeDrawerItem !== null}
+        onClose={() => setActiveDrawerItem(null)}
+        title={activeDrawerItem ? t(activeDrawerItem.nameKey as never) : ''}
+        description={activeDrawerItem ? t(activeDrawerItem.descriptionKey as never) : undefined}
+        statusLabel={
+          activeDrawerItem
+            ? activeDrawerItem.status === 'connected'
+              ? t('status.connectedCount', { count: String(activeDrawerItem.connectedCount) })
+              : activeDrawerItem.status === 'module_off'
+                ? t('status.moduleOff')
+                : activeDrawerItem.status === 'configure'
+                  ? t('status.configure')
+                  : activeDrawerItem.status === 'unknown'
+                    ? t('status.unknown')
+                    : t('status.disconnected')
+            : undefined
+        }
+        statusVariant={activeDrawerItem?.status === 'connected' ? 'success' : 'secondary'}
+        closeLabel={t('drawer.closeLabel')}
+        testId="integrations-hub-config-drawer"
+        footer={
+          activeDrawerItem ? (
+            activeDrawerItem.status === 'module_off' ? (
+              <Link
+                to="/$slug/settings/apps"
+                params={{ slug: org.data.slug }}
+                onClick={() => setActiveDrawerItem(null)}
+                className={`${buttonVariants({ variant: 'default', size: 'sm' })} min-h-11`}
+              >
+                {t('actions.enableApp')}
+              </Link>
+            ) : activeDrawerItem.adminManaged && !canManage ? (
+              <span className="text-xs text-subtle-foreground">{t('actions.adminOnly')}</span>
+            ) : (
+              <Link
+                to={activeDrawerItem.to}
+                params={{ slug: org.data.slug }}
+                {...(activeDrawerItem.hash ? { hash: activeDrawerItem.hash } : {})}
+                onClick={() => setActiveDrawerItem(null)}
+                className={`${buttonVariants({ variant: 'default', size: 'sm' })} min-h-11`}
+              >
+                {t('drawer.openFullPage')}
+              </Link>
+            )
+          ) : null
+        }
+      >
+        {activeDrawerItem ? (
+          <div className="space-y-4 text-sm">
+            <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-2">
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('drawer.categoryLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  {t(`categories.${activeDrawerItem.category}` as never)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('drawer.statusLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  {activeDrawerItem.status === 'connected'
+                    ? t('status.connectedCount', { count: String(activeDrawerItem.connectedCount) })
+                    : activeDrawerItem.status === 'module_off'
+                      ? t('status.moduleOff')
+                      : activeDrawerItem.status === 'configure'
+                        ? t('status.configure')
+                        : activeDrawerItem.status === 'unknown'
+                          ? t('status.unknown')
+                          : t('status.disconnected')}
+                </dd>
+              </div>
+            </dl>
+            <div className="rounded-lg border border-border bg-card p-3">
+              <p className="text-xs font-semibold text-foreground">{t('drawer.hubOverviewTitle')}</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('drawer.hubOverviewHint')}</p>
+            </div>
+          </div>
+        ) : null}
+      </IntegrationConfigDrawer>
     </PageCanvas>
   );
 }

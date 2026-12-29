@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
@@ -448,9 +449,19 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   );
 }
 
-export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgSlug: string }) {
+export function MarketplaceConnectionsCard({
+  role,
+  orgSlug,
+  layout = 'drawer',
+}: {
+  role: Role;
+  orgSlug: string;
+  layout?: 'drawer' | 'inline';
+}) {
   const t = useTranslations('marketplaceConnections');
+  const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.marketplace.providers.queryOptions());
   const connections = useQuery(orpc.marketplace.connections.list.queryOptions());
@@ -462,43 +473,90 @@ export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgS
   const failure = providers.error ?? connections.error ?? entities.error;
   // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
-  return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4">
-      <p id={headingId} className="text-sm font-medium text-muted-foreground">
-        {t('title')}
-      </p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      {loading ? (
-        <RowsSkeleton />
-      ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+  const activeCount = list.filter((c) => c.status === 'active').length;
+  const body = loading ? (
+    <RowsSkeleton />
+  ) : failure ? (
+    <ErrorText>{errorMessage(failure)}</ErrorText>
+  ) : (
+    <>
+      <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
+        {platforms.map((p) => {
+          // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
+          const serving = adapters.filter((a) => a.platforms.includes(p.platform));
+          const testOnly = serving.length > 0 && serving.every((a) => a.offline);
+          return (
+            <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+              <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
+              {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {list.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
       ) : (
-        <>
-          <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
-            {platforms.map((p) => {
-              // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
-              const serving = adapters.filter((a) => a.platforms.includes(p.platform));
-              const testOnly = serving.length > 0 && serving.every((a) => a.offline);
-              return (
-                <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
-                  <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
-                  {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
-                </li>
-              );
-            })}
-          </ul>
-          {list.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
-          ) : (
-            <ul className="mt-3 divide-y">
-              {list.map((c) => (
-                <ConnectionItem key={c.id} connection={c} adapters={adapters} entities={entities.data ?? []} canManage={canManage} orgSlug={orgSlug} />
-              ))}
-            </ul>
-          )}
-          {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} />}
-        </>
+        <ul className="mt-3 divide-y">
+          {list.map((c) => (
+            <ConnectionItem key={c.id} connection={c} adapters={adapters} entities={entities.data ?? []} canManage={canManage} orgSlug={orgSlug} />
+          ))}
+        </ul>
       )}
-    </Card>
+      {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card role="group" aria-labelledby={headingId} className="block p-4">
+        <p id={headingId} className="text-sm font-medium text-muted-foreground">
+          {t('title')}
+        </p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="group"
+        ariaLabel={t('title')}
+        testId="marketplace-summary-card"
+        triggerTestId="marketplace-open-drawer"
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          loading
+            ? undefined
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        meta={list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
+        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          activeCount > 0
+            ? tDrawer('connectedSummary', { count: String(activeCount) })
+            : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        closeLabel={tDrawer('closeLabel')}
+        size="lg"
+        testId="marketplace-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }

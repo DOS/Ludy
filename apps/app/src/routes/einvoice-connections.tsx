@@ -15,6 +15,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -319,8 +320,16 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
   );
 }
 
-export function EInvoiceConnectionsCard({ role }: { role: Role }) {
+export function EInvoiceConnectionsCard({
+  role,
+  layout = 'drawer',
+}: {
+  role: Role;
+  layout?: 'drawer' | 'inline';
+}) {
   const t = useTranslations('einvoiceConnections');
+  const tDrawer = useTranslations('integrationsHub.drawer');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
   const connections = useQuery(orpc.einvoice.connections.list.queryOptions());
@@ -332,34 +341,81 @@ export function EInvoiceConnectionsCard({ role }: { role: Role }) {
   const failure = providers.error ?? connections.error ?? series.error ?? entities.error;
   // No provider on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !einvoiceCardShown(offered, list)) return null;
-  return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      {loading ? (
-        <div aria-busy="true" className="mt-3" data-testid="einvoice-connections-skeleton">
-          <RowsSkeleton rows={3} className="mt-0 accounting-shimmer" />
-        </div>
-      ) : failure ? (
-        <div className="accounting-panel-reveal mt-3">
-          <ErrorText>{errorMessage(failure)}</ErrorText>
-        </div>
+
+  const activeCount = list.filter((c) => c.status === 'active' && c.statusReason !== 'owner_left').length;
+  const body = loading ? (
+    <div aria-busy="true" className="mt-3" data-testid="einvoice-connections-skeleton">
+      <RowsSkeleton rows={3} className="mt-0 accounting-shimmer" />
+    </div>
+  ) : failure ? (
+    <div className="accounting-panel-reveal mt-3">
+      <ErrorText>{errorMessage(failure)}</ErrorText>
+    </div>
+  ) : (
+    <>
+      {list.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
       ) : (
-        <>
-          {list.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
-          ) : (
-            <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
-              <ul className="mt-3 divide-y">
-                {list.map((c) => (
-                  <ConnectionItem key={c.id} connection={c} series={series.data ?? []} entities={entities.data ?? []} canManage={canManage} />
-                ))}
-              </ul>
-            </div>
-          )}
-          {canManage && <ConnectForm providers={offered} entities={entities.data ?? []} />}
-        </>
+        <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
+          <ul className="mt-3 divide-y">
+            {list.map((c) => (
+              <ConnectionItem key={c.id} connection={c} series={series.data ?? []} entities={entities.data ?? []} canManage={canManage} />
+            ))}
+          </ul>
+        </div>
       )}
-    </Card>
+      {canManage && <ConnectForm providers={offered} entities={entities.data ?? []} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card className="block p-4" role="region" aria-label={t('title')}>
+        <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="region"
+        ariaLabel={t('title')}
+        testId="einvoice-summary-card"
+        triggerTestId="einvoice-open-drawer"
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          loading
+            ? undefined
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        meta={list.length > 0 ? <span className="tabular-nums">{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
+        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={
+          activeCount > 0
+            ? tDrawer('connectedSummary', { count: String(activeCount) })
+            : tDrawer('disconnectedSummary')
+        }
+        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        closeLabel={tDrawer('closeLabel')}
+        testId="einvoice-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }

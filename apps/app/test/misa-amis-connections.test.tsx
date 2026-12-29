@@ -53,7 +53,7 @@ function card(role: Role, seed: Seed = {}): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <MisaAmisConnectionsCard role={role} />
+        <MisaAmisConnectionsCard role={role} layout="inline" />
       </IntlProvider>
     </QueryClientProvider>,
   );
