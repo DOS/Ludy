@@ -220,7 +220,7 @@ async function runDeterministicDomainRead(
 
   let result: VyRoutineDomainReadResult;
   // Route sign_ops_pulse through domain_read_system even in Mode A because restrictive RLS on
-  // ludy_sign.envelope_installment and envelope_post_seal_state only allows system or non-agent
+  // the eSign envelope_installment and envelope_post_seal_state tables only allows system or non-agent
   // user contexts; domain_read_system still enforces owner eligibility, wholeOrg fail-closed,
   // org_app_on('sign'), and strict confidential exclusions (#13797).
   if (vy && domainRead !== 'sign_ops_pulse') {
