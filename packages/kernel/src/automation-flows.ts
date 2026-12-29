@@ -643,6 +643,88 @@ interface FlowPreparedProposal {
   readonly title: string;
   readonly payload: Record<string, unknown>;
   readonly legalEntityId: string;
+  readonly recurringGeneration?: {
+    readonly templateId: string;
+    readonly month: string;
+    readonly legalEntityId: string;
+  };
+}
+
+const FLOW_EXPENSE_BUDGET_CATEGORIES: ReadonlySet<string> = new Set([
+  'rent',
+  'payroll_bhxh',
+  'ads',
+  'saas_software',
+  'utilities',
+  'logistics',
+  'office_other',
+]);
+
+const FLOW_BUDGET_CATEGORY_LABELS_VI: Readonly<Record<string, string>> = {
+  rent: 'Mặt bằng & thuê văn phòng',
+  payroll_bhxh: 'Lương & BHXH',
+  ads: 'Quảng cáo & Marketing',
+  saas_software: 'Phần mềm & SaaS',
+  utilities: 'Điện, nước, internet',
+  logistics: 'Vận chuyển & giao hàng',
+  office_other: 'Văn phòng & chi phí khác',
+};
+
+const FLOW_BUDGET_CATEGORY_LABELS_EN: Readonly<Record<string, string>> = {
+  rent: 'Rent & Premises',
+  payroll_bhxh: 'Payroll & BHXH',
+  ads: 'Advertising & Marketing',
+  saas_software: 'SaaS & Software',
+  utilities: 'Utilities & Telecom',
+  logistics: 'Logistics & Delivery',
+  office_other: 'Office & Other Operating',
+};
+
+const FLOW_PERIOD_YM_RE = /^20\d{2}-(0[1-9]|1[0-2])$/;
+const FLOW_RECURRING_BLOCKING_STATUSES = ['pending', 'approved', 'executed'] as const;
+
+function flowClampDayToMonth(periodYm: string, dayOfMonth: number): string {
+  const year = Number(periodYm.slice(0, 4));
+  const month = Number(periodYm.slice(5, 7));
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const clamped = Math.max(1, Math.min(Math.trunc(dayOfMonth), maxDay));
+  return `${periodYm}-${String(clamped).padStart(2, '0')}`;
+}
+
+function flowRecurringMemo(label: string, periodYm: string): string {
+  const base = `Chi phí định kỳ: ${label.trim()}`;
+  const suffix = ` (${periodYm})`;
+  const maxBase = 300 - suffix.length;
+  return `${base.length > maxBase ? base.slice(0, maxBase).trimEnd() : base}${suffix}`;
+}
+
+function flowBudgetFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const cat = String(triggerMap.get('budget.category') ?? 'office_other');
+  const label =
+    language === 'en'
+      ? (FLOW_BUDGET_CATEGORY_LABELS_EN[cat] ?? cat)
+      : (FLOW_BUDGET_CATEGORY_LABELS_VI[cat] ?? cat);
+  const rawPct = triggerMap.get('budget.percentUsed');
+  const rawThreshold = triggerMap.get('budget.threshold');
+  const threshold =
+    typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) ? rawThreshold : 80;
+  const pctText =
+    typeof rawPct === 'number' && Number.isFinite(rawPct)
+      ? `${rawPct.toFixed(1)}%`
+      : typeof rawPct === 'string' && /^-?\d+(?:\.\d+)?$/.test(rawPct)
+        ? `${rawPct}%`
+        : null;
+  if (language === 'en') {
+    return pctText
+      ? `1 category at or above ${threshold}% of monthly budget: ${label} (${pctText}).`
+      : `1 category at or above ${threshold}% of monthly budget: ${label} (no cap set).`;
+  }
+  return pctText
+    ? `1 nhóm chi phí chạm từ ${threshold}% ngân sách tháng: ${label} (${pctText}).`
+    : `1 nhóm chi phí chạm từ ${threshold}% ngân sách tháng: ${label} (chưa đặt hạn mức).`;
 }
 
 type FlowProposalPreparer = (
@@ -1809,7 +1891,78 @@ async function prepareFinanceVoucherProposal(
     payloadEntity ?? input.legalEntityId,
     actorCtx,
   );
-  const candidate = { ...input.payload, legalEntityId };
+  // Strip recurring-flow linkage fields before zCashVoucherRequest validation, and normalize empty
+  // interpolated partyId strings to omitted so bills without a supplier pass validation cleanly.
+  const rawTemplateId =
+    typeof input.payload.templateId === 'string' && input.payload.templateId.trim().length > 0
+      ? input.payload.templateId.trim()
+      : null;
+  const rawMonth =
+    typeof input.payload.month === 'string' && input.payload.month.trim().length > 0
+      ? input.payload.month.trim()
+      : null;
+  let recurringGeneration: FlowPreparedProposal['recurringGeneration'];
+  const sanitizedPayload: Record<string, unknown> = { ...input.payload };
+  delete sanitizedPayload.templateId;
+  delete sanitizedPayload.month;
+  if (sanitizedPayload.partyId === '' || sanitizedPayload.partyId === null) {
+    delete sanitizedPayload.partyId;
+  }
+
+  if (rawTemplateId !== null || rawMonth !== null) {
+    if (!isUuid(rawTemplateId) || !rawMonth || !FLOW_PERIOD_YM_RE.test(rawMonth)) {
+      throw new DomainError('VALIDATION', 422, 'Invalid recurring expense linkage metadata');
+    }
+    const tpl = await ctx.trx
+      .selectFrom('ludy_finance.recurring_expense_template')
+      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', rawTemplateId)
+      .executeTakeFirst();
+    if (!tpl || !tpl.active) {
+      throw new DomainError('NOT_FOUND', 404, 'Recurring expense template not found or inactive');
+    }
+    assertRecordEntityMatchesFlowScope(tpl.legal_entity_id, legalEntityId);
+    if (tpl.cost_object_kind && tpl.cost_object_code && sanitizedPayload.costObject === undefined) {
+      const costObj = { kind: tpl.cost_object_kind, code: tpl.cost_object_code };
+      sanitizedPayload.costObject = costObj;
+      if (Array.isArray(sanitizedPayload.lines)) {
+        sanitizedPayload.lines = sanitizedPayload.lines.map((line) =>
+          line && typeof line === 'object' && !('costObject' in line)
+            ? { ...(line as Record<string, unknown>), costObject: costObj }
+            : line,
+        );
+      }
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.recurring_expense_generation:${ctx.orgId}:${tpl.legal_entity_id}:${rawMonth}`}, 0))`.execute(
+      ctx.trx,
+    );
+    const { rows: blocking } = await sql<{ proposal_id: string }>`
+      SELECT g.proposal_id
+      FROM ludy_finance.recurring_expense_generation g
+      INNER JOIN ludy_kernel.proposal pr
+        ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+      WHERE g.org_id = ${ctx.orgId}::uuid
+        AND g.legal_entity_id = ${tpl.legal_entity_id}::uuid
+        AND g.template_id = ${tpl.id}::uuid
+        AND g.period_ym = ${rawMonth}
+        AND pr.status IN (${sql.join(FLOW_RECURRING_BLOCKING_STATUSES)})
+      LIMIT 1`.execute(ctx.trx);
+    if (blocking[0]) {
+      throw new DomainError(
+        'RECURRING_ALREADY_GENERATED',
+        409,
+        'A pending or posted voucher proposal already exists for this recurring expense template and month',
+      );
+    }
+    recurringGeneration = {
+      templateId: tpl.id,
+      month: rawMonth,
+      legalEntityId: tpl.legal_entity_id,
+    };
+  }
+
+  const candidate = { ...sanitizedPayload, legalEntityId };
   let parsed = zCashVoucherRequest.safeParse(candidate);
   if (!parsed.success) {
     // Support starter-template shorthand ({ type, cashAccount, amount, intentId?, partyId?, description? })
@@ -1929,6 +2082,7 @@ async function prepareFinanceVoucherProposal(
     title: input.title ?? prepared.title,
     payload: prepared.payload,
     legalEntityId,
+    ...(recurringGeneration ? { recurringGeneration } : {}),
   };
 }
 
@@ -2042,6 +2196,20 @@ export const flowProposalRequest = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+
+    if (prepared.recurringGeneration) {
+      await ctx.trx
+        .insertInto('ludy_finance.recurring_expense_generation')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: prepared.recurringGeneration.legalEntityId,
+          template_id: prepared.recurringGeneration.templateId,
+          period_ym: prepared.recurringGeneration.month,
+          proposal_id: proposal.id,
+          created_by: input.actingUserId,
+        })
+        .execute();
+    }
 
     ctx.audit({
       proposal_id: proposal.id,
@@ -2835,6 +3003,129 @@ async function hydrateTriggerSnapshot(
       values['party.id'] = record.partyId;
       values['party.hasZaloConsent'] = Boolean(zaloContact);
       return { ok: true, values, recordEntityId: record.legalEntityId, confidential: false };
+    }
+
+    case 'finance.expense_budget.threshold_crossed': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const month = typeof ref.scalars.month === 'string' && FLOW_PERIOD_YM_RE.test(ref.scalars.month)
+        ? ref.scalars.month
+        : vietnamDateIso(new Date()).slice(0, 7);
+      const category =
+        typeof ref.scalars.category === 'string' && FLOW_EXPENSE_BUDGET_CATEGORIES.has(ref.scalars.category)
+          ? ref.scalars.category
+          : null;
+      if (!category) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const status = ref.scalars.status === 'over' ? 'over' : 'warning';
+      const warningPct =
+        typeof ref.scalars.warningPct === 'number' &&
+        Number.isInteger(ref.scalars.warningPct) &&
+        ref.scalars.warningPct >= 50 &&
+        ref.scalars.warningPct <= 99
+          ? ref.scalars.warningPct
+          : 80;
+      const threshold =
+        status === 'over'
+          ? 100
+          : typeof ref.scalars.threshold === 'number' && Number.isFinite(ref.scalars.threshold)
+            ? ref.scalars.threshold
+            : warningPct;
+      const validDec = (v: unknown): string =>
+        typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v) ? v : '0';
+      const rawPct = ref.scalars.percentUsed;
+      const pctNum =
+        typeof rawPct === 'string' && /^-?\d+(?:\.\d+)?$/.test(rawPct)
+          ? Number(rawPct)
+          : null;
+      const regime =
+        typeof ref.scalars.regime === 'string' &&
+        ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'].includes(ref.scalars.regime)
+          ? ref.scalars.regime
+          : 'tt133';
+      const currency =
+        typeof ref.scalars.currency === 'string' && /^[A-Z]{3}$/.test(ref.scalars.currency)
+          ? ref.scalars.currency
+          : 'VND';
+
+      // Strictly aggregate-only, zero PII (never party names, MST, or template labels).
+      values['budget.legalEntityId'] = entity.id;
+      values['budget.month'] = month;
+      values['budget.regime'] = regime;
+      values['budget.currency'] = currency;
+      values['budget.category'] = category;
+      values['budget.status'] = status;
+      values['budget.threshold'] = threshold;
+      values['budget.warningPct'] = warningPct;
+      values['budget.percentUsed'] = pctNum !== null && Number.isFinite(pctNum) ? pctNum : null;
+      values['budget.budgetAmount'] = validDec(ref.scalars.budgetAmount);
+      values['budget.actualAmount'] = validDec(ref.scalars.actualAmount);
+      values['budget.remainingAmount'] = validDec(ref.scalars.remainingAmount);
+      values['budget.totalBudget'] = validDec(ref.scalars.totalBudget);
+      values['budget.totalActual'] = validDec(ref.scalars.totalActual);
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.recurring_expense.due': {
+      const templateId = ref.ids.templateId ?? ref.recordId;
+      if (!templateId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const tpl = await trx
+        .selectFrom('ludy_finance.recurring_expense_template')
+        .select([
+          'id',
+          'legal_entity_id',
+          'label',
+          'category',
+          'voucher_type',
+          'amount',
+          'party_id',
+          'expense_account',
+          'cash_account',
+          'day_of_month',
+          'active',
+        ])
+        .where('org_id', '=', orgId)
+        .where('id', '=', templateId)
+        .executeTakeFirst();
+      if (!tpl || !tpl.active) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(tpl.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const month = typeof ref.scalars.month === 'string' && FLOW_PERIOD_YM_RE.test(ref.scalars.month)
+        ? ref.scalars.month
+        : vietnamDateIso(new Date()).slice(0, 7);
+      const voucherDate = flowClampDayToMonth(month, Number(tpl.day_of_month));
+      const tenantRow = await trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['base_currency'])
+        .where('org_id', '=', orgId)
+        .executeTakeFirst();
+      const currency = (tenantRow?.base_currency ?? 'VND').trim().toUpperCase();
+
+      values['recurring.templateId'] = tpl.id;
+      values['recurring.legalEntityId'] = tpl.legal_entity_id;
+      values['recurring.month'] = month;
+      values['recurring.category'] = tpl.category;
+      values['recurring.voucherType'] = tpl.voucher_type;
+      values['recurring.voucherDate'] = voucherDate;
+      values['recurring.dayOfMonth'] = Number(tpl.day_of_month);
+      values['recurring.amount'] = new Decimal(tpl.amount).toFixed();
+      values['recurring.currency'] = currency;
+      values['recurring.expenseAccount'] = tpl.expense_account;
+      values['recurring.cashAccount'] = tpl.cash_account;
+      values['recurring.hasParty'] = tpl.party_id !== null;
+      values['recurring.partyId'] = tpl.party_id ?? '';
+      values['recurring.description'] = flowRecurringMemo(tpl.label, month);
+      return { ok: true, values, recordEntityId: tpl.legal_entity_id, confidential: false };
     }
 
     case 'projects.task.created': {
@@ -4947,13 +5238,20 @@ export const flowDispatch = defineCommand({
 
         const mode = step.onAiUnavailable ?? 'use_deterministic_fallback';
         if (mode === 'use_deterministic_fallback') {
-          const fallbackText =
+          const isBudgetAlert =
+            input.triggerEventType === 'finance.expense_budget.threshold_crossed' &&
+            step.actionType === 'ai.summarize';
+          const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
+          const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? truncateUtf8Bytes(
-                  resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value,
-                  1500,
-                )
+              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500)
+              : null;
+          const fallbackText = customFallback
+            ? truncateUtf8Bytes(customFallback.value, 1500)
+            : isBudgetAlert
+              ? flowBudgetFallbackSummary(triggerMap, fallbackLang)
               : 'Ludy Flow deterministic fallback';
+          const fallbackTainted = isBudgetAlert ? Boolean(customFallback?.tainted) : true;
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'
               ? { label: 'other', urgency: 'normal', reason: fallbackText }
@@ -4963,7 +5261,8 @@ export const flowDispatch = defineCommand({
                   ? { subject: 'Ludy Flow', body: fallbackText }
                   : { fields: {} };
           stepOutputs.set(step.id, new Map(Object.entries(fallbackOutput)));
-          taintedStepIds.add(step.id);
+          priorStepModes.set(step.id, 'ai_fallback');
+          if (fallbackTainted) taintedStepIds.add(step.id);
           await insertStepRun({
             stepIndex,
             step,
@@ -4971,7 +5270,7 @@ export const flowDispatch = defineCommand({
             riskTier: 'R0',
             executionMode: 'ai_fallback',
             status: 'succeeded',
-            taintedOutput: true,
+            taintedOutput: fallbackTainted,
             targetCommand: null,
             proposalId: null,
             inputSummary: { actionType: step.actionType },
@@ -5673,13 +5972,53 @@ export const flowDispatch = defineCommand({
             typeof step.config.kind === 'string' && /^[a-z]+\.[a-z0-9_]+$/.test(step.config.kind)
               ? step.config.kind
               : 'kernel.flow_notice';
+          const detail: Record<string, string> = { flowId: flow.id, runId };
+          if (input.triggerEventType === 'finance.expense_budget.threshold_crossed') {
+            const cat = triggerMap.get('budget.category');
+            const status = triggerMap.get('budget.status');
+            const month = triggerMap.get('budget.month');
+            const pct = triggerMap.get('budget.percentUsed');
+            const threshold = triggerMap.get('budget.threshold');
+            if (typeof cat === 'string' && FLOW_EXPENSE_BUDGET_CATEGORIES.has(cat)) {
+              detail.category = cat;
+            }
+            if (status === 'warning' || status === 'over') {
+              detail.status = status;
+            }
+            if (typeof month === 'string' && FLOW_PERIOD_YM_RE.test(month)) {
+              detail.month = month;
+            }
+            if (typeof pct === 'number' && Number.isFinite(pct)) {
+              detail.percentUsed = pct.toFixed(1);
+            }
+            if (typeof threshold === 'number' && Number.isFinite(threshold)) {
+              detail.threshold = String(threshold);
+            }
+            // Surface only the dedicated budget-alert step's guarded AI output or custom fallback text
+            // so unrelated earlier AI steps never overwrite the budget alert notice.
+            for (const priorStep of steps) {
+              const isBudgetAlertStep =
+                priorStep.config.purpose === 'finance.budget_alert' ||
+                priorStep.id === 'summarize_budget_alert';
+              if (!isBudgetAlertStep) continue;
+              const mode = priorStepModes.get(priorStep.id);
+              const hasCustomFallback =
+                typeof priorStep.config.fallbackText === 'string' &&
+                priorStep.config.fallbackText.trim().length > 0;
+              if (mode !== 'ai_executed' && !(mode === 'ai_fallback' && hasCustomFallback)) continue;
+              const maybeSummary = stepOutputs.get(priorStep.id)?.get('summary');
+              if (typeof maybeSummary === 'string' && maybeSummary.trim().length > 0) {
+                detail.summary = maybeSummary.trim().slice(0, 480);
+              }
+            }
+          }
           const sent = await notifyMembers(ctx, {
             kind,
             users: rawUsers,
             key: stepIdempotencyKey,
             subject: { type: 'kernel.automation_flow', id: flow.id },
             legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-            detail: { flowId: flow.id, runId },
+            detail,
           });
           autoResult = { ok: true, output: { sent }, tainted: false };
           break;
@@ -5748,6 +6087,8 @@ export const flowDispatch = defineCommand({
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
         'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
+        'RECURRING_ALREADY_GENERATED',
+        'PERIOD_LOCKED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -6792,6 +7133,19 @@ async function collectTriggerAiContext(
     sourceText = `Deal stale ${String(hydratedValues['deal.staleDays'] ?? 0)} days, amount ${String(hydratedValues['deal.amount'] ?? '0')} ${String(hydratedValues['deal.currency'] ?? 'VND')}.`;
   } else if (triggerEvent === 'projects.budget.threshold_crossed') {
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
+  } else if (triggerEvent === 'finance.expense_budget.threshold_crossed') {
+    // Strictly zero-PII aggregate facts only (never party names, MST, or template labels).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('budget.')) delete facts[k];
+    }
+    const pct = hydratedValues['budget.percentUsed'];
+    const pctText = typeof pct === 'number' && Number.isFinite(pct) ? `${pct}%` : 'no cap';
+    sourceText = `Expense budget category ${String(hydratedValues['budget.category'] ?? 'office_other')} reached ${pctText} (${String(hydratedValues['budget.status'] ?? 'warning')}, threshold ${String(hydratedValues['budget.threshold'] ?? 80)}%) for ${String(hydratedValues['budget.month'] ?? '')}.`;
+  } else if (triggerEvent === 'finance.recurring_expense.due') {
+    // Defense-in-depth: never pass recurring template labels/descriptions into any LLM prompt.
+    delete facts['recurring.description'];
+    delete facts['recurring.partyId'];
+    sourceText = '';
   } else if (triggerEvent === 'hr.probation.ending_soon') {
     // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
     sourceText = `Probation review due in ${String(hydratedValues['probation.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['probation.daysLeftBucket'] ?? 'd60')}, due date ${String(hydratedValues['probation.dueDate'] ?? '')}). Human decides in Ludy HR.`;
@@ -7661,6 +8015,168 @@ export const flowScheduleCandidates = defineCommand({
         break;
       }
 
+      case 'finance.expense_budget.threshold_crossed': {
+        if (!ctx.command('finance.flow.budget_alerts')) break;
+        const minThreshold: 'warning' | 'over' = cfg.minThreshold === 'over' ? 'over' : 'warning';
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:ba:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const alerts = await ctx.run<
+          Array<{
+            readonly legalEntityId: string;
+            readonly month: string;
+            readonly regime: string;
+            readonly currency: string;
+            readonly category: string;
+            readonly status: 'warning' | 'over';
+            readonly threshold: number;
+            readonly thresholdBucket: 't80' | 't100';
+            readonly warningPct: number;
+            readonly percentUsed: string | null;
+            readonly budgetAmount: string;
+            readonly actualAmount: string;
+            readonly remainingAmount: string;
+            readonly totalBudget: string;
+            readonly totalActual: string;
+          }>
+        >('finance.flow.budget_alerts', {
+          legalEntityId: flow.legal_entity_id,
+          minThreshold,
+          limit: Math.min(25, effectiveLimit * 5),
+          excludeRunKeys,
+        });
+        for (const row of alerts) {
+          if (candidates.length >= effectiveLimit) break;
+          const idempotencyKey = `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.month}:${row.category}:${row.thresholdBucket}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.expense_budget.threshold_crossed',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              month: row.month,
+              regime: row.regime,
+              currency: row.currency,
+              category: row.category,
+              status: row.status,
+              threshold: row.threshold,
+              warningPct: row.warningPct,
+              ...(row.percentUsed !== null ? { percentUsed: row.percentUsed } : {}),
+              budgetAmount: row.budgetAmount,
+              actualAmount: row.actualAmount,
+              remainingAmount: row.remainingAmount,
+              totalBudget: row.totalBudget,
+              totalActual: row.totalActual,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.recurring_expense.due': {
+        if (!ctx.command('finance.flow.recurring_candidates')) break;
+        const leadDays =
+          typeof cfg.leadDays === 'number' && Number.isFinite(cfg.leadDays) && cfg.leadDays >= 0
+            ? Math.min(Math.floor(cfg.leadDays), 14)
+            : 0;
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:rec:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string; status: string; started_at: Date | string }>`
+          SELECT r.idempotency_key, r.status, r.started_at
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        const attemptCountByBase = new Map<string, number>();
+        const latestAttemptMsByBase = new Map<string, number>();
+        const activeOrQueuedStatuses = new Set([
+          'queued',
+          'running',
+          'waiting_ai',
+          'waiting_approval',
+          'succeeded',
+          'partial',
+        ]);
+        const RETRY_BACKOFF_MS = 24 * 60 * 60 * 1000;
+        const nowMs = ctx.now.getTime();
+        for (const runRow of existingRuns) {
+          if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
+          const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
+          const baseKey = tail.replace(/:r\d+$/, '');
+          const nextCount = (attemptCountByBase.get(baseKey) ?? 0) + 1;
+          attemptCountByBase.set(baseKey, nextCount);
+          const startedMs = new Date(runRow.started_at).getTime();
+          const prevLatest = latestAttemptMsByBase.get(baseKey) ?? 0;
+          if (Number.isFinite(startedMs) && startedMs > prevLatest) {
+            latestAttemptMsByBase.set(baseKey, startedMs);
+          }
+          // Exclude active/queued runs, base keys that exhausted retry cap (3 retries -> 4 total attempts),
+          // or failed/blocked/skipped runs still within the 24-hour retry backoff window.
+          const latestMs = latestAttemptMsByBase.get(baseKey) ?? 0;
+          const inBackoff = Number.isFinite(latestMs) && latestMs > 0 && nowMs - latestMs < RETRY_BACKOFF_MS;
+          if (activeOrQueuedStatuses.has(runRow.status) || nextCount >= 4 || inBackoff) {
+            excludeRunKeys.push(baseKey);
+          }
+        }
+        const enabledSinceDate = flow.enabled_at
+          ? vietnamDateIso(flow.enabled_at instanceof Date ? flow.enabled_at : new Date(flow.enabled_at))
+          : undefined;
+        const dueItems = await ctx.run<
+          Array<{
+            readonly templateId: string;
+            readonly legalEntityId: string;
+            readonly month: string;
+            readonly voucherDate: string;
+          }>
+        >('finance.flow.recurring_candidates', {
+          legalEntityId: flow.legal_entity_id,
+          ...(enabledSinceDate ? { enabledSinceDate } : {}),
+          leadDays,
+          limit: Math.min(25, effectiveLimit * 5),
+          excludeRunKeys,
+        });
+        for (const row of dueItems) {
+          if (candidates.length >= effectiveLimit) break;
+          const baseKey = `${compactUuid(row.templateId)}:${row.month}`.toLowerCase();
+          const priorAttempts = attemptCountByBase.get(baseKey) ?? 0;
+          if (priorAttempts >= 4) continue;
+          const idempotencyKey =
+            priorAttempts === 0
+              ? `${keyPrefix}${baseKey}`
+              : `${keyPrefix}${baseKey}:r${priorAttempts}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.recurring_expense.due',
+            idempotencyKey,
+            rawPayload: {
+              templateId: row.templateId,
+              legalEntityId: row.legalEntityId,
+              month: row.month,
+              voucherDate: row.voucherDate,
+            },
+          });
+        }
+        break;
+      }
+
       case 'crm.deal.stale': {
         const minStaleDays =
           typeof cfg.minStaleDays === 'number' && Number.isFinite(cfg.minStaleDays) && cfg.minStaleDays >= 1
@@ -8126,6 +8642,7 @@ export const flowInstallTemplate = defineCommand({
     const privateSourceTemplates = new Set([
       'project_budget_80pct_alert',
       'meeting_minutes_followup_tasks',
+      'expense_budget_threshold_alert',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

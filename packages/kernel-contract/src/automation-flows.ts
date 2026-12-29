@@ -73,6 +73,8 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'sign.envelope.expiring_soon',
   'sign.obligation.renewal_due',
   'finance.invoice.overdue',
+  'finance.expense_budget.threshold_crossed',
+  'finance.recurring_expense.due',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'schedule.cron',

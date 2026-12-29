@@ -3,7 +3,7 @@
 // sealed-context closure, offboarding export, and org_purge verification on PostgreSQL 17.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import type {
+  MailAttachmentFinderItem,
   MailDraftDiscardResult,
   MailDraftSaveResult,
   MailFolderView,
@@ -29,6 +30,7 @@ import { contextToken } from './invariant/fixtures/context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const SEARCH_BACKFILL_MIGRATION = '20270613170000_ludy_mail_search_backfill.sql';
 const suite = ADMIN ? describe : describe.skip;
 
 const MAIL_TENANT_TABLES = [
@@ -628,6 +630,157 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     await expect(discard(owner.id, queued.message.id)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
     expect(await rows('message', queued.message.id)).toBe(1);
+  });
+
+  it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {
+    const owner = await newUser('owner-search');
+    const peer = await newUser('peer-search');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Search Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const mail = (key: string, over: Record<string, unknown>) => ({
+      providerMessageId: key,
+      providerThreadId: key,
+      providerFolderIds: ['SEARCH'],
+      direction: 'inbound',
+      fromAddress: 'someone@other.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: key,
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+      ...over,
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: [{ providerFolderId: 'SEARCH', name: 'Search', kind: 'custom', sortOrder: 90 }],
+        messages: [
+          mail('quote', { subject: 'Báo giá tháng 12', fromAddress: 'nguyen.an@minhphat.test', fromName: 'Nguyễn Văn Ân' }),
+          mail('contract', { subject: 'Re: dịch vụ', bodyText: 'Gửi anh hợp đồng đã ký.' }),
+          mail('sent', {
+            subject: 'Cảm ơn',
+            direction: 'outbound',
+            fromAddress: 'sales@example.com',
+            toAddresses: [{ email: 'thu@hoasen.test', name: 'Trần Thị Thu' }],
+            ccAddresses: [{ email: 'ketoan@hoasen.test', name: null }],
+            bccAddresses: [{ email: 'giamdoc@kinmat.test', name: null }],
+          }),
+          mail('chinese', { subject: '报价单 invoice' }),
+          mail('german', { subject: 'Rechnung fu\u0308r Februar' }),
+          mail('long', { subject: 'mot hai ba bon nam sau bay tam chin' }),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    const find = async (search: string, userId = owner.id) => {
+      const list = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, search }, { actor: asUser(userId), orgId });
+      return list.items.map((item) => item.providerThreadId).sort();
+    };
+
+    for (const [search, keys] of [
+      ['bao gia', ['quote']],
+      ['BÁO GIÁ', ['quote']],
+      ['bao gi', ['quote']],
+      ['nguyen van an', ['quote']],
+      ['nguyen.an@minhphat.test', ['quote']],
+      ['minhphat', ['quote']],
+      ['hop do', ['contract']],
+      ['hợp đồng', ['contract']],
+      ['tran thi thu', ['sent']],
+      ['thu@hoasen.test', ['sent']],
+      ['ketoan', ['sent']],
+      ['kinmat', []],
+      ['报价单', ['chinese']],
+      // The Chinese word is not dropped: it does not match every email with an invoice, or a word start.
+      ['合同 invoice', []],
+      ['bao gia hoasen', []],
+      // Folding would leave "f" and "r" of this word, which start words of other emails.
+      ['für', ['german']],
+      ['für rechn', []],
+      // Every word counts, also after the eighth.
+      ['một hai ba bốn năm sáu bảy tám chín', ['long']],
+      ['một hai ba bốn năm sáu bảy tám mười', []],
+      ['???', []],
+    ] as const) {
+      expect(await find(search), search).toEqual(keys);
+    }
+
+    // A private draft is found by its author only; a mailbox the caller is not in is never searched.
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      { mailboxId: shared.id, toAddresses: [{ email: 'moi@bimat.test' }], subject: 'Giảm giá đặc biệt', bodyText: 'Nháp' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const search of ['dac biet', 'bimat']) {
+      const mine = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, search }, { actor: asUser(owner.id), orgId });
+      expect(mine.items.map((item) => item.id)).toEqual([draft.threadId]);
+      expect(await find(search, peer.id)).toEqual([]);
+    }
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await seedThreadAndMessage(orgId, privateBox.id, { subject: 'Lương thưởng' });
+    const everywhere = (userId: string) =>
+      api.query<MailThreadListResult>('mail.thread.list', { search: 'luong thuong' }, { actor: asUser(userId), orgId });
+    expect((await everywhere(owner.id)).items).toHaveLength(1);
+    expect((await everywhere(peer.id)).items).toHaveLength(0);
+
+    // The attachment finder ignores accents too, and still matches inside a word.
+    const quoteId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'quote'`,
+        [orgId],
+      );
+      const sha = sha256Hex(Buffer.from('search-file'));
+      await c.query(
+        `INSERT INTO ludy_mail.message_attachment (org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline)
+         VALUES ($1, $2, $3, 'Hóa đơn-T12.pdf', 'application/pdf', 256, $4, $5, false)`,
+        [orgId, shared.id, r.rows[0]!.id, sha, mailKey(orgId, sha)],
+      );
+      return r.rows[0]!.id;
+    });
+    const files = async (search: string) =>
+      (
+        await api.query<MailAttachmentFinderItem[]>('mail.attachment.list', { mailboxId: shared.id, search }, { actor: asUser(owner.id), orgId })
+      ).map((item) => item.filename);
+    for (const search of ['hoa don', 'bao gia', 'nguyen van', 'óa đơn', 'oa don']) expect(await files(search), search).toEqual(['Hóa đơn-T12.pdf']);
+    for (const search of ['hop dong', '???', 'ü']) expect(await files(search), search).toEqual([]);
+
+    // A recipient taken out of an email leaves the index (personal-data erasure rewrites this column).
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_mail.message SET to_addresses = '[]'::jsonb WHERE org_id = $1 AND provider_message_id = 'sent'`, [orgId]),
+    );
+    expect(await find('tran thi thu')).toEqual([]);
+    expect(await find('ketoan')).toEqual(['sent']);
+
+    // The backfill indexes the emails stored before it, and can run again.
+    const migration = await readFile(join(MIGRATIONS, SEARCH_BACKFILL_MIGRATION), 'utf8');
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_mail.message SET search_tsv = pg_catalog.to_tsvector('simple', subject) WHERE org_id = $1 AND id = $2`, [orgId, quoteId]);
+    });
+    expect(await find('bao gia')).toEqual([]);
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(migration);
+      await c.query('COMMIT');
+    });
+    expect(await find('bao gia')).toEqual(['quote']);
   });
 
   it('closes all 8 ludy_mail tenant tables to MCP and member_vy sealed contexts and enforces cross-org isolation', async () => {
