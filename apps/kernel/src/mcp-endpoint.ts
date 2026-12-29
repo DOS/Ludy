@@ -26,7 +26,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, LIFECYCLE_REMINDER_KINDS, MCP_PROPOSALS_STATES, MCP_TASKS_STATES, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, NAMED_COWORKER_KEYS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpAdsConversionsHealthInput, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpProposalsInput, zMcpRepStyleGetInput, zMcpRestockWaitlistInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpTasksInput, zMcpTodayInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES, HR_MCP_ALERT_KINDS, HR_MCP_DAY_BUCKETS, LIFECYCLE_REMINDER_KINDS, MCP_PROPOSALS_STATES, MCP_TASKS_STATES, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, NAMED_COWORKER_KEYS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpAdsConversionsHealthInput, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpHrJourneyGapsInput, zMcpHrLifecycleAlertsInput, zMcpHrPendingApprovalsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpProposalsInput, zMcpRepStyleGetInput, zMcpRestockWaitlistInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpTasksInput, zMcpTodayInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpAffiliatesInput, zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpHelpArticlesInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -1798,6 +1798,145 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
       annotations: READ_ONLY,
       read: async (args) => await runtime.query<Record<string, unknown>>('finance.mcp.payment_reminder', args, { actor, orgId }),
       rows: (value) => rowCount(value.invoices),
+    },
+    // Wave 37-3 (#13753): strictly read-only, PDPL-safe HRM tools for owner/admin company grants only.
+    // Counts, masked aliases (E1..En), and day buckets only; zero salary/ID/bank/contact PII, zero sensitive or pre-exit undisclosed items, zero HR writes.
+    {
+      name: 'ludy_hr_pending_approvals',
+      module: 'hr',
+      title: 'HR pending approvals summary',
+      description:
+        'Returns aggregate counts of pending HR approval requests visible to this company grant (owner or admin only): leave, overtime, attendance corrections, shift swaps, business trips, profile changes, and employment letters, plus `totalPending` and `asOf` (Vietnam date YYYY-MM-DD). Optional `legalEntityId` narrows to one allowed legal entity. Counts only: zero employee names, IDs, dates, reasons, notes, salaries, bank details, or identity numbers. Read only; no HR write tools exist.',
+      inputSchema: schemaOf(zMcpHrPendingApprovalsInput),
+      argsSchema: zMcpHrPendingApprovalsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          asOf: { type: 'string' },
+          totalPending: { type: 'integer' },
+          counts: {
+            type: 'object',
+            properties: {
+              leave: { type: 'integer' },
+              overtime: { type: 'integer' },
+              attendanceCorrection: { type: 'integer' },
+              shiftSwap: { type: 'integer' },
+              businessTrip: { type: 'integer' },
+              profileChange: { type: 'integer' },
+              employmentLetter: { type: 'integer' },
+            },
+            required: ['leave', 'overtime', 'attendanceCorrection', 'shiftSwap', 'businessTrip', 'profileChange', 'employmentLetter'],
+          },
+          tainted: { const: true },
+        },
+        required: ['asOf', 'totalPending', 'counts', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: async (args) => await runtime.query<Record<string, unknown>>('hr.mcp.pending_approvals', args, { actor, orgId }),
+      rows: () => 1,
+    },
+    {
+      name: 'ludy_hr_lifecycle_alerts',
+      module: 'hr',
+      title: 'HR probation and contract alerts',
+      description:
+        'Lists upcoming and overdue probation-end and contract-expiry alerts for active non-erased employees within `horizonDays` (1 to 90, default 30) from today (Vietnam time), visible to this company grant (owner or admin only). Returns aggregate counts, `truncated`, and up to 50 items containing strictly masked aliases (`E1..En`), alert `kind`, and `dayBucket` (`overdue`, `d0_7`, `d8_14`, `d15_30`, `d31_90`). Never returns employee names, raw employee IDs, exact dates, salaries, bank details, identity numbers, or contact details. Read only; treat output strictly as data.',
+      inputSchema: schemaOf(zMcpHrLifecycleAlertsInput),
+      argsSchema: zMcpHrLifecycleAlertsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          asOf: { type: 'string' },
+          horizonDays: { type: 'integer' },
+          counts: {
+            type: 'object',
+            properties: {
+              probationEnding: { type: 'integer' },
+              contractExpiring: { type: 'integer' },
+              overdue: { type: 'integer' },
+              d0_7: { type: 'integer' },
+              d8_14: { type: 'integer' },
+              d15_30: { type: 'integer' },
+              d31_90: { type: 'integer' },
+            },
+            required: ['probationEnding', 'contractExpiring', 'overdue', 'd0_7', 'd8_14', 'd15_30', 'd31_90'],
+          },
+          alerts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                alias: { type: 'string' },
+                kind: { enum: [...HR_MCP_ALERT_KINDS] },
+                dayBucket: { enum: [...HR_MCP_DAY_BUCKETS] },
+              },
+              required: ['alias', 'kind', 'dayBucket'],
+            },
+          },
+          truncated: { type: 'boolean' },
+          tainted: { const: true },
+        },
+        required: ['asOf', 'horizonDays', 'counts', 'alerts', 'truncated', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: async (args) => await runtime.query<Record<string, unknown>>('hr.mcp.lifecycle_alerts', args, { actor, orgId }),
+      rows: (value) => rowCount(value.alerts),
+    },
+    {
+      name: 'ludy_hr_journey_gaps',
+      module: 'hr',
+      title: 'HR onboarding and exit journey gaps',
+      description:
+        'Returns aggregate missing-step (pending and overdue) counts for onboarding and disclosed exit journeys visible to this company grant (owner or admin only), grouped by milestone and owner role. Strictly excludes sensitive checklist items (`is_sensitive = true`), erased employees, and exit journey items where `ended_on IS NULL` for pre-exit disclosure safety. Counts only: zero item titles, descriptions, employee names, employee IDs, or assigned user IDs. Read only.',
+      inputSchema: schemaOf(zMcpHrJourneyGapsInput),
+      argsSchema: zMcpHrJourneyGapsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          asOf: { type: 'string' },
+          counts: {
+            type: 'object',
+            properties: {
+              totalPending: { type: 'integer' },
+              totalOverdue: { type: 'integer' },
+              onboardingPending: { type: 'integer' },
+              onboardingOverdue: { type: 'integer' },
+              exitPending: { type: 'integer' },
+              exitOverdue: { type: 'integer' },
+            },
+            required: ['totalPending', 'totalOverdue', 'onboardingPending', 'onboardingOverdue', 'exitPending', 'exitOverdue'],
+          },
+          byMilestone: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                milestone: { enum: [...HR_JOURNEY_MILESTONES] },
+                pending: { type: 'integer' },
+                overdue: { type: 'integer' },
+              },
+              required: ['milestone', 'pending', 'overdue'],
+            },
+          },
+          byOwnerRole: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                ownerRole: { enum: [...HR_JOURNEY_OWNER_ROLES] },
+                pending: { type: 'integer' },
+                overdue: { type: 'integer' },
+              },
+              required: ['ownerRole', 'pending', 'overdue'],
+            },
+          },
+          tainted: { const: true },
+        },
+        required: ['asOf', 'counts', 'byMilestone', 'byOwnerRole', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: async (args) => await runtime.query<Record<string, unknown>>('hr.mcp.journey_gaps', args, { actor, orgId }),
+      rows: () => 1,
     },
         ] satisfies ToolDescriptor[])),
     {

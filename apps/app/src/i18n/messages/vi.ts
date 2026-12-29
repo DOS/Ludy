@@ -81903,6 +81903,7 @@ export const vi = {
         ads_summary: 'Tình hình chiến dịch quảng cáo',
         projects_today: 'Đầu việc dự án & quá hạn',
         signals_open: 'Cảnh báo liên ứng dụng đang mở',
+        hr_operations_pulse: 'Nhịp vận hành nhân sự (đếm tổng hợp, ẩn danh)',
       },
       nextRunLabel: 'Chạy kế tiếp: {time} ({timezone})',
       noNextRun: 'Chưa có lịch chạy tự động kế tiếp',

@@ -81897,6 +81897,7 @@ export const en = {
         ads_summary: 'Ad campaign pace',
         projects_today: 'Project tasks & blockers',
         signals_open: 'Open cross-app signals',
+        hr_operations_pulse: 'HR operations pulse (aggregate counts, anonymized)',
       },
       nextRunLabel: 'Next run: {time} ({timezone})',
       noNextRun: 'No upcoming automatic run',

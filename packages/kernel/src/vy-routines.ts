@@ -2368,6 +2368,7 @@ async function executeRoutineDomainReadSql(
   domainRead: VyRoutineDomainReadKey,
   entityFilter: EntityFilter,
   offApps: ReadonlySet<string>,
+  options: { allowHrPulse: boolean } = { allowHrPulse: false },
 ): Promise<VyRoutineDomainReadResult> {
   const targetLe = entityFilter.targetLegalEntityId;
   const restrictedIds = !entityFilter.wholeOrg ? [...entityFilter.allowedEntityIds] : null;
@@ -2610,6 +2611,65 @@ async function executeRoutineDomainReadSql(
         privateRead: false,
       };
     }
+    case 'hr_operations_pulse': {
+      if (offApps.has('hr')) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            hr_pending_approvals: 0,
+            hr_probation_ending_30d: 0,
+            hr_contract_expiring_30d: 0,
+            hr_journey_gaps_pending: 0,
+            hr_journey_gaps_overdue: 0,
+          },
+          summary: 'Nhịp vận hành nhân sự: ứng dụng Nhân sự đang tắt',
+          privateRead: false,
+        };
+      }
+      if (!options.allowHrPulse) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            hr_pending_approvals: 0,
+            hr_probation_ending_30d: 0,
+            hr_contract_expiring_30d: 0,
+            hr_journey_gaps_pending: 0,
+            hr_journey_gaps_overdue: 0,
+          },
+          summary: 'Nhịp vận hành nhân sự: chỉ chủ sở hữu hoặc quản trị viên mới xem tổng hợp này',
+          privateRead: false,
+        };
+      }
+      const asOfVn = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+      const leIds = targetLe !== null ? [targetLe] : restrictedIds !== null ? restrictedIds : null;
+      const { rows } = await sql<{
+        payload: {
+          pendingApprovals: number;
+          probationEnding30d: number;
+          contractExpiring30d: number;
+          journeyGapsPending: number;
+          journeyGapsOverdue: number;
+        };
+      }>`SELECT ludy_hr.vy_routine_hr_pulse_counts(${orgId}::uuid, ${leIds}::uuid[], ${asOfVn}::date) AS payload`.execute(trx);
+      const payload = rows[0]?.payload;
+      const pendingApprovals = Number(payload?.pendingApprovals ?? 0);
+      const probationEnding30d = Number(payload?.probationEnding30d ?? 0);
+      const contractExpiring30d = Number(payload?.contractExpiring30d ?? 0);
+      const journeyGapsPending = Number(payload?.journeyGapsPending ?? 0);
+      const journeyGapsOverdue = Number(payload?.journeyGapsOverdue ?? 0);
+      return {
+        recordsReadCount: pendingApprovals + probationEnding30d + contractExpiring30d + journeyGapsPending,
+        counts: {
+          hr_pending_approvals: pendingApprovals,
+          hr_probation_ending_30d: probationEnding30d,
+          hr_contract_expiring_30d: contractExpiring30d,
+          hr_journey_gaps_pending: journeyGapsPending,
+          hr_journey_gaps_overdue: journeyGapsOverdue,
+        },
+        summary: `Nhịp vận hành nhân sự: ${pendingApprovals} đề xuất chờ duyệt, ${probationEnding30d} thử việc sắp hết hạn, ${contractExpiring30d} hợp đồng sắp hết hạn, ${journeyGapsPending} bước hành trình chưa xong (${journeyGapsOverdue} quá hạn)`,
+        privateRead: false,
+      };
+    }
   }
 }
 
@@ -2629,12 +2689,15 @@ export const vyRoutineDomainRead = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Phạm vi pháp nhân không cho phép đọc dữ liệu này');
     }
     const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+    const { rows: roleRows } = await sql<{ role: string | null }>`SELECT ludy_kernel.ctx_verified() ->> 'role' AS role`.execute(ctx.trx);
+    const callerRole = roleRows[0]?.role;
     return executeRoutineDomainReadSql(
       ctx.trx,
       ctx.orgId,
       input.domainRead,
       { wholeOrg: hasWholeOrg, allowedEntityIds: hasWholeOrg ? [] : scope, targetLegalEntityId: targetLe },
       offApps,
+      { allowHrPulse: callerRole === 'owner' || callerRole === 'admin' },
     );
   },
 });
@@ -2666,6 +2729,7 @@ export const vyRoutineDomainReadSystem = defineQuery({
         targetLegalEntityId: targetLe,
       },
       offApps,
+      { allowHrPulse: ownerScope.role === 'owner' || ownerScope.role === 'admin' },
     );
   },
 });
