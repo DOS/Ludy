@@ -922,6 +922,8 @@ export const zMailThreadLinkView = z.strictObject({
   threadId: zId,
   targetKind: zMailThreadLinkTargetKind,
   targetId: zId,
+  channelId: zId.nullable().optional(),
+  parentMessageId: zId.nullable().optional(),
   createdBy: zId,
   createdAt: z.iso.datetime(),
 });
