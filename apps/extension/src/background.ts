@@ -311,6 +311,7 @@ let preRecordPromptGen = 0;
 let preRecordSyncSeq = 0;
 let preRecordMountSeq = 0;
 const promptedTabIds = new Set<number>();
+const promptTitleSkipTabs = new Set<number>();
 const preRecordDismissedFallback = new Set<string>();
 const preRecordSyncQueues = new Map<number, Promise<void>>();
 const START_NETWORK_TIMEOUT_MS = 3_000;
@@ -351,12 +352,14 @@ async function unmountPreRecordPrompts(tabIdOverride?: number, forceTabId = fals
   const override = validTabId(tabIdOverride);
   const targets = new Set<number>();
   if (override !== undefined) {
+    promptTitleSkipTabs.delete(override);
     const persisted = await loadPromptedTabIds(chrome.storage?.session, promptedTabIds);
     if (forceTabId || promptedTabIds.has(override) || persisted.includes(override)) {
       targets.add(override);
     }
     await removePromptedTabIds(chrome.storage?.session, [override], promptedTabIds);
   } else {
+    promptTitleSkipTabs.clear();
     const allIds = await loadPromptedTabIds(chrome.storage?.session, promptedTabIds);
     for (const id of allIds) targets.add(id);
     await removePromptedTabIds(chrome.storage?.session, undefined, promptedTabIds);
@@ -374,11 +377,11 @@ function syncPreRecordPromptForTab(
   const detected = detectActiveMeetingTab(tab);
   const tabId = validTabId(readOwnProp(tab, 'id'));
   if (!detected || tabId === undefined) return Promise.resolve();
-  if (titleOnly && promptedTabIds.has(tabId)) return Promise.resolve();
+  if (titleOnly && promptTitleSkipTabs.has(tabId)) return Promise.resolve();
   const mySyncSeq = titleOnly ? preRecordSyncSeq : ++preRecordSyncSeq;
   const rawUrl = typeof tab?.url === 'string' ? tab.url : detected.url;
   return serializePreRecordSyncForTab(tabId, async () => {
-    if (titleOnly && promptedTabIds.has(tabId)) return;
+    if (titleOnly && promptTitleSkipTabs.has(tabId)) return;
     const promptGen = preRecordPromptGen;
     const isStale = (): boolean =>
       promptGen !== preRecordPromptGen ||
@@ -396,7 +399,8 @@ function syncPreRecordPromptForTab(
       chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
     ]);
     if (dismissed || isStale() || readStoredRecording(readStorageProp(preMountRecBag, RECORDING_KEY))) {
-      if (dismissed) await unmountPreRecordPrompts(tabId);
+      // Force unmount on dismissed calls so a stale prompt from a prior same-document call is always removed.
+      if (dismissed) await unmountPreRecordPrompts(tabId, true);
       return;
     }
     const mountId = `m${++preRecordMountSeq}`;
@@ -427,11 +431,20 @@ function syncPreRecordPromptForTab(
       latestDismissed
     ) {
       // Real state invalidation: omit mountId so an idempotent existing prompt with an older mountId is removed too.
+      promptTitleSkipTabs.delete(tabId);
       await removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds);
       await unmountPreRecordPromptFromTab(tabId, apis, callKey).catch(() => undefined);
       return;
     }
     await recordPromptedTabId(chrome.storage?.session, tabId, promptedTabIds);
+    // Re-check after awaiting session storage so an unmount triggered mid-write is never missed.
+    if (isStale()) {
+      promptTitleSkipTabs.delete(tabId);
+      await removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds);
+      await unmountPreRecordPromptFromTab(tabId, apis, callKey).catch(() => undefined);
+      return;
+    }
+    promptTitleSkipTabs.add(tabId);
   });
 }
 
@@ -2176,11 +2189,14 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
   const updatedUrl = typeof changeInfo.url === 'string' ? changeInfo.url : undefined;
   if (changeInfo.status === 'loading' || updatedUrl !== undefined) {
-    // Synchronously invalidate cached prompted state so reload or Call A -> Call B never gets skipped by a title update.
-    promptedTabIds.delete(tabId);
+    // Always invalidate the title-skip cache so reload or Call A -> Call B runs a fresh check.
+    // Only drop mounted-tab tracking on a full reload (status === 'loading') or navigation to a non-meeting URL,
+    // so a same-document URL change in a background call tab never orphans its live prompt.
+    promptTitleSkipTabs.delete(tabId);
     if (updatedUrl !== undefined && !detectActiveMeetingTab({ url: updatedUrl })) {
       void unmountPreRecordPrompts(tabId);
-    } else {
+    } else if (changeInfo.status === 'loading') {
+      promptedTabIds.delete(tabId);
       void removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds).catch(() => undefined);
     }
   }
@@ -2217,6 +2233,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
+  promptTitleSkipTabs.delete(tabId);
   void removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds).catch(() => undefined);
   void clearPreRecordPromptDismissedForTab(chrome.storage?.session, tabId, preRecordDismissedFallback).catch(() => undefined);
   const wasActiveRecordingTab = activeRecordingTabId !== null && tabId === activeRecordingTabId;

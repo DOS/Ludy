@@ -614,6 +614,17 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
     expect(readDismissedEntries(storageSession[PRE_RECORD_DISMISSED_KEY])).toHaveLength(1);
     expect(readPromptedTabIds(storageSession[PRE_RECORD_PROMPTED_TABS_KEY])).toEqual([]);
 
+    // Same-document navigation: A (dismissed) -> B (mounts) -> back to A forces unmount of B's prompt.
+    const CALL_B = 'https://teams.microsoft.com/v2/?meetingjoin=true&call=b-return';
+    currentTabUrl = CALL_B;
+    for (const cb of tabUpdatedListeners) cb(42, { url: CALL_B }, { id: 42, url: CALL_B, active: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    sendTabMessage.mockClear();
+    currentTabUrl = MEET_URL;
+    for (const cb of tabUpdatedListeners) cb(42, { url: MEET_URL }, { id: 42, url: MEET_URL, active: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sendTabMessage).toHaveBeenCalledWith(42, { type: 'pre-record-prompt:unmount' });
+
     // Toggling off unmounts any active prompt cleanly (even across persisted prompted tabs).
     storageSession[PRE_RECORD_PROMPTED_TABS_KEY] = [42];
     storageLocal[PRE_RECORD_PROMPT_ENABLED_KEY] = false;
