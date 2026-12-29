@@ -36,13 +36,20 @@ function withConsumed(row: Row | undefined): AdapterPayload | undefined {
   return row.consumed_at ? { ...row.payload, consumed: Math.floor(new Date(row.consumed_at).getTime() / 1000) } : row.payload;
 }
 
+export interface OauthAdapterOptions {
+  // Invoked synchronously before revoking a grant in the DB so any in-memory refresh grace cache entries for that grant are evicted immediately.
+  onRevokeGrant?: (grantId: string) => void;
+}
+
 class OauthAdapter implements Adapter {
   readonly #model: string;
   readonly #run: RunDb;
+  readonly #onRevokeGrant: ((grantId: string) => void) | undefined;
 
-  constructor(model: string, run: RunDb) {
+  constructor(model: string, run: RunDb, onRevokeGrant?: (grantId: string) => void) {
     this.#model = model;
     this.#run = run;
+    this.#onRevokeGrant = onRevokeGrant;
   }
 
   async upsert(id: string, payload: AdapterPayload, expiresIn?: number): Promise<void> {
@@ -88,15 +95,17 @@ class OauthAdapter implements Adapter {
   }
 
   async revokeByGrantId(grantId: string): Promise<void> {
+    this.#onRevokeGrant?.(grantId);
     await this.#run((db) => sql`SELECT ludy_kernel.oauth_record_revoke_by_grant(${grantId}::text)`.execute(db));
   }
 }
 
 // The constructor the provider's `adapter` option takes: one adapter per model, all over the same table.
-export function oauthAdapterFor(run: RunDb): new (model: string) => Adapter {
+export function oauthAdapterFor(run: RunDb, options?: OauthAdapterOptions): new (model: string) => Adapter {
+  const onRevokeGrant = options?.onRevokeGrant;
   return class extends OauthAdapter {
     constructor(model: string) {
-      super(model, run);
+      super(model, run, onRevokeGrant);
     }
   };
 }
