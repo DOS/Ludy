@@ -72,8 +72,16 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
     const importId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.org_account (org_id, code, name, parent_code, root_code, created_by)
+         VALUES ($1, $2, 'Tai khoan ngan hang kiem thu', '1121', '1121', $3)
+         ON CONFLICT (org_id, code) DO NOTHING`,
+        [opts.orgId, opts.bankAccount, opts.createdBy],
+      );
       let pos = 1;
       for (let i = 0; i < opts.cleanCount; i += 1) {
+        const bankRef = `REF-CLEAN-${pos}`;
+        const dedupeKey = `key-${importId}-${pos}`;
         await c.query(
           `INSERT INTO ludy_finance.bank_line (
              org_id, legal_entity_id, bank_account, import_id, position,
@@ -81,14 +89,15 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
              dedupe_key, ambiguous, created_by
            ) VALUES (
              $1, $2, $3, $4, $5,
-             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'SECRET_MEMO_CLEAN', '5000000.0000', 'REF-CLEAN-' || $5, '998877665544',
-             'key-' || $4 || '-' || $5, false, $6
+             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'SECRET_MEMO_CLEAN', '5000000.0000', $6, '998877665544',
+             $7, false, $8
            )`,
-          [opts.orgId, opts.legalEntityId, opts.bankAccount, importId, pos, opts.createdBy],
+          [opts.orgId, opts.legalEntityId, opts.bankAccount, importId, pos, bankRef, dedupeKey, opts.createdBy],
         );
         pos += 1;
       }
       for (let i = 0; i < opts.ambiguousCount; i += 1) {
+        const bankRef = `REF-AMB-${pos}`;
         await c.query(
           `INSERT INTO ludy_finance.bank_line (
              org_id, legal_entity_id, bank_account, import_id, position,
@@ -96,10 +105,10 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
              dedupe_key, ambiguous, created_by
            ) VALUES (
              $1, $2, $3, $4, $5,
-             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'SECRET_MEMO_AMBIG', '-1250000.0000', 'REF-AMB-' || $5, '112233445566',
-             NULL, true, $6
+             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'SECRET_MEMO_AMBIG', '-1250000.0000', $6, '112233445566',
+             NULL, true, $7
            )`,
-          [opts.orgId, opts.legalEntityId, opts.bankAccount, importId, pos, opts.createdBy],
+          [opts.orgId, opts.legalEntityId, opts.bankAccount, importId, pos, bankRef, opts.createdBy],
         );
         pos += 1;
       }
@@ -134,47 +143,43 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
          ) VALUES ($1, $2, $3, $4, $5, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 1024, 'upload', $6)`,
         [opts.orgId, fileId, sha256, `test/${listId}`, opts.filename, opts.createdBy],
       );
+      // portal_invoice_list_before_insert requires every new row to start pending with no outcome or removal.
+      await c.query(
+        `INSERT INTO ludy_finance.portal_invoice_list (
+           org_id, id, legal_entity_id, period, direction, file_id, filename, status, created_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8)`,
+        [opts.orgId, listId, opts.legalEntityId, opts.period, opts.direction, fileId, opts.filename, opts.createdBy],
+      );
       if (opts.status === 'done') {
         await c.query(
-          `INSERT INTO ludy_finance.portal_invoice_list (
-             org_id, id, legal_entity_id, period, direction, file_id, filename, status,
-             row_count, buyer_tax_code, skipped_count, own_sales_count, other_buyer_count,
-             created_by, recorded_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'done', $8, $9, $10, $11, $12, $13, pg_catalog.now())`,
+          `UPDATE ludy_finance.portal_invoice_list
+              SET status = 'done',
+                  row_count = $3,
+                  buyer_tax_code = $4,
+                  skipped_count = $5,
+                  own_sales_count = $6,
+                  other_buyer_count = $7,
+                  recorded_at = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
           [
             opts.orgId,
             listId,
-            opts.legalEntityId,
-            opts.period,
-            opts.direction,
-            fileId,
-            opts.filename,
             opts.rowCount ?? 0,
             opts.buyerTaxCode,
             opts.skippedCount ?? 0,
             opts.ownSalesCount ?? 0,
             opts.otherBuyerCount ?? 0,
-            opts.createdBy,
           ],
         );
       } else {
         await c.query(
-          `INSERT INTO ludy_finance.portal_invoice_list (
-             org_id, id, legal_entity_id, period, direction, file_id, filename, status,
-             error, buyer_tax_code, created_by, recorded_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'failed', $8, $9, $10, pg_catalog.now())`,
-          [
-            opts.orgId,
-            listId,
-            opts.legalEntityId,
-            opts.period,
-            opts.direction,
-            fileId,
-            opts.filename,
-            opts.error ?? 'RAW_SECRET_PORTAL_ERROR',
-            opts.buyerTaxCode,
-            opts.createdBy,
-          ],
+          `UPDATE ludy_finance.portal_invoice_list
+              SET status = 'failed',
+                  error = $3,
+                  buyer_tax_code = $4,
+                  recorded_at = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
+          [opts.orgId, listId, opts.error ?? 'RAW_PORTAL_ERROR', opts.buyerTaxCode],
         );
       }
       await c.query('COMMIT');
@@ -277,7 +282,7 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
     expect(flow.triggerEvent).toBe('finance.bank.imported');
     expect(flow.maxRisk).toBe('R1');
 
-    const rawBankAccount = '112100009999';
+    const rawBankAccount = '1121.VCB99990001';
     const importId = await seedBankImport({
       orgId: orgA,
       legalEntityId: entityA1,
@@ -544,8 +549,10 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
       expect(doneTask.rows).toHaveLength(1);
       const doneText = `${doneTask.rows[0]!.title}\n${doneTask.rows[0]!.description ?? ''}`;
       expect(doneText).toContain('2026-12');
+      expect(doneText).toContain('done');
       expect(doneText).toContain('15 hóa đơn');
       expect(doneText).toContain('2 bỏ qua');
+      expect(doneText).toContain('dòng khác chiều');
       expect(doneText).toContain('ADR-0036 O3');
       expect(doneText).not.toContain(portalTaxCode);
       expect(doneText).not.toContain(portalFilename);
@@ -558,6 +565,7 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
       expect(failedTask.rows).toHaveLength(1);
       const failedText = `${failedTask.rows[0]!.title}\n${failedTask.rows[0]!.description ?? ''}`;
       expect(failedText).toContain('2026-11');
+      expect(failedText).toContain('failed');
       expect(failedText).toContain('0 hóa đơn');
       expect(failedText).toContain('ADR-0036 O3');
       expect(failedText).not.toContain('RAW_PORTAL_ERROR');
@@ -682,11 +690,24 @@ suite('Ludy Flows Wave 38-2 bank import & GDT portal list flows (#13795)', () =>
       );
       await c.query(
         `INSERT INTO ludy_finance.portal_invoice_list (
-           org_id, id, legal_entity_id, period, direction, file_id, filename, status, row_count,
-           created_by, recorded_at, removed_at, removed_by
-         ) VALUES ($1, $2, $3, '2026-09', 'purchase', $4, 'removed.xlsx', 'done', 5,
-                   $5, pg_catalog.now(), pg_catalog.now(), $5)`,
+           org_id, id, legal_entity_id, period, direction, file_id, filename, status, created_by
+         ) VALUES ($1, $2, $3, '2026-09', 'purchase', $4, 'removed.xlsx', 'pending', $5)`,
         [orgA, removedListId, entityA1, removedFileId, ownerA],
+      );
+      await c.query(
+        `UPDATE ludy_finance.portal_invoice_list
+            SET status = 'done',
+                row_count = 5,
+                recorded_at = pg_catalog.now()
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, removedListId],
+      );
+      await c.query(
+        `UPDATE ludy_finance.portal_invoice_list
+            SET removed_at = pg_catalog.now(),
+                removed_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, removedListId, ownerA],
       );
       await c.query('COMMIT');
     });

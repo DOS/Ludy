@@ -1029,7 +1029,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           instruction:
             'Tóm tắt ngắn gọn bảng kê hóa đơn cổng thuế vừa nhập thủ công dựa trên số lượng tổng hợp và cờ trạng thái. Tuyệt đối không nêu mã số thuế, thông tin đăng nhập cổng thuế, dữ liệu mật hoặc tự động hạch toán.',
           fallbackText:
-            'Bảng kê hóa đơn cổng thuế kỳ {{trigger.portalList.period}} vừa được ghi nhận: {{trigger.portalList.rowCount}} hóa đơn, {{trigger.portalList.skippedCount}} bỏ qua, {{trigger.portalList.ownSalesCount}} bán ra trùng, {{trigger.portalList.otherBuyerCount}} khác người mua. Mở Ludy Tài chính để kiểm tra trạng thái và đối chiếu.',
+            'Bảng kê cổng thuế kỳ {{trigger.portalList.period}} (trạng thái: {{trigger.portalList.status}}): {{trigger.portalList.rowCount}} hóa đơn, {{trigger.portalList.skippedCount}} bỏ qua, {{trigger.portalList.ownSalesCount}} dòng khác chiều đã bỏ qua, {{trigger.portalList.otherBuyerCount}} khác người mua. Mở Ludy Tài chính để kiểm tra và đối chiếu.',
         },
       },
       {
