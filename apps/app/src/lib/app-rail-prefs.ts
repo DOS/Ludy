@@ -335,8 +335,8 @@ function readLegacyPinnedPromotedApps(
   }
   const suffix = `:${encodedOrgKey}`;
   if (typeof store.length === 'number' && typeof store.key === 'function') {
-    try {
-      for (let i = 0; i < store.length; i += 1) {
+    for (let i = 0; i < store.length; i += 1) {
+      try {
         const candidate = store.key(i);
         if (
           typeof candidate === 'string' &&
@@ -353,9 +353,9 @@ function readLegacyPinnedPromotedApps(
             }
           }
         }
+      } catch {
+        // Ignore individual storage or JSON parse errors during migration.
       }
-    } catch {
-      // Ignore storage enumeration or JSON parse errors during migration.
     }
   }
   return pinnedApps;
@@ -408,7 +408,7 @@ export function migrateAppRailPrefsV2(
   const hiddenKey = appRailHiddenStorageKey(orgKey);
   if (!markerKey || !orderKey || !hiddenKey) return false;
   const useBrowserStore = options?.storage === undefined;
-  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : options.storage;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : (options.storage ?? null);
   if (!store) return false;
   if (useBrowserStore && v2MigratedMemoryKeys.has(markerKey)) return false;
   try {

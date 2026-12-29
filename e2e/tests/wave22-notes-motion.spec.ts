@@ -227,8 +227,11 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     await page.getByTestId('note-inspector-close-btn').click();
     await expect(inspector).toBeHidden();
 
-    // Desktop sidebar collapse/expand transition
+    // Standalone Notes has no secondary desktop sidebar (#13691); verify collapse transition on Work (/tasks).
     const desktopSidebar = page.getByTestId('desktop-sidebar');
+    await expect(desktopSidebar).toHaveCount(0);
+    await page.goto(`/${slug}/tasks`);
+    await page.waitForLoadState('networkidle');
     const sidebarToggle = page.getByTestId('sidebar-toggle-btn');
     const sidebarTransition = await desktopSidebar.evaluate((el) => getComputedStyle(el).transitionProperty);
     expect(sidebarTransition).toContain('width');

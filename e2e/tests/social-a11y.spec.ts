@@ -140,7 +140,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   await page.goto(`/${slug}/social?tab=calendar&view=week&date=${targetDay}`);
   // Add a calendar note on targetDay so a NoteChip is always visible in this week view.
   await page.getByRole('button', { name: 'Thêm ghi chú' }).click();
-  await page.getByLabel('Ghi chú').fill('Đợt mở bán');
+  await page.getByRole('textbox', { name: 'Ghi chú' }).fill('Đợt mở bán');
   await page.getByLabel('Từ ngày').fill(targetDayDisplay);
   await page.getByLabel('Đến ngày').fill(targetDayDisplay);
   await page.getByRole('button', { name: 'Lưu ghi chú' }).click();

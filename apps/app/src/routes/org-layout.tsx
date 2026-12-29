@@ -519,11 +519,9 @@ export function OrgLayout() {
       navPrefsQuery.isSuccess &&
       !navPrefsQuery.isPlaceholderData &&
       (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
-    if (!hasLiveNavPrefs && !navPrefsQuery.isError) return;
+    if (!hasLiveNavPrefs) return;
     // Run BEFORE onServerData so local pins not yet cleared by server reconciliation are preserved.
-    const legacyPaths = hasLiveNavPrefs
-      ? [...new Set([...readAppRailPins(pinScope), ...navPrefsQuery.data.pinnedPaths])]
-      : readAppRailPins(pinScope);
+    const legacyPaths = [...new Set([...readAppRailPins(pinScope), ...navPrefsQuery.data.pinnedPaths])];
     migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
   }, [
     activeQueryClient,
@@ -531,7 +529,6 @@ export function OrgLayout() {
     pinScope,
     slug,
     navPrefsQuery.isSuccess,
-    navPrefsQuery.isError,
     navPrefsQuery.isPlaceholderData,
     navPrefsQuery.data,
     navPrefsQuery.dataUpdatedAt,

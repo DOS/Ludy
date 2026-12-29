@@ -2,7 +2,7 @@
 // Per-user Notes workspace preferences and sidebar navigation sync (Wave 14D Slice 1, #6953, DESIGN.md §3.8):
 // Persists Focus Mode (hides Note List + Right Inspector), collapsible Right Inspector (defaults closed),
 // and nested Notes sidebar expansion. Every window listener/event/storage access is guarded for SSR and JSDOM stubs.
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 export type NotesSidebarView = 'all' | 'daily' | 'meetings' | 'notebook';
 
@@ -24,7 +24,6 @@ const EMPTY_PROJECT_NOTEBOOK_PREFS: Readonly<Record<string, string>> = Object.fr
 const projectNotebookCache = new Map<string, { raw: string | null; parsed: Readonly<Record<string, string>> }>();
 
 const getServerFalse = () => false;
-const getServerTrue = () => true;
 const getServerNull = (): string | null => null;
 const getServerEmptyProjectNotebooks = (): Readonly<Record<string, string>> => EMPTY_PROJECT_NOTEBOOK_PREFS;
 
@@ -147,14 +146,6 @@ export function setNotesSidebarExpanded(expanded: boolean): void {
     }
   }
   emitPrefsChange();
-}
-
-export function useNotesSidebarExpanded(): readonly [boolean, (expanded: boolean) => void] {
-  const expanded = useSyncExternalStore(subscribePrefs, getNotesSidebarExpanded, getServerTrue);
-  const update = useCallback((next: boolean) => {
-    setNotesSidebarExpanded(next);
-  }, []);
-  return [expanded, update] as const;
 }
 
 function safeOrgKey(prefix: string, slug: string): string {
@@ -339,46 +330,4 @@ export function buildNotesHref(slug: string, selection: NotesNavSelection): stri
 export function isNotesPath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
   return /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean);
-}
-
-export function useActiveNotesNavSelection(pathname: string, searchStr: string | undefined): NotesNavSelection | null {
-  const onNotes = isNotesPath(pathname);
-  const [live, setLive] = useState<NotesNavSelection | null>(() => {
-    if (!onNotes) return null;
-    return peekPendingNotesNav() ?? parseNotesNavSearch(searchStr) ?? { view: 'all' };
-  });
-
-  useEffect(() => {
-    if (!onNotes) {
-      setLive(null);
-      return;
-    }
-    setLive(peekPendingNotesNav() ?? parseNotesNavSearch(searchStr) ?? { view: 'all' });
-    if (
-      typeof window === 'undefined' ||
-      typeof window.addEventListener !== 'function' ||
-      typeof window.removeEventListener !== 'function'
-    ) {
-      return;
-    }
-    const onSelect = (event: Event) => {
-      const detail = (event as CustomEvent<NotesNavSelection>).detail;
-      if (detail?.view) setLive(detail);
-    };
-    const onPopState = () => {
-      setLive(
-        parseNotesNavSearch(typeof window.location?.search === 'string' ? window.location.search : '') ?? { view: 'all' },
-      );
-    };
-    window.addEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
-    window.addEventListener('popstate', onPopState);
-    return () => {
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
-        window.removeEventListener('popstate', onPopState);
-      }
-    };
-  }, [onNotes, searchStr]);
-
-  return live;
 }

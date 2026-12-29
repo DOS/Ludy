@@ -79,9 +79,9 @@ describe('Settings Apps', () => {
       app('hr'),
       app('sign', { entitled: false }),
     ]);
-    // Separated blocks (5 top-level apps), never one merged list or jagged pl-7 indentation.
+    // Separated blocks (6 standalone/top-level apps after #13691 split), never one merged list or jagged pl-7 indentation.
     expect(html).toContain('space-y-3');
-    expect(html.split('rounded-lg border')).toHaveLength(6);
+    expect(html.split('rounded-lg border')).toHaveLength(7);
     expect(html).not.toContain('pl-7');
     expect(html.match(/max-md:min-h-11/g)).toHaveLength(6);
     expect(html.match(/max-md:min-w-11/g)).toHaveLength(6);

@@ -335,7 +335,7 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     expect(viSidebar).toContain('data-testid="notebook-filter-meetings"');
     expect(viSidebar).toContain('Nhật ký ngày');
     expect(viSidebar).toContain('Ghi chú cuộc họp');
-    expect(viSidebar).toMatch(/data-testid="notebook-filter-daily"[^>]*aria-pressed="true"/);
+    expect(viSidebar).toMatch(/<button[^>]*data-testid="notebook-filter-daily"[^>]*aria-pressed="true"|<button[^>]*aria-pressed="true"[^>]*data-testid="notebook-filter-daily"/);
 
     const enSidebar = renderWithIntl(
       'en',
@@ -354,7 +354,7 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     );
     expect(enSidebar).toContain('Daily notes');
     expect(enSidebar).toContain('Meeting notes');
-    expect(enSidebar).toMatch(/data-testid="notebook-filter-meetings"[^>]*aria-pressed="true"/);
+    expect(enSidebar).toMatch(/<button[^>]*data-testid="notebook-filter-meetings"[^>]*aria-pressed="true"|<button[^>]*aria-pressed="true"[^>]*data-testid="notebook-filter-meetings"/);
   });
 
   it('renders calm 2-pane Notes layout by default, opens tabbed Inspector on demand, and hides note list and inspector in Focus Mode', () => {
