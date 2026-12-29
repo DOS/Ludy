@@ -20,6 +20,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, conversationKey, newConversationBlobId, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { enterUser } from './context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './invariant/fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -103,8 +104,8 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', workerPass), max: 2 }, dbIds);
     appDb = createDb(appPool);
     const registry = {
-      commands: kernelCommands,
-      queries: kernelQueries({ inboundDomain: null }),
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     };
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
