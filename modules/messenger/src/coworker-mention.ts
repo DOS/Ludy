@@ -360,14 +360,20 @@ function isIndependentActionClause(text: string): boolean {
   return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
-function isTrailingSplitAction(text: string): boolean {
+function isNoteOrConditionLine(text: string): boolean {
   const trimmed = text.trim();
   const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
-  if (
+  return (
     isConditionalPrefix(trimmed) ||
     RAW_NON_ACTION_PREFIX_RE.test(trimmed) ||
     /^(?:luu y|ghi chu|chu y|note\s*:)/i.test(norm)
-  ) {
+  );
+}
+
+function isTrailingSplitAction(text: string): boolean {
+  const trimmed = text.trim();
+  const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
+  if (isNoteOrConditionLine(trimmed)) {
     return false;
   }
   return (
@@ -652,12 +658,9 @@ export function extractCoworkerSegment(
       if (!isTrivialTrailingText(text)) {
         lastLeadingOnlyText = null;
         if (pendingMentions.size > 0) {
-          if (isTrailingSplitAction(text)) {
-            addFor(pendingMentions, text);
-            lastActiveKeys = new Set(pendingMentions);
-          } else {
-            // Only extend the previous active group when pending mentions are sharing its leading-instruction
-            // fallback; otherwise bind this line strictly to the pending mentions so earlier coworkers stay isolated.
+          if (isNoteOrConditionLine(text)) {
+            // Only share the previous coworker's leading-instruction fallback when this line is clearly
+            // a note, wait, or condition (e.g. "ghi chú: ...", "lưu ý: ...", "đợi ...").
             const hasFallbackShare = [...pendingMentions].some((k) => pendingFallbackText.has(k));
             for (const k of pendingMentions) {
               const fb = pendingFallbackText.get(k);
@@ -671,6 +674,10 @@ export function extractCoworkerSegment(
             } else {
               lastActiveKeys = new Set(pendingMentions);
             }
+          } else {
+            // Any other line (including unlisted verbs like "gọi cho khách ABC") belongs solely to pendingMentions.
+            addFor(pendingMentions, text);
+            lastActiveKeys = new Set(pendingMentions);
           }
           pendingMentions = new Set();
           pendingLocalText.clear();
@@ -810,10 +817,11 @@ export function extractCoworkerSegment(
             const prefixParts = prefixBeforeTarget.split(COND_MARKER_RE);
             const prefixAfterMarker = prefixParts.slice(1).join(' ').trim();
             const targetOwnsAction =
-              prefixParts.length > 1 &&
-              ((prefixAfterMarker.length === 0 && !isTrivialTrailingText(tTrailing)) ||
-                isTrailingSplitAction(tTrailing) ||
-                isIndependentActionClause(prefixAfterMarker));
+              detectR2R3ActionIntent(tTrailing) !== null ||
+              (prefixParts.length > 1 &&
+                ((prefixAfterMarker.length === 0 && !isTrivialTrailingText(tTrailing)) ||
+                  isTrailingSplitAction(tTrailing) ||
+                  isIndependentActionClause(prefixAfterMarker)));
             if (targetOwnsAction) {
               foundDeferredAction = true;
               break;
@@ -839,7 +847,7 @@ export function extractCoworkerSegment(
         }
         const normCondLeading = stripDiacritics(gLeading).toLowerCase();
         const isExplicitRestriction = EXPLICIT_RESTRICTION_RE.test(normCondLeading);
-        const hasLaterMention = gNext !== undefined || spanIdx < allSpans.length;
+        const hasLaterClauseMention = spanIdx < allSpans.length;
         if (lastActiveKeys.size > 0 && (isExplicitRestriction || !isTrailingSplitAction(gTrailing))) {
           // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
           // (including two-approver conditions like "...\nnhưng chỉ sau khi @Vy duyệt và @Dy xác nhận" and read
@@ -860,7 +868,7 @@ export function extractCoworkerSegment(
         if (
           lastActiveKeys.size === 0 &&
           pendingText.length > 0 &&
-          hasLaterMention &&
+          hasLaterClauseMention &&
           (isExplicitRestriction || !isTrailingSplitAction(gTrailing))
         ) {
           // Keep an unclaimed payment line's condition (e.g. "Chuyển khoản 5 triệu\nnếu @Vy duyệt\n@Ly")
@@ -871,6 +879,45 @@ export function extractCoworkerSegment(
               droppedBareMentions.set(sp.key, '');
             }
           }
+          lastLeadingOnlyText = null;
+          prevHasTrailing = false;
+          break;
+        }
+        if (
+          lastActiveKeys.size === 0 &&
+          pendingText.length > 0 &&
+          !hasLaterClauseMention &&
+          gNext &&
+          (isExplicitRestriction || !isTrailingSplitAction(gTrailing))
+        ) {
+          // Same-clause condition with no later clause (e.g. "Chuyển khoản 5 triệu\nsau khi @Vy duyệt, @Ly nhé"):
+          // bind pendingText plus the condition text to the final mention group in this clause.
+          let finalStart = gEnd + 1;
+          while (finalStart < clauseSpans.length) {
+            let finalEnd = finalStart;
+            while (finalEnd + 1 < clauseSpans.length) {
+              const gap = nfc.slice(clauseSpans[finalEnd]!.end, clauseSpans[finalEnd + 1]!.start);
+              if (isConnectorOnlySegment(cleanSegmentText(gap))) {
+                finalEnd += 1;
+                continue;
+              }
+              break;
+            }
+            if (finalEnd + 1 >= clauseSpans.length) break;
+            finalStart = finalEnd + 1;
+          }
+          const finalSpans = clauseSpans.slice(finalStart);
+          const finalKeys = new Set<MessengerCoworkerKey>(finalSpans.map((sp) => sp.key));
+          const condPrefix = cleanSegmentText(nfc.slice(clause.start, clauseSpans[finalStart]!.start));
+          const parts = [...pendingText, condPrefix].filter((p) => p.length > 0);
+          addFor(finalKeys, joinCoworkerSegments(parts));
+          for (const sp of clauseSpans.slice(0, finalStart)) {
+            if (!droppedBareMentions.has(sp.key)) {
+              droppedBareMentions.set(sp.key, '');
+            }
+          }
+          pendingText = [];
+          lastActiveKeys = finalKeys;
           lastLeadingOnlyText = null;
           prevHasTrailing = false;
           break;
@@ -1020,6 +1067,16 @@ export function extractCoworkerSegment(
 
       prevHasTrailing = gHasTrailing;
       gStart = gEnd + 1;
+    }
+  }
+
+  if (pendingText.length > 0) {
+    // Never silently discard unclaimed leading text at end-of-input.
+    const remaining = joinCoworkerSegments(pendingText);
+    if (lastActiveKeys.size > 0) {
+      addFor(lastActiveKeys, remaining);
+    } else if (byCoworker.size === 0) {
+      return removeSpansPreservingText(nfc, allSpans) || body.trim();
     }
   }
 

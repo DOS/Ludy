@@ -1227,5 +1227,47 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Same-clause condition after an unclaimed payment binds to the final mention group (never discarded).
+    const sameClauseUnclaimedCondMsg = 'Chuyển khoản 5 triệu cho ABC\nsau khi @Vy duyệt, @Ly nhé';
+    expect(extractCoworkerSegment(sameClauseUnclaimedCondMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; sau khi @Vy duyệt',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameClauseUnclaimedCondMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameClauseUnclaimedCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const sameClauseTwoApproversMsg = 'Chuyển khoản 5 triệu cho ABC\nnếu @Vy duyệt và @Dy xác nhận';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameClauseTwoApproversMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameClauseTwoApproversMsg, 'sales'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // R3 action after a condition without 'thì'/comma still routes to the acting coworker.
+    for (const msg of [
+      '@Dy tóm tắt hội thoại; nếu @Vy duyệt rồi @Ly chuyển khoản 5 triệu',
+      '@Dy tóm tắt hội thoại; nếu @Vy duyệt @Ly chuyển khoản 5 triệu',
+    ]) {
+      expect(extractCoworkerSegment(msg, 'sales')).toBe('tóm tắt hội thoại');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'sales'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Suffix instruction followed by a bare mention line and an unlisted verb ("gọi") isolates both coworkers.
+    const suffixThenUnlistedVerbMsg = 'Chuyển khoản 5 triệu cho ABC @Ly\n@Dy\ngọi cho khách ABC';
+    expect(extractCoworkerSegment(suffixThenUnlistedVerbMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(suffixThenUnlistedVerbMsg, 'sales')).toBe('gọi cho khách ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixThenUnlistedVerbMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixThenUnlistedVerbMsg, 'sales'))).toBeNull();
   });
 });
