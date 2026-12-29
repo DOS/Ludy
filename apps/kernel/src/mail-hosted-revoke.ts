@@ -414,7 +414,6 @@ export async function runMailHostedRevokeJob(
       deps.provisioning,
       pendingTargets.map((t) => t.provisioning_provider),
     );
-    const suspendSet = new Set(job.suspendMailboxIds);
 
     let rotatedCount = 0;
     let suspendedCount = 0;
@@ -438,10 +437,13 @@ export async function runMailHostedRevokeJob(
         if (!fresh || fresh.hosted_revoke_requested_at === null) continue;
 
         const requestedMs = new Date(fresh.hosted_revoke_requested_at).getTime();
-        const rotatedAt = new Date(Math.max(nowFn(), requestedMs)).toISOString();
+        // Anchor rotatedAt to the DB request timestamp observed in fresh so worker-vs-DB clock skew
+        // can never let an older job acknowledge a newer departure that committed mid-rotation (#13632).
+        const rotatedAt = new Date(requestedMs).toISOString();
 
         let acknowledged = false;
         let operatorManaged = false;
+        let upstreamSuspended = false;
         let ephemeral: string | null = generateEphemeralPassword();
         try {
           let res;
@@ -481,8 +483,14 @@ export async function runMailHostedRevokeJob(
           ephemeral = null;
         }
 
-        // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
-        if (!operatorManaged && suspendSet.has(fresh.mailbox_id) && fresh.status === 'suspended') {
+        // Re-read status immediately before upstream suspension so an admin resume that committed while
+        // rotatePassword was in flight is not clobbered, while still suspending whenever DB reflects
+        // 'suspended' (even if this job's stale suspendMailboxIds was empty, #13632).
+        const preSuspendRows = !operatorManaged
+          ? await listAllRevokeTargets(deps.workerDb, job.orgId, null, [fresh.mailbox_id])
+          : [];
+        const preSuspend = preSuspendRows[0] ?? fresh;
+        if (!operatorManaged && preSuspend.status === 'suspended') {
           try {
             let suspendRes;
             try {
@@ -501,20 +509,32 @@ export async function runMailHostedRevokeJob(
                 throw firstErr;
               }
             }
-            if (!suspendRes.operatorManaged) {
+            if (suspendRes.operatorManaged) {
+              operatorManaged = true;
+              acknowledged = false;
+              manualActionMailboxIds.push(fresh.mailbox_id);
+            } else {
               suspendedCount += 1;
+              upstreamSuspended = true;
             }
           } catch (error) {
-            if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+            if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+              upstreamSuspended = true;
+            } else {
+              throw error;
+            }
           }
         }
 
         // Acknowledge each mailbox immediately after completion so a later mailbox failure never re-rotates it.
+        // Pass upstreamSuspendedMailboxIds (NOT suspendMailboxIds) so ack_revoke verifies upstream suspension
+        // for suspended mailboxes without re-suspending a mailbox an admin concurrently resumed to active (#13632).
         if (acknowledged) {
           await deps.runtime.execute(
             'mail.hosted_mailbox.ack_revoke',
             {
               mailboxIds: [fresh.mailbox_id],
+              ...(upstreamSuspended ? { upstreamSuspendedMailboxIds: [fresh.mailbox_id] } : {}),
               rotatedAt,
               notifyManagers: true,
             },
@@ -586,7 +606,10 @@ export async function runMailHostedRevokeJob(
       if (!fresh) continue;
       if (fresh.tenant_status !== 'offboarding') break;
 
-      const rotatedAt = new Date(nowFn()).toISOString();
+      const rotatedAt =
+        fresh.hosted_revoke_requested_at !== null
+          ? new Date(fresh.hosted_revoke_requested_at).toISOString()
+          : new Date(nowFn()).toISOString();
       let acknowledged = false;
       let operatorManaged = false;
       let ephemeral: string | null = generateEphemeralPassword();
@@ -626,7 +649,7 @@ export async function runMailHostedRevokeJob(
         ephemeral = null;
       }
 
-      let suspendedHere = false;
+      let upstreamSuspended = false;
       if (!operatorManaged) {
         try {
           let suspendRes;
@@ -646,23 +669,31 @@ export async function runMailHostedRevokeJob(
               throw firstErr;
             }
           }
-          if (!suspendRes.operatorManaged) {
+          if (suspendRes.operatorManaged) {
+            operatorManaged = true;
+            acknowledged = false;
+          } else {
             suspendedCount += 1;
-            suspendedHere = true;
+            upstreamSuspended = true;
           }
         } catch (error) {
-          if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
+          if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+            upstreamSuspended = true;
+          } else {
+            throw error;
+          }
         }
       }
 
       // Record status='suspended' in DB (runsWhenOff) so if staff later reopen the org, admins can resume & reset cleanly.
-      const needsSuspendDb = (suspendedHere || acknowledged) && fresh.status !== 'suspended';
+      const needsSuspendDb = upstreamSuspended && fresh.status !== 'suspended';
       if (needsSuspendDb || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
         await deps.runtime.execute(
           'mail.hosted_mailbox.ack_revoke',
           {
             mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
             suspendMailboxIds: needsSuspendDb ? [fresh.mailbox_id] : [],
+            ...(upstreamSuspended ? { upstreamSuspendedMailboxIds: [fresh.mailbox_id] } : {}),
             rotatedAt,
             notifyManagers: false,
           },

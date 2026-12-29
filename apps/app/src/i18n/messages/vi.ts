@@ -62665,6 +62665,7 @@ export const vi = {
         alias_set: 'Cập nhật bí danh cho hộp thư công ty',
         suspend: 'Tạm khóa hộp thư công ty',
         resume: 'Mở khóa hộp thư công ty',
+        begin_password_reset: 'Khởi tạo khóa chống lặp trước khi đặt lại mật khẩu hộp thư công ty',
         record_password_reset: 'Ghi nhận đặt lại mật khẩu hộp thư công ty',
         ack_revoke: 'Xác nhận hoàn tất xoay vòng mật khẩu hộp thư công ty',
         transfer_preflight: 'Kiểm tra điều kiện bàn giao hộp thư công ty (R3)',
