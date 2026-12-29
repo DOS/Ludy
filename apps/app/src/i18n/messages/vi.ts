@@ -81982,7 +81982,7 @@ export const vi = {
         delete: 'Xóa',
         confirmDelete: 'Xác nhận xóa',
       },
-      startersHeading: '5 mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)',
+      startersHeading: '6 mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)',
       startersHint: 'Kích hoạt 1 chạm với cấu hình mặc định giờ Việt Nam (Asia/Ho_Chi_Minh). Bạn có thể sửa lịch hoặc chạy thử ngay.',
       starterActivatedBadge: 'Đã bật',
       activateStarter: 'Bật trong 1 chạm',
@@ -82020,6 +82020,13 @@ export const vi = {
           description: '{gm} tổng hợp các đầu việc dự án quá hạn và điểm nghẽn nhóm vào sáng thứ Sáu hàng tuần.',
           instruction: 'Liệt kê các đầu việc chậm tiến độ, điểm nghẽn dự án và tạo đầu việc kiểm tra ưu tiên.',
           scheduleLabel: 'Thứ Sáu, 09:00',
+        },
+        weekly_hr_operations_pulse: {
+          name: 'Nhịp vận hành nhân sự hàng tuần',
+          description: '{gm} tổng hợp số lượng đề xuất chờ duyệt, thử việc và hợp đồng sắp hết hạn cùng bước hành trình chưa xong (chỉ số đếm ẩn danh, riêng tư theo người phụ trách).',
+          instruction: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt, hồ sơ thử việc và hợp đồng sắp hết hạn trong 30 ngày cùng các bước hội nhập và nghỉ việc còn thiếu hoặc quá hạn. Chỉ trả về số đếm tổng hợp ẩn danh, không nêu tên hay thông tin cá nhân.',
+          scheduleLabel: 'Thứ Hai, 08:00',
+          adminOnlyNote: 'Chỉ chủ sở hữu hoặc quản trị viên mới bật và chạy được mẫu riêng tư này.',
         },
       },
       runStatuses: {

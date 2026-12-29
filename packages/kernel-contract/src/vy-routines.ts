@@ -159,8 +159,23 @@ export const zVyRoutinePlanStep = z.object({
 });
 export type VyRoutinePlanStep = z.infer<typeof zVyRoutinePlanStep>;
 
+export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
+  'morning_executive_brief',
+  'weekly_pipeline_stale_deals',
+  'weekly_receivables_cash_risk',
+  'weekly_content_campaign_pace',
+  'weekly_teamwork_blockers',
+  'weekly_hr_operations_pulse',
+] as const;
+export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
+
 export interface VyRoutineStarterDefinition {
-  readonly starterKind: Exclude<VyRoutineStarterKind, 'custom'>;
+  readonly starterKind: VyRoutineStarterTemplateKey;
+  /**
+   * Persisted `ludy_kernel.vy_routine.starter_kind` value when it differs from the template key
+   * (zero-migration starters persist as `'custom'` to keep the DB CHECK constraint unchanged).
+   */
+  readonly persistedStarterKind?: VyRoutineStarterKind;
   readonly name: string;
   readonly description: string;
   readonly instruction: string;
@@ -229,6 +244,20 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     coworkerPlan: [
       { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
       { stepKey: 'vy_weekly', coworkerKey: 'gm', domainRead: 'today_weekly', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_hr_operations_pulse',
+    persistedStarterKind: 'custom',
+    name: 'Nhịp vận hành nhân sự hàng tuần',
+    description:
+      'Vy tổng hợp số lượng đề xuất chờ duyệt, thử việc và hợp đồng sắp hết hạn cùng bước hành trình chưa xong (chỉ số đếm ẩn danh, riêng tư theo người phụ trách).',
+    instruction:
+      'Tổng hợp số lượng đề xuất nhân sự chờ duyệt, hồ sơ thử việc và hợp đồng sắp hết hạn trong 30 ngày cùng các bước hội nhập và nghỉ việc còn thiếu hoặc quá hạn. Chỉ trả về số đếm tổng hợp ẩn danh, không nêu tên hay thông tin cá nhân.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 1',
+    coworkerPlan: [
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
     ],
   },
 ]);

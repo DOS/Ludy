@@ -1087,4 +1087,83 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(globalCashRisk.counts.cash_risk_booked_cash_amount).toBe('0');
     expect(globalCashRisk.counts.cash_risk_band).toBe('low_risk');
   });
+
+  it('Wave 38-1: guards cross-admin run_now on private hr_operations_pulse routines with clean 403 (#13794)', async () => {
+    const adminBId = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `admin-b-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Admin B',
+    });
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, adminBId]),
+    );
+
+    const hrRoutine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Nhịp vận hành nhân sự hàng tuần',
+        description: 'Tổng hợp số đếm nhân sự ẩn danh',
+        instruction: 'Chỉ trả về số đếm tổng hợp ẩn danh.',
+        starterKind: 'custom',
+        scheduleKind: 'weekly',
+        scheduleCron: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+        ],
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Cross-admin caller must receive a clean Vietnamese 403 DomainError (never raw Postgres 42501).
+    let caught: unknown;
+    try {
+      await appRt.execute(
+        'kernel.vy.routine.run_now',
+        { routineId: hrRoutine.id, dryRun: true },
+        { actor: asUser(adminBId), orgId, idempotencyKey: randomUUID() },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
+    expect(String((caught as { message?: string })?.message ?? '')).toContain('Chỉ người phụ trách lịch chạy');
+    expect(String((caught as { message?: string })?.message ?? '')).not.toContain('42501');
+
+    // Routine owner succeeds and creates a private_read/member_private run.
+    const ownRun = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: hrRoutine.id, dryRun: true },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ownRun.privateRead).toBe(true);
+    expect(ownRun.sourceScope).toBe('member_private');
+    expect(ownRun.status).toBe('queued');
+
+    // Scheduled claim_tick excludes Mode B for hr_operations_pulse routines even when modeBEligible is true.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        hrRoutine.id,
+      ]),
+    );
+    const claimed = await workerRt.execute<
+      { claimed: true; routineRun: VyRoutineRunView } | { claimed: false; reason: string }
+    >(
+      'kernel.vy.routine.claim_tick',
+      { routineId: hrRoutine.id, modeBEligible: true },
+      { actor: SYSTEM, orgId },
+    );
+    expect(claimed.claimed).toBe(true);
+    if (claimed.claimed) {
+      expect(claimed.routineRun.executionMode).toBe('open_core_deterministic');
+      expect(claimed.routineRun.executionOwner).toBe('worker');
+      expect(claimed.routineRun.privateRead).toBe(true);
+      expect(claimed.routineRun.sourceScope).toBe('member_private');
+    }
+  });
 });

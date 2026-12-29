@@ -325,6 +325,7 @@ export const VY_ROUTINE_DRAFT_DOMAIN_READS = [
   'ads_summary',
   'projects_today',
   'signals_open',
+  'hr_operations_pulse',
   'sign_ops_pulse',
 ] as const;
 export type VyRoutineDraftDomainRead = (typeof VY_ROUTINE_DRAFT_DOMAIN_READS)[number];
@@ -439,6 +440,7 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
   today_weekly: { stepKey: 'vy_weekly', coworkerKey: 'gm', domainRead: 'today_weekly', actionKind: 'none' },
   projects_today: { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
   signals_open: { stepKey: 'vy_signals', coworkerKey: 'gm', domainRead: 'signals_open', actionKind: 'none' },
+  hr_operations_pulse: { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
   finance_overview: { stepKey: 'ly_finance', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
   finance_receivables: {
     stepKey: 'ly_receivables',
@@ -925,6 +927,29 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
 
   const foldedForCoworkerNames = folded.replace(VI_COMPOUND_FALSE_COWORKER_RE, ' ');
 
+  // HR operations pulse (Vy coordinates aggregate counts-only read; never creates shared tasks)
+  const hasExplicitHrCue =
+    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|offboarding(?:\s+(?:gaps?|checklist))?|exit\s+journey|journey\s+gaps?|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
+      folded,
+    ) ||
+    /(?<!\bbang\s)(?<!\bluong\s)(?<!\bpayroll\s)\bnhan\s+su(?:\s+(?:cua|dang|trong|bi)){0,2}\s+(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)\b/.test(
+      folded,
+    ) ||
+    /\b(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)(?:\s+(?:cua|ben|phong|bo\s+phan|cho|o))?\s+nhan\s+su\b/.test(
+      folded,
+    );
+  const hasNonHrContractOrOnboardingCue =
+    /\b(?:esign|khach\s+hang|nha\s+cung\s+cap|dich\s+vu|customer|client|vendor)\b/.test(folded);
+  const hasAmbiguousHrTerm =
+    /\b(?:contract\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|hoi\s+nhap)\b/.test(
+      folded,
+    );
+  const hasHrPulse =
+    hasExplicitHrCue ||
+    (hasAmbiguousHrTerm &&
+      (!hasNonHrContractOrOnboardingCue ||
+        /\b(?:nhan\s+su|hr|nhan\s+vien|employee|lao\s+dong)\b/.test(folded)));
+
   // Ly (finance)
   const hasReceivables = /\b(?:cong\s+no|phai\s+thu|hoa\s+don\s+qua\s+han|thu\s+hoi|receivables?|overdue\s+invoices?|ar\s+aging)\b/.test(
     folded,
@@ -935,9 +960,11 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasMonthClose = /\b(?:chot\s+so|khoa\s+so|month[- ]?close|month[- ]?end\s+status|closing\s+blockers?)\b/.test(
     folded,
   );
-  const hasFinanceOverview = /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|nhan\s+su|cash\s*flow|accounting|finance|payroll)\b/.test(
-    folded,
-  );
+  const hasFinanceOverview =
+    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|cash\s*flow|accounting|finance|payroll)\b/.test(
+      folded,
+    ) ||
+    (!hasHrPulse && /\bnhan\s+su\b/.test(folded));
   const mentionsLy = /\bly\b/.test(foldedForCoworkerNames);
   if (hasReceivables) addStep('finance_receivables', reviewAction);
   if (hasCashRisk) addStep('finance_cash_risk', 'none');
@@ -971,6 +998,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   if (hasProjects) addStep('projects_today', reviewAction);
   if (hasWeeklySummary) addStep('today_weekly', 'none');
   if (hasSignals) addStep('signals_open', 'none');
+  if (hasHrPulse) addStep('hr_operations_pulse', 'none');
   if (hasSignOps) addStep('sign_ops_pulse', 'none');
 
   // Always include Vy coordination step first when none of Vy's steps were explicitly matched.
@@ -998,16 +1026,22 @@ function sanitizeDraftFreeText(raw: string, maxLen: number): string {
   return Array.from(cleaned).slice(0, maxLen).join('').trim();
 }
 
-function buildFallbackTitle(coworkers: readonly VyRoutineDraftCoworker[], locale: 'vi' | 'en'): string {
+function buildFallbackTitle(
+  coworkers: readonly VyRoutineDraftCoworker[],
+  coworkerPlan: readonly VyRoutineDraftPlanStep[],
+  locale: 'vi' | 'en',
+): string {
   const hasLy = coworkers.includes('finance');
   const hasDy = coworkers.includes('sales');
   const hasUy = coworkers.includes('marketing');
+  const hasHrPulse = coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse');
   if (locale === 'en') {
     if (hasLy && hasDy) return 'Receivables & stale deals check-in';
     if (hasLy && hasUy) return 'Finance & marketing pace check-in';
     if (hasLy) return 'Finance & overdue receivables review';
     if (hasDy) return 'Sales pipeline & stale deals review';
     if (hasUy) return 'Content & ad campaign pace review';
+    if (hasHrPulse) return 'Weekly HR operations pulse review';
     return 'Scheduled Vy check-in';
   }
   if (hasLy && hasDy) return 'Rà soát công nợ & deal kẹt định kỳ';
@@ -1015,6 +1049,7 @@ function buildFallbackTitle(coworkers: readonly VyRoutineDraftCoworker[], locale
   if (hasLy) return 'Rà soát công nợ & tài chính định kỳ';
   if (hasDy) return 'Rà soát pipeline & cơ hội bán hàng';
   if (hasUy) return 'Theo dõi nội dung & chiến dịch marketing';
+  if (hasHrPulse) return 'Nhịp vận hành nhân sự định kỳ';
   return 'Tổng hợp rà soát định kỳ cùng Vy';
 }
 
@@ -1067,7 +1102,7 @@ export function parseVyRoutineDraftDeterministic(
       ? sanitizedGoal
       : buildFallbackGoalPrompt(coworkers, locale);
 
-  const title = buildFallbackTitle(coworkers, locale);
+  const title = buildFallbackTitle(coworkers, coworkerPlan, locale);
   const scheduleSummary = formatVyRoutineDraftScheduleSummary(scheduleKind, cronExpr, timezone, locale);
   const description =
     locale === 'en'
@@ -1102,7 +1137,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, sign_ops_pulse] and actionKind in [none, review_task].',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (hr_operations_pulse must always use actionKind "none").',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',
@@ -1228,7 +1263,7 @@ export function validateVyRoutineDraftAiOutput(
       stepKey,
       coworkerKey: step.coworkerKey as VyRoutineDraftCoworker,
       domainRead,
-      actionKind: step.actionKind as VyRoutineDraftActionKind,
+      actionKind: domainRead === 'hr_operations_pulse' ? 'none' : (step.actionKind as VyRoutineDraftActionKind),
     });
   }
   if (coworkerPlan.length === 0) return null;
