@@ -63343,6 +63343,10 @@ export const vi = {
       },
     },
     analytics: {
+      alert: {
+        list: 'Xem danh sách cảnh báo bất thường phân tích',
+        acknowledge: 'Xác nhận đã xem cảnh báo bất thường phân tích',
+      },
       metric: {
         import_csv: 'Nhập chỉ số phân tích hàng ngày từ CSV',
       },

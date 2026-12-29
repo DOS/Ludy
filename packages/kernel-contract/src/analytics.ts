@@ -49,8 +49,13 @@ export const ANALYTICS_CSV_MAX_ROWS = 500;
 export const ANALYTICS_CSV_MAX_CHARS = 256_000;
 export const ANALYTICS_SERIES_MAX_DAYS = 366;
 
+// Anomaly alert listing bounds (#13848).
+export const ANALYTICS_ALERT_DEFAULT_LIMIT = 50;
+export const ANALYTICS_ALERT_MAX_LIMIT = 100;
+
 const zIsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const zCurrencyCode = z.string().regex(/^[A-Z]{3}$/);
+const zTimeZone = z.string().trim().min(1).max(64);
 
 export const zAnalyticsSourceListInput = z.strictObject({
   kind: z.enum(ANALYTICS_SOURCE_KINDS).optional(),
@@ -70,7 +75,8 @@ export const zAnalyticsSourceCreateInput = z.strictObject({
 export type AnalyticsSourceCreateInput = z.infer<typeof zAnalyticsSourceCreateInput>;
 
 export const zAnalyticsOverviewGetInput = z.strictObject({
-  month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+  timeZone: zTimeZone.optional(),
 });
 export type AnalyticsOverviewGetInput = z.infer<typeof zAnalyticsOverviewGetInput>;
 
@@ -86,8 +92,95 @@ export const zAnalyticsOverviewSeriesInput = z.strictObject({
   to: zIsoDate.optional(),
   sourceId: zId.optional(),
   metricKey: z.string().trim().min(1).max(120).optional(),
+  timeZone: zTimeZone.optional(),
 });
 export type AnalyticsOverviewSeriesInput = z.infer<typeof zAnalyticsOverviewSeriesInput>;
+
+export const zAnalyticsKpiDelta = z.object({
+  current: z.string(),
+  previous: z.string(),
+  delta: z.string(),
+  deltaPct: z.string().nullable(),
+});
+export type AnalyticsKpiDelta = z.infer<typeof zAnalyticsKpiDelta>;
+
+export const zAnalyticsOverviewComparison = z.object({
+  timeZone: z.string(),
+  previousFrom: z.string(),
+  previousTo: z.string(),
+  finance: z.object({
+    available: z.boolean(),
+    from: z.string(),
+    to: z.string(),
+    previousFrom: z.string(),
+    previousTo: z.string(),
+    snapshotFrom: z.string(),
+    snapshotTo: z.string(),
+    snapshotPreviousFrom: z.string(),
+    snapshotPreviousTo: z.string(),
+    revenue: zAnalyticsKpiDelta,
+    expenses: zAnalyticsKpiDelta,
+    profit: zAnalyticsKpiDelta,
+    cash: zAnalyticsKpiDelta,
+  }),
+  marketing: z.object({
+    available: z.boolean(),
+    from: z.string(),
+    to: z.string(),
+    previousFrom: z.string(),
+    previousTo: z.string(),
+    adSpend: zAnalyticsKpiDelta,
+    blendedRoas: zAnalyticsKpiDelta.nullable(),
+  }),
+  crm: z.object({
+    available: z.boolean(),
+    from: z.string(),
+    to: z.string(),
+    previousFrom: z.string(),
+    previousTo: z.string(),
+    wonDealsCount: zAnalyticsKpiDelta,
+    wonAmount: zAnalyticsKpiDelta,
+    truncated: z.boolean().optional(),
+  }),
+});
+export type AnalyticsOverviewComparison = z.infer<typeof zAnalyticsOverviewComparison>;
+
+export const zAnalyticsAlertListInput = z.strictObject({
+  unacknowledgedOnly: z.boolean().optional(),
+  severity: z.enum(ANALYTICS_ALERT_SEVERITIES).optional(),
+  sourceId: zId.optional(),
+  metricKey: z.string().trim().min(1).max(120).optional(),
+  limit: z.number().int().min(1).max(ANALYTICS_ALERT_MAX_LIMIT).optional(),
+});
+export type AnalyticsAlertListInput = z.infer<typeof zAnalyticsAlertListInput>;
+
+export const zAnalyticsAlertAcknowledgeInput = z.strictObject({
+  alertId: zId,
+});
+export type AnalyticsAlertAcknowledgeInput = z.infer<typeof zAnalyticsAlertAcknowledgeInput>;
+
+export const zAnalyticsAlertView = z.object({
+  id: z.string(),
+  sourceId: z.string().nullable(),
+  metricKey: z.string(),
+  metricDate: z.string(),
+  baselineValue: z.string(),
+  actualValue: z.string(),
+  deltaPct: z.string(),
+  currencyCode: z.string(),
+  severity: z.enum(ANALYTICS_ALERT_SEVERITIES),
+  aiSummary: z.string().nullable(),
+  acknowledgedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AnalyticsAlertView = z.infer<typeof zAnalyticsAlertView>;
+
+export const zAnalyticsAlertListView = z.object({
+  items: z.array(zAnalyticsAlertView),
+  unacknowledgedCount: z.number().int().min(0),
+});
+export type AnalyticsAlertListView = z.infer<typeof zAnalyticsAlertListView>;
 
 export const zAnalyticsSourceView = z.object({
   id: z.string(),
@@ -139,6 +232,7 @@ export const zAnalyticsOverviewView = z.object({
   alerts: z.object({
     unacknowledgedCount: z.number().int(),
   }),
+  comparison: zAnalyticsOverviewComparison.optional(),
 });
 export type AnalyticsOverviewView = z.infer<typeof zAnalyticsOverviewView>;
 
@@ -197,6 +291,7 @@ export const zAnalyticsOverviewSeriesView = z.object({
   }),
   metricKeys: z.array(z.string()),
   series: z.array(zAnalyticsDailyMetricPoint),
+  comparison: zAnalyticsOverviewComparison.optional(),
 });
 export type AnalyticsOverviewSeriesView = z.infer<typeof zAnalyticsOverviewSeriesView>;
 

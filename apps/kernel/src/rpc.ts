@@ -24263,6 +24263,10 @@ export function createRpcHandler(
         get: os.analytics.overview.get.handler(analyticsNoIdempotencyCommand('analytics.overview.get')),
         series: os.analytics.overview.series.handler(analyticsQuery('analytics.overview.series')),
       },
+      alert: {
+        list: os.analytics.alert.list.handler(analyticsQuery('analytics.alert.list')),
+        acknowledge: os.analytics.alert.acknowledge.handler(analyticsCommand('analytics.alert.acknowledge')),
+      },
       source: {
         list: os.analytics.source.list.handler(analyticsNoIdempotencyCommand('analytics.source.list')),
         create: os.analytics.source.create.handler(analyticsCommand('analytics.source.create')),
