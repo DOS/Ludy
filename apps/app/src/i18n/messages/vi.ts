@@ -35584,6 +35584,8 @@ export const vi = {
         ai: 'Tạo bằng AI ({marketing})',
         template: 'Mẫu có sẵn (không dùng AI)',
       },
+      brandColorUsed: 'Ảnh mới sẽ lấy màu thương hiệu {color} của bạn làm chủ đạo.',
+      brandColorMissing: 'Ảnh mới đang dùng màu có sẵn. Chủ sở hữu hoặc quản trị viên có thể đặt màu thương hiệu trong phần cài đặt Ký kết, mục “Thương hiệu trang ký kết”.',
       generateButton: 'Tạo mẫu quảng cáo',
       generating: 'Đang tạo mẫu hình ảnh và 3 phương án nội dung…',
       requestQueued: 'Đã gửi yêu cầu tạo mẫu. Kết quả sẽ tự hiện trong giây lát.',
@@ -69068,6 +69070,7 @@ export const vi = {
         revoke: 'Thu hồi khóa API tích hợp Ký kết của tổ chức',
       },
       branding: {
+        accent_color: 'Đọc màu thương hiệu của tổ chức để tạo ảnh quảng cáo (hệ thống)',
         get: 'Xem cấu hình nhận diện thương hiệu Ký kết của tổ chức',
         reset: 'Đặt lại nhận diện thương hiệu Ký kết về mặc định của Ludy',
         save: 'Lưu cấu hình nhận diện thương hiệu Ký kết của tổ chức',

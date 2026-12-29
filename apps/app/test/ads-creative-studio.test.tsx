@@ -143,6 +143,31 @@ describe('AdsCreativeStudio', () => {
     expect(html).not.toContain('Ask Uy');
   });
 
+  it('says which brand color new pictures use, where to set one, and nothing when it cannot be read (#13858)', () => {
+    client.current.setQueryData(orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }).queryKey, []);
+    client.current.setQueryData(orpc.ads.creativeRequests.queryOptions({ input: { limit: 10 } }).queryKey, []);
+    const key = orpc.sign.branding.get.queryOptions({ input: {} }).queryKey;
+    const studio = <AdsCreativeStudio account={account} aiOn={false} onAttachToDraft={() => undefined} />;
+    const seed = (data: unknown) => (client.current.setQueryData as (k: unknown, d: unknown) => void)(key, data);
+
+    client.current.removeQueries({ queryKey: key });
+    expect(render(studio)).not.toContain('creative-brand-color');
+
+    seed({ configured: true, branding: { accentColor: '#0f766e' } });
+    const used = render(studio);
+    expect(used).toContain('--sign-brand-accent:#0f766e');
+    expect(used).toContain('màu thương hiệu #0f766e');
+    expect(render(studio, 'en')).toContain('your brand color #0f766e');
+
+    for (const data of [{ configured: false, branding: null }, { configured: true, branding: { accentColor: null } }]) {
+      seed(data);
+      const missing = render(studio);
+      expect(missing).toContain('Thương hiệu trang ký kết');
+      expect(missing).not.toContain('--sign-brand-accent');
+    }
+    client.current.removeQueries({ queryKey: key });
+  });
+
   it('seeds a campaign draft form from a creative asset and preserves per-variant creativeAssetId/mediaFileId round-trip', () => {
     const form = formFromCreative(sampleAssets[0]!, 1, 'traffic', 'sandbox_ads');
     expect(form.mediaFileId).toBe(FILE_ID);
