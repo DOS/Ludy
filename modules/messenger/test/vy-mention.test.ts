@@ -923,5 +923,53 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(continuationNoteMsg, 'finance')).toBe(
       'Chuyển khoản 5 triệu cho ABC; ghi chú: tiền hàng tháng 12',
     );
+
+    // Caution/wait words ("lưu ý", "đợi", "chỉ ...") must NOT be misclassified as split action verbs.
+    const noteRestrictionSharedMsg =
+      'Chuyển khoản 5 triệu cho ABC @Ly và @Dy lưu ý chỉ chuyển sau khi khách xác nhận';
+    expect(extractCoworkerSegment(noteRestrictionSharedMsg, 'finance')).toContain(
+      'lưu ý chỉ chuyển sau khi khách xác nhận',
+    );
+    expect(extractCoworkerSegment(noteRestrictionSharedMsg, 'sales')).toContain(
+      'lưu ý chỉ chuyển sau khi khách xác nhận',
+    );
+
+    const waitApprovalSharedMsg = 'Chuyển khoản 5 triệu cho ABC @Ly và @Dy đợi tôi duyệt';
+    expect(extractCoworkerSegment(waitApprovalSharedMsg, 'finance')).toContain('đợi tôi duyệt');
+    expect(extractCoworkerSegment(waitApprovalSharedMsg, 'sales')).toContain('đợi tôi duyệt');
+
+    const pendingNoteRestrictionMsg = 'Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly\nlưu ý: chỉ chuyển sau 5h';
+    expect(extractCoworkerSegment(pendingNoteRestrictionMsg, 'gm')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; lưu ý: chỉ chuyển sau 5h',
+    );
+    expect(extractCoworkerSegment(pendingNoteRestrictionMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; lưu ý: chỉ chuyển sau 5h',
+    );
+
+    // A condition on a new line or after ';' stays attached to the restricted payment even if it mentions another coworker.
+    for (const sep of ['\n', '; ']) {
+      const conditionalLineMsg = `@Ly chuyển khoản 5 triệu cho ABC${sep}nhưng chỉ sau khi hỏi @Vy`;
+      expect(extractCoworkerSegment(conditionalLineMsg, 'finance')).toBe(
+        'chuyển khoản 5 triệu cho ABC; nhưng chỉ sau khi hỏi',
+      );
+      expect(extractCoworkerSegment(conditionalLineMsg, 'gm')).toBe('@Vy');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(conditionalLineMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(conditionalLineMsg, 'gm'))).toBeNull();
+    }
+
+    // Suffix deferral still applies when the final single mention has its own comma-separated follow-up action.
+    const suffixFinalFollowupMsg = 'Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu cho ABC @Ly, kiểm tra số dư trước';
+    expect(extractCoworkerSegment(suffixFinalFollowupMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixFinalFollowupMsg, 'finance')).toBe(
+      'chuyển khoản 5 triệu cho ABC; kiểm tra số dư trước',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixFinalFollowupMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixFinalFollowupMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

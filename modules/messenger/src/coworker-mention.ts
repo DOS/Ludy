@@ -325,7 +325,9 @@ const CONDITIONAL_PREFIX_RE =
 const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and|roi|sau do|then)(?=[\s,:]|$))/;
 const LEADING_CONJ_STRIP_RE = /^(?:và|va|and|rồi|roi|sau đó|sau do|then)(?=[\s,:]|$)[,:\s]*/i;
 const EXTRA_ACTION_VERB_RE =
-  /^(?:hay\s+)?(?:soan|tao|lap|chuan bi|theo doi|cap nhat|ghi nhan|luu|nhac|gui|viet|len|sua|xoa|huy|doi|chot|prepare|create|update|track|follow up|note|save|remind|write|edit|cancel|delete|confirm|schedule|book)\b/;
+  /^(?:hay\s+)?(?:soan|tao|lap|chuan bi|theo doi|cap nhat|ghi nhan|luu(?!\s+y\b)|nhac|gui|viet|len|sua|xoa|huy|chot|prepare|create|update|track|follow up|note(?!\s*:)|save|remind|write|edit|cancel|delete|confirm|schedule|book)\b/;
+const RAW_NON_ACTION_PREFIX_RE = /^(?:đợi|chờ|lưu ý|ghi chú|chú ý|chỉ(?:\s|$))/iu;
+const RAW_EXTRA_CHANGE_RE = /^(?:hãy\s+)?đổi\b/iu;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -344,9 +346,20 @@ function isIndependentActionClause(text: string): boolean {
 }
 
 function isTrailingSplitAction(text: string): boolean {
-  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
-  if (CONDITIONAL_PREFIX_RE.test(norm)) return false;
-  return isIndependentActionClause(text) || EXTRA_ACTION_VERB_RE.test(norm);
+  const trimmed = text.trim();
+  const norm = stripDiacritics(trimmed).replace(/\s+/g, ' ').trim();
+  if (
+    CONDITIONAL_PREFIX_RE.test(norm) ||
+    RAW_NON_ACTION_PREFIX_RE.test(trimmed) ||
+    /^(?:luu y|ghi chu|chu y|note\s*:)/i.test(norm)
+  ) {
+    return false;
+  }
+  return (
+    isIndependentActionClause(trimmed) ||
+    EXTRA_ACTION_VERB_RE.test(norm) ||
+    RAW_EXTRA_CHANGE_RE.test(trimmed)
+  );
 }
 
 function isSplittableLeadingAction(text: string): boolean {
@@ -581,7 +594,12 @@ export function extractCoworkerSegment(
       }
       if (!nextAfter) {
         // Support suffix chains ending in a prefix-style split group like
-        // "Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu @Ly, @Dy gửi báo giá".
+        // "Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu @Ly, @Dy gửi báo giá",
+        // or a single final mention with its own comma/period/conjunction follow-up action.
+        const nextTrailingNorm = stripDiacritics(nextTrailingRaw).toLowerCase();
+        if (nextEnd === curEnd + 1 && LEADING_SUFFIX_SEP_RE.test(nextTrailingNorm)) {
+          return true;
+        }
         return findActionSplitIndex(nfc, clauseSpans.slice(curEnd + 1, nextEnd + 1), nextTrailingRaw) > 0;
       }
       curEnd = nextEnd;
@@ -727,6 +745,34 @@ export function extractCoworkerSegment(
           }
         }
         if (commaIndices.length === 1) thanksCommaIdx = commaIndices[0]!;
+      }
+
+      if (
+        gStart === 0 &&
+        gHasUnclaimedLeading &&
+        lastActiveKeys.size > 0 &&
+        CONDITIONAL_PREFIX_RE.test(stripDiacritics(gLeading).toLowerCase())
+      ) {
+        // Keep a condition on a new line or after ';' attached to the payment/task it restricts
+        // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi hỏi @Vy").
+        addFor(lastActiveKeys, gLeading);
+        if (gHasTrailing) {
+          const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
+          resolvePendingMentionsOnClaim(targetKeys);
+          addFor(targetKeys, gTrailing);
+          lastActiveKeys = targetKeys;
+        } else {
+          resolvePendingMentionsOnClaim(null);
+          for (const k of groupKeys) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, gTrailing);
+            }
+          }
+        }
+        lastLeadingOnlyText = null;
+        prevHasTrailing = gHasTrailing;
+        gStart = gEnd + 1;
+        continue;
       }
 
       if (splitIdx > 0) {
