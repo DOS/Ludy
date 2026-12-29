@@ -2738,18 +2738,29 @@ async function executeRoutineDomainReadSql(
             )
             ${finEntitySql('jl')}
           GROUP BY jl.legal_entity_id, jl.account_code`.execute(trx),
-        sql<{ ap_count: string; ap_amount: string; foreign_ap_count: string; earliest_due_date: string | null }>`
+        sql<{
+          legal_entity_id: string;
+          ap_count: string;
+          ap_amount: string;
+          foreign_ap_count: string;
+          latest_base_due_date: string | null;
+        }>`
           SELECT
+            sp.legal_entity_id::text AS legal_entity_id,
             pg_catalog.count(*) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency})::text AS ap_count,
             COALESCE(pg_catalog.sum(sp.amount) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}), 0)::text AS ap_amount,
             pg_catalog.count(*) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) <> ${baseCurrency})::text AS foreign_ap_count,
-            pg_catalog.to_char(pg_catalog.min(d.due_date), 'YYYY-MM-DD') AS earliest_due_date
+            pg_catalog.to_char(
+              pg_catalog.max(d.due_date) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}),
+              'YYYY-MM-DD'
+            ) AS latest_base_due_date
           FROM ludy_finance.supplier_payment sp
           LEFT JOIN ludy_finance.purchase_document d
             ON d.org_id = sp.org_id AND d.id = sp.purchase_document_id
           WHERE sp.org_id = ${orgId}::uuid
             AND sp.status = 'approved'
-            ${finEntitySql('sp')}`.execute(trx),
+            ${finEntitySql('sp')}
+          GROUP BY sp.legal_entity_id`.execute(trx),
         sql<{ neg_days: string }>`
           WITH daily AS (
             SELECT
@@ -2788,22 +2799,66 @@ async function executeRoutineDomainReadSql(
       ]);
 
       let bookedCash = new Decimal(0);
+      const cashByEntity = new Map<string, Decimal>();
       for (const row of cashRowsRes.rows) {
         const net = new Decimal(row.net_amount || '0');
         // Include negative cash/bank balances (overdrafts) so risk alerts never mask cash shortfalls.
         bookedCash = bookedCash.plus(net);
+        const prev = cashByEntity.get(row.legal_entity_id) ?? new Decimal(0);
+        cashByEntity.set(row.legal_entity_id, prev.plus(net));
       }
-      const approvedApCount = Number(apRowsRes.rows[0]?.ap_count ?? 0);
-      const foreignApCount = Number(apRowsRes.rows[0]?.foreign_ap_count ?? 0);
-      const approvedApAmount = new Decimal(apRowsRes.rows[0]?.ap_amount ?? '0');
-      const lowPointAmount = bookedCash.minus(approvedApAmount);
-      const lowPointDate = approvedApCount > 0 || foreignApCount > 0 ? (apRowsRes.rows[0]?.earliest_due_date ?? today) : today;
+
+      let approvedApCount = 0;
+      let foreignApCount = 0;
+      let approvedApAmount = new Decimal(0);
+      const apByEntity = new Map<string, { amount: Decimal; count: number; latestDue: string | null }>();
+      for (const row of apRowsRes.rows) {
+        const count = Number(row.ap_count ?? 0);
+        const foreignCount = Number(row.foreign_ap_count ?? 0);
+        const amount = new Decimal(row.ap_amount ?? '0');
+        approvedApCount += count;
+        foreignApCount += foreignCount;
+        approvedApAmount = approvedApAmount.plus(amount);
+        apByEntity.set(row.legal_entity_id, {
+          amount,
+          count,
+          latestDue: row.latest_base_due_date,
+        });
+      }
+
+      // Evaluate cash low point per legal entity so one entity's surplus never masks another's shortfall.
+      const entityIds = new Set<string>([...cashByEntity.keys(), ...apByEntity.keys()]);
+      let lowPointAmount = bookedCash.minus(approvedApAmount);
+      let lowPointDate = today;
+      let anyEntityNegative = lowPointAmount.isNegative();
+      if (entityIds.size > 0) {
+        let worstEntityLow: Decimal | null = null;
+        let worstEntityDate = today;
+        for (const leId of entityIds) {
+          const leCash = cashByEntity.get(leId) ?? new Decimal(0);
+          const leAp = apByEntity.get(leId);
+          const leApAmt = leAp?.amount ?? new Decimal(0);
+          const leLow = leCash.minus(leApAmt);
+          const rawDue = leAp && leAp.count > 0 ? leAp.latestDue : null;
+          const leDate = rawDue && rawDue > today ? rawDue : today;
+          if (leLow.isNegative()) anyEntityNegative = true;
+          if (worstEntityLow === null || leLow.lessThan(worstEntityLow)) {
+            worstEntityLow = leLow;
+            worstEntityDate = leDate;
+          }
+        }
+        if (worstEntityLow !== null) {
+          lowPointAmount = worstEntityLow;
+          lowPointDate = worstEntityDate;
+        }
+      }
+
       const negativeCashDays = Number(negCashRes.rows[0]?.neg_days ?? 0);
       const unbookedBankLines = Number(bankRes.rows[0]?.unbooked ?? 0);
       const pendingProposals = pendingFin.pendingProposals;
 
       const cashRiskBand: 'low_risk' | 'needs_review' | 'high_risk' =
-        lowPointAmount.isNegative() || negativeCashDays > 0
+        anyEntityNegative || negativeCashDays > 0
           ? 'high_risk'
           : unbookedBankLines > 0 || approvedApCount > 0 || foreignApCount > 0
             ? 'needs_review'
@@ -2998,7 +3053,7 @@ async function executeRoutineDomainReadSql(
       const unbookedBankLines = Number(unbookedBankRes.rows[0]?.n ?? 0);
       const portalListsCount = Number(portalRes.rows[0]?.n ?? 0);
       const stockNeedsClose = stockRes.rows[0]?.has_open_stock === true;
-      const stockClosed = stockRes.rows[0]?.has_closed === true;
+      const stockClosed = stockRes.rows[0]?.has_closed === true && !stockNeedsClose;
       const entityCount = Number(lockRes.rows[0]?.entity_count ?? 0);
       const filedCount = Number(vatRes.rows[0]?.filed_count ?? 0);
       const vatFiled: boolean | null = vatApplicable ? entityCount > 0 && filedCount === entityCount : null;
