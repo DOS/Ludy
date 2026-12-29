@@ -66994,6 +66994,7 @@ export const vi = {
           archive: 'Lưu trữ một lịch chạy định kỳ',
           claim_tick: 'Nhận lượt chạy định kỳ đến hạn để thực thi (hệ thống)',
           create: 'Tạo một lịch chạy định kỳ',
+          defer_busy: 'Đưa lượt chạy định kỳ về hàng đợi thử lại ngắn khi đang bận (hệ thống)',
           domain_read: 'Đọc số liệu định lượng cho lịch chạy định kỳ',
           domain_read_system: 'Đọc số liệu định lượng cấp tổ chức cho lịch chạy định kỳ (hệ thống)',
           draft_parse_gate: 'Kiểm tra quyền và công tắc AI trước khi phân tích bản nháp lịch chạy định kỳ',

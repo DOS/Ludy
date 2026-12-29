@@ -66961,6 +66961,7 @@ export const en = {
           archive: 'Archive a scheduled routine',
           claim_tick: 'Claim a due scheduled routine tick for execution (system)',
           create: 'Create a scheduled routine',
+          defer_busy: 'Requeue a busy scheduled routine run with short backoff (system)',
           domain_read: 'Read deterministic metrics for a scheduled routine',
           domain_read_system: 'Read deterministic org-wide metrics for a scheduled routine (system)',
           draft_parse_gate: 'Check scheduled routine permission and AI kill switches before parsing a routine draft',
