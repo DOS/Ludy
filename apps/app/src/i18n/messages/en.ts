@@ -62250,6 +62250,7 @@ export const en = {
       BRAND_LOGO_INVALID: 'The logo must be a PNG, WebP or JPEG image',
       BRAND_LOGO_TOO_LARGE: 'The logo is over 64 KB; choose a smaller image',
       AVATAR_INVALID: 'The channel avatar must be a PNG, WebP or JPEG image',
+      AVATAR_INVALID_TYPE: 'The profile photo must be a JPEG, PNG or WebP image',
       AVATAR_TOO_LARGE: 'The channel avatar exceeds the 128 KB limit',
       BRAND_ACCENT_INVALID: 'The accent colour must be written as #rrggbb',
       BRAND_ACCENT_LOW_CONTRAST: 'The accent colour is too light on the page; choose a darker one',

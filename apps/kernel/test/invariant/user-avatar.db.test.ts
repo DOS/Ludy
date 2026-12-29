@@ -447,7 +447,6 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
     // Upload a valid avatar for owner.
     const ownerUp = await uploadAvatar(owner, org.slug, PNG_1X1, 'owner.png');
     expect(ownerUp.status).toBe(200);
-    const ownerFileId = String(ownerUp.body?.avatarFileId);
 
     const asMemberActor = {
       type: 'user' as const,
@@ -492,7 +491,7 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
       ),
     ).rejects.toMatchObject({ code: 'FILE_SOURCE_CONFLICT', status: 409 });
 
-    // Direct SQL attack as ludy_tenant: member tries to overwrite owner's avatar_file_id -> blocked by trigger AVATAR_SELF_ONLY.
+    // Direct SQL attack as ludy_tenant: member tries to clear owner's avatar_file_id -> blocked by trigger AVATAR_SELF_ONLY.
     await expect(
       admin(async (c) => {
         await c.query('BEGIN');
@@ -500,8 +499,8 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
           await c.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
           await enterUser(c, member.userId, org.orgId);
           await c.query(
-            'UPDATE ludy_kernel.tenant_member SET avatar_file_id = $1 WHERE org_id = $2 AND user_id = $3',
-            [ownerFileId, org.orgId, owner.userId],
+            'UPDATE ludy_kernel.tenant_member SET avatar_file_id = NULL WHERE org_id = $1 AND user_id = $2',
+            [org.orgId, owner.userId],
           );
           await c.query('COMMIT');
         } catch (err) {

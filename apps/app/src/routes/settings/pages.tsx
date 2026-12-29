@@ -523,6 +523,7 @@ export function SettingsConnectionsPage() {
 // admins) and the notice preferences (NT-1, #3592: which notices the member gets and the daily brief by email, theirs alone). The security section starts open; a link to a notification card (#fragment, the daily brief mail's
 // turn-off link) opens the other.
 const ACCOUNT_SECTION_CARDS = {
+  profile: [SETTINGS_CARD.profileAvatar],
   security: [SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions, SETTINGS_CARD.meetingPlatforms],
   notifications: [SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail],
 } as const;
@@ -531,7 +532,7 @@ export function SettingsSecurityPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   const { hash } = useLocation();
-  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'notifications']) ?? 'security';
+  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['profile', 'security', 'notifications']) ?? 'security';
   return (
     <SettingsFrame>
       {({ org, me, canManage, modules }) => {
@@ -539,14 +540,18 @@ export function SettingsSecurityPage() {
         return (
         <>
           {me && (
-            <ProfileAvatarCard
-              key={`profile-avatar:${org.slug}:${me.userId}`}
-              orgSlug={org.slug}
-              userId={me.userId}
-              displayName={me.displayName}
-              email={me.email}
-              avatarFileId={myAvatarFileId}
-            />
+            <SettingsSection id="profile" title={t('profileAvatar.title')} cards={ACCOUNT_SECTION_CARDS.profile} defaultOpen={first === 'profile'}>
+              <Anchor id={SETTINGS_CARD.profileAvatar}>
+                <ProfileAvatarCard
+                  key={`profile-avatar:${org.slug}:${me.userId}`}
+                  orgSlug={org.slug}
+                  userId={me.userId}
+                  displayName={me.displayName}
+                  email={me.email}
+                  avatarFileId={myAvatarFileId}
+                />
+              </Anchor>
+            </SettingsSection>
           )}
           <SettingsSection id="security" title={t('accountSecurity')} cards={ACCOUNT_SECTION_CARDS.security} defaultOpen={first === 'security'}>
             <Anchor id={SETTINGS_CARD.twoFactor}>
