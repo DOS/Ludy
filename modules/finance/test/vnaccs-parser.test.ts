@@ -378,6 +378,20 @@ describe('vnaccs-parser', () => {
       { kind: 'file', filename: 'krw.csv', content: vnCsv },
       { orgId: 'org-1', period: '2026-09' },
     );
+    const lowUnitCsv = [
+      'Số tờ khai,Loại hình,Ngày thông quan,Loại tiền,Tỷ giá,Trị giá nguyên tệ,Tiền thuế GTGT',
+      '105017,A11,2026-09-12,KRW,"18,235",1000,1824',
+      '105018,A11,2026-09-13,JPY,"162,735",1000,16274',
+    ].join('\n');
+    const lowUnit = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'low-unit.csv', content: lowUnitCsv },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(lowUnit.declarations[0]?.customsExchangeRate).toBe('18.235');
+    expect(lowUnit.declarations[0]?.cifVnd).toBe('18235');
+    expect(lowUnit.declarations[1]?.customsExchangeRate).toBe('162.735');
+    expect(lowUnit.declarations[1]?.cifVnd).toBe('162735');
+
     expect(parsed.declarations[0]?.customsExchangeRate).toBe('18.123');
     expect(parsed.declarations[0]?.cifVnd).toBe('1812300');
     expect(parsed.declarations[0]?.importVatVnd).toBe('181230');

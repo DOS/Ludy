@@ -328,8 +328,14 @@ function parsePositiveRate(raw: string | undefined, currencyCode: string, locale
   }
   const unwrapped = unwrapNumericHint(raw.trim(), locale);
   const trimmed = unwrapped.text;
-  const effectiveLocale: CustomsNumberLocale =
-    unwrapped.locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && !LOW_UNIT_CURRENCIES.has(currencyCode)
+  const isLowUnitCommaDecimal =
+    unwrapped.locale === 'auto' &&
+    currencyCode !== 'VND' &&
+    LOW_UNIT_CURRENCIES.has(currencyCode) &&
+    /^\d{1,3},\d{3}$/.test(trimmed);
+  const effectiveLocale: CustomsNumberLocale = isLowUnitCommaDecimal
+    ? 'vi'
+    : unwrapped.locale === 'auto' && VI_INT_THOUSANDS_RE.test(trimmed) && !LOW_UNIT_CURRENCIES.has(currencyCode)
       ? 'vi'
       : unwrapped.locale;
   const parsed = parseLocaleDecimal(trimmed, effectiveLocale, effectiveLocale === 'vi' ? 'VND' : 'USD', 'customsExchangeRate');
