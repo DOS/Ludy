@@ -153,7 +153,11 @@ export function buildOle(name: string, stream: Uint8Array): Uint8Array<ArrayBuff
   // Directory, small-sector table, content, then the sector table itself.
   const before = 1 + miniTableSectors + contentSectors;
   let tableSectors = 1;
-  while (tableSectors * 128 < before + tableSectors) tableSectors += 1;
+  // The header lists 109 table sectors; each list sector after the table names 127 more and the next list sector.
+  const listSectors = () => Math.ceil(Math.max(0, tableSectors - 109) / 127);
+  while (tableSectors * 128 < before + tableSectors + listSectors()) tableSectors += 1;
+  const lists = Buffer.alloc(listSectors() * SECTOR, 0xff);
+  const listStart = before + tableSectors;
   const table = Buffer.alloc(tableSectors * SECTOR, 0xff);
   const chain = (from: number, count: number) => {
     for (let i = 0; i < count; i += 1) table.writeUInt32LE(i === count - 1 ? END : from + i + 1, (from + i) * 4);
@@ -162,6 +166,10 @@ export function buildOle(name: string, stream: Uint8Array): Uint8Array<ArrayBuff
   chain(1, miniTableSectors);
   chain(1 + miniTableSectors, contentSectors);
   for (let i = 0; i < tableSectors; i += 1) table.writeUInt32LE(0xffff_fffd, (before + i) * 4);
+  for (let i = 0; i < listSectors(); i += 1) {
+    table.writeUInt32LE(0xffff_fffc, (listStart + i) * 4);
+    lists.writeUInt32LE(i === listSectors() - 1 ? END : listStart + i + 1, (i * 128 + 127) * 4);
+  }
 
   const entry = (entryName: string, type: number, child: number, start: number, size: number) => {
     const out = Buffer.alloc(128);
@@ -182,9 +190,12 @@ export function buildOle(name: string, stream: Uint8Array): Uint8Array<ArrayBuff
   header.fill(0, 0, 0x4c);
   Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).copy(header);
   u16(0x3e, 3, 0xfffe, 9, 6).copy(header, 0x18);
-  u32(tableSectors, 0, 0, 4096, small ? 1 : END, miniTableSectors, END, 0).copy(header, 0x2c);
-  for (let i = 0; i < tableSectors; i += 1) header.writeUInt32LE(before + i, 0x4c + i * 4);
-  return new Uint8Array(concat([header, directory, miniTable, content, table]));
+  u32(tableSectors, 0, 0, 4096, small ? 1 : END, miniTableSectors, listSectors() > 0 ? listStart : END, listSectors()).copy(header, 0x2c);
+  for (let i = 0; i < tableSectors; i += 1) {
+    if (i < 109) header.writeUInt32LE(before + i, 0x4c + i * 4);
+    else lists.writeUInt32LE(before + i, (Math.floor((i - 109) / 127) * 128 + ((i - 109) % 127)) * 4);
+  }
+  return new Uint8Array(concat([header, directory, miniTable, content, table, lists]));
 }
 
 export function buildXls(rows: XlsCell[][], options: XlsOptions = {}): Uint8Array<ArrayBuffer> {

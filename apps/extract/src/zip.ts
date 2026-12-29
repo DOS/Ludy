@@ -93,11 +93,11 @@ interface CentralEntry {
 }
 
 function decodeName(raw: Uint8Array, flags: number): string {
-  if (flags & FLAG_UTF8) return utf8.decode(raw);
   // Archives made without the UTF-8 flag mostly hold UTF-8 anyway; anything else is shown byte for byte.
   try {
     return utf8.decode(raw);
   } catch {
+    if (flags & FLAG_UTF8) throw new ArchiveError('Tệp ZIP bị hỏng (tên mục không đọc được)');
     return latin1.decode(raw);
   }
 }
