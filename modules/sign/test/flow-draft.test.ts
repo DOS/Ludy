@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Ludy Flows x eSign draft proposal helpers (#13686):
+// deterministic template merge prefill (100% AI-off), decimal money handling,
+// renewal brief sanitization, and strict confidentiality refusals on hr_contract / meeting_minutes.
+import { describe, expect, it } from 'vitest';
+import {
+  FLOW_PROPOSAL_ACTIONS,
+  SIGN_FLOW_DRAFT_COMMAND,
+  zSignEnvelopeDraftCreateApprovedPayload,
+} from '@ludy/kernel-contract';
+import {
+  assertAllowedFlowSourceKind,
+  buildDeterministicSignFlowDraftPayload,
+  sanitizeRenewalBrief,
+} from '../src/flow-draft.ts';
+
+describe('eSign flow draft proposal helpers (#13686)', () => {
+  it('registers sign.envelope_draft.create_approved in FLOW_PROPOSAL_ACTIONS', () => {
+    expect((FLOW_PROPOSAL_ACTIONS as readonly string[]).includes(SIGN_FLOW_DRAFT_COMMAND)).toBe(true);
+  });
+
+  it('refuses confidential hr_contract and meeting_minutes source kinds', () => {
+    expect(() => assertAllowedFlowSourceKind('hr_contract')).toThrow(/Confidential/);
+    expect(() => assertAllowedFlowSourceKind('meeting_minutes')).toThrow(/Confidential/);
+    expect(() => assertAllowedFlowSourceKind('external_archived')).toThrow(/not supported/);
+    expect(assertAllowedFlowSourceKind('standalone')).toBe('standalone');
+    expect(assertAllowedFlowSourceKind('crm_quote')).toBe('crm_quote');
+    expect(assertAllowedFlowSourceKind('crm_order')).toBe('crm_order');
+    expect(assertAllowedFlowSourceKind('project_acceptance')).toBe('project_acceptance');
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: '01900000-0000-7000-8000-000000000001', sourceKind: 'hr_contract' },
+      }),
+    ).toThrow(/Confidential/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: '01900000-0000-7000-8000-000000000001' },
+        sourceEnvelopeSourceKind: 'meeting_minutes',
+      }),
+    ).toThrow(/Confidential/);
+  });
+
+  it('sanitizes renewal brief by stripping HTML, URLs, and control characters', () => {
+    expect(
+      sanitizeRenewalBrief('  <b>Gia hạn</b>\u200b hợp đồng https://evil.test/x   2027  '),
+    ).toBe('Gia hạn hợp đồng 2027');
+    expect(sanitizeRenewalBrief('   \u202e   ')).toBeNull();
+    expect(sanitizeRenewalBrief('a'.repeat(800))?.length).toBe(600);
+  });
+
+  it('deterministically prefills merge variables and money strings with AI off', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        dealId: '01900000-0000-7000-8000-000000000020',
+        mergeValues: { custom_clause: 'Thanh toán 30 ngày' },
+        renewalBrief: 'Gia hạn dịch vụ 12 tháng https://phish.example',
+      },
+      templateTitle: 'Hợp đồng dịch vụ',
+      templateMergeVariables: ['party_name', 'tax_code', 'contract_value', 'currency', 'renewal_brief'],
+      party: {
+        id: '01900000-0000-7000-8000-000000000030',
+        name: 'Công ty TNHH Ánh Dương',
+        taxCode: '0101234567',
+        address: '123 Nguyễn Huệ, TP.HCM',
+        email: 'ky@anhduong.example.test',
+        phone: null,
+      },
+      dealAmount: '125000000.50',
+      dealCurrency: 'vnd',
+    });
+
+    expect(built.title).toBe('Hợp đồng dịch vụ - Công ty TNHH Ánh Dương');
+    expect(built.sourceKind).toBe('standalone');
+    expect(built.contractValue).toBe('125000000.5');
+    expect(built.currency).toBe('VND');
+    expect(built.renewalBrief).toBe('Gia hạn dịch vụ 12 tháng');
+    expect(built.mergeValues).toEqual({
+      party_name: 'Công ty TNHH Ánh Dương',
+      tax_code: '0101234567',
+      contract_value: '125000000.5',
+      currency: 'VND',
+      custom_clause: 'Thanh toán 30 ngày',
+    });
+    expect(built.recipients).toHaveLength(1);
+    expect(built.recipients[0]?.email).toBe('ky@anhduong.example.test');
+    expect(built.recipients[0]?.deliveryMode).toBe('email');
+    expect(zSignEnvelopeDraftCreateApprovedPayload.safeParse(built).success).toBe(true);
+    // Schema must strictly reject any attempt to sneak in autoSend.
+    expect(
+      zSignEnvelopeDraftCreateApprovedPayload.safeParse({ ...built, autoSend: true }).success,
+    ).toBe(false);
+  });
+
+  it('assigns CRM party to the sole open non-CC template role (e.g. r1 fixed, r2 open)', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: { templateId: '01900000-0000-7000-8000-000000000010' },
+      templateTitle: 'Hợp đồng khung',
+      templateRoles: [
+        {
+          roleKey: 'r1',
+          signerRole: 'signer',
+          roleLabel: 'Bên A',
+          routingOrder: 1,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+          fixedUserId: '01900000-0000-7000-8000-000000000099',
+        },
+        {
+          roleKey: 'r2',
+          signerRole: 'signer',
+          roleLabel: 'Bên B',
+          routingOrder: 2,
+          deliveryMode: 'email',
+          requireEmailOtp: true,
+          fixedUserId: null,
+        },
+      ],
+      party: {
+        id: '01900000-0000-7000-8000-000000000030',
+        name: 'Công ty TNHH Bình Minh',
+        taxCode: '0311112222',
+        address: null,
+        email: 'ky@binhminh.example.test',
+        phone: null,
+      },
+    });
+    expect(built.recipients).toEqual([
+      {
+        roleKey: 'r2',
+        signerRole: 'signer',
+        roleLabel: 'Bên B',
+        routingOrder: 2,
+        name: 'Công ty TNHH Bình Minh',
+        email: 'ky@binhminh.example.test',
+        phone: null,
+        deliveryMode: 'email',
+        requireEmailOtp: true,
+      },
+    ]);
+  });
+
+  it('prefers explicit deal price over inferred old quote price and defaults renewals to standalone', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        dealId: '01900000-0000-7000-8000-000000000060',
+      },
+      sourceEnvelopeTitle: 'Hợp đồng cũ',
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      dealAmount: '95000000',
+      dealCurrency: 'USD',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: false,
+    });
+    expect(built.sourceKind).toBe('standalone');
+    expect(built.sourceId).toBeNull();
+    expect(built.contractValue).toBe('95000000');
+    expect(built.currency).toBe('USD');
+  });
+
+  it('refuses ambiguous role_key=null source signers against multi-role templates', () => {
+    const templateRoles = [
+      {
+        roleKey: 'r1',
+        signerRole: 'signer' as const,
+        roleLabel: 'Bên A',
+        routingOrder: 1,
+        deliveryMode: 'email' as const,
+        requireEmailOtp: false,
+        fixedUserId: '01900000-0000-7000-8000-000000000099',
+      },
+      {
+        roleKey: 'r2',
+        signerRole: 'signer' as const,
+        roleLabel: 'Bên B',
+        routingOrder: 2,
+        deliveryMode: 'email' as const,
+        requireEmailOtp: false,
+        fixedUserId: null,
+      },
+    ];
+    // Single null-key customer signer maps cleanly to the sole open role r2, never fixed r1.
+    const single = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+      },
+      templateRoles,
+      sourceEnvelopeSigners: [
+        {
+          roleKey: null,
+          signerRole: 'signer',
+          roleLabel: 'Khách',
+          routingOrder: 1,
+          name: 'Khách hàng',
+          email: 'khach@example.test',
+          phone: null,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+      ],
+    });
+    expect(single.recipients[0]?.roleKey).toBe('r2');
+
+    // Two null-key signers against template roles must fail closed as ambiguous.
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: {
+          templateId: '01900000-0000-7000-8000-000000000010',
+          sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        },
+        templateRoles,
+        sourceEnvelopeSigners: [
+          {
+            roleKey: null,
+            signerRole: 'signer',
+            roleLabel: 'S1',
+            routingOrder: 1,
+            name: 'A',
+            email: 'a@example.test',
+            phone: null,
+            deliveryMode: 'email',
+            requireEmailOtp: false,
+          },
+          {
+            roleKey: null,
+            signerRole: 'signer',
+            roleLabel: 'S2',
+            routingOrder: 2,
+            name: 'B',
+            email: 'b@example.test',
+            phone: null,
+            deliveryMode: 'email',
+            requireEmailOtp: false,
+          },
+        ],
+      }),
+    ).toThrow(/unambiguously/);
+  });
+});

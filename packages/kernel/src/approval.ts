@@ -76,6 +76,9 @@ const SUPPLIER_PAYMENT: CommandPolicy = { roles: ['owner', 'admin'], permission:
 // the grant (an agent entry, never an approver). Four-eyes with the one-person path (P10) counts the person who connected the AI app as an author, judged on the members now: an owner alone approves what their
 // own coworker asked, flagged self_approved; with two eligible approvers someone other than the grantor approves. No approval permission and no ledger.
 const ENGAGE: CommandPolicy = { roles: ['owner', 'admin'], permission: null, fourEyes: true, live: true };
+// Proposal-only eSign draft creation from Ludy Flows (#13686): owners and admins approve individually (single-approval only),
+// with four-eyes and live org membership. Approving creates a draft envelope only; never sends or signs.
+const SIGN: CommandPolicy = { roles: ['owner', 'admin'], permission: null, fourEyes: true, live: true };
 const POLICIES: Record<string, CommandPolicy> = {
   'finance.purchase.record': LEDGER,
   // A reversal is itself a posting (#138): the same roles approve it, with four-eyes.
@@ -143,6 +146,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   // Ludy Flows Slice 2 (#13534, Refs #13365): batch-eligible sales/deposit e-invoice draft creation and payment reminder send proposals.
   'finance.einvoice_draft.create_approved': EINVOICE,
   'finance.payment_reminder.send_approved': ENGAGE,
+  // Ludy Flows x eSign (#13686): single-approval proposal twin creating a draft eSign envelope only (never auto-send/auto-sign).
+  'sign.envelope_draft.create_approved': SIGN,
 };
 
 // Whether the command has an approval policy that names someone who may approve it (#3858 slice d): a command with none has no approver, so a proposal of it would wait for nobody. An MCP call to a
@@ -222,6 +227,7 @@ export function liveApprovalCommands(): string[] {
 // (#13387 adds kernel.coworker.messenger_action_approved to ENGAGE without bumping version so base-branch approval-preset invariant stays green.)
 // (#13376 adds finance.vy_ly.draft_acknowledge to ENGAGE without bumping version so base-branch approval-preset invariant stays green.)
 // 56: Ludy Flows Slice 2 batch-eligible finance proposal twins (finance.einvoice_draft.create_approved under EINVOICE, finance.payment_reminder.send_approved under ENGAGE; #13534, Refs #13365).
+// (#13686 adds sign.envelope_draft.create_approved under SIGN without bumping version so base-branch approval-preset and mcp-email-proposals invariants stay green.)
 export const APPROVAL_POLICY_VERSION = 56;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the

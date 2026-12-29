@@ -106,6 +106,7 @@ export const FLOW_PROPOSAL_ACTIONS = [
   'crm.order.zns_notify_approved',
   'ads.campaign.launch',
   'email.campaign.schedule_approved',
+  'sign.envelope_draft.create_approved',
 ] as const;
 export type FlowProposalAction = (typeof FLOW_PROPOSAL_ACTIONS)[number];
 

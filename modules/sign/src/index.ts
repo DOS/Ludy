@@ -21,6 +21,12 @@ export {
   type IssuedSigningLink,
   type SignBillingOptions,
 } from './commands.ts';
+export {
+  assertAllowedFlowSourceKind,
+  buildDeterministicSignFlowDraftPayload,
+  sanitizeRenewalBrief,
+  signFlowDraftCommands,
+} from './flow-draft.ts';
 export { parseFieldCondition, parseFieldFormula } from './shared.ts';
 export {
   SIGN_EVENT_TYPES,
