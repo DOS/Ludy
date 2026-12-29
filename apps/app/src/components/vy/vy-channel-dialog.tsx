@@ -153,7 +153,7 @@ export function VyChannelFormDialog({
               onChange={(event) => setScopeApp(event.target.value)}
               disabled={busy}
               data-testid="vy-channel-scope-app-select"
-              className="w-full"
+              className="w-full [&_select]:appearance-none"
             >
               <NativeSelectOption value="">{t('dialog.scopeAppNone')}</NativeSelectOption>
               {VY_CHANNEL_SCOPE_APPS.map((appKey) => (
@@ -173,7 +173,7 @@ export function VyChannelFormDialog({
                 onChange={(event) => setScopeProjectId(event.target.value)}
                 disabled={busy}
                 data-testid="vy-channel-scope-project-select"
-                className="w-full"
+                className="w-full [&_select]:appearance-none"
               >
                 <NativeSelectOption value="">{t('dialog.scopeProjectNone')}</NativeSelectOption>
                 {projects.map((project) => (

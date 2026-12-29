@@ -374,6 +374,16 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* Suppress native browser dropdown arrows on NativeSelect so only the single custom chevron renders (#13565). */
+  select[data-slot='native-select'] {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    background-image: none;
+  }
+  select[data-slot='native-select']::-ms-expand {
+    display: none;
+  }
   /* Reduced motion (DESIGN.md §7, #1605, #9198): never use a global 0.01ms !important reset. Spatial motion is opted
      into per-rule inside @media (prefers-reduced-motion: no-preference) below, while non-motion color/background
      hover transitions stay enabled. Smooth scrolling disables under reduce, and essential spinners keep turning
