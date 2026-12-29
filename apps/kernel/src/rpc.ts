@@ -11062,6 +11062,10 @@ export function createRpcHandler(
           if (context.user.extension) {
             throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
           }
+          const actor = actorOf(context.user);
+          if (actor.mcp) {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên thao tác trực tiếp mới xem được danh sách Trang Facebook', { rule: 'mcp_scope' });
+          }
           const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') {
             throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách Trang Facebook từ kết nối hiện có');
@@ -11072,7 +11076,6 @@ export function createRpcHandler(
               retryAfterSeconds: limit.retryAfterSeconds,
             });
           }
-          const actor = actorOf(context.user);
           // Always validate explicit grant/connection references against caller org first so cross-org IDs fail closed.
           const hasExplicitRef = input.hubConnectionId !== undefined || input.sourceConnectionId !== undefined;
           const connector = channels?.connectors?.facebook_page;
@@ -11173,6 +11176,10 @@ export function createRpcHandler(
           if (context.user.extension) {
             throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
           }
+          const actor = actorOf(context.user);
+          if (actor.mcp) {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên thao tác trực tiếp mới kết nối được kênh', { rule: 'mcp_scope' });
+          }
           const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') {
             throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
@@ -11189,7 +11196,6 @@ export function createRpcHandler(
           if (channels.broker.id === 'none') {
             throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
           }
-          const actor = actorOf(context.user);
           const connector = channels.connectors.facebook_page;
           const hasExplicitRef = input.hubConnectionId !== undefined || input.sourceConnectionId !== undefined;
           let preferredSourceConnectionId = input.sourceConnectionId;
@@ -11225,8 +11231,12 @@ export function createRpcHandler(
           const requiredInboxScopes =
             input.requireComments === true
               ? existingHadCommentsOrMessages
-                ? existingCommentMessageScopes
-                : ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging']
+                ? existingInboxLower.has('leads_retrieval')
+                  ? existingInboxScopes
+                  : existingCommentMessageScopes
+                : existingInboxLower.has('leads_retrieval')
+                  ? ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging', 'leads_retrieval']
+                  : ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging']
               : input.requireComments === undefined && existingHadInbox
                 ? existingInboxScopes
                 : null;

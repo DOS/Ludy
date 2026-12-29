@@ -1890,6 +1890,66 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(grantorRows[0]?.oauth_hub_grantor_id).toBe(owner.userId);
       const adminListAfter = await rpc('channels/facebookHubPages', adminTok, {}, { app: 'fbHub', slug: orgF.slug });
       expect((adminListAfter.body as { pages: Array<{ externalAccountId: string }> }).pages.map((p) => p.externalAccountId)).toEqual(['20001']);
+
+      // Offboarding regression (#13678): after adminMember reconnects owner's Page (connected_by becomes
+      // adminMember, oauth_hub_grantor_id stays owner), disabling owner MUST invalidate hubIdF in BOTH
+      // channelHubFacebookGrants and channelConnect(requireActiveHubGrant: true).
+      const sealedOffboard = vault.seal(
+        JSON.stringify({
+          kind: 'oauth_hub_ref',
+          version: 1,
+          hubSlug: 'facebook-page',
+          hubConnectionId: hubIdF,
+          externalAccountId: '20001',
+        }),
+        { orgId: orgF.orgId, provider: 'facebook_page', externalAccountId: '20001' },
+      );
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [owner.userId]));
+      try {
+        expect(await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(adminMember), orgId: orgF.orgId })).toEqual([]);
+        await expect(
+          runtime.query(
+            'kernel.channel.hub_facebook_grants',
+            { hubConnectionId: hubIdF },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+        await expect(
+          runtime.execute(
+            'kernel.channel.connect',
+            {
+              provider: 'facebook_page',
+              externalAccountId: '20001',
+              displayName: 'Page Active',
+              scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+              expiresAt: null,
+              credential: { keyId: sealedOffboard.keyId, envelope: sealedOffboard.envelope.toString('base64') },
+              oauthHub: { slug: 'facebook-page', connectionId: hubIdF },
+              requireActiveHubGrant: true,
+            },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+        // Also prove requireActiveHubGrant without oauthHub fails closed.
+        await expect(
+          runtime.execute(
+            'kernel.channel.connect',
+            {
+              provider: 'facebook_page',
+              externalAccountId: '20001',
+              displayName: 'Page Active',
+              scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+              expiresAt: null,
+              credential: { keyId: sealedOffboard.keyId, envelope: sealedOffboard.envelope.toString('base64') },
+              oauthHub: null,
+              requireActiveHubGrant: true,
+            },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+      } finally {
+        await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [owner.userId]));
+      }
     });
   });
 });

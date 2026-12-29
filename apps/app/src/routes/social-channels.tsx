@@ -592,7 +592,9 @@ export function SocialChannelsPage() {
   const anyFacebookPageHasComments = (channels.data ?? []).some(
     (c) =>
       c.provider === 'facebook_page' &&
-      (c.scopes.includes('pages_read_user_content') || c.scopes.includes('pages_messaging')) &&
+      (c.scopes.includes('pages_read_user_content') ||
+        c.scopes.includes('pages_messaging') ||
+        c.scopes.includes('leads_retrieval')) &&
       c.scopes.includes('pages_manage_metadata'),
   );
   const hasAvatarChannels = (channels.data ?? []).some((c) => c.provider === 'facebook_page' || c.provider === 'instagram');

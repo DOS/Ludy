@@ -2134,8 +2134,8 @@ export const conversationLeadExists = defineQuery({
   handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null; leadsAllowed: boolean }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
     const connection = await connectionOf(ctx, input.connectionId, false);
-    const granted = new Set((connection?.scopes ?? []).map((s) => s.toLowerCase()));
-    const leadsAllowed = granted.size === 0 || granted.has('leads_retrieval');
+    const granted = connection ? new Set(connection.scopes.map((s) => s.toLowerCase())) : null;
+    const leadsAllowed = granted !== null && (granted.size === 0 || granted.has('leads_retrieval'));
     const threadId = `lead:${input.leadgenId}`;
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
