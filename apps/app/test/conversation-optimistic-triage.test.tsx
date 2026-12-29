@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Optimistic triage updates, surgical/cross-org/error-safe rollback, primitive consolidation, container/CV/scroll-fade classes,
 // and Inbox mobile tap targets (#9224).
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, type QueryKey } from '@tanstack/react-query';
 import { IntlProvider } from 'use-intl';
@@ -1139,12 +1142,19 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
 
       // Clicking Resolve updates status badge immediately before mutation resolves.
       const resolveBtn = container.querySelector('[data-testid="conversation-resolve"]')!;
+      expect(resolveBtn.classList.contains('ludy-thread-resolve')).toBe(true);
+      expect(resolveBtn.classList.contains('pointer-coarse:min-w-11')).toBe(true);
+      expect(resolveBtn.getAttribute('aria-label')).toBe('Mark as resolved');
+      expect(resolveBtn.querySelector('.ludy-thread-resolve-icon')).not.toBeNull();
+      expect(resolveBtn.querySelector('.ludy-thread-resolve-label')?.textContent).toBe('Mark as resolved');
       await act(async () => {
         resolveBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       await flush();
       expect(container.querySelector('[data-testid="conversation-status"]')?.textContent).toBe('Resolved');
-      expect(container.querySelector('[data-testid="conversation-reopen"]')).not.toBeNull();
+      const reopenBtn = container.querySelector('[data-testid="conversation-reopen"]')!;
+      expect(reopenBtn).not.toBeNull();
+      expect(reopenBtn.getAttribute('aria-label')).toBe('Reopen');
 
       // Rejecting rolls back status badge and shows error.
       await act(async () => {
@@ -1975,5 +1985,32 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       testState.facetsHandler = null;
       restore();
     }
+  });
+
+  it('keeps stacked thread header scoped below xl and compacts split desktop actions via @container (#13784)', () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const cssText = readFileSync(resolve(testDir, '../src/styles/motion.css'), 'utf8');
+    const mobileBlockStart = cssText.indexOf('@media (width < 80rem)');
+    const desktopBlockStart = cssText.indexOf('@media (width >= 80rem)');
+    expect(mobileBlockStart).toBeGreaterThan(-1);
+    expect(desktopBlockStart).toBeGreaterThan(mobileBlockStart);
+
+    const mobileBlock = cssText.slice(mobileBlockStart, desktopBlockStart);
+    expect(mobileBlock).toContain('@container ludy-pane (max-width: 34rem)');
+    expect(mobileBlock).toContain('flex-direction: column');
+    expect(mobileBlock).toContain('height: auto');
+
+    // Ensure the unconditional @container rule only adjusts message bubbles, never header height.
+    const beforeMobile = cssText.slice(0, mobileBlockStart);
+    expect(beforeMobile).not.toContain('.ludy-thread-header-row');
+
+    const desktopBlock = cssText.slice(desktopBlockStart);
+    expect(desktopBlock).toContain('@container ludy-pane (max-width: 36rem)');
+    expect(desktopBlock).toContain('.ludy-thread-crm-toggle');
+    expect(desktopBlock).toContain('.ludy-thread-crm-toggle-label');
+    expect(desktopBlock).toContain('@container ludy-pane (max-width: 28rem)');
+    expect(desktopBlock).toContain('.ludy-thread-resolve');
+    expect(desktopBlock).toContain('.ludy-thread-resolve-icon');
+    expect(desktopBlock).toContain('.ludy-thread-resolve-label');
   });
 });
