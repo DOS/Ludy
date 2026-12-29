@@ -1071,7 +1071,7 @@ jobs:
             settings=''
             if [ "$IDP_ENABLED" = true ]; then settings+=" --auth-settings '$REMOTE/auth-settings.env'"; fi
             if [ "$MODULES_ENABLED" = true ]; then
-              [[ "$MODULES" =~ ^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$ ]] || { echo '::error::unexpected module list'; exit 1; }
+              [[ "$MODULES" =~ ^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,31}$ ]] || { echo '::error::unexpected module list'; exit 1; }
               settings+=" --modules '$MODULES'"
             fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
