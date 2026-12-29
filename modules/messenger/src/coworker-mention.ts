@@ -319,6 +319,8 @@ const TAIL_PARTICLE_SET = new Set([
 const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
 const THANKS_LEAD_RE = /^(?:cam on|thanks|thank you)[,!.\s]*$/i;
 const ENDS_WITH_REFERENCE_RE = /\b(?:roi bao|bao cho|gui cho|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
+const CONDITIONAL_PREFIX_RE =
+  /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -622,6 +624,7 @@ export function extractCoworkerSegment(
         const normStrippedTrailing = stripDiacritics(strippedTrailing).toLowerCase();
         if (
           isIndependentActionClause(strippedTrailing) &&
+          !CONDITIONAL_PREFIX_RE.test(normStrippedTrailing) &&
           !ENDS_WITH_REFERENCE_RE.test(normStrippedTrailing) &&
           (isTrivialTrailingText(nextTrailing) || !isIndependentActionClause(nextTrailing))
         ) {
@@ -668,13 +671,24 @@ export function extractCoworkerSegment(
         pendingLocalText.clear();
       } else if (isThanksCommaSplit) {
         // Thank-you followed by a comma (e.g. "Cảm ơn @Vy, @Ly chuyển khoản 5 triệu"): do not pass the trailing
-        // action to the thanked coworker; keep it strictly for the subsequent coworkers.
+        // action to the thanked coworker (or any earlier pending bare mention); keep pending leading lines.
+        for (const k of pendingMentions) {
+          if (!droppedBareMentions.has(k)) {
+            droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
+          }
+        }
         const thankedKey = groupSpans[0]!.key;
         if (!droppedBareMentions.has(thankedKey)) {
           droppedBareMentions.set(thankedKey, clauseLeading);
         }
         const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(1).map((s) => s.key));
-        addFor(laterKeys, gTrailing);
+        const laterParts: string[] = [];
+        if (pendingText.length > 0) {
+          laterParts.push(...pendingText);
+          pendingText = [];
+        }
+        laterParts.push(gTrailing);
+        addFor(laterKeys, joinCoworkerSegments(laterParts));
         lastActiveKeys = laterKeys;
         lastLeadingOnlyText = null;
         pendingMentions = new Set();
@@ -736,10 +750,23 @@ export function extractCoworkerSegment(
           }
         }
       } else if (lastLeadingOnlyText !== null && !gHasTrailing) {
-        // Follow-up mention line after a leading-text instruction (e.g. "Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly"):
-        // share the leading instruction with this coworker too.
-        addFor(groupKeys, lastLeadingOnlyText);
-        for (const k of groupKeys) lastActiveKeys.add(k);
+        const localSnippet = [gLeading, gTrailing].filter((s) => s.length > 0).join(' ');
+        const isPureBareMention =
+          localSnippet.length === 0 || isConnectorOnlySegment(localSnippet) || PUNCT_ONLY_RE.test(localSnippet);
+        if (isPureBareMention) {
+          // Follow-up mention line after a leading-text instruction (e.g. "Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly"):
+          // share the leading instruction with this coworker too.
+          addFor(groupKeys, lastLeadingOnlyText);
+          for (const k of groupKeys) lastActiveKeys.add(k);
+        } else {
+          // Thank-you or remark after a suffix-style instruction (e.g. "Chuyển khoản 5 triệu @Ly; cảm ơn @Vy"):
+          // keep only its own local text so the thanked coworker never inherits the previous R3 action.
+          for (const k of groupKeys) {
+            if (!droppedBareMentions.has(k)) {
+              droppedBareMentions.set(k, localSnippet);
+            }
+          }
+        }
       } else {
         const localSnippet = [gLeading, gTrailing].filter((s) => s.length > 0).join(' ');
         // Only carry bare mentions forward as co-addressees when their local text is empty, connector-only, or

@@ -718,5 +718,49 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Pending mentions and pending text before a thank-you comma line are preserved accurately.
+    const pendingMentionBeforeThanksCommaMsg = '@Uy\nCảm ơn @Vy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'marketing')).toBe('@Uy');
+    expect(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'marketing'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingMentionBeforeThanksCommaMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const pendingTextBeforeThanksCommaMsg = 'Chuyển khoản 5 triệu cho ABC\nCảm ơn @Vy, @Ly kiểm tra số dư';
+    expect(extractCoworkerSegment(pendingTextBeforeThanksCommaMsg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(pendingTextBeforeThanksCommaMsg, 'finance')).toBe(
+      'Chuyển khoản 5 triệu cho ABC; kiểm tra số dư',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingTextBeforeThanksCommaMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pendingTextBeforeThanksCommaMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Thank-you after a suffix-style money request never inherits the R3 action across ';', newline, or '.'.
+    for (const sep of ['; cảm ơn ', '\ncảm ơn ', '. Cảm ơn ']) {
+      const suffixThanksMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Vy`;
+      expect(extractCoworkerSegment(suffixThanksMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixThanksMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixThanksMsg, 'gm'))).toBeNull();
+    }
+
+    // A condition containing an action phrase must NOT be stripped from a coworker's money request via suffix deferral.
+    const conditionalActionMoneyMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, nhưng chỉ sau khi gửi báo giá @Dy';
+    expect(extractCoworkerSegment(conditionalActionMoneyMsg, 'finance')).toContain(
+      'nhưng chỉ sau khi gửi báo giá',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(conditionalActionMoneyMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
