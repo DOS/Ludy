@@ -2263,6 +2263,8 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     cashThreshold.count > 0 ||
     (citPair7Facts.decree441PurchaseCandidateCount ?? 0) > 0 ||
     (citPair7Facts.decree441PayrollCandidateCount ?? 0) > 0 ||
+    (citPair7Facts.hasRelatedPartyTransactions &&
+      citPair7Facts.priorDisallowedInterestCarryforward.length > 0) ||
     supplierRisk.summary.scannedDocumentCount > 0 ||
     unreviewedDuplicateInvoices > 0 ||
     unreviewedControlManual > 0 ||

@@ -116,7 +116,7 @@ export async function explainMonthEndSummary(
     fallback: true,
   });
 
-  if (!ai.reader) return asFallback('off');
+  if (!ai.reader || facts.riskBand === 'no_data') return asFallback('off');
 
   const key = `${orgId}\n${language}\n${factsDigest(facts)}`;
   const hit = ai.kept.get(key);

@@ -310,28 +310,32 @@ suite('tax risk audit Pair 7 CIT deductibility, 80% provisional CIT, and RLS iso
       amount: '10000000',
     });
 
-    // Sibling company entity in same org has zero Pair 7 findings (entity isolation).
+    // Sibling company entity in same org has zero activity and zero Pair 7 findings (entity isolation).
     const cleanReport = await rt.query<TaxRiskAuditReport>(
       'finance.tax_risk_audit.period',
       { month: '2026-12', legalEntityId: companyClean },
       { actor: asUser(owner), orgId },
     );
+    expect(cleanReport.hasData).toBe(false);
+    expect(cleanReport.riskBand).toBe('no_data');
     expect(cleanReport.pairs.find((p) => p.key === 'cit_deductibility_provisional')).toEqual({
       key: 'cit_deductibility_provisional',
-      status: 'clean',
+      status: 'not_applicable',
       highestSeverity: null,
       findings: [],
     });
 
-    // Another tenant sees zero Pair 7 findings (RLS isolation).
+    // Another tenant with zero activity sees no_data and zero Pair 7 findings (RLS isolation).
     const otherReport = await rt.query<TaxRiskAuditReport>(
       'finance.tax_risk_audit.period',
       { month: '2026-12' },
       { actor: asUser(otherOwner), orgId: otherOrgId },
     );
+    expect(otherReport.hasData).toBe(false);
+    expect(otherReport.riskBand).toBe('no_data');
     expect(otherReport.pairs.find((p) => p.key === 'cit_deductibility_provisional')).toEqual({
       key: 'cit_deductibility_provisional',
-      status: 'clean',
+      status: 'not_applicable',
       highestSeverity: null,
       findings: [],
     });
