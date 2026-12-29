@@ -324,6 +324,7 @@ export function MailPage() {
   );
   const sessionAttachmentErrorRef = useRef<SessionAttachmentFailureState | null>(null);
   const parkedAttachmentFailuresRef = useRef(new Map<string, SessionAttachmentFailureState>());
+  const discardedSessionsRef = useRef(new Set<number>());
   const pendingAutosaveSessionAfterUploadRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
@@ -1956,6 +1957,16 @@ export function MailPage() {
       autosaveTimerRef.current = null;
     }
     pendingAutosaveSessionAfterUploadRef.current = null;
+    const endingSessionId = composerSessionIdRef.current;
+    discardedSessionsRef.current.add(endingSessionId);
+    if (discardedSessionsRef.current.size > 64) {
+      const oldest = discardedSessionsRef.current.values().next().value;
+      if (oldest !== undefined) discardedSessionsRef.current.delete(oldest);
+    }
+    const discardedDraftKey = attachmentStashKey(target.draft?.draftId, null);
+    const discardedMbKey = attachmentStashKey(null, activeMailboxId);
+    if (discardedDraftKey) parkedAttachmentFailuresRef.current.delete(discardedDraftKey);
+    if (discardedMbKey) parkedAttachmentFailuresRef.current.delete(discardedMbKey);
     composerSessionIdRef.current += 1;
     composerReplyContextRef.current = null;
     activeDraftTokenRef.current = null;
@@ -2190,7 +2201,10 @@ export function MailPage() {
       activeSendOriginSessionRef.current = null;
       if (activeMailboxId) {
         parkedDraftsRef.current.delete(activeMailboxId);
-        parkedAttachmentFailuresRef.current.delete(activeMailboxId);
+        const mbKey = attachmentStashKey(null, activeMailboxId);
+        const draftKey = attachmentStashKey(current.draftId, null);
+        if (mbKey) parkedAttachmentFailuresRef.current.delete(mbKey);
+        if (draftKey) parkedAttachmentFailuresRef.current.delete(draftKey);
       }
       setComposerConflict(null);
       const reboundFailures = rebindSessionAttachmentFailures(prevFailures, nextSessionId);
@@ -2276,12 +2290,13 @@ export function MailPage() {
       mailboxId: string | null | undefined,
     ) => {
       if (files.length === 0) return;
-      // Late stash after A->B->A while an upload was in flight: attach directly to the reopened live session.
+      if (discardedSessionsRef.current.has(startSessionId)) return;
+      // Match strictly on draft lineage (known draft id or exact origin session), never on mailbox alone.
       const liveDraft = latestDraftRef.current;
       const matchesLiveDraft =
         liveDraft !== null &&
         ((draftId && liveDraft.draftId === draftId) ||
-          (!draftId && !liveDraft.draftId && activeMailboxIdRef.current === mailboxId));
+          composerSessionIdRef.current === startSessionId);
       if (matchesLiveDraft) {
         for (const skipped of files) {
           recordAttachmentError(composerSessionIdRef.current, skipped, t('attachmentsUploadError'));
@@ -2419,7 +2434,9 @@ export function MailPage() {
             draftContentHash: uploaded.draftContentHash,
             attachments: mergedSessionAttachments,
           });
-          if (sessionId !== composerSessionIdRef.current) return 'aborted';
+          // Upload RPC already succeeded and persisted to server draft state; report 'uploaded'
+          // even if the user switched sessions so callers never flag a completed file as missing.
+          if (sessionId !== composerSessionIdRef.current) return 'uploaded';
           if (latestDraftRef.current) {
             const hasAtt = latestDraftRef.current.attachments.some(
               (a) => a.id === uploadedAttachment.id,
@@ -2538,9 +2555,10 @@ export function MailPage() {
       }
       for (let i = 0; i < accepted.length; i += 1) {
         const currentDraftId =
-          composerSessionIdRef.current === startSessionId
-            ? (latestDraftRef.current?.draftId ?? startDraftId)
-            : startDraftId;
+          draftStateBySessionRef.current.get(startSessionId)?.draftId ??
+          parkedDraftsRef.current.get(startMailboxId ?? '')?.draft.draftId ??
+          (composerSessionIdRef.current === startSessionId ? latestDraftRef.current?.draftId : null) ??
+          startDraftId;
         if (composerSessionIdRef.current !== startSessionId) {
           stashUnattachedFilesForDraft(
             accepted.slice(i),
@@ -2560,6 +2578,7 @@ export function MailPage() {
         if (outcome === 'aborted' || composerSessionIdRef.current !== startSessionId) {
           const remaining = remainingUnattachedSlice(accepted, i, outcome);
           const resolvedDraftId =
+            draftStateBySessionRef.current.get(startSessionId)?.draftId ??
             parkedDraftsRef.current.get(startMailboxId ?? '')?.draft.draftId ??
             startDraftId;
           stashUnattachedFilesForDraft(remaining, startSessionId, resolvedDraftId, startMailboxId);
@@ -2593,7 +2612,11 @@ export function MailPage() {
       const startDraftId = latestDraftRef.current?.draftId ?? composerDraft?.draftId ?? null;
       const outcome = await uploadSingleAttachmentFile(file, startSessionId);
       if (outcome === 'aborted') {
-        stashUnattachedFilesForDraft([file], startSessionId, startDraftId, startMailboxId);
+        const resolvedDraftId =
+          draftStateBySessionRef.current.get(startSessionId)?.draftId ??
+          parkedDraftsRef.current.get(startMailboxId ?? '')?.draft.draftId ??
+          startDraftId;
+        stashUnattachedFilesForDraft([file], startSessionId, resolvedDraftId, startMailboxId);
       }
     },
     [activeMailboxId, composerDraft?.draftId, stashUnattachedFilesForDraft, uploadSingleAttachmentFile],
@@ -2839,6 +2862,16 @@ export function MailPage() {
   const scheduleUndoSend = useCallback(
     (pending: { payload: MailComposerSendPayload; sessionId: number; uploadFailuresBefore: number }) => {
       if (!activeMailboxId) return;
+      const pendingUploadFailure = hasSessionUploadFailureSince(
+        uploadFailuresBySessionRef.current,
+        pending.sessionId,
+        pending.uploadFailuresBefore,
+      );
+      if (pendingUploadFailure.failed) {
+        setPendingSend(null);
+        setAttachmentError(pendingUploadFailure.lastError || t('attachmentsUploadError'));
+        return;
+      }
       // Flush any earlier queued email before replacing the controller so nothing is ever dropped.
       undoSendControllerRef.current?.flush();
       if (autosaveTimerRef.current) {
@@ -3668,6 +3701,20 @@ export function MailPage() {
               autosaveTimerRef.current = null;
             }
             pendingAutosaveSessionAfterUploadRef.current = null;
+            const outgoingSessionId = composerSessionIdRef.current;
+            const outgoingFailures =
+              sessionAttachmentErrorRef.current?.sessionId === outgoingSessionId &&
+              sessionAttachmentErrorRef.current.failures.length > 0
+                ? sessionAttachmentErrorRef.current
+                : null;
+            const outgoingDraftId =
+              draftStateBySessionRef.current.get(outgoingSessionId)?.draftId ??
+              latestDraftRef.current?.draftId ??
+              null;
+            if (outgoingFailures && outgoingDraftId) {
+              const draftKey = attachmentStashKey(outgoingDraftId, null);
+              if (draftKey) parkedAttachmentFailuresRef.current.set(draftKey, outgoingFailures);
+            }
             composerSessionIdRef.current += 1;
             const nextDraft = draft
               ? {
