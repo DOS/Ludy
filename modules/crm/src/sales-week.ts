@@ -439,6 +439,7 @@ export async function loadSalesWeekSummary(
   // (by seq, the order the inbox uses). Only a reply that was sent answers: an automatic, queued or failed one does not. A message
   // the customer removed, the org hid or a bot wrote does not wait. Times are the platform's (sent_at), but an email's is its
   // arrival, because its Date header is the sender's clock; a reply dated before the message does not answer it.
+  // A resent reply keeps its first attempt's time, so it counts as an answer but not in the median.
   // Bounded to the newest SALES_WEEK_SUPPORT_THREAD_LIMIT threads (conversation_recent_idx), as every row passes row security;
   // `partial` says when the bound was met. RLS on both tables limits a member to the channels they may read.
   const supportRow = (
@@ -458,17 +459,37 @@ export async function loadSalesWeekSummary(
         (pg_catalog.count(*) FILTER (WHERE a.sent_at IS NULL AND r.status <> 'resolved'))::int AS waiting,
         pg_catalog.round(
           pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (
-            ORDER BY EXTRACT(EPOCH FROM (a.sent_at - t.at))::double precision / 60
-          ) FILTER (WHERE a.sent_at IS NOT NULL)
+            ORDER BY EXTRACT(EPOCH FROM (a.sent_at - m.at))::double precision / 60
+          ) FILTER (WHERE a.sent_at IS NOT NULL AND a.send_attempt <= 1)
         )::int AS median_reply_minutes,
         (SELECT pg_catalog.count(*)::int FROM recent) AS threads
       FROM recent r
-      JOIN ludy_kernel.conversation_message m
-        ON m.org_id = ${ctx.orgId}::uuid
-       AND m.conversation_id = r.id
+      -- Two branches, so a chat's week is a range on conversation_message_recent_idx (org_id, conversation_id, sent_at).
       CROSS JOIN LATERAL (
-        SELECT CASE WHEN r.kind = 'email' THEN m.received_at ELSE m.sent_at END AS at
-      ) t
+        SELECT d.org_id, d.conversation_id, d.seq, d.sent_at AS at
+        FROM ludy_kernel.conversation_message d
+        WHERE r.kind = 'direct'
+          AND d.org_id = ${ctx.orgId}::uuid
+          AND d.conversation_id = r.id
+          AND d.sent_at >= ${fromInstant}::timestamptz
+          AND d.sent_at < ${toInstant}::timestamptz
+          AND d.direction = 'in'
+          AND NOT d.from_bot
+          AND d.platform_removed_at IS NULL
+          AND d.hidden_at IS NULL
+        UNION ALL
+        SELECT e.org_id, e.conversation_id, e.seq, e.received_at AS at
+        FROM ludy_kernel.conversation_message e
+        WHERE r.kind = 'email'
+          AND e.org_id = ${ctx.orgId}::uuid
+          AND e.conversation_id = r.id
+          AND e.received_at >= ${fromInstant}::timestamptz
+          AND e.received_at < ${toInstant}::timestamptz
+          AND e.direction = 'in'
+          AND NOT e.from_bot
+          AND e.platform_removed_at IS NULL
+          AND e.hidden_at IS NULL
+      ) m
       LEFT JOIN LATERAL (
         SELECT p.direction
         FROM ludy_kernel.conversation_message p
@@ -483,7 +504,7 @@ export async function loadSalesWeekSummary(
         LIMIT 1
       ) prev ON true
       LEFT JOIN LATERAL (
-        SELECT o.sent_at
+        SELECT o.sent_at, o.send_attempt
         FROM ludy_kernel.conversation_message o
         WHERE o.org_id = m.org_id
           AND o.conversation_id = m.conversation_id
@@ -491,17 +512,11 @@ export async function loadSalesWeekSummary(
           AND o.direction = 'out'
           AND NOT o.is_auto_reply
           AND o.send_state = 'sent'
-          AND o.sent_at >= t.at
+          AND o.sent_at >= m.at
         ORDER BY o.seq ASC
         LIMIT 1
       ) a ON true
       WHERE r.intent IS DISTINCT FROM 'spam'
-        AND m.direction = 'in'
-        AND NOT m.from_bot
-        AND m.platform_removed_at IS NULL
-        AND m.hidden_at IS NULL
-        AND t.at >= ${fromInstant}::timestamptz
-        AND t.at < ${toInstant}::timestamptz
         AND prev.direction IS DISTINCT FROM 'in'
     `.execute(ctx.trx)
   ).rows[0];

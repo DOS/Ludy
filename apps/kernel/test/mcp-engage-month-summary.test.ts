@@ -296,6 +296,13 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
     expect(care('Có 12 lượt khách nhắn, 10 lượt đã trả lời, còn 77 khách chờ trả lời.')).toEqual([['77', 'support.waiting']]);
     expect(care('Thường trả lời sau 77 phút.')).toEqual([['77', 'support.medianReplyMinutes']]);
     expect(care('Có 77 cơ hội mới, 10 lượt đã trả lời.')).toEqual([['77', 'newDeals']]);
+    // A number takes its own words, never a neighbour's, and is held to its own figure.
+    expect(care('Tuần rồi có 12 khách mới và 10 lượt đã trả lời.').map(([token]) => token)).toEqual(['12']);
+    expect(care('Tuần rồi có 12 giao thất bại và 10 lượt đã trả lời.').map(([token]) => token)).toEqual(['12']);
+    expect(care('Có 4 khách mới và 10 lượt đã trả lời.')).toEqual([]);
+    expect(care('Doanh thu 15.000.000 VND và 12 lượt khách nhắn.')).toEqual([]);
+    expect(care('Đã trả lời 10/12 lượt khách nhắn, chờ trả lời: 2 khách.')).toEqual([]);
+    expect(care('Có 95 lượt khách nhắn.')).toEqual([['95', 'support.inquiries']]);
     // A reply time never vouches for an order count.
     expect(care('Tuần rồi có 95 đơn hàng.')).toEqual([['95', 'orders.count']]);
 

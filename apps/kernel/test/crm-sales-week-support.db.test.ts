@@ -33,6 +33,7 @@ interface Message {
   removed?: boolean;
   bot?: boolean;
   arrived?: string;
+  attempt?: number;
 }
 
 suite('weekly sales summary: customer care (#13654)', () => {
@@ -82,12 +83,12 @@ suite('weekly sales summary: customer care (#13654)', () => {
       for (const [index, m] of messages.entries()) {
         const out = m.dir === 'out';
         await rows(
-          `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, body, send_state, tainted, is_auto_reply, auto_reply_kind, hidden_at, platform_removed_at, from_bot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $16, $8, $9, 'Nội dung bí mật', $10, $11, $12, $13, $14, $15, $17)`,
+          `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, body, send_state, tainted, is_auto_reply, auto_reply_kind, hidden_at, platform_removed_at, from_bot, send_attempt)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $16, $8, $9, 'Nội dung bí mật', $10, $11, $12, $13, $14, $15, $17, $18)`,
           [
             orgId, id, channel, kind, index + 1, m.dir, m.at, out ? (m.auto ? 'system' : 'member') : 'contact', out && !m.auto ? owner : null,
             out ? (m.state ?? 'sent') : null, !out, m.auto === true, m.auto ? 'away' : null, m.hidden ? m.at : null, m.removed ? m.at : null,
-            m.arrived ?? m.at, m.bot === true,
+            m.arrived ?? m.at, m.bot === true, out ? (m.attempt ?? 1) : 0,
           ],
         );
       }
@@ -184,6 +185,9 @@ suite('weekly sales summary: customer care (#13654)', () => {
     // The sender's clock is a year off; the mail arrived in the week and was answered 30 minutes later.
     await o.thread(o.email, [{ dir: 'in', at: '2025-12-01T05:00:00Z', arrived: '2026-12-01T05:00:00Z' }, { dir: 'out', at: '2026-12-01T05:30:00Z' }], { kind: 'email' });
     expect(await o.support()).toEqual({ inquiries: 4, answered: 3, waiting: 1, medianReplyMinutes: 30, partial: false });
+    // A resent reply keeps its first attempt's time: it answers, and its time stays out of the median.
+    await o.thread(o.facebook, [{ dir: 'in', at: '2026-12-01T06:00:00Z' }, { dir: 'out', at: '2026-12-01T06:01:00Z', attempt: 2 }]);
+    expect(await o.support()).toEqual({ inquiries: 5, answered: 4, waiting: 1, medianReplyMinutes: 30, partial: false });
   }, 60_000);
 
   it('keeps to the Vietnam week, and an answer after it still counts', async () => {

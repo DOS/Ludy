@@ -764,18 +764,26 @@ function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: r
   return out;
 }
 
-/** The customer care field (#13654) the token's own clause names, or null: the clause, not the wider context, so a neighbour never lends its words. */
-function supportFieldOf(cleaned: string, idx: number, rawLen: number): string | null {
-  const before = cleaned.slice(Math.max(0, idx - 32), idx).split(/[,;.()\n]/).at(-1) ?? '';
-  const after = cleaned.slice(idx + rawLen, Math.min(cleaned.length, idx + rawLen + 32)).split(/[,;.()\n]/)[0] ?? '';
-  if (/^\s*(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(after)) return 'support.medianReplyMinutes';
-  // A count of something the sales figures name stays theirs, whatever else the clause says.
-  if (/^\s*(?:đơn|don|báo\s+giá|bao\s+gia|cơ\s+hội|co\s+hoi|deal|liên\s+hệ|lien\s+he|order|quote|contact)/iu.test(after)) return null;
-  const clause = `${before} ${after}`;
-  if (/(?:chờ trả lời|cho tra loi|chưa trả lời|chua tra loi|chờ phản hồi|unanswered|waiting)/iu.test(clause)) return 'support.waiting';
-  if (/(?:đã trả lời|da tra loi|được trả lời|duoc tra loi|answered|replied)/iu.test(clause)) return 'support.answered';
-  if (/(?:khách nhắn|khach nhan|lượt nhắn|luot nhan|lượt hỏi|luot hoi|inquir)/iu.test(clause)) return 'support.inquiries';
+type SalesWeekCareField = 'inquiries' | 'answered' | 'waiting' | 'medianReplyMinutes';
+
+function careFieldOfWords(words: string): SalesWeekCareField | null {
+  if (/(?:chờ (?:trả lời|phản hồi)|cho (?:tra loi|phan hoi)|chưa (?:được )?(?:trả lời|phản hồi)|chua (?:duoc )?(?:tra loi|phan hoi)|unanswered|waiting)/iu.test(words)) return 'waiting';
+  if (/(?:(?:đã|được) (?:trả lời|phản hồi)|(?:da|duoc) (?:tra loi|phan hoi)|answered|replied)/iu.test(words)) return 'answered';
+  if (/(?:khách(?: hàng)? nhắn|khach(?: hang)? nhan|lượt (?:nhắn|hỏi)|luot (?:nhan|hoi)|inquir)/iu.test(words)) return 'inquiries';
   return null;
+}
+
+/**
+ * The customer care figure (#13654) a number states, or null. A number belongs to the words after it, up to the next number, mark or
+ * conjunction; the words before it speak only when nothing but a classifier follows ("chờ trả lời: 2 khách"). So a neighbour never lends its words.
+ */
+function careFieldOf(cleaned: string, idx: number, rawLen: number): SalesWeekCareField | null {
+  const cut = /[,;:.()/\n\d]|(?<![\p{L}\p{N}_])(?:và|cùng|còn|nhưng|and|but)(?![\p{L}\p{N}_])/iu;
+  const after = cleaned.slice(idx + rawLen, idx + rawLen + 40).split(cut)[0] ?? '';
+  if (/^\s*(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(after)) return 'medianReplyMinutes';
+  if (!/^\s*(?:(?:lượt|luot|khách(?: hàng)?|khach(?: hang)?|người|nguoi|hội thoại|hoi thoai|customers?)\s*)*$/iu.test(after)) return careFieldOfWords(after);
+  const before = cleaned.slice(Math.max(0, idx - 32), idx).replace(/:\s*$/, ' ').split(new RegExp(cut.source, 'giu')).at(-1) ?? '';
+  return careFieldOfWords(before);
 }
 
 function inferSalesWeekField(
@@ -829,11 +837,8 @@ export function checkSalesWeekDraftFigures(
   summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'> & { staleDeals?: ReadonlyArray<Pick<SalesWeekSummary['staleDeals'][number], 'sinceOn'>>; support?: SalesWeekSummary['support'] },
 ): SalesWeekFigureCheckResult {
   const allowed = new Set(summary.figures);
-  // Customer care numbers count only where the clause is about customer care, so a reply time can never vouch for an order count.
+  // A customer care number is held to its own figure, so a reply time can never vouch for an order count, nor for an inquiry count.
   const support = summary.support;
-  const careAllowed = new Set(
-    support ? [support.inquiries, support.answered, support.waiting, support.medianReplyMinutes].filter((n) => n !== null).map(String) : [],
-  );
   const extraDates = (summary.staleDeals ?? []).map((d) => d.sinceOn);
   const matched: string[] = [];
   const mismatched: SalesWeekFigureMismatch[] = [];
@@ -862,12 +867,12 @@ export function checkSalesWeekDraftFigures(
       const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
       if (candidates.length === 0) continue;
       checkedCount += 1;
-      const careField = supportFieldOf(cleaned, idx, raw.length);
-      const known = support !== undefined && careField !== null ? careAllowed : allowed;
-      if (candidates.some((c) => known.has(c))) {
+      const careField = support === undefined ? null : careFieldOf(cleaned, idx, raw.length);
+      const ok = support !== undefined && careField !== null ? candidates.includes(String(support[careField])) : candidates.some((c) => allowed.has(c));
+      if (ok) {
         matched.push(raw);
       } else {
-        const field = careField ?? inferSalesWeekField(cleaned, idx, raw.length, raw, location);
+        const field = careField !== null ? `support.${careField}` : inferSalesWeekField(cleaned, idx, raw.length, raw, location);
         const key = `${location}:${field}:${raw}`;
         if (!seen.has(key)) {
           seen.add(key);
