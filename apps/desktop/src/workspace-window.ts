@@ -328,9 +328,18 @@ function isSafeNotificationRoute(route: unknown): route is string {
 let workspaceWindow: BrowserWindow | null = null;
 let workspaceWindowOrigin: string | null = null;
 let workspaceOfflineFallbackActive = false;
+let workspaceNavigateListenerReady = false;
 let openingWorkspace: Promise<void> | null = null;
 let openingWorkspaceOrigin: string | null = null;
 let workspaceGen = 0;
+
+function clearOsBadgeCount(): void {
+  try {
+    if (typeof app.setBadgeCount === 'function') app.setBadgeCount(0);
+  } catch {
+    // Ignore platform badge reset errors during teardown or window close.
+  }
+}
 
 function disposeWindow(win: BrowserWindow): void {
   try {
@@ -540,7 +549,11 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
     };
 
     win.webContents.on('did-finish-load', syncNotetakerOnNav);
-    win.webContents.on('did-navigate', syncNotetakerOnNav);
+    win.webContents.on('did-navigate', () => {
+      // Cross-document navigation unloads the previous SPA listener until the new document attaches one.
+      workspaceNavigateListenerReady = false;
+      syncNotetakerOnNav();
+    });
     win.webContents.on('did-navigate-in-page', syncNotetakerOnNav);
 
     let shownOnInitialLoad = false;
@@ -561,6 +574,8 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         workspaceWindow = null;
         workspaceWindowOrigin = null;
         workspaceOfflineFallbackActive = false;
+        workspaceNavigateListenerReady = false;
+        clearOsBadgeCount();
       }
     });
 
@@ -609,12 +624,9 @@ export function closeWorkspaceWindow(): void {
   workspaceWindow = null;
   workspaceWindowOrigin = null;
   workspaceOfflineFallbackActive = false;
+  workspaceNavigateListenerReady = false;
   if (win && !win.isDestroyed()) {
-    try {
-      if (typeof app.setBadgeCount === 'function') app.setBadgeCount(0);
-    } catch {
-      // Ignore badge clear failures during teardown.
-    }
+    clearOsBadgeCount();
     try {
       win.close();
     } catch {
@@ -625,7 +637,9 @@ export function closeWorkspaceWindow(): void {
 
 export function navigateWorkspaceRoute(rawUrl: string): boolean {
   try {
-    if (!workspaceHandlersRegistered || workspaceOfflineFallbackActive) return false;
+    if (!workspaceHandlersRegistered || workspaceOfflineFallbackActive || !workspaceNavigateListenerReady) {
+      return false;
+    }
     const parsedConfig = parseWorkspaceUrl(activeConfig?.ludyUrl);
     const win = getWorkspaceWindow();
     if (!parsedConfig || !win) return false;
@@ -659,6 +673,7 @@ interface WorkspaceSender {
 let workspaceHandlersRegistered = false;
 let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null = null;
 let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
+let navigateListenerStateListener: ((event: IpcMainEvent, ready: unknown) => void) | null = null;
 let notetakerHandlersRegistered = false;
 let activeNotetakerBridge: WorkspaceNotetakerBridge | null = null;
 let lastPushedNotetakerStateJson = '';
@@ -698,6 +713,12 @@ export function teardownWorkspaceHandlers(): void {
     }
     showNotificationListener = null;
   }
+  if (navigateListenerStateListener) {
+    if (typeof ipcMain.removeListener === 'function') {
+      ipcMain.removeListener('workspace-navigate-listener-state', navigateListenerStateListener);
+    }
+    navigateListenerStateListener = null;
+  }
   if (notetakerHandlersRegistered) {
     notetakerHandlersRegistered = false;
     if (typeof ipcMain.removeHandler === 'function') {
@@ -722,6 +743,7 @@ export function teardownWorkspaceHandlers(): void {
   activeConfig = null;
   activeNotetakerBridge = null;
   lastPushedNotetakerStateJson = '';
+  workspaceNavigateListenerReady = false;
   workspaceHandlersRegistered = false;
   closeWorkspaceWindow();
 }
@@ -807,6 +829,18 @@ export function setupWorkspaceHandlers(
     }
   };
   ipcMain.on('workspace-set-badge-count', badgeCountListener);
+
+  navigateListenerStateListener = (event: IpcMainEvent, ready: unknown) => {
+    try {
+      if (workspaceOfflineFallbackActive) return;
+      const sender = readValidSender(event);
+      if (!sender || !isWindowAtOrigin(sender.window, sender.origin)) return;
+      workspaceNavigateListenerReady = ready === true;
+    } catch {
+      // Ignore malformed listener-state IPC payloads.
+    }
+  };
+  ipcMain.on('workspace-navigate-listener-state', navigateListenerStateListener);
 
   showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
     try {

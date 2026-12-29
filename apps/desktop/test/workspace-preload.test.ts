@@ -603,10 +603,13 @@ describe('workspace-preload.cjs', () => {
     expect(loaded.removeListener).toHaveBeenCalledTimes(removeCallsBefore + 1);
 
     // Re-registering after full teardown re-attaches cleanly and handles duplicate callbacks independently.
+    loaded.send.mockClear();
     const sharedCb = vi.fn<(route: string) => void>();
     const dupA = loaded.api.onNavigateRoute(sharedCb);
     const dupB = loaded.api.onNavigateRoute(sharedCb);
     expect(loaded.listenerCount('workspace-navigate-route')).toBe(1);
+    expect(loaded.send).toHaveBeenCalledTimes(1);
+    expect(loaded.send).toHaveBeenCalledWith('workspace-navigate-listener-state', true);
 
     dupA();
     loaded.emitIpc('workspace-navigate-route', '/meetings/after-dup-a');
@@ -615,6 +618,8 @@ describe('workspace-preload.cjs', () => {
 
     dupB();
     expect(loaded.listenerCount('workspace-navigate-route')).toBe(0);
+    expect(loaded.send).toHaveBeenCalledTimes(2);
+    expect(loaded.send).toHaveBeenNthCalledWith(2, 'workspace-navigate-listener-state', false);
   });
 
   it('sanitizes getNotetakerState and enforces onNotetakerState validation, isolation, and 16-listener cap', async () => {

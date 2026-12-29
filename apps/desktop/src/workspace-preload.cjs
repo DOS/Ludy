@@ -9,6 +9,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const CHANNEL_SET_BADGE_COUNT = 'workspace-set-badge-count';
 const CHANNEL_SHOW_NOTIFICATION = 'workspace-show-notification';
 const CHANNEL_NAVIGATE_ROUTE = 'workspace-navigate-route';
+const CHANNEL_NAVIGATE_LISTENER_STATE = 'workspace-navigate-listener-state';
 const CHANNEL_NOTETAKER_GET_STATE = 'workspace-notetaker-get-state';
 const CHANNEL_NOTETAKER_STATE = 'workspace-notetaker-state';
 const CHANNEL_NOTETAKER_ACTION = 'workspace-notetaker-action';
@@ -202,6 +203,7 @@ function detachNavigateIpcIfEmpty() {
   if (navigateEntries.size === 0 && navigateIpcAttached) {
     navigateIpcAttached = false;
     ipcRenderer.removeListener(CHANNEL_NAVIGATE_ROUTE, dispatchNavigateRoute);
+    ipcRenderer.send(CHANNEL_NAVIGATE_LISTENER_STATE, false);
   }
 }
 
@@ -304,6 +306,7 @@ const workspaceApi = Object.freeze({
     if (!navigateIpcAttached) {
       ipcRenderer.on(CHANNEL_NAVIGATE_ROUTE, dispatchNavigateRoute);
       navigateIpcAttached = true;
+      ipcRenderer.send(CHANNEL_NAVIGATE_LISTENER_STATE, true);
     }
     navigateEntries.add(entry);
 

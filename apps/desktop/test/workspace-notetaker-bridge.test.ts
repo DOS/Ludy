@@ -69,6 +69,11 @@ const mockState = vi.hoisted(() => {
         list.push(handler);
         winListeners.set(event, list);
       }),
+      emit: (event: string, ...args: unknown[]) => {
+        for (const handler of (winListeners.get(event) ?? []).slice()) {
+          handler(...args);
+        }
+      },
     };
   }
 
@@ -287,8 +292,15 @@ describe('workspace Notetaker IPC bridge', () => {
     ).toBe(true);
     expect(runAction).toHaveBeenCalledWith('resumeRecording');
 
-    // navigateWorkspaceRoute routes same-origin notifications inside Workspace and rejects cross-origin.
+    // navigateWorkspaceRoute falls back (returns false) when no route listener is attached.
     win.webContents.send.mockClear();
+    expect(navigateWorkspaceRoute('https://app.ludy.vn/acme/meetings/42?tab=notes')).toBe(false);
+    expect(win.webContents.send).not.toHaveBeenCalled();
+
+    // Once preload reports a live navigate listener, same-origin routes navigate inside Workspace.
+    for (const fn of mockState.ipcListeners.get('workspace-navigate-listener-state') ?? []) {
+      fn(validEvent, true);
+    }
     expect(navigateWorkspaceRoute('https://evil.example/acme/meetings')).toBe(false);
     expect(win.webContents.send).not.toHaveBeenCalled();
     expect(navigateWorkspaceRoute('https://app.ludy.vn/acme/meetings/42?tab=notes')).toBe(true);
@@ -296,6 +308,12 @@ describe('workspace Notetaker IPC bridge', () => {
       'workspace-navigate-route',
       '/acme/meetings/42?tab=notes',
     );
+
+    // Cross-document navigation clears listener readiness until the new document re-attaches.
+    win.webContents.emit('did-navigate');
+    win.webContents.send.mockClear();
+    expect(navigateWorkspaceRoute('https://app.ludy.vn/acme/meetings/42?tab=notes')).toBe(false);
+    expect(win.webContents.send).not.toHaveBeenCalled();
 
     // Push deduplicates identical states and sends updated snapshots.
     win.webContents.send.mockClear();
@@ -318,10 +336,13 @@ describe('workspace Notetaker IPC bridge', () => {
     expect(win.webContents.send).toHaveBeenCalledTimes(1);
     expect(win.webContents.send).toHaveBeenCalledWith('workspace-notetaker-state', state);
 
-    // Closing the Workspace window clears the OS badge count.
+    // Emitting 'closed' on the Workspace window clears the OS badge count.
     mockState.mockApp.setBadgeCount.mockClear();
-    closeWorkspaceWindow();
+    win.emit('closed');
     expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledWith(0);
+
+    // Offline fallback blocks state reads, pushes, and actions.
+    closeWorkspaceWindow();
     const failLoadWin = mockState.createMockWindow();
     failLoadWin.loadURL.mockImplementationOnce(() => Promise.reject(new Error('offline')));
     mockState.mockBrowserWindow.mockImplementationOnce(function () {
