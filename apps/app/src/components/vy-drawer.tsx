@@ -267,7 +267,7 @@ export function VyDrawerBody({
           hidden={activeTab !== 'feed' ? true : undefined}
           className={cn('outline-none', activeTab === 'feed' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden')}
         >
-            {!chatIsReady && status !== 'loading' && financeStarterPrompts && financeStarterPrompts.length > 0 && (
+            {!chatIsReady && financeStarterPrompts && financeStarterPrompts.length > 0 && (
               <section
                 className="shrink-0 space-y-1.5 px-4 pt-3"
                 aria-label={tChat('financePromptsHeading')}
