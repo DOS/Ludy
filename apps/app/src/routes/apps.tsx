@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Full-page "Ứng dụng" catalog inside the unified "Ứng dụng & AI" Hub (#13388):
 // - All org members: search (VI diacritic-insensitive + EN), filter by category, open apps in 1 click,
-//   and pin/unpin workspace apps (plus Calendar shortcut) to their personal AppRail.
+//   and pin/unpin workspace apps (plus Calendar and Mail shortcuts) to their personal AppRail.
 // - Owners/Admins only (`canChange` on verified active org): inline Add/Remove (Bật/Tắt) org module
 //   toggles via kernel.org.set_app (with confirmation dialog when turning off an active module)
 //   and direct "Thiết lập" (Setup) links to each app's settings screen.
@@ -197,6 +197,16 @@ export function AppsPage() {
     [activeWorkspaceApps],
   );
   const calendarPinned = Boolean(pinnedPaths.has('/$slug/calendar'));
+  const hasMailShortcut = useMemo(
+    () =>
+      activeWorkspaceApps.some(
+        (app) =>
+          app.id === 'teamwork' &&
+          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/mail')),
+      ),
+    [activeWorkspaceApps],
+  );
+  const mailPinned = Boolean(pinnedPaths.has('/$slug/mail'));
 
   const deploymentRows = useMemo<readonly OrgAppRow[]>(
     () => (orgAppsQuery.data?.apps ?? []).filter((row) => row.deployment),
@@ -375,23 +385,45 @@ export function AppsPage() {
                 {t('pinnedCount', { count: String(orderedPinnedApps.length) })}
               </Badge>
             </div>
-            {hasCalendarShortcut && togglePin && (
-              <button
-                type="button"
-                data-testid="apps-hub-quick-pin-calendar"
-                aria-pressed={calendarPinned}
-                onClick={() => togglePin('/$slug/calendar')}
-                className={cn(
-                  'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
-                  calendarPinned
-                    ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+            {(hasMailShortcut || hasCalendarShortcut) && togglePin && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hasMailShortcut && (
+                  <button
+                    type="button"
+                    data-testid="apps-hub-quick-pin-mail"
+                    aria-pressed={mailPinned}
+                    onClick={() => togglePin('/$slug/mail')}
+                    className={cn(
+                      'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
+                      mailPinned
+                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+                    )}
+                  >
+                    <NavIcon name="mail" className="size-3.5" />
+                    <span>{t('mailShortcutLabel')}</span>
+                    <ProjectIcon name={mailPinned ? 'pin' : 'pinOff'} className="size-3" />
+                  </button>
                 )}
-              >
-                <NavIcon name="calendar" className="size-3.5" />
-                <span>{t('calendarShortcutLabel')}</span>
-                <ProjectIcon name={calendarPinned ? 'pin' : 'pinOff'} className="size-3" />
-              </button>
+                {hasCalendarShortcut && (
+                  <button
+                    type="button"
+                    data-testid="apps-hub-quick-pin-calendar"
+                    aria-pressed={calendarPinned}
+                    onClick={() => togglePin('/$slug/calendar')}
+                    className={cn(
+                      'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
+                      calendarPinned
+                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+                    )}
+                  >
+                    <NavIcon name="calendar" className="size-3.5" />
+                    <span>{t('calendarShortcutLabel')}</span>
+                    <ProjectIcon name={calendarPinned ? 'pin' : 'pinOff'} className="size-3" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
