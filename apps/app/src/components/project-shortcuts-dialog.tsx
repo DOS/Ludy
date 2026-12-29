@@ -58,6 +58,9 @@ export function ProjectShortcutsDialog({ open, onOpenChange }: ProjectShortcutsD
   const actionRows: ShortcutRow[] = [
     { keys: ['c'], label: t('shortcuts.newTask') },
     { keys: ['Enter', 'e'], label: t('shortcuts.editTask') },
+    { keys: ['a'], label: t('shortcuts.assignTask') },
+    { keys: ['p'], label: t('shortcuts.setPriority') },
+    { keys: ['s'], label: t('shortcuts.setStatus') },
     { keys: ['x'], label: t('shortcuts.toggleSelect') },
     { keys: ['[', ']'], label: t('shortcuts.moveColumn') },
     { keys: ['v'], label: t('workToolbar.shortcutVyTask') },
