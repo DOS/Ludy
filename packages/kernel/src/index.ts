@@ -348,6 +348,8 @@ export {
   type ResolvedVyChannelScope,
 } from './vy-channels.ts';
 export {
+  VY_ROUTINE_BUSY_BACKOFF_MS,
+  VY_ROUTINE_MAX_BUSY_ATTEMPTS,
   createTaskFromRoutineRun,
   haltMemberVyRoutines,
   settleRoutineRunForProposal,
@@ -355,6 +357,7 @@ export {
   vyRoutineClaimTick,
   vyRoutineCommands,
   vyRoutineCreate,
+  vyRoutineDeferBusy,
   vyRoutineDomainRead,
   vyRoutineDomainReadSystem,
   vyRoutineDraftParseGate,
@@ -377,6 +380,7 @@ export {
   vyRoutineUpdate,
   zMcpRoutineLinkProposalInput,
   zMcpRoutineStepRecordInput,
+  type VyRoutineDeferBusyResult,
   type VyRoutineDomainReadResult,
   type VyRoutineDraftParseGate,
   type VyRoutineRunRuntimeContext,

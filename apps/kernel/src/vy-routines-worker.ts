@@ -26,6 +26,7 @@ import {
   MEMBER_VY_RUN_ERROR_CODES,
   type BillingSnapshotPort,
   type MemberVyRunErrorCode,
+  type VyRoutineDeferBusyResult,
   type VyRoutineDomainReadResult,
   type VyRoutineRunRuntimeContext,
 } from '@ludy/kernel';
@@ -265,16 +266,6 @@ export async function executeVyRoutineRunModeA(
   const hiredSet = new Set(runtimeContext.hiredCoworkers);
   const killedModulesSet = new Set(runtimeContext.killedModules);
 
-  await recordStep(deps.runtime, orgId, {
-    runId: run.id,
-    kind: 'started',
-    status: 'done',
-    coworkerKey: 'gm',
-    actorType: 'system',
-    summary: `Vy bắt đầu lịch chạy "${routine.name.slice(0, 120)}"`,
-    detail: { starter_kind: routine.starterKind ?? 'custom' },
-  });
-
   // Start a system-started member-Vy run to obtain sealed enter_member_vy_context RLS.
   let started: { agentId: string; runId: string; resultId: string; expiresAt: string } | null = null;
   let aiBlockedByGate = runtimeContext.globalAiKilled || !deps.writer;
@@ -303,7 +294,29 @@ export async function executeVyRoutineRunModeA(
     } catch (error: unknown) {
       if (error instanceof DomainError) {
         if (error.code === 'VY_RUN_BUSY') {
-          // Leave run active for next sweep retry once the concurrent Vy run clears.
+          // Immediately release the running concurrency slot and requeue with a short backoff
+          // (or fail closed once the bounded busy attempt limit is reached).
+          if (run.leaseExpiresAt !== null) {
+            try {
+              const deferred = await deps.runtime.execute<VyRoutineDeferBusyResult>(
+                'kernel.vy.routine.defer_busy',
+                {
+                  runId: run.id,
+                  expectedAttemptCount: run.attemptCount,
+                  expectedLeaseExpiresAt: run.leaseExpiresAt,
+                },
+                { actor: ACTOR, orgId },
+              );
+              if (deferred.action === 'failed') {
+                return { status: 'failed', errorCode: 'VY_RUN_BUSY' };
+              }
+            } catch (deferError: unknown) {
+              console.warn(
+                `[vy-routines] defer_busy org ${orgId.slice(0, 8)} run ${run.id.slice(0, 8)}`,
+                failureCodeOf(deferError),
+              );
+            }
+          }
           return { status: 'deferred', errorCode: 'VY_RUN_BUSY' };
         }
         if (error.code === 'VY_NOT_ALLOWED' || error.code === 'MEMBER_NOT_ACTIVE' || error.code === 'USER_DISABLED') {
@@ -327,6 +340,16 @@ export async function executeVyRoutineRunModeA(
         throw error;
       }
     }
+
+    await recordStep(deps.runtime, orgId, {
+      runId: run.id,
+      kind: 'started',
+      status: 'done',
+      coworkerKey: 'gm',
+      actorType: 'system',
+      summary: `Vy bắt đầu lịch chạy "${routine.name.slice(0, 120)}"`,
+      detail: { starter_kind: routine.starterKind ?? 'custom' },
+    });
 
     if (!vy) {
       const reasonCode = startBypassReason ?? 'AI_OFF';

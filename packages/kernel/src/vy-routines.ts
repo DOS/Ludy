@@ -166,6 +166,8 @@ const WORKER_LEASE_MS = 15 * 60_000;
 const MCP_WAKE_DEADLINE_MS = 10 * 60_000;
 const MAX_WORKER_ATTEMPTS = 3;
 const MAX_CONCURRENT_RUNS_PER_ORG = 2;
+export const VY_ROUTINE_BUSY_BACKOFF_MS = 60_000;
+export const VY_ROUTINE_MAX_BUSY_ATTEMPTS = 5;
 
 function requireUser(ctx: Pick<CommandContext, 'actor'>): string {
   if (ctx.actor.type !== 'user') {
@@ -186,6 +188,10 @@ function toIso(value: Date | string): string {
 
 function toIsoOrNull(value: Date | string | null | undefined): string | null {
   return value == null ? null : toIso(value);
+}
+
+function toTimestampMs(value: Date | string): number {
+  return value instanceof Date ? value.getTime() : new Date(value).getTime();
 }
 
 function parseCoworkerPlan(raw: unknown): VyRoutinePlanStep[] {
@@ -1298,8 +1304,43 @@ export const vyRoutineReclaimStale = defineCommand({
       return { action: 'halted', routine: toRoutineView(updatedRoutine), routineRun: toRoutineRunView(haltedRun, routine.name) };
     }
 
-    // Case 1: Freshly queued manual_run / manual_test row -> lease for worker (respecting org concurrency cap).
+    // Case 1: Freshly queued manual_run / manual_test row or busy-deferred retry -> lease for worker (respecting backoff & org concurrency cap).
     if (run.status === 'queued' && run.execution_owner === 'worker') {
+      if (run.lease_expires_at !== null && toTimestampMs(run.lease_expires_at) > ctx.now.getTime()) {
+        return { action: 'skip', reason: 'backoff_not_elapsed' };
+      }
+      if (run.attempt_count >= VY_ROUTINE_MAX_BUSY_ATTEMPTS) {
+        const failedRun = await ctx.trx
+          .updateTable('ludy_kernel.vy_routine_run')
+          .set({
+            status: 'failed',
+            error_code: run.error_code ?? 'VY_RUN_BUSY',
+            lease_expires_at: null,
+            finished_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', run.id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        await ctx.trx
+          .updateTable('ludy_kernel.vy_routine')
+          .set({
+            last_run_at: ctx.now,
+            last_run_status: 'failed',
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', routine.id)
+          .execute();
+        ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'failed_max_attempts' });
+        return {
+          action: 'failed_max_attempts',
+          routine: toRoutineView(routine),
+          routineRun: toRoutineRunView(failedRun, routine.name),
+        };
+      }
+
       await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_run_slot', ctx.orgId));
       const { rows: runningRows } = await sql<{ n: string }>`
         SELECT count(*)::text AS n
@@ -1317,6 +1358,7 @@ export const vyRoutineReclaimStale = defineCommand({
           attempt_count: run.attempt_count + 1,
           started_at: run.started_at ?? ctx.now,
           lease_expires_at: new Date(ctx.now.getTime() + WORKER_LEASE_MS),
+          error_code: null,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -1454,6 +1496,172 @@ export const vyRoutineReclaimStale = defineCommand({
       routine: toRoutineView(routine),
       routineRun: toRoutineRunView(reclaimed, routine.name),
       runtimeContext,
+    };
+  },
+});
+
+export type VyRoutineDeferBusyResult =
+  | { action: 'skip'; reason: string }
+  | { action: 'requeued'; retryAt: string; run: VyRoutineRunView }
+  | { action: 'failed'; reason: 'max_busy_attempts'; run: VyRoutineRunView };
+
+export const vyRoutineDeferBusy = defineCommand({
+  name: 'kernel.vy.routine.defer_busy',
+  input: z.strictObject({
+    runId: zId,
+    expectedAttemptCount: z.number().int().min(1).max(20),
+    expectedLeaseExpiresAt: z.iso.datetime({ offset: true }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<VyRoutineDeferBusyResult> => {
+    requireSystem(ctx);
+    const expectedLeaseMs = new Date(input.expectedLeaseExpiresAt).getTime();
+    if (!Number.isFinite(expectedLeaseMs)) {
+      return { action: 'skip', reason: 'lease_mismatch' };
+    }
+
+    const lookup = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'routine_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!lookup) {
+      return { action: 'skip', reason: 'not_found' };
+    }
+    if (lookup.status !== 'running') {
+      return { action: 'skip', reason: 'not_running' };
+    }
+
+    // Acquire canonical per-run vy_activity advisory lock BEFORE locking vy_routine and vy_routine_run
+    // so lock order matches vyRoutineReclaimStale, vy_routine_run_settle_proposal, and appendVyActivityStep().
+    await acquireAdvisoryXactLock(
+      ctx.trx,
+      advisoryLockKey('ludy.vy_activity', ctx.orgId.toLowerCase(), 'routine_run', input.runId.toLowerCase()),
+    );
+
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .select(['id', 'name', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', lookup.routine_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!routine) {
+      return { action: 'skip', reason: 'not_found' };
+    }
+    if (
+      routine.status === 'archived' ||
+      routine.status === 'halted_permission' ||
+      routine.status === 'halted_kill_switch'
+    ) {
+      return { action: 'skip', reason: 'routine_not_runnable' };
+    }
+
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!run) {
+      return { action: 'skip', reason: 'not_found' };
+    }
+    if (run.status !== 'running') {
+      return { action: 'skip', reason: 'not_running' };
+    }
+    if (run.execution_owner !== 'worker') {
+      return { action: 'skip', reason: 'not_worker_owned' };
+    }
+    if (
+      run.lease_expires_at === null ||
+      run.attempt_count !== input.expectedAttemptCount ||
+      toTimestampMs(run.lease_expires_at) !== expectedLeaseMs
+    ) {
+      return { action: 'skip', reason: 'lease_mismatch' };
+    }
+    if (toTimestampMs(run.lease_expires_at) <= ctx.now.getTime()) {
+      return { action: 'skip', reason: 'lease_expired' };
+    }
+
+    if (run.attempt_count >= VY_ROUTINE_MAX_BUSY_ATTEMPTS) {
+      const failedRun = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine_run')
+        .set({
+          status: 'failed',
+          error_code: 'VY_RUN_BUSY',
+          lease_expires_at: null,
+          finished_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          last_run_at: ctx.now,
+          last_run_status: 'failed',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', routine.id)
+        .execute();
+      await appendVyActivityStep(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'routine_run',
+        subjectId: run.id,
+        kind: 'failed',
+        status: 'failed',
+        coworkerKey: 'gm',
+        actorType: 'system',
+        actorId: null,
+        summary: 'Lượt chạy định kỳ không thể bắt đầu do Vy bận quá số lần thử lại',
+        detail: { error_code: 'vy_run_busy', attempts: run.attempt_count },
+      });
+      ctx.audit({
+        routine_id: routine.id,
+        run_id: run.id,
+        action: 'failed_max_busy_attempts',
+        attempt: run.attempt_count,
+      });
+      return {
+        action: 'failed',
+        reason: 'max_busy_attempts',
+        run: toRoutineRunView(failedRun, routine.name),
+      };
+    }
+
+    const retryAt = new Date(ctx.now.getTime() + VY_ROUTINE_BUSY_BACKOFF_MS);
+    const requeued = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: 'queued',
+        lease_expires_at: retryAt,
+        error_code: 'VY_RUN_BUSY',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', run.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      routine_id: routine.id,
+      run_id: run.id,
+      action: 'requeued_busy',
+      attempt: run.attempt_count,
+      retry_at: retryAt.toISOString(),
+    });
+    return {
+      action: 'requeued',
+      retryAt: retryAt.toISOString(),
+      run: toRoutineRunView(requeued, routine.name),
     };
   },
 });
@@ -2908,6 +3116,7 @@ export const vyRoutineCommands: CommandDef<any, any>[] = [
   vyRoutineRunNow,
   vyRoutineClaimTick,
   vyRoutineReclaimStale,
+  vyRoutineDeferBusy,
   vyRoutineRecordStep,
   vyRoutineFinishRun,
   vyRoutineHaltSystem,

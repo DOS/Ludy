@@ -4,9 +4,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { VyRoutineSynthesisInput, VyRoutineSynthesisOutput, VyRoutineWriter } from '@ludy/agent';
 import type { Db } from '@ludy/db';
-import type { VyRoutineRunRuntimeContext } from '@ludy/kernel';
+import type { VyRoutineDeferBusyResult, VyRoutineRunRuntimeContext } from '@ludy/kernel';
 import type { VyRoutineRunView, VyRoutineView } from '@ludy/kernel-contract';
-import type { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import {
   VY_ROUTINE_SWEEP_DEFAULT_CONCURRENCY,
   VY_ROUTINE_SWEEP_DEFAULT_PER_ORG_CONCURRENCY,
@@ -111,6 +111,8 @@ interface FakeSweepHarnessOptions {
   onClaim?: (orgId: string, routineId: string) => void | Promise<void>;
   onReclaim?: (orgId: string, runId: string) => void | Promise<void>;
   onFinishRun?: (orgId: string, runId: string) => void;
+  startDailyError?: Error | undefined;
+  deferBusyResult?: VyRoutineDeferBusyResult | undefined;
   synthesize?: (input: VyRoutineSynthesisInput) => Promise<VyRoutineSynthesisOutput>;
 }
 
@@ -120,6 +122,8 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
   const claimedRoutineIds: string[] = [];
   const reclaimedRunIds: string[] = [];
   const finishedRunIds: string[] = [];
+  const deferBusyCalls: Array<{ orgId: string; input: Record<string, unknown> }> = [];
+  const recordedStepKinds: string[] = [];
   const runToMeta = new Map<string, { orgId: string; routineId: string }>();
 
   let runCounter = 0;
@@ -179,10 +183,18 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
     }
 
     if (name === 'kernel.vy.routine.record_step') {
-      return { stepId: makeUuid('00000004', 1), stepOrder: 1 };
+      recordedStepKinds.push(String(input.kind));
+      return { stepId: makeUuid('00000004', 1), stepOrder: recordedStepKinds.length };
+    }
+
+    if (name === 'kernel.vy.routine.defer_busy') {
+      deferBusyCalls.push({ orgId, input });
+      if (options.deferBusyResult) return options.deferBusyResult;
+      return { action: 'requeued', retryAt: '2026-12-28T01:01:00.000Z', run: makeRun(String(input.runId), makeUuid('00000003', 1), 'busy', makeUuid('00000002', 1)) };
     }
 
     if (name === 'kernel.member_vy.run.start_daily') {
+      if (options.startDailyError) throw options.startDailyError;
       const subjectId = String(input.subjectId);
       return {
         agentId: makeUuid('00000005', 1),
@@ -240,6 +252,8 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
     claimedRoutineIds,
     reclaimedRunIds,
     finishedRunIds,
+    deferBusyCalls,
+    recordedStepKinds,
     runToMeta,
   };
 }
@@ -567,5 +581,61 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('calls kernel.vy.routine.defer_busy with lease token on VY_RUN_BUSY without recording a started step (#13529)', async () => {
+    const orgId = makeUuid('80000000', 1);
+    const routineId = makeUuid('20000300', 1);
+    const harness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      startDailyError: new DomainError('VY_RUN_BUSY', 409, 'busy'),
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: null,
+    });
+
+    expect(result.claimed).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.executedModeA).toBe(0);
+    expect(result.failures).toBe(0);
+    expect(harness.recordedStepKinds).toEqual([]);
+    expect(harness.deferBusyCalls).toHaveLength(1);
+    expect(harness.deferBusyCalls[0]).toMatchObject({
+      orgId,
+      input: {
+        expectedAttemptCount: 1,
+        expectedLeaseExpiresAt: '2026-12-28T01:00:00.000Z',
+      },
+    });
+  });
+
+  it('counts max-attempts VY_RUN_BUSY fail-closed deferral as a sweep failure (#13529)', async () => {
+    const orgId = makeUuid('80000000', 2);
+    const routineId = makeUuid('20000300', 2);
+    const harness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      startDailyError: new DomainError('VY_RUN_BUSY', 409, 'busy'),
+      deferBusyResult: {
+        action: 'failed',
+        reason: 'max_busy_attempts',
+        run: makeRun(makeUuid('00000001', 1), routineId, `${orgId}:${routineId}`, makeUuid('00000002', 1)),
+      },
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: null,
+    });
+
+    expect(result.claimed).toBe(1);
+    expect(result.failures).toBe(1);
+    expect(result.skipped).toBe(0);
+    expect(result.executedModeA).toBe(0);
+    expect(harness.deferBusyCalls).toHaveLength(1);
+    expect(harness.recordedStepKinds).toEqual([]);
   });
 });
