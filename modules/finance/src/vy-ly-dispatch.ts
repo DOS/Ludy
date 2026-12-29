@@ -68,7 +68,7 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from './bank-account-suggest.ts';
 import { BANK_LINE_PENDING_COMMANDS, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
-import { orgBookCurrency, orgLocale } from './book-currency.ts';
+import { orgLocale } from './book-currency.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
 import {
@@ -1942,7 +1942,8 @@ async function handleBankUnmatchedTriagePackDispatch(
 
   const queryCtx = ctx as unknown as QueryContext;
   const effectiveDate = input.asOfDate ?? (await databaseToday(ctx.trx));
-  const currency = (await orgBookCurrency(queryCtx)).trim().toUpperCase();
+  const locale = await orgLocale(ctx);
+  const currency = locale.baseCurrency.trim().toUpperCase();
 
   let countQuery = ctx.trx
     .selectFrom('ludy_finance.bank_line as l')
@@ -1950,6 +1951,7 @@ async function handleBankUnmatchedTriagePackDispatch(
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('l.value_date', '<=', effectiveDate)
+    .where(sql<boolean>`l.amount <> 0`)
     .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS));
   if (input.bankAccount) {
     countQuery = countQuery.where('l.bank_account', '=', input.bankAccount);
@@ -1963,6 +1965,7 @@ async function handleBankUnmatchedTriagePackDispatch(
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('l.value_date', '<=', effectiveDate)
+    .where(sql<boolean>`l.amount <> 0`)
     .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS));
   if (input.bankAccount) {
     openQuery = openQuery.where('l.bank_account', '=', input.bankAccount);
@@ -1982,7 +1985,7 @@ async function handleBankUnmatchedTriagePackDispatch(
       dispatch_kind: 'bank_unmatched_triage_pack',
       legal_entity_id: legalEntityId,
       dispatch_key: input.idempotencyKey,
-      bank_account: input.bankAccount ?? null,
+      account_filtered: Boolean(input.bankAccount),
       status: 'empty',
       no_data: true,
       item_count: 0,
@@ -2026,6 +2029,10 @@ async function handleBankUnmatchedTriagePackDispatch(
 
   // Strictly zero-PII structural projection: never copy raw bank descriptions, references, or counterparty accounts.
   const items: VyLyBankUnmatchedTriageItem[] = [];
+  const itemAmounts: string[] = [];
+  let itemCount = 0;
+  let suggestedCount = 0;
+  let ambiguousCount = 0;
   let zeroSkipped = 0;
   for (const line of orderedLines) {
     const amountDec = money(line.amount);
@@ -2056,12 +2063,17 @@ async function handleBankUnmatchedTriagePackDispatch(
       : hasPartyMatch
         ? { source: 'party_match' as const, account: null }
         : { source: 'none' as const, account: null };
+    const absAmount = amountDec.abs().toFixed();
+    itemAmounts.push(absAmount);
+    itemCount += 1;
+    if (picked.account !== null) suggestedCount += 1;
+    if (line.ambiguous) ambiguousCount += 1;
     items.push({
       bankLineId: line.id,
       bankAccount: line.bankAccount,
       date: line.date,
       direction,
-      amount: amountDec.abs().toFixed(),
+      amount: absAmount,
       currency,
       ambiguous: line.ambiguous,
       regime: suggestion.regime,
@@ -2078,7 +2090,7 @@ async function handleBankUnmatchedTriagePackDispatch(
       dispatch_kind: 'bank_unmatched_triage_pack',
       legal_entity_id: legalEntityId,
       dispatch_key: input.idempotencyKey,
-      bank_account: input.bankAccount ?? null,
+      account_filtered: Boolean(input.bankAccount),
       status: 'empty',
       item_count: 0,
       skipped_count: zeroSkipped,
@@ -2107,9 +2119,7 @@ async function handleBankUnmatchedTriagePackDispatch(
     });
   }
 
-  const totalAmount = sumDecimalStrings(items.map((item) => item.amount));
-  const suggestedCount = items.filter((item) => item.suggestedAccountCode !== null).length;
-  const ambiguousCount = items.filter((item) => item.ambiguous).length;
+  const totalAmount = sumDecimalStrings(itemAmounts);
 
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
     source: 'vy_to_ly',
@@ -2161,9 +2171,9 @@ async function handleBankUnmatchedTriagePackDispatch(
     dispatch_kind: 'bank_unmatched_triage_pack',
     legal_entity_id: legalEntityId,
     dispatch_key: input.idempotencyKey,
-    bank_account: input.bankAccount ?? null,
+    account_filtered: Boolean(input.bankAccount),
     proposal_id: inserted.id,
-    item_count: items.length,
+    item_count: itemCount,
     suggested_count: suggestedCount,
     ambiguous_count: ambiguousCount,
     total_amount: totalAmount,

@@ -1347,6 +1347,19 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       await c.query('COMMIT');
     });
 
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+
     const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
     const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
 
@@ -1453,12 +1466,14 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(bankDetail.vyLyDraft.items[0]?.direction).toBe('out');
     }
 
-    // Seed two additional open lines to verify exact overflow skippedCount and totalOpenCount when maxLines caps the pack.
+    // Seed an earlier zero-amount line (must be excluded BEFORE maxLines) plus two additional non-zero lines
+    // to verify exact overflow skippedCount, totalOpenCount, and non-empty pack under maxLines: 1.
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_line
            (org_id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
-         VALUES ($1, '1121', $2, 2, '2026-10-19'::date, 'PHI CHUYEN KHOAN B', -10000::numeric, $3),
+         VALUES ($1, '1121', $2, 1, '2026-10-01'::date, 'ZERO LINE', 0::numeric, $3),
+                ($1, '1121', $2, 2, '2026-10-19'::date, 'PHI CHUYEN KHOAN B', -10000::numeric, $3),
                 ($1, '1121', $2, 3, '2026-10-20'::date, 'PHI CHUYEN KHOAN C', -20000::numeric, $3)`,
         [orgId, randomUUID(), entityId],
       ),
