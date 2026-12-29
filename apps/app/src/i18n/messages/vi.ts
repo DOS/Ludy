@@ -41687,6 +41687,10 @@ export const vi = {
         member: {
           change_role: 'Đã đổi vai trò của một thành viên',
           remove: 'Đã xóa một thành viên khỏi tổ chức',
+          avatar: {
+            set: 'Đã cập nhật ảnh đại diện cá nhân',
+            clear: 'Đã gỡ ảnh đại diện cá nhân',
+          },
           invite: { create: 'Đã mời một thành viên', accept: 'Đã nhận lời mời vào tổ chức', revoke: 'Đã thu hồi một lời mời' },
         },
         agent: {
@@ -41791,6 +41795,18 @@ export const vi = {
     edit: 'Sửa',
     done: 'Xong',
     accountSecurity: 'Bảo mật tài khoản',
+    connectedDevices: 'Thiết bị và kết nối',
+    profileAvatar: {
+      title: 'Ảnh đại diện',
+      hint: 'Hỗ trợ JPEG, PNG hoặc WebP tối đa 2 MB. Dữ liệu ẩn của ảnh tự động được xóa.',
+      upload: 'Tải ảnh lên',
+      change: 'Đổi ảnh',
+      remove: 'Gỡ ảnh',
+      updated: 'Đã cập nhật ảnh đại diện.',
+      removed: 'Đã gỡ ảnh đại diện.',
+      invalidType: 'Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.',
+      tooLarge: 'Ảnh đại diện phải nhỏ hơn hoặc bằng 2 MB.',
+    },
     adminOnlyTab: 'Chỉ chủ sở hữu và quản trị viên thay đổi được các mục này.',
     taxProfile: 'Hồ sơ thuế',
     taxCalendarNone: 'Chưa chọn việc nào',
@@ -62291,6 +62307,7 @@ export const vi = {
       BRAND_LOGO_INVALID: 'Logo phải là ảnh PNG, WebP hoặc JPEG',
       BRAND_LOGO_TOO_LARGE: 'Logo lớn hơn 64 KB; hãy chọn ảnh nhỏ hơn',
       AVATAR_INVALID: 'Ảnh đại diện kênh phải là ảnh PNG, WebP hoặc JPEG',
+      AVATAR_INVALID_TYPE: 'Ảnh đại diện phải là ảnh JPEG, PNG hoặc WebP',
       AVATAR_TOO_LARGE: 'Ảnh đại diện kênh vượt quá giới hạn 128 KB',
       BRAND_ACCENT_INVALID: 'Màu nhấn phải ở dạng #rrggbb',
       BRAND_ACCENT_LOW_CONTRAST: 'Màu nhấn quá nhạt so với nền trang; hãy chọn màu đậm hơn',
@@ -67125,6 +67142,12 @@ export const vi = {
         },
       },
       member: {
+        avatar: {
+          admit: 'Kiểm tra hạn mức tải ảnh đại diện',
+          clear: 'Gỡ ảnh đại diện cá nhân',
+          get: 'Xem ảnh đại diện của thành viên',
+          set: 'Tải ảnh đại diện cá nhân',
+        },
         change_role: 'Đổi vai trò thành viên',
         home_layout: {
           get: 'Xem bố cục Tổng quan',

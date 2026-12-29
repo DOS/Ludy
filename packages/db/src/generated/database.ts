@@ -9562,6 +9562,7 @@ export interface KernelTenantMemberTable {
   user_id: ColumnType<string, NotGranted, NotGranted>;
   role: ColumnType<string, NotGranted, string>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  avatar_file_id: ColumnType<string | null, NotGranted, string | null>;
 }
 
 /** ludy_kernel.tenant */

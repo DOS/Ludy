@@ -41659,6 +41659,10 @@ export const en = {
         member: {
           change_role: "Changed a member's role",
           remove: 'Removed a member from the organization',
+          avatar: {
+            set: 'Updated their profile photo',
+            clear: 'Removed their profile photo',
+          },
           invite: { create: 'Invited a member', accept: 'Accepted an invitation to the organization', revoke: 'Withdrew an invitation' },
         },
         agent: {
@@ -41763,6 +41767,18 @@ export const en = {
     edit: 'Edit',
     done: 'Done',
     accountSecurity: 'Account security',
+    connectedDevices: 'Devices & connections',
+    profileAvatar: {
+      title: 'Profile photo',
+      hint: 'JPEG, PNG, or WebP up to 2 MB. Photo metadata is removed automatically.',
+      upload: 'Upload photo',
+      change: 'Change photo',
+      remove: 'Remove photo',
+      updated: 'Profile photo updated.',
+      removed: 'Profile photo removed.',
+      invalidType: 'Only JPEG, PNG, or WebP images are supported.',
+      tooLarge: 'Image must be 2 MB or smaller.',
+    },
     adminOnlyTab: 'Only owners and admins can change these settings.',
     taxProfile: 'Tax profile',
     taxCalendarNone: 'No obligations selected',
@@ -62258,6 +62274,7 @@ export const en = {
       BRAND_LOGO_INVALID: 'The logo must be a PNG, WebP or JPEG image',
       BRAND_LOGO_TOO_LARGE: 'The logo is over 64 KB; choose a smaller image',
       AVATAR_INVALID: 'The channel avatar must be a PNG, WebP or JPEG image',
+      AVATAR_INVALID_TYPE: 'The profile photo must be a JPEG, PNG or WebP image',
       AVATAR_TOO_LARGE: 'The channel avatar exceeds the 128 KB limit',
       BRAND_ACCENT_INVALID: 'The accent colour must be written as #rrggbb',
       BRAND_ACCENT_LOW_CONTRAST: 'The accent colour is too light on the page; choose a darker one',
@@ -67068,6 +67085,12 @@ export const en = {
         },
       },
       member: {
+        avatar: {
+          admit: 'Check avatar upload quota',
+          clear: 'Remove your profile photo',
+          get: "Read a member's profile photo",
+          set: 'Upload your profile photo',
+        },
         change_role: "Change a member's role",
         home_layout: {
           get: 'Read the Home layout',
