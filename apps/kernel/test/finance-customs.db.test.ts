@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DB integration tests for Wave 39-4a VNACCS customs parser, live TK 33312 tie-out,
+// #13707 no_data semantics, tenant/entity/period isolation, and zero auto-posting (Refs #13836).
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { SignJWT } from 'jose';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { kernelCommands, kernelQueries } from '@ludy/kernel';
+import type { CustomsParseOut, CustomsReconcileOut, CustomsStageProposalOut } from '@ludy/kernel-contract';
+import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { createAuthenticator } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const SECRET = 'test-only-jwt-secret-for-customs-33312-0123456789';
+const ISSUER = 'ludy-auth';
+
+class MemoryStore implements BlobStore {
+  private readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(key: string) {
+    const b = this.blobs.get(key);
+    if (!b) throw new Error('missing blob');
+    return b;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+interface Account {
+  subject: string;
+  email: string;
+  session: string;
+  userId: string;
+}
+
+const suite = ADMIN ? describe : describe.skip;
+
+suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
+  const dbName = `ludy_test_customs_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let runtime: Runtime;
+  let app: ReturnType<typeof createHttpApp>;
+  const owner: Account = { subject: randomUUID(), email: 'owner@customs.test', session: randomUUID(), userId: '' };
+  const outsider: Account = { subject: randomUUID(), email: 'outsider@customs.test', session: randomUUID(), userId: '' };
+  let org = { slug: '', orgId: '' };
+  let otherOrg = { slug: '', orgId: '' };
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function tokenFor(who: Account, options: { mfa?: boolean } = {}) {
+    const now = Math.floor(Date.now() / 1000);
+    const mfa = options.mfa ? { aal: 'aal2', amr: [{ method: 'totp', timestamp: now }] } : {};
+    return new SignJWT({ role: 'authenticated', email: who.email, session_id: who.session, aal: 'aal1', is_anonymous: false, ...mfa })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(who.subject)
+      .setIssuer(ISSUER)
+      .setAudience('authenticated')
+      .setIssuedAt()
+      .setExpirationTime('15m')
+      .sign(new TextEncoder().encode(SECRET));
+  }
+
+  async function rpc(path: string, token: string, input: unknown, slug: string | null = org.slug) {
+    const response = await app.request(`/api/rpc/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(slug ? { 'x-ludy-org': slug } : {}) },
+      body: JSON.stringify(input === undefined ? {} : { json: input }),
+    });
+    const body = (await response.json().catch(() => null)) as ({ json?: unknown } & Record<string, unknown>) | null;
+    return { status: response.status, body: (body && 'json' in body ? body.json : body) as any };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (username: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = username;
+      url.password = password;
+      return url.toString();
+    };
+    const appUrl = login('ludy_app', 'test-app-pw');
+    pool = createPool({ connectionString: appUrl, max: 4 });
+    const db: Db = createDb(pool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    const config = loadConfig({
+      DATABASE_URL: appUrl,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+    });
+    app = createHttpApp({ config, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false });
+
+    for (const who of [owner, outsider]) {
+      const me = await rpc('me/get', await tokenFor(who), undefined, null);
+      expect(me.status).toBe(200);
+      who.userId = String(me.body?.userId);
+    }
+    const created = await rpc('org/create', await tokenFor(owner), { name: 'Cong ty Hai quan Test', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    org = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    const other = await rpc('org/create', await tokenFor(outsider), { name: 'Cong ty Khac', idempotencyKey: randomUUID() }, null);
+    expect(other.status).toBe(200);
+    otherOrg = { slug: String(other.body?.slug), orgId: String(other.body?.orgId) };
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('returns no_data for an empty org (#13707) and never fabricates passed status', async () => {
+    const token = await tokenFor(owner);
+    const res = await rpc('financeCustoms/reconcile', token, { period: '2026-09', declarations: [] });
+    expect(res.status).toBe(200);
+    const out = res.body as CustomsReconcileOut;
+    expect(out.hasData).toBe(false);
+    expect(out.status).toBe('no_data');
+    expect(out.passed).toBe(false);
+    expect(out.vat01GtgtSummary.ct23aComputed).toBe('0');
+    expect(out.vat01GtgtSummary.ct24aComputed).toBe('0');
+  });
+
+  it('parses XML upload, reconciles against empty ledger, and stages unposted draft proposal with zero ledger writes', async () => {
+    const token = await tokenFor(owner);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <VNACCS>
+        <ToKhai>
+          <SoToKhai>105008887770</SoToKhai>
+          <MaLoaiHinh>A11</MaLoaiHinh>
+          <NgayThongQuan>2026-09-18</NgayThongQuan>
+          <LoaiTien>VND</LoaiTien>
+          <TongTriGiaTinhThue>100000000</TongTriGiaTinhThue>
+          <TongThueNK>5000000</TongThueNK>
+          <TongThueGTGT>10500000</TongThueGTGT>
+        </ToKhai>
+      </VNACCS>`;
+
+    const parsedRes = await rpc('financeCustoms/parse', token, {
+      period: '2026-09',
+      file: {
+        filename: 'vnaccs-2026-09.xml',
+        contentBase64: Buffer.from(xml, 'utf8').toString('base64'),
+      },
+    });
+    expect(parsedRes.status).toBe(200);
+    const parsed = parsedRes.body as CustomsParseOut;
+    expect(parsed.declarations).toHaveLength(1);
+    expect(parsed.totals.importVatVnd).toBe('10500000');
+
+    // Cross-tenant isolation: outsider cannot reconcile owner's declarations
+    const outsiderToken = await tokenFor(outsider);
+    const crossRes = await rpc(
+      'financeCustoms/reconcile',
+      outsiderToken,
+      { period: '2026-09', declarations: parsed.declarations },
+      otherOrg.slug,
+    );
+    expect(crossRes.status).toBe(403);
+
+    // Owner stages a draft journal proposal; journal_entry count MUST remain 0 (zero auto-posting)
+    const stageRes = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_accrual',
+      entryDate: '2026-09-30',
+      declarations: parsed.declarations,
+    });
+    expect(stageRes.status).toBe(200);
+    const staged = stageRes.body as CustomsStageProposalOut;
+    expect(staged.status).toBe('pending');
+    expect(staged.total).toBe('10500000');
+
+    const ledgerCount = await admin(async (c) => {
+      const r = await c.query(`SELECT count(*)::int AS cnt FROM ludy_finance.journal_entry WHERE org_id = $1`, [org.orgId]);
+      return r.rows[0]?.cnt as number;
+    });
+    expect(ledgerCount).toBe(0);
+
+    // Reconcile reports missing GNT 1702 & missing ledger activity, and excludes domestic GNT 1701
+    const recRes = await rpc('financeCustoms/reconcile', token, {
+      period: '2026-09',
+      declarations: parsed.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-dom',
+          orgId: org.orgId,
+          legalEntityId: parsed.legalEntityId,
+          period: '2026-09',
+          receiptNo: 'GNT-DOM-01',
+          paymentDate: '2026-09-25',
+          taxType: 'VAT',
+          budgetSubCode: '1701',
+          amount: '9999999',
+        },
+      ],
+    });
+    expect(recRes.status).toBe(200);
+    const rec = recRes.body as CustomsReconcileOut;
+    expect(rec.totals.excludedDomesticGntCount).toBe(1);
+    expect(rec.sourcesPresent.gntReceipts).toBe(false);
+    expect(rec.vat01GtgtSummary.ct23aComputed).toBe('105000000');
+    expect(rec.vat01GtgtSummary.ct24aComputed).toBe('10500000');
+    expect(rec.vat01GtgtSummary.ct24aBasis).toBe('declarations_only');
+  });
+});

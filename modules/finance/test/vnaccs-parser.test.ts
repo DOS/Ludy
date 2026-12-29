@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for VNACCS customs declaration parser (.xml, .xlsx, .csv, structured) (Refs #13836).
+import { deflateRawSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { CustomsParseError, parseVnaccsCustomsDeclarations, sanitizeCustomsText } from '../src/domain/vnaccs-parser.ts';
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    crc ^= bytes[i]!;
+    for (let j = 0; j < 8; j += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildTestZip(entries: Array<{ name: string; content: string; method?: 0 | 8 }>): Uint8Array {
+  const enc = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const cdParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const data = enc.encode(entry.content);
+    const method = entry.method ?? 8;
+    const comp = method === 8 ? new Uint8Array(deflateRawSync(data)) : data;
+    const sum = crc32(data);
+
+    const lh = new Uint8Array(30 + nameBytes.byteLength);
+    const lhv = new DataView(lh.buffer);
+    lhv.setUint32(0, 0x04034b50, true);
+    lhv.setUint16(4, 20, true);
+    lhv.setUint16(6, 0, true);
+    lhv.setUint16(8, method, true);
+    lhv.setUint32(14, sum, true);
+    lhv.setUint32(18, comp.byteLength, true);
+    lhv.setUint32(22, data.byteLength, true);
+    lhv.setUint16(26, nameBytes.byteLength, true);
+    lh.set(nameBytes, 30);
+    localParts.push(lh, comp);
+
+    const cd = new Uint8Array(46 + nameBytes.byteLength);
+    const cdv = new DataView(cd.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(10, method, true);
+    cdv.setUint32(16, sum, true);
+    cdv.setUint32(20, comp.byteLength, true);
+    cdv.setUint32(24, data.byteLength, true);
+    cdv.setUint16(28, nameBytes.byteLength, true);
+    cdv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+    cdParts.push(cd);
+
+    offset += lh.byteLength + comp.byteLength;
+  }
+
+  const cdSize = cdParts.reduce((s, p) => s + p.byteLength, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+
+  const total = offset + cdSize + eocd.byteLength;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of [...localParts, ...cdParts, eocd]) {
+    out.set(p, pos);
+    pos += p.byteLength;
+  }
+  return out;
+}
+
+function buildMinimalXlsx(): Uint8Array {
+  const workbook = `<?xml version="1.0" encoding="UTF-8"?>
+    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <sheets><sheet name="VNACCS" sheetId="1" r:id="rId1"/></sheets>
+    </workbook>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+    </Relationships>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8"?>
+    <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <cellXfs count="3">
+        <xf numFmtId="0"/>
+        <xf numFmtId="9"/>
+        <xf numFmtId="14"/>
+      </cellXfs>
+    </styleSheet>`;
+  const sharedStrings = `<?xml version="1.0" encoding="UTF-8"?>
+    <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <si><t>Số tờ khai</t></si>
+      <si><t>Loại hình</t></si>
+      <si><t>Ngày thông quan</t></si>
+      <si><t>Mã HS</t></si>
+      <si><t>Trị giá CIF VND</t></si>
+      <si><t>Thuế suất NK</t></si>
+      <si><t>Thuế suất GTGT</t></si>
+      <si><t>105001234560</t></si>
+      <si><t>A11</t></si>
+      <si><t>84713020</t></si>
+      <si><t>2026-09-18</t></si>
+    </sst>`;
+  const sheet1 = `<?xml version="1.0" encoding="UTF-8"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetData>
+        <row r="1">
+          <c r="A1" t="s"><v>0</v></c>
+          <c r="B1" t="s"><v>1</v></c>
+          <c r="C1" t="s"><v>2</v></c>
+          <c r="D1" t="s"><v>3</v></c>
+          <c r="E1" t="s"><v>4</v></c>
+          <c r="F1" t="s"><v>5</v></c>
+          <c r="G1" t="s"><v>6</v></c>
+        </row>
+        <row r="2">
+          <c r="A2" t="s"><v>7</v></c>
+          <c r="B2" t="s"><v>8</v></c>
+          <c r="C2" t="s"><v>10</v></c>
+          <c r="D2" t="s"><v>9</v></c>
+          <c r="E2"><v>100000000</v></c>
+          <c r="F2" s="1"><v>0.05</v></c>
+          <c r="G2" s="1"><v>0.1</v></c>
+        </row>
+      </sheetData>
+    </worksheet>`;
+  return buildTestZip([
+    { name: 'xl/workbook.xml', content: workbook },
+    { name: 'xl/_rels/workbook.xml.rels', content: rels },
+    { name: 'xl/styles.xml', content: styles },
+    { name: 'xl/sharedStrings.xml', content: sharedStrings },
+    { name: 'xl/worksheets/sheet1.xml', content: sheet1 },
+  ]);
+}
+
+describe('vnaccs-parser', () => {
+  it('parses VNACCS XML declarations with HS lines using strict decimal.js math', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <VNACCS>
+        <ToKhai>
+          <SoToKhai>105009998880</SoToKhai>
+          <MaLoaiHinh>A11</MaLoaiHinh>
+          <NgayThongQuan>20260915</NgayThongQuan>
+          <MST>0101234564</MST>
+          <TenDoiTac>=SUM(A1:A2) Global Supplier</TenDoiTac>
+          <LoaiTien>USD</LoaiTien>
+          <TyGia>25.000</TyGia>
+          <HangHoa>
+            <Item>
+              <MaHS>85176299</MaHS>
+              <TenHang>Network switch</TenHang>
+              <TriGiaNT>1000.50</TriGiaNT>
+              <ThueSuatNK>5%</ThueSuatNK>
+              <ThueSuatGTGT>10%</ThueSuatGTGT>
+            </Item>
+          </HangHoa>
+        </ToKhai>
+      </VNACCS>`;
+
+    const result = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'customs.xml', content: xml },
+      { orgId: 'org-1', legalEntityId: 'le-1', period: '2026-09', clientTaxCode: '0101234564' },
+    );
+
+    expect(result.declarations).toHaveLength(1);
+    const decl = result.declarations[0]!;
+    expect(decl.declarationNo).toBe('105009998880');
+    expect(decl.direction).toBe('import');
+    expect(decl.declarationTypeCode).toBe('A11');
+    expect(decl.clearanceDate).toBe('2026-09-15');
+    // Formula injection neutralized
+    expect(decl.supplierName?.startsWith("'=SUM")).toBe(true);
+    // 1000.50 * 25000 = 25012500
+    expect(decl.cifVnd).toBe('25012500');
+    // Duty 5% = 1250625
+    expect(decl.importDutyVnd).toBe('1250625');
+    // VAT 10% of (25012500 + 1250625) = 2626312.5 -> 2626313 (ROUND_HALF_UP)
+    expect(decl.importVatVnd).toBe('2626313');
+    expect(decl.totalTaxesVnd).toBe('3876938');
+    // Nested <HangHoa><Item> wrapper did not double-count HS line
+    expect(decl.hsLines).toHaveLength(1);
+  });
+
+  it('parses real XLSX bytes safely and normalizes Excel percentage cells', () => {
+    const xlsxBytes = buildMinimalXlsx();
+    const result = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'vnaccs-sep.xlsx', content: xlsxBytes },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+
+    expect(result.declarations).toHaveLength(1);
+    const decl = result.declarations[0]!;
+    expect(decl.sourceFormat).toBe('xlsx');
+    expect(decl.cifVnd).toBe('100000000');
+    expect(decl.importDutyVnd).toBe('5000000');
+    expect(decl.importVatVnd).toBe('10500000');
+    expect(decl.hsLines[0]?.importDutyRatePct).toBe('5');
+    expect(decl.hsLines[0]?.vatRatePct).toBe('10');
+  });
+
+  it('rejects XXE/DOCTYPE XML, path-traversal XLSX, invalid MST, and out-of-period declarations', () => {
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'xxe.xml', content: '<!DOCTYPE foo [<!ENTITY x SYSTEM "file:///etc/passwd">]><VNACCS/>' },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'XXE_FORBIDDEN' }));
+
+    const traversalZip = buildTestZip([{ name: '../evil.xml', content: '<x/>' }]);
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'bad.xlsx', content: traversalZip },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'ZIP_SECURITY_VIOLATION' }));
+
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        {
+          kind: 'structured',
+          declarations: [
+            {
+              declarationNo: '105001',
+              direction: 'A11',
+              clearanceDate: '2026-09-10',
+              importerTaxCode: '0301234567',
+              cifVnd: '1000000',
+            },
+          ],
+        },
+        { orgId: 'org-1', period: '2026-09', clientTaxCode: '0101234564' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'TENANT_TAX_CODE_MISMATCH' }));
+
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        {
+          kind: 'structured',
+          declarations: [
+            { declarationNo: '105002', direction: 'A11', clearanceDate: '2026-08-31', cifVnd: '1000000' },
+          ],
+        },
+        { orgId: 'org-1', period: '2026-09', outOfPeriodPolicy: 'reject' },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'OUT_OF_PERIOD' }));
+
+    const skipped = parseVnaccsCustomsDeclarations(
+      {
+        kind: 'structured',
+        declarations: [
+          { declarationNo: '105002', direction: 'A11', clearanceDate: '2026-08-31', cifVnd: '1000000' },
+          { declarationNo: '105003', direction: 'B11', clearanceDate: '2026-09-10', cifVnd: '500000' },
+        ],
+      },
+      { orgId: 'org-1', period: '2026-09', outOfPeriodPolicy: 'skip' },
+    );
+    expect(skipped.skippedOutOfPeriodCount).toBe(1);
+    expect(skipped.totals.exportCount).toBe(1);
+    expect(skipped.totals.importCount).toBe(0);
+    expect(skipped.totals.cifVnd).toBe('0');
+  });
+
+  it('parses CSV declarations and preserves USD decimal values without mangling single-dot decimals', () => {
+    const csv = [
+      'declarationNo,direction,clearanceDate,currencyCode,customsExchangeRate,cifForeign,cifVnd,importVatVnd',
+      '105004,A11,2026-09-20,USD,25000,1.234,30850,3085',
+    ].join('\n');
+    const result = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'import.csv', content: csv },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(result.declarations[0]?.cifForeign).toBe('1.234');
+    expect(result.declarations[0]?.cifVnd).toBe('30850');
+    expect(sanitizeCustomsText('  +1+1')).toBe("'+1+1");
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'bad.pdf', content: 'not supported' },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).toThrow(CustomsParseError);
+  });
+});

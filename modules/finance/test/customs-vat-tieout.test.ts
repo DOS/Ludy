@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for TK 33312 customs VAT tie-out engine (Refs #13836).
+import { describe, expect, it } from 'vitest';
+import type { CustomsGntReceipt, VnaccsDeclaration } from '@ludy/kernel-contract';
+import {
+  CustomsTieOutError,
+  ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+  computeCustomsVat01Defaults,
+  reconcileCustomsImportVat,
+} from '../src/domain/customs-vat-tieout.ts';
+
+const ORG = '11111111-1111-4111-8111-111111111111';
+const LE = '22222222-2222-4222-8222-222222222222';
+
+function decl(overrides: Partial<VnaccsDeclaration> = {}): VnaccsDeclaration {
+  return {
+    id: 'cd_test_1',
+    orgId: ORG,
+    legalEntityId: LE,
+    period: '2026-09',
+    declarationNo: '105001112220',
+    declarationTypeCode: 'A11',
+    direction: 'import',
+    clearanceDate: '2026-09-12',
+    currencyCode: 'VND',
+    customsExchangeRate: '1',
+    cifForeign: '100000000',
+    cifVnd: '100000000',
+    importDutyVnd: '5000000',
+    sctVnd: '0',
+    envTaxVnd: '0',
+    importVatVnd: '10500000',
+    totalTaxesVnd: '15500000',
+    hsLines: [],
+    sourceFormat: 'structured',
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function gnt(overrides: Partial<CustomsGntReceipt> = {}): CustomsGntReceipt {
+  return {
+    id: 'gnt_1',
+    orgId: ORG,
+    legalEntityId: LE,
+    period: '2026-09',
+    receiptNo: 'GNT-1702-01',
+    paymentDate: '2026-09-14',
+    taxType: 'VAT',
+    budgetSubCode: '1702',
+    amount: '10500000',
+    ...overrides,
+  };
+}
+
+describe('customs-vat-tieout', () => {
+  it('returns no_data when org has zero declarations, GNT receipts, and TK 33312 ledger activity (#13707)', () => {
+    const res = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(res.hasData).toBe(false);
+    expect(res.status).toBe('no_data');
+    expect(res.passed).toBe(false);
+    expect(res.draftVouchers).toEqual([]);
+    expect(
+      computeCustomsVat01Defaults({ orgId: ORG, legalEntityId: LE, period: '2026-09', declarations: [] }),
+    ).toBeUndefined();
+  });
+
+  it('reconciles exact TK 33312 & TK 3333 match and excludes domestic GNT subcodes and exports', () => {
+    const res = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [
+        decl(),
+        decl({ id: 'cd_exp_1', declarationNo: '305001112220', direction: 'export', cifVnd: '90000000', importVatVnd: '0', importDutyVnd: '0', totalTaxesVnd: '0' }),
+      ],
+      gntReceipts: [
+        gnt(),
+        gnt({ id: 'gnt_dom_vat', receiptNo: 'GNT-DOM-1701', budgetSubCode: '1701', amount: '9999999' }),
+        gnt({ id: 'gnt_dom_env', receiptNo: 'GNT-DOM-2001', budgetSubCode: '2001', amount: '500000' }),
+      ],
+      ledger: {
+        tb33312PeriodCredit: '10500000',
+        tb33312PeriodDebit: '10500000',
+        tb33312ClosingNet: '0',
+        tb1331PeriodDebit: '10500000',
+        tb3333PeriodCredit: '5000000',
+        tb3332PeriodCredit: '0',
+        tb33381PeriodCredit: '0',
+      },
+      hasLedgerActivity: true,
+      htkkCt23a: '105000000',
+      htkkCt24a: '10500000',
+    });
+
+    expect(res.hasData).toBe(true);
+    expect(res.passed).toBe(true);
+    expect(res.status).toBe('matched');
+    expect(res.totals.excludedExportCount).toBe(1);
+    expect(res.totals.excludedDomesticGntCount).toBe(2);
+    expect(res.totals.gntImportVatPaidVnd).toBe('10500000');
+    expect(res.vat01GtgtSummary.ct23aComputed).toBe('105000000');
+    expect(res.vat01GtgtSummary.ct24aComputed).toBe('10500000');
+    expect(res.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
+    expect(res.draftVouchers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('caps [24a] at min(VNACCS VAT, GNT 1702 paid) and flags mismatches deterministically', () => {
+    const res = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt99',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ amount: '8000000', declarationNo: 'UNKNOWN-DECL' })],
+      ledger: {
+        ...ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        tb33312PeriodCredit: '10500000',
+        tb33312PeriodDebit: '8000000',
+        tb33312ClosingNet: '2500000',
+      },
+      hasLedgerActivity: true,
+    });
+
+    expect(res.passed).toBe(false);
+    expect(res.status).toBe('mismatch');
+    expect(res.vat01GtgtSummary.ct24aComputed).toBe('8000000');
+    expect(res.vat01GtgtSummary.ct24aBasis).toBe('gnt_verified_min');
+    const ruleCodes = res.findings.map((f) => f.ruleCode);
+    expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_MISMATCH');
+    expect(ruleCodes).toContain('CUSTOMS_VAT_GNT_UNMATCHED_DECLARATION');
+    expect(ruleCodes).toContain('CUSTOMS_VAT_TB_33312_CLOSING_BALANCE');
+  });
+
+  it('refuses TT58 regime and cross-tenant/cross-period inputs', () => {
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt58',
+        declarations: [],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(CustomsTieOutError);
+
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [decl({ orgId: '99999999-9999-4999-8999-999999999999' })],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'TENANT_SCOPE_MISMATCH' }));
+  });
+});

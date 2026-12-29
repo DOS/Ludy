@@ -13988,6 +13988,23 @@ export function createRpcHandler(
         ),
       },
     },
+    financeCustoms: {
+      parse: os.financeCustoms.parse.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.customs.parse', input, { actor, orgId }),
+        ),
+      ),
+      reconcile: os.financeCustoms.reconcile.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.customs.reconcile', input, { actor, orgId }),
+        ),
+      ),
+      stageProposal: os.financeCustoms.stageProposal.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute('finance.customs.stage_proposal', input, { actor, orgId }),
+        ),
+      ),
+    },
     financeBadDebtProvision: {
       get: os.financeBadDebtProvision.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bad_debt.provision', input, { actor, orgId }))),
     },
