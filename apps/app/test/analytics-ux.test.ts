@@ -8,6 +8,7 @@ import { ANALYTICS_SERIES_MAX_DAYS, type AnalyticsDailyMetricPoint } from '@ludy
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   KNOWN_METRIC_KEYS,
+  alertToPeriodDelta,
   buildAnalyticsUrlSearch,
   buildChartGeometry,
   comparisonValueForMetricCurrency,
@@ -22,11 +23,14 @@ import {
   isMonetaryMetricKey,
   isValidCalendarDate,
   metricAggregationMode,
+  periodDeltaFromKpiDelta,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
+  resolveViewerTimeZone,
   shouldSyncAnalyticsUrl,
   sumSeriesForMetricCurrency,
+  todayInTimeZone,
   validateCustomDateRange,
 } from '../src/lib/analytics-ux.ts';
 
@@ -236,9 +240,142 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(delta.diff).toBe('0.1234');
       expect(delta.isTinyChange).toBe(true);
     });
+
+    it('maps backend AnalyticsKpiDelta faithfully and honors deltaPct withholding (#13893)', () => {
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '125000000',
+          previous: '100000000',
+          delta: '25000000',
+          deltaPct: '25',
+        }),
+      ).toMatchObject({
+        status: 'up',
+        absPctRounded: '25',
+        isTinyChange: false,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '1000000.5',
+          previous: '1000000',
+          delta: '0.5',
+          deltaPct: '0.00',
+        }),
+      ).toMatchObject({
+        status: 'up',
+        isTinyChange: true,
+        absPctRounded: '0.1',
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '500',
+          previous: '0',
+          delta: '500',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'new_from_zero',
+        pct: null,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '0',
+          previous: '0',
+          delta: '0',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'zero_both',
+        pct: '0',
+      });
+
+      // Backend explicitly withheld deltaPct despite non-zero baseline (incomplete month / truncated CRM).
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '120000000',
+          previous: '100000000',
+          delta: '20000000',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'unavailable',
+        pct: null,
+      });
+
+      // Explicit withheld flag overrides even a zero baseline.
+      expect(
+        periodDeltaFromKpiDelta(
+          { current: '500', previous: '0', delta: '500', deltaPct: null },
+          { withheld: true },
+        ),
+      ).toMatchObject({
+        status: 'unavailable',
+        pct: null,
+      });
+    });
+
+    it('converts anomaly alerts to PeriodDelta with zero-baseline safety (#13893)', () => {
+      expect(
+        alertToPeriodDelta({
+          actualValue: '600000',
+          baselineValue: '1000000',
+          deltaPct: '-40',
+        }),
+      ).toMatchObject({
+        status: 'down',
+        absPctRounded: '40',
+      });
+
+      expect(
+        alertToPeriodDelta({
+          actualValue: '500000',
+          baselineValue: '0',
+          deltaPct: '0',
+        }),
+      ).toMatchObject({
+        status: 'new_from_zero',
+        pct: null,
+      });
+    });
+  });
+
+  describe('timezone helpers (#13893)', () => {
+    it('formats today in explicit IANA timezones and falls back safely on invalid input', () => {
+      const sampleInstant = new Date('2026-12-31T20:00:00Z');
+      expect(todayInTimeZone('Asia/Ho_Chi_Minh', sampleInstant)).toBe('2027-01-01');
+      expect(todayInTimeZone('America/New_York', sampleInstant)).toBe('2026-12-31');
+      expect(todayInTimeZone('Invalid/Zone', sampleInstant)).toBe('2027-01-01');
+      expect(resolveViewerTimeZone('UTC').length).toBeGreaterThan(0);
+    });
   });
 
   describe('metric labels and EN/VI catalog parity', () => {
+    it('keeps full EN/VI key parity with zero em dashes across analyticsPage (#13893)', () => {
+      const collectLeaves = (obj: Record<string, unknown>, prefix = ''): Record<string, string> => {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(obj)) {
+          const path = prefix ? `${prefix}.${k}` : k;
+          if (typeof v === 'string') {
+            out[path] = v;
+          } else if (v && typeof v === 'object') {
+            Object.assign(out, collectLeaves(v as Record<string, unknown>, path));
+          }
+        }
+        return out;
+      };
+      const enLeaves = collectLeaves((catalog('en') as { analyticsPage: Record<string, unknown> }).analyticsPage);
+      const viLeaves = collectLeaves((catalog('vi') as { analyticsPage: Record<string, unknown> }).analyticsPage);
+      expect(Object.keys(enLeaves).sort()).toEqual(Object.keys(viLeaves).sort());
+      for (const [path, value] of Object.entries(enLeaves)) {
+        expect(value, `EN em dash in ${path}`).not.toContain('\u2014');
+      }
+      for (const [path, value] of Object.entries(viLeaves)) {
+        expect(value, `VI em dash in ${path}`).not.toContain('\u2014');
+      }
+    });
     it('defines every KNOWN_METRIC_KEYS entry in both EN and VI catalogs without em dashes', () => {
       const enMetrics = (catalog('en') as { analyticsPage: { metrics: Record<string, string> } }).analyticsPage.metrics;
       const viMetrics = (catalog('vi') as { analyticsPage: { metrics: Record<string, string> } }).analyticsPage.metrics;

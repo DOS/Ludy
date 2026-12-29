@@ -2,7 +2,13 @@
 // Pure UX helpers for Analytics (#13841): date range validation, URL search sync,
 // decimal-safe period-over-period delta math, human-readable metric labels,
 // multi-currency-safe series grouping, and SVG chart geometry.
-import { ANALYTICS_SERIES_MAX_DAYS, vietnamToday, type AnalyticsDailyMetricPoint } from '@ludy/kernel-contract';
+import {
+  ANALYTICS_SERIES_MAX_DAYS,
+  vietnamToday,
+  type AnalyticsAlertView,
+  type AnalyticsDailyMetricPoint,
+  type AnalyticsKpiDelta,
+} from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 
 export type AnalyticsTab = 'overview' | 'funnels' | 'sources' | 'saved_views';
@@ -278,6 +284,41 @@ export function inclusiveDayCount(from: string, to: string): number {
   return Math.floor((toMs - fromMs) / 86_400_000) + 1;
 }
 
+export function resolveViewerTimeZone(fallback = 'Asia/Ho_Chi_Minh'): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    if (tz && tz.length > 0 && tz.length <= 64) {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      return tz;
+    }
+  } catch {
+    // Fall back safely when Intl lacks timezone support or returns an invalid string.
+  }
+  return fallback;
+}
+
+export function todayInTimeZone(timeZone?: string, now: Date = new Date()): string {
+  const tz = timeZone?.trim();
+  if (!tz) return vietnamToday(now);
+  try {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+        .formatToParts(now)
+        .map((part) => [part.type, part.value]),
+    );
+    const iso = `${parts.year}-${parts.month}-${parts.day}`;
+    return isValidCalendarDate(iso) ? iso : vietnamToday(now);
+  } catch {
+    return vietnamToday(now);
+  }
+}
+
 export function rangeForWindow(days: AnalyticsWindowDays, today = vietnamToday(new Date())): { from: string; to: string } {
   return {
     from: addUtcDays(today, -(days - 1)),
@@ -546,6 +587,139 @@ export function computePeriodDelta(
     absPctRounded,
     isTinyChange,
   };
+}
+
+export function periodDeltaFromKpiDelta(
+  kpi: AnalyticsKpiDelta | null | undefined,
+  options?: { withheld?: boolean | undefined },
+): PeriodDelta {
+  if (!kpi) {
+    return {
+      status: 'unavailable',
+      current: '',
+      previous: '',
+      diff: '0',
+      pct: null,
+      absPctRounded: null,
+      isTinyChange: false,
+    };
+  }
+  const current = parseDecimalSafe(kpi.current);
+  const previous = parseDecimalSafe(kpi.previous);
+  if (!current || !previous) {
+    return {
+      status: 'unavailable',
+      current: kpi.current,
+      previous: kpi.previous,
+      diff: '0',
+      pct: null,
+      absPctRounded: null,
+      isTinyChange: false,
+    };
+  }
+
+  const diff = current.minus(previous);
+  if (options?.withheld) {
+    return {
+      status: 'unavailable',
+      current: current.toFixed(),
+      previous: previous.toFixed(),
+      diff: diff.toFixed(),
+      pct: null,
+      absPctRounded: null,
+      isTinyChange: false,
+    };
+  }
+
+  if (kpi.deltaPct === null) {
+    if (previous.isZero()) {
+      if (current.isZero()) {
+        return {
+          status: 'zero_both',
+          current: current.toFixed(),
+          previous: '0',
+          diff: '0',
+          pct: '0',
+          absPctRounded: '0',
+          isTinyChange: false,
+        };
+      }
+      return {
+        status: 'new_from_zero',
+        current: current.toFixed(),
+        previous: '0',
+        diff: diff.toFixed(),
+        pct: null,
+        absPctRounded: null,
+        isTinyChange: false,
+      };
+    }
+    // Backend explicitly withheld deltaPct (e.g. incomplete month, future period, or truncated CRM sample).
+    return {
+      status: 'unavailable',
+      current: current.toFixed(),
+      previous: previous.toFixed(),
+      diff: diff.toFixed(),
+      pct: null,
+      absPctRounded: null,
+      isTinyChange: false,
+    };
+  }
+
+  const parsedPct = parseDecimalSafe(kpi.deltaPct);
+  if (!parsedPct) {
+    return {
+      status: 'unavailable',
+      current: current.toFixed(),
+      previous: previous.toFixed(),
+      diff: diff.toFixed(),
+      pct: null,
+      absPctRounded: null,
+      isTinyChange: false,
+    };
+  }
+
+  if (diff.isZero()) {
+    return {
+      status: 'flat',
+      current: current.toFixed(),
+      previous: previous.toFixed(),
+      diff: '0',
+      pct: '0',
+      absPctRounded: '0',
+      isTinyChange: false,
+    };
+  }
+
+  const isTinyChange = parsedPct.abs().lt(ONE_TENTH);
+  const absPctRounded = isTinyChange ? '0.1' : formatRoundedPct(parsedPct);
+  const status: DeltaStatus = diff.gt(ZERO) ? 'up' : 'down';
+  const pct = `${status === 'up' ? '+' : '-'}${parsedPct.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed()}`;
+
+  return {
+    status,
+    current: current.toFixed(),
+    previous: previous.toFixed(),
+    diff: diff.toFixed(),
+    pct,
+    absPctRounded,
+    isTinyChange,
+  };
+}
+
+export function alertToPeriodDelta(
+  alert: Pick<AnalyticsAlertView, 'actualValue' | 'baselineValue' | 'deltaPct'>,
+): PeriodDelta {
+  const previous = parseDecimalSafe(alert.baselineValue);
+  const current = parseDecimalSafe(alert.actualValue);
+  const diff = current && previous ? current.minus(previous).toFixed() : '0';
+  const deltaPct = previous && previous.isZero() ? null : alert.deltaPct;
+  return periodDeltaFromKpiDelta({
+    current: alert.actualValue,
+    previous: alert.baselineValue,
+    delta: diff,
+    deltaPct,
+  });
 }
 
 export function deltaToneForMetric(delta: PeriodDelta, metricKey?: string): DeltaTone {

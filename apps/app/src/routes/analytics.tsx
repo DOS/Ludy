@@ -6,15 +6,16 @@
 // Zero separate coworker chat drawer (Vy-only conversational model, DESIGN.md section 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  ANALYTICS_ALERT_DEFAULT_LIMIT,
   ANALYTICS_CSV_MAX_ROWS,
   ANALYTICS_REFRESH_CADENCES,
   ANALYTICS_SERIES_MAX_DAYS,
   ANALYTICS_SOURCE_KINDS,
   ANALYTICS_SOURCE_LAYERS,
-  vietnamToday,
+  type AnalyticsAlertListView,
   type AnalyticsMetricImportCsvResult,
   type AnalyticsOverviewSeriesView,
   type AnalyticsRefreshCadence,
@@ -37,6 +38,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import {
+  AnalyticsAlertsSection,
+  type AnalyticsAlertFilter,
+} from '../components/analytics-alerts.tsx';
+import {
   AnalyticsMetricCard,
   formatDeltaShortText,
 } from '../components/analytics-charts.tsx';
@@ -53,10 +58,13 @@ import {
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
+  periodDeltaFromKpiDelta,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
+  resolveViewerTimeZone,
   shouldSyncAnalyticsUrl,
+  todayInTimeZone,
   validateCustomDateRange,
   type AnalyticsChartKind,
   type AnalyticsRangePreset,
@@ -95,6 +103,7 @@ export function AnalyticsOverviewPanel({
   chartKind: controlledChartKind,
   onChartKindChange,
   onOpenSources,
+  alertsSlot,
 }: {
   data: AnalyticsOverviewSeriesView;
   previousData?: AnalyticsOverviewSeriesView | null | undefined;
@@ -109,6 +118,7 @@ export function AnalyticsOverviewPanel({
   chartKind?: AnalyticsChartKind | undefined;
   onChartKindChange?: ((kind: AnalyticsChartKind) => void) | undefined;
   onOpenSources: () => void;
+  alertsSlot?: ReactNode;
 }) {
   const t = useTranslations('analyticsPage');
   const f = useFormat();
@@ -165,28 +175,73 @@ export function AnalyticsOverviewPanel({
     ? t('window.vsPrevious', { from: f.date(previousData.from), to: f.date(previousData.to) })
     : undefined;
 
-  // Finance revenue in the backend is always a full calendar month for `to`'s month,
-  // so only compare MoM when `to` is a completed month-end date (`to < today`) and the previous
-  // window ends in the immediately preceding calendar month (avoids partial-MTD/future/skipped-month bias).
-  const currentMonth = data.to.slice(0, 7);
-  const previousMonth = previousData?.to.slice(0, 7);
-  const todayIso = vietnamToday(new Date());
-  const revenueDelta =
-    hasPrevious &&
-    data.finance.available &&
-    previousData.finance.available &&
-    data.to < todayIso &&
-    isLastDayOfMonth(data.to) &&
-    previousMonth &&
-    isImmediatelyPreviousMonth(previousMonth, currentMonth)
-      ? computePeriodDelta(data.finance.revenue, previousData.finance.revenue)
+  const comparison = data.comparison;
+  const effectiveTimeZone = comparison?.timeZone;
+  const todayIso = todayInTimeZone(effectiveTimeZone);
+
+  // Prefer live backend comparison payloads (#13848) when present, honoring backend deltaPct withholding.
+  // Fall back to previousData-based comparisons for callers/tests without comparison metadata.
+  const cashDelta =
+    comparison && data.finance.available && comparison.finance.available
+      ? periodDeltaFromKpiDelta(comparison.finance.cash, {
+          withheld: comparison.finance.from > todayIso,
+        })
       : null;
 
-  // Marketing ad spend in the backend is scoped to `[from, to]`, so window-over-window is exact.
+  const currentMonth = data.to.slice(0, 7);
+  const previousMonth = comparison?.finance.previousFrom.slice(0, 7) ?? previousData?.to.slice(0, 7);
+  const isFinanceRevenuePeriodPartial = comparison
+    ? comparison.finance.snapshotTo < comparison.finance.to ||
+      todayIso < comparison.finance.to ||
+      comparison.finance.from > todayIso
+    : false;
+  const revenueDelta =
+    comparison && data.finance.available && comparison.finance.available
+      ? periodDeltaFromKpiDelta(comparison.finance.revenue, {
+          withheld: isFinanceRevenuePeriodPartial,
+        })
+      : hasPrevious &&
+          data.finance.available &&
+          previousData.finance.available &&
+          data.to < todayIso &&
+          isLastDayOfMonth(data.to) &&
+          previousMonth &&
+          isImmediatelyPreviousMonth(previousMonth, currentMonth)
+        ? computePeriodDelta(data.finance.revenue, previousData.finance.revenue)
+        : null;
+
   const adSpendDelta =
-    hasPrevious && data.marketing.available && previousData.marketing.available
-      ? computePeriodDelta(data.marketing.adSpend, previousData.marketing.adSpend)
+    comparison && data.marketing.available && comparison.marketing.available
+      ? periodDeltaFromKpiDelta(comparison.marketing.adSpend, {
+          withheld: comparison.marketing.from > todayIso,
+        })
+      : hasPrevious && data.marketing.available && previousData.marketing.available
+        ? computePeriodDelta(data.marketing.adSpend, previousData.marketing.adSpend)
+        : null;
+
+  const blendedRoasDelta =
+    comparison &&
+    data.marketing.available &&
+    comparison.marketing.available &&
+    comparison.marketing.blendedRoas !== null
+      ? periodDeltaFromKpiDelta(comparison.marketing.blendedRoas)
       : null;
+
+  const crmWonDelta =
+    comparison && data.crm.available && comparison.crm.available
+      ? periodDeltaFromKpiDelta(comparison.crm.wonDealsCount, {
+          withheld: comparison.crm.truncated === true || comparison.crm.from > todayIso,
+        })
+      : null;
+
+  const kpiDeltaText = (
+    delta: ReturnType<typeof computePeriodDelta> | null,
+    showUnavailable: boolean,
+  ): string | undefined => {
+    if (!delta) return undefined;
+    if (delta.status === 'unavailable' && !showUnavailable) return undefined;
+    return formatDeltaShortText(delta, t, f.number);
+  };
 
   function handleCustomSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -244,8 +299,13 @@ export function AnalyticsOverviewPanel({
               </Button>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{t('window.rangeHint', { from: f.date(data.from), to: f.date(data.to) })}</span>
+            {effectiveTimeZone && (
+              <Badge variant="outline" data-testid="analytics-timezone-badge">
+                {t('kpi.timeZoneBadge', { timeZone: effectiveTimeZone })}
+              </Badge>
+            )}
             <Badge variant="outline">
               {t('kpi.activeSources', { active: f.number(data.sources.active), total: f.number(data.sources.total) })}
             </Badge>
@@ -304,42 +364,20 @@ export function AnalyticsOverviewPanel({
 
       <StatStrip columns={4}>
         <StatCard
+          data-testid="analytics-kpi-cash"
           label={t('kpi.financeCash')}
           value={data.finance.available ? f.money(data.finance.cash, data.currencyCode) : t('kpi.moduleOff')}
-          hint={data.finance.available ? t('kpi.financeProfitHint', { amount: f.money(data.finance.profit, data.currencyCode) }) : undefined}
-        />
-        <StatCard
-          label={t('kpi.financeRevenue')}
-          value={data.finance.available ? f.money(data.finance.revenue, data.currencyCode) : t('kpi.moduleOff')}
-          delta={
-            revenueDelta && revenueDelta.status !== 'unavailable'
-              ? formatDeltaShortText(revenueDelta, t, f.number)
-              : undefined
-          }
-          deltaTone={revenueDelta ? deltaToneForMetric(revenueDelta, 'revenue') : 'neutral'}
+          delta={kpiDeltaText(cashDelta, Boolean(comparison))}
+          deltaTone={cashDelta ? deltaToneForMetric(cashDelta, 'cash') : 'neutral'}
           hint={
-            revenueDelta && revenueDelta.status !== 'unavailable' && previousMonth
-              ? t('window.vsMonth', { month: f.monthYear(`${previousMonth}-15T12:00:00Z`) })
-              : undefined
-          }
-        />
-        <StatCard
-          label={t('kpi.marketingSpend')}
-          value={data.marketing.available ? f.money(data.marketing.adSpend, data.currencyCode) : t('kpi.moduleOff')}
-          delta={
-            adSpendDelta && adSpendDelta.status !== 'unavailable'
-              ? formatDeltaShortText(adSpendDelta, t, f.number)
-              : undefined
-          }
-          deltaTone={adSpendDelta ? deltaToneForMetric(adSpendDelta, 'ad_spend') : 'neutral'}
-          hint={
-            data.marketing.available
+            data.finance.available
               ? [
-                  data.marketing.blendedRoas !== null
-                    ? t('kpi.marketingRoas', { roas: data.marketing.blendedRoas })
-                    : t('kpi.marketingNoRoas'),
-                  adSpendDelta && adSpendDelta.status !== 'unavailable' && previousComparisonLabel
-                    ? previousComparisonLabel
+                  t('kpi.financeProfitHint', { amount: f.money(data.finance.profit, data.currencyCode) }),
+                  comparison && comparison.finance.available
+                    ? t('kpi.cashPreviousHint', {
+                        date: f.date(comparison.finance.snapshotPreviousTo),
+                        amount: f.money(comparison.finance.cash.previous, data.currencyCode),
+                      })
                     : null,
                 ]
                   .filter(Boolean)
@@ -348,22 +386,96 @@ export function AnalyticsOverviewPanel({
           }
         />
         <StatCard
+          data-testid="analytics-kpi-revenue"
+          label={t('kpi.financeRevenue')}
+          value={data.finance.available ? f.money(data.finance.revenue, data.currencyCode) : t('kpi.moduleOff')}
+          delta={kpiDeltaText(revenueDelta, Boolean(comparison))}
+          deltaTone={revenueDelta ? deltaToneForMetric(revenueDelta, 'revenue') : 'neutral'}
+          hint={
+            data.finance.available && comparison && comparison.finance.available && previousMonth
+              ? [
+                  t('kpi.revenuePreviousHint', {
+                    month: f.monthYear(`${previousMonth}-15T12:00:00Z`),
+                    amount: f.money(comparison.finance.revenue.previous, data.currencyCode),
+                  }),
+                  revenueDelta?.status === 'unavailable' && isFinanceRevenuePeriodPartial
+                    ? t('kpi.partialPeriodHint')
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : revenueDelta && revenueDelta.status !== 'unavailable' && previousMonth
+                ? t('window.vsMonth', { month: f.monthYear(`${previousMonth}-15T12:00:00Z`) })
+                : undefined
+          }
+        />
+        <StatCard
+          data-testid="analytics-kpi-adspend"
+          label={t('kpi.marketingSpend')}
+          value={data.marketing.available ? f.money(data.marketing.adSpend, data.currencyCode) : t('kpi.moduleOff')}
+          delta={kpiDeltaText(adSpendDelta, Boolean(comparison))}
+          deltaTone={adSpendDelta ? deltaToneForMetric(adSpendDelta, 'ad_spend') : 'neutral'}
+          hint={
+            data.marketing.available
+              ? [
+                  data.marketing.blendedRoas !== null
+                    ? t('kpi.marketingRoas', { roas: data.marketing.blendedRoas })
+                    : t('kpi.marketingNoRoas'),
+                  blendedRoasDelta && blendedRoasDelta.status !== 'unavailable'
+                    ? t('kpi.blendedRoasDelta', {
+                        delta: formatDeltaShortText(blendedRoasDelta, t, f.number),
+                      })
+                    : null,
+                  comparison && comparison.marketing.available
+                    ? t('kpi.adSpendPreviousHint', {
+                        from: f.date(comparison.marketing.previousFrom),
+                        to: f.date(comparison.marketing.previousTo),
+                        amount: f.money(comparison.marketing.adSpend.previous, data.currencyCode),
+                      })
+                    : adSpendDelta && adSpendDelta.status !== 'unavailable' && previousComparisonLabel
+                      ? previousComparisonLabel
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined
+          }
+        />
+        <StatCard
+          data-testid="analytics-kpi-crm"
           label={t('kpi.crmDeals')}
           value={
             data.crm.available
               ? `${f.number(data.crm.openDealsCount)} / ${f.number(data.crm.wonDealsCount)}`
               : t('kpi.moduleOff')
           }
+          delta={kpiDeltaText(crmWonDelta, Boolean(comparison))}
+          deltaTone={crmWonDelta ? deltaToneForMetric(crmWonDelta, 'won_deals') : 'neutral'}
           hint={
             data.crm.available
-              ? t('kpi.crmAmountsHint', {
-                  pipeline: f.money(data.crm.pipelineAmount, data.currencyCode),
-                  won: f.money(data.crm.wonAmount, data.currencyCode),
-                })
+              ? [
+                  t('kpi.crmAmountsHint', {
+                    pipeline: f.money(data.crm.pipelineAmount, data.currencyCode),
+                    won: f.money(data.crm.wonAmount, data.currencyCode),
+                  }),
+                  comparison && comparison.crm.available
+                    ? t('kpi.crmWonPreviousHint', {
+                        current: f.number(comparison.crm.wonDealsCount.current),
+                        previous: f.number(comparison.crm.wonDealsCount.previous),
+                      })
+                    : null,
+                  comparison && comparison.crm.available && comparison.crm.truncated
+                    ? t('kpi.crmTruncatedHint')
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
               : undefined
           }
         />
       </StatStrip>
+
+      {alertsSlot}
 
       <Card>
         <CardHeader className="flex flex-wrap items-start justify-between gap-3">
@@ -531,6 +643,7 @@ export function AnalyticsOverviewPanel({
 export function AnalyticsSourcesPanel({
   sources,
   canManage,
+  defaultCurrency,
   onCreateSource,
   isCreating,
   createError,
@@ -542,6 +655,7 @@ export function AnalyticsSourcesPanel({
 }: {
   sources: AnalyticsSourceView[];
   canManage: boolean;
+  defaultCurrency?: string | undefined;
   onCreateSource: (input: {
     name: string;
     kind: AnalyticsSourceKind;
@@ -574,9 +688,10 @@ export function AnalyticsSourcesPanel({
   const [refreshCadence, setRefreshCadence] = useState<AnalyticsRefreshCadence>('daily');
 
   const [selectedSourceId, setSelectedSourceId] = useState('');
-  const [defaultCurrencyCode, setDefaultCurrencyCode] = useState('VND');
+  const [defaultCurrencyOverride, setDefaultCurrencyOverride] = useState<string | null>(null);
   const [csvText, setCsvText] = useState('');
 
+  const defaultCurrencyCode = defaultCurrencyOverride ?? (defaultCurrency?.trim().toUpperCase() || 'VND');
   const effectiveSourceId = selectedSourceId || sources[0]?.id || '';
 
   function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
@@ -775,7 +890,7 @@ export function AnalyticsSourcesPanel({
                       <Input
                         id={csvCurrencyId}
                         value={defaultCurrencyCode}
-                        onChange={(e) => setDefaultCurrencyCode(e.target.value.toUpperCase())}
+                        onChange={(e) => setDefaultCurrencyOverride(e.target.value.toUpperCase())}
                         maxLength={3}
                         className="max-md:min-h-11"
                       />
@@ -873,9 +988,10 @@ export function AnalyticsPage() {
   );
   const lastWrittenSearchRef = useRef<string | null>(null);
 
+  const viewerTimeZone = useMemo(() => resolveViewerTimeZone(), []);
   const initialUrlState = useMemo(
-    () => readAnalyticsUrlState(typeof window !== 'undefined' ? window.location.search : ''),
-    [],
+    () => readAnalyticsUrlState(typeof window !== 'undefined' ? window.location.search : '', todayInTimeZone(viewerTimeZone)),
+    [viewerTimeZone],
   );
 
   const [activeTab, setActiveTab] = useState<AnalyticsTab>(initialUrlState.tab);
@@ -884,10 +1000,12 @@ export function AnalyticsPage() {
     from: initialUrlState.from,
     to: initialUrlState.to,
   });
-  const [todayIso, setTodayIso] = useState<string>(() => vietnamToday(new Date()));
+  const [todayIso, setTodayIso] = useState<string>(() => todayInTimeZone(viewerTimeZone));
   const [metricKeyFilter, setMetricKeyFilter] = useState<string>(initialUrlState.metric);
   const [viewMode, setViewMode] = useState<AnalyticsViewMode>(initialUrlState.view);
   const [chartKind, setChartKind] = useState<AnalyticsChartKind>('line');
+  const [alertFilter, setAlertFilter] = useState<AnalyticsAlertFilter>('all');
+  const [acknowledgingAlertIds, setAcknowledgingAlertIds] = useState<ReadonlySet<string>>(() => new Set());
   const [createdName, setCreatedName] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<AnalyticsMetricImportCsvResult | null>(null);
 
@@ -902,7 +1020,7 @@ export function AnalyticsPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncToday = () => {
-      const next = vietnamToday(new Date());
+      const next = todayInTimeZone(viewerTimeZone);
       setTodayIso((prev) => (prev === next ? prev : next));
     };
     window.addEventListener('focus', syncToday);
@@ -911,7 +1029,7 @@ export function AnalyticsPage() {
       window.removeEventListener('focus', syncToday);
       document.removeEventListener('visibilitychange', syncToday);
     };
-  }, []);
+  }, [viewerTimeZone]);
 
   const prevRange = useMemo(
     () => previousPeriodRange(range.from, range.to),
@@ -958,14 +1076,14 @@ export function AnalyticsPage() {
     if (lastWrittenSearchRef.current !== null && searchStr === lastWrittenSearchRef.current) {
       return;
     }
-    const next = readAnalyticsUrlState(searchStr, vietnamToday(new Date()));
+    const next = readAnalyticsUrlState(searchStr, todayInTimeZone(viewerTimeZone));
     lastWrittenSearchRef.current = searchStr;
     setActiveTab(next.tab);
     setRangePreset(next.preset);
     setCustomRange({ from: next.from, to: next.to });
     setMetricKeyFilter(next.metric);
     setViewMode(next.view);
-  }, [location.pathname, location.searchStr]);
+  }, [location.pathname, location.searchStr, viewerTimeZone]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -973,7 +1091,7 @@ export function AnalyticsPage() {
       if (!shouldSyncAnalyticsUrl(analyticsPathnameRef.current, window.location.pathname)) {
         return;
       }
-      const next = readAnalyticsUrlState(window.location.search, vietnamToday(new Date()));
+      const next = readAnalyticsUrlState(window.location.search, todayInTimeZone(viewerTimeZone));
       lastWrittenSearchRef.current = window.location.search;
       setActiveTab(next.tab);
       setRangePreset(next.preset);
@@ -983,17 +1101,20 @@ export function AnalyticsPage() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [viewerTimeZone]);
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
-  const role = meQuery.data?.orgs.find((o) => o.slug === slug)?.role;
+  const currentOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const role = currentOrg?.role;
   const canManage = role === 'owner' || role === 'admin';
+  const canAcknowledgeAlerts = role === 'owner' || role === 'admin' || role === 'member';
 
   const seriesQuery = useQuery(
     orpc.analytics.overview.series.queryOptions({
       input: {
         from: range.from,
         to: range.to,
+        timeZone: viewerTimeZone,
       },
     }),
   );
@@ -1003,9 +1124,102 @@ export function AnalyticsPage() {
       input: {
         from: prevRange?.from ?? range.from,
         to: prevRange?.to ?? range.to,
+        timeZone: viewerTimeZone,
       },
     }),
     enabled: activeTab === 'overview' && prevRange !== null,
+  });
+
+  const alertsQuery = useQuery({
+    ...orpc.analytics.alert.list.queryOptions({
+      input: {
+        ...(alertFilter === 'unacknowledged' ? { unacknowledgedOnly: true } : {}),
+        limit: ANALYTICS_ALERT_DEFAULT_LIMIT,
+      },
+    }),
+    enabled: activeTab === 'overview',
+  });
+
+  const acknowledgeAlertMutation = useMutation({
+    ...orpc.analytics.alert.acknowledge.mutationOptions(),
+    onMutate: async (variables) => {
+      setAcknowledgingAlertIds((prev) => {
+        const next = new Set(prev);
+        next.add(variables.alertId);
+        return next;
+      });
+      const alertListKey = orpc.analytics.alert.list.key();
+      await queryClient.cancelQueries({ queryKey: alertListKey });
+      const previousQueries = queryClient.getQueriesData<AnalyticsAlertListView>({
+        queryKey: alertListKey,
+      });
+      const nowIso = new Date().toISOString();
+      const restoredByKey: Array<{
+        queryKey: readonly unknown[];
+        item: AnalyticsAlertListView['items'][number];
+        index: number;
+      }> = [];
+      for (const [queryKey, old] of previousQueries) {
+        if (!old) continue;
+        const index = old.items.findIndex((item) => item.id === variables.alertId);
+        const target = index >= 0 ? old.items[index] : undefined;
+        if (!target || target.acknowledgedAt !== null) continue;
+        restoredByKey.push({ queryKey, item: target, index });
+        const isUnackOnly = queryKey.some(
+          (part) =>
+            typeof part === 'object' &&
+            part !== null &&
+            (('unacknowledgedOnly' in part &&
+              (part as { unacknowledgedOnly?: boolean }).unacknowledgedOnly === true) ||
+              ('input' in part &&
+                typeof (part as { input?: { unacknowledgedOnly?: boolean } }).input === 'object' &&
+                (part as { input?: { unacknowledgedOnly?: boolean } }).input?.unacknowledgedOnly === true)),
+        );
+        queryClient.setQueryData<AnalyticsAlertListView>(queryKey, {
+          items: isUnackOnly
+            ? old.items.filter((item) => item.id !== variables.alertId)
+            : old.items.map((item) =>
+                item.id === variables.alertId
+                  ? { ...item, acknowledgedAt: nowIso, updatedAt: nowIso }
+                  : item,
+              ),
+          unacknowledgedCount: Math.max(0, old.unacknowledgedCount - 1),
+        });
+      }
+      return { restoredByKey };
+    },
+    onError: (_err, variables, context) => {
+      for (const entry of context?.restoredByKey ?? []) {
+        queryClient.setQueryData<AnalyticsAlertListView>(entry.queryKey, (current) => {
+          if (!current) return current;
+          const existingIdx = current.items.findIndex((item) => item.id === variables.alertId);
+          if (existingIdx >= 0) {
+            return {
+              items: current.items.map((item) =>
+                item.id === variables.alertId ? entry.item : item,
+              ),
+              unacknowledgedCount: current.unacknowledgedCount + 1,
+            };
+          }
+          const nextItems = [...current.items];
+          nextItems.splice(Math.min(entry.index, nextItems.length), 0, entry.item);
+          return {
+            items: nextItems,
+            unacknowledgedCount: current.unacknowledgedCount + 1,
+          };
+        });
+      }
+    },
+    onSettled: (_data, _err, variables) => {
+      setAcknowledgingAlertIds((prev) => {
+        if (!prev.has(variables.alertId)) return prev;
+        const next = new Set(prev);
+        next.delete(variables.alertId);
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.alert.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.overview.series.key() });
+    },
   });
 
   const sourcesQuery = useQuery(
@@ -1034,7 +1248,7 @@ export function AnalyticsPage() {
 
   function handleWindowDaysChange(days: AnalyticsWindowDays) {
     setRangePreset(days);
-    setCustomRange(rangeForWindow(days));
+    setCustomRange(rangeForWindow(days, todayIso));
   }
 
   function handleApplyCustomRange(from: string, to: string) {
@@ -1087,6 +1301,33 @@ export function AnalyticsPage() {
               chartKind={chartKind}
               onChartKindChange={setChartKind}
               onOpenSources={() => setActiveTab('sources')}
+              alertsSlot={
+                <AnalyticsAlertsSection
+                  items={alertsQuery.data?.items ?? []}
+                  unacknowledgedCount={
+                    alertsQuery.data?.unacknowledgedCount ??
+                    seriesQuery.data.alerts.unacknowledgedCount
+                  }
+                  filter={alertFilter}
+                  onFilterChange={setAlertFilter}
+                  canAcknowledge={canAcknowledgeAlerts}
+                  onAcknowledge={(alertId) => {
+                    acknowledgeAlertMutation.mutate({
+                      alertId,
+                      idempotencyKey: crypto.randomUUID(),
+                    });
+                  }}
+                  acknowledgingIds={acknowledgingAlertIds}
+                  isPending={alertsQuery.isPending}
+                  error={alertsQuery.isError ? errorMessage(alertsQuery.error) : null}
+                  acknowledgeError={
+                    acknowledgeAlertMutation.isError
+                      ? errorMessage(acknowledgeAlertMutation.error)
+                      : null
+                  }
+                  onRetry={() => void alertsQuery.refetch()}
+                />
+              }
             />
           )}
         </TabsContent>
@@ -1112,6 +1353,7 @@ export function AnalyticsPage() {
             <AnalyticsSourcesPanel
               sources={sourcesQuery.data.items}
               canManage={canManage}
+              defaultCurrency={seriesQuery.data?.currencyCode ?? currentOrg?.baseCurrency}
               onCreateSource={(input) => {
                 setCreatedName(null);
                 createSourceMutation.mutate(input);
