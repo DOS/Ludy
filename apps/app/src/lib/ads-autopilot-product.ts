@@ -32,13 +32,14 @@ export function adPrice(formatted: string, currency: string): string {
 }
 
 /**
- * The brief text of a product: its name first (the no-AI drafter makes the headline of the first sentence), then its description and price.
+ * The brief text of a product: its name first (the no-AI drafter makes the headline of the first sentence), then its price and description.
+ * The price goes before the description because that drafter cuts a long brief to the platform's text limit.
  * The last sentence has no period of its own, because that drafter goes on after it with one.
  */
 export function productBrief(product: Pick<ProductForBrief, 'name' | 'description'>, priceText: string | null): string {
   const name = oneLine(product.name);
   const description = oneLine(product.description);
-  const parts = [name, description.toLowerCase() === name.toLowerCase() ? '' : description, priceText ? oneLine(priceText) : ''];
+  const parts = [name, priceText ? oneLine(priceText) : '', description.toLowerCase() === name.toLowerCase() ? '' : description];
   return parts.filter((part) => part !== '').map(sentence).join(' ').replace(/\.$/, '');
 }
 

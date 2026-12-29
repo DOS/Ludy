@@ -50,8 +50,8 @@ describe('adPrice', () => {
 });
 
 describe('productBrief', () => {
-  it('writes the name, the description and the price as sentences on one line', () => {
-    expect(productBrief({ name: 'Cà phê mộc', description: 'Rang mộc,\n gói 500g.' }, 'Giá 218.900đ/gói')).toBe('Cà phê mộc. Rang mộc, gói 500g. Giá 218.900đ/gói');
+  it('writes the name, the price and the description as sentences on one line', () => {
+    expect(productBrief({ name: 'Cà phê mộc', description: 'Rang mộc,\n gói 500g.' }, 'Giá 218.900đ/gói')).toBe('Cà phê mộc. Giá 218.900đ/gói. Rang mộc, gói 500g');
   });
 
   it('does not repeat a description that is the name, and leaves out a missing price', () => {
