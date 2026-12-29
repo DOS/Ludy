@@ -1807,5 +1807,22 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(extractCoworkerSegment(sendCustomerQuoteMsg, 'sales')).toContain('báo giá tháng này');
       expect(extractCoworkerSegment(sendCustomerQuoteMsg, 'gm')).toContain('báo giá tháng này');
     }
+
+    // Read-only tails containing "kiểm tra lại", "chi phí", or status question "đã ... chưa?" omit the completed lead.
+    for (const readOnlyAfterPaidMsg of [
+      'Khách ABC đã thanh toán. @Ly kiểm tra lại công nợ, @Dy gửi email',
+      'Khách ABC đã thanh toán. @Ly báo cáo chi phí, @Dy gửi email',
+      'Khách ABC đã thanh toán chưa? @Ly kiểm tra công nợ, @Dy gửi email',
+    ]) {
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(readOnlyAfterPaidMsg, 'finance').classificationText),
+      ).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(readOnlyAfterPaidMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
   });
 });

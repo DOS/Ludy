@@ -445,7 +445,7 @@ const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L
 const QUALIFIER_LEAD_NFC_RE =
   /^(?:cho|của|cua|từ|tu|qua|theo|bằng|bang|tại|tai|trên|tren|với|voi|nội dung|noi dung|mã|ma|số|hóa đơn|hoa don|hd|để|de|nhưng|nhung|chỉ|trừ khi|tru khi|nếu|neu|khi|sau khi|trước khi|truoc khi|tính đến|tinh den|tính tới|tinh toi|tính từ|tinh tu|đợi|doi|chờ|vào|vao|đến|den|tới|toi|kèm|kem|vì|vi|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
 const REFERS_BACK_TO_ACTION_NFC_RE =
-  /(?<!\p{L})(?:tương tự|tuong tu|như trên|nhu tren|như vậy|nhu vay|y hệt|giống vậy|tiếp|nốt|phần còn lại|phan con lai|(?:làm|lam|chuyển|chuyen|thanh toán|thanh toan|gửi|gui|trả|tra)\s+(?:lại|lai)|lần nữa|lan nua|same|likewise|ditto|as above|remaining|again|retry|redo)(?!\p{L})/iu;
+  /(?<!\p{L})(?:tương tự|tuong tu|như trên|nhu tren|như vậy|nhu vay|y hệt|giống vậy|tiếp|nốt|phần còn lại|phan con lai|(?:làm|lam|chuyển|chuyen|thanh toán|thanh toan|gửi|gui|trả|(?<!(?:kiểm|kiem)\s+)tra)\s+(?:lại|lai)|lần nữa|lan nua|same|likewise|ditto|as above|remaining|again|retry|redo)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
   /^(?:nếu|khi|if|when)(?!\p{L})[^.!?\n]{1,200}(?<!\p{L})(?:thì|thi|then)(?!\p{L})/iu;
 const CHO_PERSON_VERB_NFC_RE =
@@ -456,7 +456,7 @@ const COMPLETED_GOVERNED_RISK_ASCII_RE =
 const NON_COMPLETED_GUARD_ASCII_RE =
   /\b(?:can|phai|hay|nho|vui long|neu|khi|chua|se|muon|dam bao|bao dam|chac chan|yeu cau|de nghi|ensure|make sure|please|must|should|need|will|if|when)\b/i;
 const BARE_MONEY_VERB_NFC_RE =
-  /(?<!\p{L})(?:chuyển|chuyen|chi|trả|tra|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
+  /(?<!\p{L})(?:chuyển|chuyen|chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
 const QUOTE_TAKING_VERB_NFC_RE = /^(?:gửi|gui|soạn|soan|lập|lap|tạo|tao|làm|lam|viết|viet)(?!\p{L})/iu;
 const QUOTE_CONFLICT_OBJECT_NFC_RE =
   /(?<!\p{L})(?:hợp đồng|hop dong|email|mail|chuyển khoản|chuyen khoan|thanh toán|thanh toan|chi tiền|chi tien|báo cáo|bao cao|tin nhắn|tin nhan)(?!\p{L})/iu;
@@ -564,6 +564,14 @@ function leadingStartsWithImperative(text: string): boolean {
 
 function isCompletedEventContext(text: string): boolean {
   const nfc = text.normalize('NFC');
+  // Payment-status question ("Khách ABC đã thanh toán chưa?") is non-action context;
+  // omitForClassification still requires isPureReadOnlyTail(trailingText) before dropping it.
+  if (
+    detectR2R3ActionIntent(nfc) !== null &&
+    /(?<!\p{L})(?:đã|da)(?!\p{L})[^.!?\n]{1,120}(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu.test(nfc)
+  ) {
+    return true;
+  }
   // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); check per sentence
   // before splitting on commas, sequence connectors, or "và".
   for (const sentence of nfc.split(/[.!?\n]+/)) {
