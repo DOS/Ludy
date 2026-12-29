@@ -172,6 +172,7 @@ interface NotesMeetingsHubProps {
   notebooks?: readonly NotebookSummary[] | undefined;
   defaultNotebookId?: string | null | undefined;
   onOpenNote: (noteId: string, opts?: { visibility?: NoteVisibility; notebookId?: string | null }) => void;
+  creationDisabled?: boolean | undefined;
   onCreatingChange?: ((creating: boolean, originSlug?: string) => void) | undefined;
   onTranscriptNoteCreated?: ((result: NoteTranscriptDialogCreatedResult) => void) | undefined;
 }
@@ -184,6 +185,7 @@ export function NotesMeetingsHub({
   notebooks = [],
   defaultNotebookId = null,
   onOpenNote,
+  creationDisabled = false,
   onCreatingChange,
   onTranscriptNoteCreated,
 }: NotesMeetingsHubProps) {
@@ -506,7 +508,7 @@ export function NotesMeetingsHub({
   const isCreatingAny = creatingEventId !== null;
 
   const handleSaveSummary = (meeting: MeetingListItem) => {
-    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || saveLockRef.current || isSavingAny) {
+    if (creationDisabled || !orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || saveLockRef.current || isSavingAny) {
       return;
     }
     saveLockRef.current = true;
@@ -543,7 +545,7 @@ export function NotesMeetingsHub({
   };
 
   const handleCreatePrepNote = (event: AgendaEvent) => {
-    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
+    if (creationDisabled || !orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
       return;
     }
     prepLockRef.current = true;
@@ -728,7 +730,7 @@ export function NotesMeetingsHub({
                         size="xs"
                         variant="outline"
                         loading={isSaving}
-                        disabled={isSavingAny}
+                        disabled={creationDisabled || isSavingAny}
                         onClick={() => handleSaveSummary(meeting)}
                         data-testid={`notes-hub-save-meeting-${meeting.id}`}
                         className="shrink-0 max-md:min-h-11"
@@ -806,7 +808,7 @@ export function NotesMeetingsHub({
                         size="xs"
                         variant={existing ? 'secondary' : 'outline'}
                         loading={isCreating}
-                        disabled={isCreatingAny}
+                        disabled={creationDisabled || isCreatingAny}
                         onClick={() => handleCreatePrepNote(ev)}
                         data-testid={`notes-hub-prep-event-${ev.id}`}
                         className="shrink-0 gap-1 max-md:min-h-11"

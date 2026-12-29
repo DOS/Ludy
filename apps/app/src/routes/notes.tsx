@@ -3232,6 +3232,8 @@ export function NotesPage() {
       clearTimeout(pendingNavFallbackTimerRef.current);
       if (targetNoteId && fromNoteId !== targetNoteId) {
         setPendingCreatedNav({ seq, targetNoteId, fromNoteId, originSlug });
+      } else {
+        setPendingCreatedNav(null);
       }
       void Promise.resolve(navigate({ to: '/$slug/notes', params: { slug: originSlug }, search: next }))
         .then(() => {
@@ -4213,6 +4215,7 @@ export function NotesPage() {
                   existingNotes={hubExistingNotes}
                   notebooks={notebooksList}
                   defaultNotebookId={selectedNotebookObj?.id ?? null}
+                  creationDisabled={creatingNote}
                   onCreatingChange={handleMeetingsHubCreatingChange}
                   onOpenNote={(noteId, opts) =>
                     navigateToCreatedNote(
