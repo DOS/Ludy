@@ -30,6 +30,10 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
+import {
+  MessengerChatRightPanel,
+  type MessengerRightPanelState,
+} from '../components/messenger/chat-right-panel.tsx';
 import { MoreHorizontalIcon } from '../components/sign/sign-icons.tsx';
 import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
@@ -37,10 +41,10 @@ import { MessengerComposer } from '../components/messenger/message-composer.tsx'
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
 import { MessengerWebhooksPanel } from '../components/messenger/messenger-webhooks-panel.tsx';
 import { MessengerVyThreadPackagerDialog } from '../components/messenger/messenger-vy-thread-packager-dialog.tsx';
+import type { MessengerProfileSubject } from '../components/messenger/profile-popover.tsx';
 import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thread-note-dialog.tsx';
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
 import { TaskFromMessengerMessageDialog } from '../components/messenger/task-from-message-dialog.tsx';
-import { MessengerThreadPanel } from '../components/messenger/thread-panel.tsx';
 import { ErrorText, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
@@ -55,9 +59,11 @@ import {
   extractProjectTaskRefsFromMessages,
   groupMessagesByDate,
   isOptimisticMessageId,
+  isSameMessageSenderGroup,
   objectRecordPath,
 } from '../lib/messenger.ts';
 import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
+import { installedModules } from '../lib/org-modules.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -79,11 +85,16 @@ export function MessengerPage() {
   const navigate = useNavigate();
   const t = useTranslations('messenger');
   const tc = useTranslations('common');
+  const tRoles = useTranslations('roles');
   const f = useFormat();
 
   const live = useStreamLive();
   const meQuery = useQuery(orpc.me.get.queryOptions());
   const currentUserId = meQuery.data?.userId;
+  const currentUserDisplayName =
+    meQuery.data?.displayName?.trim() ||
+    (meQuery.data?.email ? meQuery.data.email.split('@')[0] : null) ||
+    null;
 
   const {
     orgDetail,
@@ -128,6 +139,7 @@ export function MessengerPage() {
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(search.channel ?? null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(search.thread ?? null);
+  const [rightPanelMode, setRightPanelMode] = useState<Exclude<MessengerRightPanelState, { kind: 'thread' }> | null>(null);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
@@ -172,6 +184,7 @@ export function MessengerPage() {
       prevSlugRef.current = slug;
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
+      setRightPanelMode(null);
       setComposerPrefill(null);
       setMentionQueryText('');
       setDebouncedMentionQuery('');
@@ -351,8 +364,13 @@ export function MessengerPage() {
 
   const memberNames = useMemo(() => {
     const map = new Map<string, string>();
+    const currentLower = currentUserId?.toLowerCase() ?? null;
     for (const member of members) {
-      const label = member.displayName?.trim() || member.email;
+      const isMe = currentLower !== null && member.userId.toLowerCase() === currentLower;
+      const label =
+        member.displayName?.trim() ||
+        (isMe ? currentUserDisplayName : null) ||
+        member.email;
       map.set(member.userId, label);
       map.set(member.userId.toLowerCase(), label);
     }
@@ -363,8 +381,69 @@ export function MessengerPage() {
         map.set(human.userId.toLowerCase(), label);
       }
     }
+    if (currentUserId && currentUserDisplayName && !map.has(currentUserId.toLowerCase())) {
+      map.set(currentUserId, currentUserDisplayName);
+      map.set(currentUserId.toLowerCase(), currentUserDisplayName);
+    }
     return map;
-  }, [members, mentionCandidates?.humans]);
+  }, [members, mentionCandidates?.humans, currentUserId, currentUserDisplayName]);
+
+  const canParticipate = permissionsLoaded && role !== 'viewer';
+
+  const memberProfiles = useMemo(() => {
+    const map = new Map<string, MessengerProfileSubject>();
+    const currentLower = currentUserId?.toLowerCase() ?? null;
+    for (const member of members) {
+      const lowerId = member.userId.toLowerCase();
+      const isMe = currentLower !== null && lowerId === currentLower;
+      const label =
+        member.displayName?.trim() ||
+        (isMe ? currentUserDisplayName : null) ||
+        member.email;
+      const roleText = tRoles(member.role as 'owner' | 'admin' | 'member' | 'viewer');
+      map.set(lowerId, {
+        kind: 'human',
+        id: member.userId,
+        displayName: label,
+        subtitle: roleText,
+        roleLabel: roleText,
+        email: member.email,
+        isMe,
+        canDirectMessage: !isMe && canParticipate,
+      });
+    }
+    for (const human of mentionCandidates?.humans ?? []) {
+      const lowerId = human.userId.toLowerCase();
+      if (map.has(lowerId)) continue;
+      const label = human.displayName?.trim();
+      if (!label) continue;
+      const isMe = currentLower !== null && lowerId === currentLower;
+      const roleText = human.role === 'owner' ? t('settings.channelOwner') : null;
+      map.set(lowerId, {
+        kind: 'human',
+        id: human.userId,
+        displayName: label,
+        subtitle: roleText,
+        roleLabel: roleText,
+        isMe,
+        canDirectMessage: !isMe && canParticipate,
+      });
+    }
+    if (currentUserId && currentLower && !map.has(currentLower)) {
+      const fallbackName = currentUserDisplayName || meQuery.data?.email || t('message.unknownMember');
+      map.set(currentLower, {
+        kind: 'human',
+        id: currentUserId,
+        displayName: fallbackName,
+        subtitle: role ? tRoles(role) : null,
+        roleLabel: role ? tRoles(role) : null,
+        email: meQuery.data?.email ?? null,
+        isMe: true,
+        canDirectMessage: false,
+      });
+    }
+    return map;
+  }, [members, mentionCandidates?.humans, currentUserId, currentUserDisplayName, meQuery.data?.email, role, canParticipate, tRoles, t]);
 
   // Query key uses the ['messenger', 'messageList'] prefix so SSE invalidation (apps/app/src/lib/stream.ts)
   // and Approval Card invalidation refresh every loaded page automatically.
@@ -431,6 +510,48 @@ export function MessengerPage() {
   });
   const activeThreadParent: MessengerMessageView | null =
     activeThreadParentInList ?? (activeThreadId ? activeThreadParentQuery.data ?? null : null);
+
+  const activeRightPanel: MessengerRightPanelState | null = useMemo(() => {
+    if (!activeChannel) return null;
+    if (activeThreadParent) return { kind: 'thread', parentMessage: activeThreadParent };
+    return rightPanelMode;
+  }, [activeChannel, activeThreadParent, rightPanelMode]);
+
+  const vyPanelOpen = activeRightPanel?.kind === 'vy';
+  const aiMeterQuery = useQuery({
+    ...orpc.ai.meter.queryOptions({ input: {} }),
+    enabled: vyPanelOpen,
+    staleTime: 60_000,
+  });
+  const vyTodayQuery = useQuery({
+    ...orpc.today.list.queryOptions(),
+    enabled: vyPanelOpen,
+    staleTime: 30_000,
+  });
+
+  const openDirectMessage = useMutation(
+    orpc.messenger.dmOpen.mutationOptions({
+      onMutate: () => ({ originOrg: captureCurrentOrg(), originEpoch: getCacheEpoch(queryClient) }),
+      onSuccess: async (channel, _vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        await queryClient.invalidateQueries({ queryKey: channelsQueryOptions.queryKey });
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
+        setRightPanelMode(null);
+        handleSelectChannel(channel.id);
+      },
+      onError: (err) => toast(errorMessage(err), 'error'),
+    }),
+  );
 
   // Auto-load older pages (bounded to 10 pages) when a root ?message=<id> target sits beyond the initial 50 messages.
   const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
@@ -679,6 +800,7 @@ export function MessengerPage() {
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannelId(channelId);
     setActiveThreadId(null);
+    setRightPanelMode(null);
     setComposerPrefill(null);
     setMentionQueryText('');
     setDebouncedMentionQuery('');
@@ -695,7 +817,31 @@ export function MessengerPage() {
     });
   };
 
+  const clearThreadSearchIfNeeded = () => {
+    if (!activeThreadId && !search.thread) return;
+    setActiveThreadId(null);
+    prevSearchThreadRef.current = undefined;
+    void navigate({
+      to: '/$slug/messenger',
+      params: { slug },
+      search: activeChannel ? { channel: activeChannel.id } : {},
+      replace: true,
+    });
+  };
+
+  const handleToggleRightPanel = (kind: 'settings' | 'files' | 'pins' | 'vy') => {
+    const isSame = !activeThreadParent && rightPanelMode?.kind === kind;
+    clearThreadSearchIfNeeded();
+    setRightPanelMode(isSame ? null : { kind });
+  };
+
+  const handleOpenProfile = (subject: MessengerProfileSubject) => {
+    clearThreadSearchIfNeeded();
+    setRightPanelMode({ kind: 'profile', subject });
+  };
+
   const handleOpenThread = (message: MessengerMessageView) => {
+    setRightPanelMode(null);
     setActiveThreadId(message.id);
     setMobilePane('thread');
     setLiveAnnouncement(t('live.threadOpened'));
@@ -711,19 +857,41 @@ export function MessengerPage() {
     });
   };
 
-  const handleCloseThread = () => {
+  const handleCloseRightPanel = () => {
+    setRightPanelMode(null);
+    if (activeThreadId) {
+      setActiveThreadId(null);
+      setMobilePane('chat');
+      prevSearchThreadRef.current = undefined;
+      void navigate({
+        to: '/$slug/messenger',
+        params: { slug },
+        search: activeChannel ? { channel: activeChannel.id } : {},
+        replace: true,
+      });
+    }
+  };
+
+  const handleStartDm = (userId: string) => {
+    if (!canParticipate || (currentUserId && userId.toLowerCase() === currentUserId.toLowerCase())) {
+      return;
+    }
+    openDirectMessage.mutate({ peerUserId: userId });
+  };
+
+  const handleLeftChannel = () => {
+    setRightPanelMode(null);
     setActiveThreadId(null);
-    setMobilePane('chat');
-    prevSearchThreadRef.current = undefined;
+    setSelectedChannelId(null);
+    setMobilePane('channels');
     void navigate({
       to: '/$slug/messenger',
       params: { slug },
-      search: activeChannel ? { channel: activeChannel.id } : {},
+      search: {},
       replace: true,
     });
   };
 
-  const canParticipate = permissionsLoaded && role !== 'viewer';
   const isOrgAdmin = role === 'owner' || role === 'admin';
   const canCreateChannel = canParticipate;
   const canCreateTask = canParticipate && projectsEnabled;
@@ -775,17 +943,20 @@ export function MessengerPage() {
           />
         </div>
 
+        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <section
           aria-label={activeChannel ? activeChannel.name : t('title')}
           className={cn(
             'min-h-0 min-w-0 flex-1 flex-col',
-            effectiveMobilePane === 'chat' ? 'flex' : 'hidden lg:flex',
+            effectiveMobilePane === 'chat' || (effectiveMobilePane === 'thread' && activeRightPanel !== null)
+              ? 'flex'
+              : 'hidden lg:flex',
           )}
           data-testid="messenger-chat-pane"
         >
           {activeChannel ? (
             <>
-              <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 lg:h-12 lg:px-4 lg:py-0">
+              <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:px-4">
                 <div className="flex min-w-0 items-center gap-2">
                   <Button
                     type="button"
@@ -835,16 +1006,76 @@ export function MessengerPage() {
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   <Badge
                     variant={live ? 'secondary' : 'outline'}
-                    className="shrink-0 text-xs"
+                    className="hidden shrink-0 text-xs sm:inline-flex"
                     data-testid="messenger-live-indicator"
                   >
                     {live ? t('liveConnected') : t('livePolling')}
                   </Badge>
-                  {hasChannelMenuActions ? (
-                    <DropdownMenu>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => handleToggleRightPanel('settings')}
+                    aria-label={t('rightPanel.settingsTitle')}
+                    aria-pressed={activeRightPanel?.kind === 'settings'}
+                    className={cn(
+                      'min-h-11 min-w-11 motion-reduce:transition-none md:min-h-8 md:min-w-8',
+                      activeRightPanel?.kind === 'settings' && 'bg-primary/10 text-primary',
+                    )}
+                    data-testid="messenger-header-settings-btn"
+                  >
+                    <ProjectIcon name="users" className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => handleToggleRightPanel('files')}
+                    aria-label={t('rightPanel.filesTitle')}
+                    aria-pressed={activeRightPanel?.kind === 'files'}
+                    className={cn(
+                      'min-h-11 min-w-11 motion-reduce:transition-none md:min-h-8 md:min-w-8',
+                      activeRightPanel?.kind === 'files' && 'bg-primary/10 text-primary',
+                    )}
+                    data-testid="messenger-header-files-btn"
+                  >
+                    <ProjectIcon name="file" className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => handleToggleRightPanel('pins')}
+                    aria-label={t('rightPanel.pinsTitle')}
+                    aria-pressed={activeRightPanel?.kind === 'pins'}
+                    className={cn(
+                      'hidden min-h-11 min-w-11 motion-reduce:transition-none sm:inline-flex md:min-h-8 md:min-w-8',
+                      activeRightPanel?.kind === 'pins' && 'bg-primary/10 text-primary',
+                    )}
+                    data-testid="messenger-header-pins-btn"
+                  >
+                    <ProjectIcon name="pin" className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleToggleRightPanel('vy')}
+                    aria-label={gmName}
+                    aria-pressed={activeRightPanel?.kind === 'vy'}
+                    className={cn(
+                      'min-h-11 gap-1 px-2 text-xs font-medium motion-reduce:transition-none md:min-h-8',
+                      activeRightPanel?.kind === 'vy' && 'bg-proposal/15 text-proposal',
+                    )}
+                    data-testid="messenger-header-vy-btn"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5 text-proposal" />
+                    <span className="hidden sm:inline">{gmName}</span>
+                  </Button>
+                  <DropdownMenu>
                       <DropdownMenuTrigger
                         render={
                           <Button
@@ -852,7 +1083,10 @@ export function MessengerPage() {
                             variant="ghost"
                             size="icon-sm"
                             aria-label={t('channel.moreActions')}
-                            className="min-h-11 min-w-11 motion-reduce:transition-none md:min-h-8 md:min-w-8"
+                            className={cn(
+                              'min-h-11 min-w-11 motion-reduce:transition-none md:min-h-8 md:min-w-8',
+                              !hasChannelMenuActions && 'sm:hidden',
+                            )}
                             data-testid="messenger-channel-actions-menu-trigger"
                           />
                         }
@@ -860,6 +1094,17 @@ export function MessengerPage() {
                         <MoreHorizontalIcon className="size-4" />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-60">
+                        <DropdownMenuItem
+                          onClick={() => handleToggleRightPanel('pins')}
+                          className="sm:hidden"
+                          data-testid="messenger-channel-pins-menu-item"
+                        >
+                          <ProjectIcon name="pin" className="size-4 shrink-0" />
+                          <span>{t('rightPanel.pinsTitle')}</span>
+                        </DropdownMenuItem>
+                        {hasChannelMenuActions ? (
+                          <DropdownMenuSeparator className="sm:hidden" />
+                        ) : null}
                         {canPackageThread ? (
                           <DropdownMenuItem
                             onClick={() => setVyPackagerState({ open: true })}
@@ -891,12 +1136,11 @@ export function MessengerPage() {
                         ) : null}
                       </DropdownMenuContent>
                     </DropdownMenu>
-                  ) : null}
                 </div>
               </header>
 
               <div
-                className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4"
+                className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-3 lg:px-4"
                 data-testid="messenger-timeline"
               >
                 {messagesQuery.isPending ? (
@@ -951,23 +1195,26 @@ export function MessengerPage() {
                       </div>
                     ) : null}
                     {groupedMessages.map((group) => (
-                      <div key={group.dateKey} className="space-y-1">
-                        <div className="flex items-center gap-3 py-1">
+                      <div key={group.dateKey} className="space-y-0.5">
+                        <div className="flex items-center gap-3 py-1.5">
                           <div className="h-px flex-1 bg-border/60" />
                           <span className="text-xs font-medium text-muted-foreground">
                             {f.date(`${group.dateKey}T00:00:00`)}
                           </span>
                           <div className="h-px flex-1 bg-border/60" />
                         </div>
-                        {group.messages.map((msg) => (
+                        {group.messages.map((msg, idx) => (
                           <MessengerMessageItem
                             key={msg.id}
                             slug={slug}
                             message={msg}
                             gmName={gmName}
                             currentUserId={currentUserId}
+                            currentUserDisplayName={currentUserDisplayName}
                             memberNames={memberNames}
+                            memberProfiles={memberProfiles}
                             coworkers={mentionCandidates?.coworkers}
+                            compact={isSameMessageSenderGroup(idx > 0 ? group.messages[idx - 1] : null, msg)}
                             canApprove={canApproveFinance}
                             isOrgAdmin={isOrgAdmin}
                             canManageCoworkers={isOrgAdmin}
@@ -987,6 +1234,8 @@ export function MessengerPage() {
                             onDeleteMessage={(messageId) =>
                               deleteMessage.mutate({ messageId })
                             }
+                            onOpenProfile={handleOpenProfile}
+                            onStartDm={handleStartDm}
                             onApprovalDecided={(outcome, title) =>
                               setLiveAnnouncement(
                                 outcome === 'approved'
@@ -1079,57 +1328,64 @@ export function MessengerPage() {
           )}
         </section>
 
-        {activeChannel && activeThreadParent ? (
-          <div
-            className={cn(
-              'min-h-0 w-full shrink-0 lg:block lg:w-80 xl:w-96',
-              effectiveMobilePane === 'thread' ? 'block' : 'hidden',
-            )}
-          >
-            <MessengerThreadPanel
-              slug={slug}
-              channelId={activeChannel.id}
-              channelName={activeChannel.name}
-              parentMessage={activeThreadParent}
-              gmName={gmName}
-              currentUserId={currentUserId}
-              memberNames={memberNames}
-              mentionCandidates={mentionCandidates}
-              onMentionQueryChange={setMentionQueryText}
-              canApprove={canApproveFinance}
-              isOrgAdmin={isOrgAdmin}
-              canManageCoworkers={isOrgAdmin}
-              canSend={canSend}
-              canCreateTask={canCreateTask}
-              canSaveNote={canSaveNote}
-              canPackageThread={canPackageThread}
-              projectsEnabled={projectsEnabled}
-              cardPreviews={cardPreviews}
-              canUseVy={canUseVy}
-              permissionsLoaded={permissionsLoaded}
-              aiStatus={aiAvailability.status}
-              live={live}
-              onClose={handleCloseThread}
-              onToggleReaction={(messageId, emoji) =>
-                toggleReaction.mutate({ messageId, emoji })
-              }
-              onCreateTask={(target) => setTaskDialogMessage(target)}
-              onSaveThreadNote={(rootMessageId) => setSaveNoteState({ open: true, rootMessageId })}
-              onOpenVyPackager={(rootMessageId) => setVyPackagerState({ open: true, rootMessageId })}
-              onThreadRepliesChange={handleThreadRepliesChange}
-              onEditMessage={(messageId, body) => editMessage.mutate({ messageId, body })}
-              onDeleteMessage={(messageId) => deleteMessage.mutate({ messageId })}
-              onApprovalDecided={(outcome, title) =>
-                setLiveAnnouncement(
-                  outcome === 'approved'
-                    ? t('live.approvalApproved', { title })
-                    : t('live.approvalRejected', { title }),
-                )
-              }
-              onReplySent={() => setLiveAnnouncement(t('live.messageSent'))}
-            />
-          </div>
+        {activeChannel && activeRightPanel ? (
+          <MessengerChatRightPanel
+            panel={activeRightPanel}
+            orgId={orgDetail.data?.orgId}
+            slug={slug}
+            channel={activeChannel}
+            messages={messages}
+            gmName={gmName}
+            currentUserId={currentUserId}
+            currentUserDisplayName={currentUserDisplayName}
+            members={members}
+            memberNames={memberNames}
+            memberProfiles={memberProfiles}
+            mentionCandidates={mentionCandidates}
+            onMentionQueryChange={setMentionQueryText}
+            role={role}
+            modules={installedModules()}
+            aiMeter={aiMeterQuery.data}
+            todayItems={vyTodayQuery.data?.items ?? []}
+            todayLoading={vyTodayQuery.isPending}
+            canApprove={canApproveFinance}
+            isOrgAdmin={isOrgAdmin}
+            canParticipate={canParticipate}
+            canSend={canSend}
+            canUseVy={canUseVy}
+            permissionsLoaded={permissionsLoaded}
+            aiStatus={aiAvailability.status}
+            canCreateTask={canCreateTask}
+            canSaveNote={canSaveNote}
+            canPackageThread={canPackageThread}
+            projectsEnabled={projectsEnabled}
+            cardPreviews={cardPreviews}
+            live={live}
+            onClose={handleCloseRightPanel}
+            onOpenProfile={handleOpenProfile}
+            onStartDm={handleStartDm}
+            onOpenWebhooks={canManageWebhooks ? () => setWebhooksOpen(true) : undefined}
+            onLeftChannel={handleLeftChannel}
+            onToggleReaction={(messageId, emoji) =>
+              toggleReaction.mutate({ messageId, emoji })
+            }
+            onCreateTask={(target) => setTaskDialogMessage(target)}
+            onSaveThreadNote={(rootMessageId) => setSaveNoteState({ open: true, rootMessageId })}
+            onOpenVyPackager={(rootMessageId) => setVyPackagerState({ open: true, rootMessageId })}
+            onThreadRepliesChange={handleThreadRepliesChange}
+            onEditMessage={(messageId, body) => editMessage.mutate({ messageId, body })}
+            onDeleteMessage={(messageId) => deleteMessage.mutate({ messageId })}
+            onApprovalDecided={(outcome, title) =>
+              setLiveAnnouncement(
+                outcome === 'approved'
+                  ? t('live.approvalApproved', { title })
+                  : t('live.approvalRejected', { title }),
+              )
+            }
+            onReplySent={() => setLiveAnnouncement(t('live.messageSent'))}
+          />
         ) : null}
+        </div>
       </div>
 
       <CreateChannelDialog
