@@ -30,6 +30,7 @@ import {
   computePreviewTicketRefreshDelayMs,
   computePreviewTicketRetryDelayMs,
   extractDraftConflict,
+  isSameMailView,
   mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
@@ -555,20 +556,29 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
 
   it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {
     const threads = [{ id: 't-1' }, { id: 't-2' }];
-    const base = { directOpenThreadId: null, threads, listSettled: true };
+    const base = { threads };
     expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'all' })).toBe('t-1');
     expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'unread' })).toBeNull();
     expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-2', quickFilter: 'unread' })).toBe('t-2');
     // The open thread stays open when the filter hides its row.
     expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'unread' })).toBe('t-9');
-    // Unfiltered: an unknown id falls back to the first thread once the list has settled.
-    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-1');
-    expect(
-      resolveActiveThreadId({ ...base, listSettled: false, requestedThreadId: 't-9', quickFilter: 'all' }),
-    ).toBe('t-9');
-    expect(
-      resolveActiveThreadId({ ...base, directOpenThreadId: 't-9', requestedThreadId: 't-9', quickFilter: 'all' }),
-    ).toBe('t-9');
+  });
+
+  it('opens the thread a link names, never another one in its place (#13657)', () => {
+    const threads = [{ id: 't-1' }, { id: 't-2' }];
+    // A linked email can be in Sent or Archive, so it is often missing from the inbox list.
+    expect(resolveActiveThreadId({ threads, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+    expect(resolveActiveThreadId({ threads: [], requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+  });
+
+  it('tells a new view from the one already open, for the browser history (#13657)', () => {
+    const inbox = { mailbox: 'm-1', folder: 'f-1' };
+    expect(isSameMailView(inbox, { ...inbox, thread: undefined, filter: undefined, view: undefined })).toBe(true);
+    expect(isSameMailView(inbox, { ...inbox, thread: 't-1' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, folder: 'f-2' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, mailbox: 'm-2' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, filter: 'unread' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, view: 'attachments' })).toBe(false);
   });
 
   it('keeps a thread the user marked unread until it is opened again (#13641)', () => {

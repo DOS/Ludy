@@ -705,27 +705,39 @@ export function mergeThreadPages(input: {
 }
 
 /**
- * Thread shown in the reader. An unfiltered list opens its first thread by default. A filtered list never does:
- * opening marks a thread read, which removes it from `Unread` and would open, and mark read, the next one in turn.
+ * Thread shown in the reader. A thread named in the address is always the one shown, whatever folder it is in: another
+ * thread must never open, and be marked read, in its place. Otherwise an unfiltered list opens its first thread by
+ * default. A filtered list never does: opening marks a thread read, which removes it from `Unread` and would open, and
+ * mark read, the next one in turn.
  */
 export function resolveActiveThreadId(input: {
   requestedThreadId: string | undefined;
-  directOpenThreadId: string | null;
   threads: ReadonlyArray<{ id: string }>;
-  listSettled: boolean;
   quickFilter: MailQuickFilter;
 }): string | null {
-  const { requestedThreadId, directOpenThreadId, threads, listSettled, quickFilter } = input;
-  if (requestedThreadId) {
-    if (requestedThreadId === directOpenThreadId || threads.some((item) => item.id === requestedThreadId)) {
-      return requestedThreadId;
-    }
-    // Keep a deep-linked thread while the list is still loading, paginated, searched or filtered;
-    // otherwise avoid querying foreign or nonexistent thread IDs and fall back to the first thread.
-    if (!listSettled || quickFilter !== 'all') return requestedThreadId;
-  }
+  const { requestedThreadId, threads, quickFilter } = input;
+  if (requestedThreadId) return requestedThreadId;
   if (quickFilter !== 'all') return null;
   return threads[0]?.id ?? null;
+}
+
+export interface MailViewAddress {
+  mailbox?: string | undefined;
+  folder?: string | undefined;
+  thread?: string | undefined;
+  filter?: string | undefined;
+  view?: string | undefined;
+}
+
+/** Whether two addresses show the same view, so choosing what is already open adds no browser history entry. */
+export function isSameMailView(a: MailViewAddress, b: MailViewAddress): boolean {
+  return (
+    a.mailbox === b.mailbox &&
+    a.folder === b.folder &&
+    a.thread === b.thread &&
+    a.filter === b.filter &&
+    a.view === b.view
+  );
 }
 
 export function buildAutoMarkReadKey(

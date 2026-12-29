@@ -3,9 +3,9 @@
 // Connects MailWorkspace to live orpc.mail.* procedures, /api/mail/message-preview HMAC iframe tickets,
 // mailbox connect/settings/shared-member dialogs, attachment finder/upload/download, 409 DRAFT_CONFLICT recovery,
 // and explicit human R2 Gửi confirmation. 100% functional with AI off; strict Vy-only boundary (DESIGN.md 1.1).
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MAIL_RPC_ATTACHMENT_MAX_BYTES,
@@ -42,6 +42,7 @@ import {
   computePreviewTicketRefreshDelayMs,
   computePreviewTicketRetryDelayMs,
   extractDraftConflict,
+  isSameMailView,
   mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
@@ -62,7 +63,7 @@ import {
   type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
-import { isSafePreviewUrl, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
+import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
 import type {
   MailAiActionItem,
@@ -129,6 +130,7 @@ export function MailPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const search = useSearch({ strict: false }) as MailRouteSearch;
   const navigate = useNavigate();
+  const router = useRouter();
   const t = useTranslations('ludyMail');
   const locale = useLocale();
   const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
@@ -165,7 +167,6 @@ export function MailPage() {
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
   const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0);
   const [sendingFinanceAttachmentId, setSendingFinanceAttachmentId] = useState<string | null>(null);
-  const [directOpenThreadId, setDirectOpenThreadId] = useState<string | null>(null);
   const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
     Record<
       string,
@@ -349,21 +350,10 @@ export function MailPage() {
     if (attachmentsViewActive) return null;
     return resolveActiveThreadId({
       requestedThreadId: search.thread,
-      directOpenThreadId,
       threads: mergedContractThreads,
-      listSettled: threadsQuery.isSuccess && nextCursor === null && debouncedSearch.length === 0,
       quickFilter,
     });
-  }, [
-    attachmentsViewActive,
-    debouncedSearch.length,
-    directOpenThreadId,
-    mergedContractThreads,
-    nextCursor,
-    quickFilter,
-    search.thread,
-    threadsQuery.isSuccess,
-  ]);
+  }, [attachmentsViewActive, mergedContractThreads, quickFilter, search.thread]);
   activeThreadIdRef.current = activeThreadId;
 
   const keepOpenedThread = useCallback(
@@ -618,13 +608,45 @@ export function MailPage() {
     return mapThreadDetailToUi(threadDetailQuery.data, previewUrls);
   }, [previewUrls, threadDetailQuery.data]);
 
+  // What the reader shows on top of the list (a thread id, or the attachment finder), and the same value when this page
+  // added its history entry straight over that list, so closing it can step back.
+  const openedOverList = search.view ?? search.thread ?? null;
+  const steppableRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openedOverList) steppableRef.current = null;
+  }, [openedOverList]);
+
+  // A view the user chooses adds a browser history entry. Pass `replace` when the app corrects or closes one.
   const updateSearch = useCallback(
-    (patch: Partial<MailRouteSearch>) => {
+    (patch: Partial<MailRouteSearch>, options: { replace?: boolean } = {}) => {
       const nextMailbox = 'mailbox' in patch ? patch.mailbox : (activeMailboxId ?? undefined);
       const nextFolder = 'folder' in patch ? patch.folder : search.folder;
       const nextThread = 'thread' in patch ? patch.thread : search.thread;
       const nextFilter = 'filter' in patch ? patch.filter : search.filter;
       const nextView = 'view' in patch ? patch.view : search.view;
+      const replace =
+        options.replace === true ||
+        isSameMailView(
+          { ...search, mailbox: activeMailboxId ?? undefined, folder: activeFolderId ?? undefined },
+          {
+            mailbox: nextMailbox,
+            // An address without a folder, or with a folder kind, stands for the active folder.
+            folder: nextFolder === search.folder ? (activeFolderId ?? undefined) : nextFolder,
+            thread: nextThread,
+            filter: nextFilter,
+            view: nextView,
+          },
+        );
+      const nextOpened = nextView ?? nextThread ?? null;
+      if (!replace) {
+        const sameList =
+          nextMailbox === (activeMailboxId ?? undefined) &&
+          nextFolder === search.folder &&
+          nextFilter === search.filter;
+        steppableRef.current = !openedOverList && sameList ? nextOpened : null;
+      } else if (nextOpened !== openedOverList) {
+        steppableRef.current = null;
+      }
       void navigate({
         to: '/$slug/mail',
         params: { slug },
@@ -635,11 +657,23 @@ export function MailPage() {
           ...(nextFilter ? { filter: nextFilter } : {}),
           ...(nextView ? { view: nextView } : {}),
         },
-        replace: true,
+        replace,
       });
     },
-    [activeMailboxId, navigate, search.filter, search.folder, search.thread, search.view, slug],
+    [activeFolderId, activeMailboxId, navigate, openedOverList, search, slug],
   );
+
+  // Closes the open thread or the attachment finder. Without stepping back, every email read and closed on a phone would
+  // leave one more dead Back press.
+  const closeOpened = useCallback(() => {
+    if (!openedOverList) return;
+    if (steppableRef.current === openedOverList) {
+      steppableRef.current = null;
+      router.history.back();
+      return;
+    }
+    updateSearch(search.view ? { view: undefined } : { thread: undefined }, { replace: true });
+  }, [openedOverList, router, search.view, updateSearch]);
 
   const invalidateMailQueries = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: orpc.mail.folderList.key() });
@@ -745,7 +779,7 @@ export function MailPage() {
       setExtraThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
       setKeptThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
       // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
-      if (search.thread && movedIds.has(search.thread)) updateSearch({ thread: undefined });
+      if (search.thread && !search.view && movedIds.has(search.thread)) closeOpened();
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
@@ -909,11 +943,9 @@ export function MailPage() {
     if (!thread) return;
     if (!shouldAutoMarkRead({ thread, heldUnreadIds, lastMarkKey: autoMarkedReadRef.current.get(thread.id) })) return;
     if (!activeMailbox || activeMailbox.callerRole === 'viewer') return;
-    const isDesktopReaderVisible =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(min-width: 1024px)').matches;
-    if (!isDesktopReaderVisible && search.thread !== thread.id) return;
+    // A link can name a thread of another mailbox: the reader does not show it, so it stays unread.
+    if (thread.mailboxId !== activeMailbox.id) return;
+    if (!isWideMailLayout() && search.thread !== thread.id) return;
     const markKey = buildAutoMarkReadKey(thread);
     autoMarkedReadRef.current.set(thread.id, markKey);
     void client.mail
@@ -1264,7 +1296,11 @@ export function MailPage() {
     },
     onError: (err, vars) => {
       setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
-      if (vars.sessionId !== composerSessionIdRef.current) return;
+      if (vars.sessionId !== composerSessionIdRef.current) {
+        // Back can close the composer during a send: say that the email did not go out.
+        setActionError(t('sendFailedAnnouncement'));
+        return;
+      }
       const msg = errorMessage(err);
       const conflict = extractDraftConflict(err, msg);
       if (conflict) {
@@ -1290,6 +1326,35 @@ export function MailPage() {
       };
     });
   }, []);
+
+  // Back and Forward change the view without a click handler: keep the latest edits before the composer can remount.
+  useLayoutEffect(() => {
+    flushComposerDraftEdits();
+  }, [flushComposerDraftEdits, search.folder, search.thread, search.view]);
+
+  // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), close the composer before
+  // an autosave or a send could use the other mailbox.
+  const composerMailboxIdRef = useRef(activeMailboxId);
+  useLayoutEffect(() => {
+    const previous = composerMailboxIdRef.current;
+    composerMailboxIdRef.current = activeMailboxId;
+    if (previous === null || previous === activeMailboxId) return;
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    pendingAutosaveSessionAfterUploadRef.current = null;
+    autoMarkedReadRef.current.clear();
+    composerSessionIdRef.current += 1;
+    composerReplyContextRef.current = null;
+    setPendingSend(null);
+    setForwardChatThreadId(null);
+    setCreateTaskModal(null);
+    setLinkCrmThreadId(null);
+    setComposerDraft(null);
+    latestDraftRef.current = null;
+    setComposerConflict(null);
+  }, [activeMailboxId]);
 
   const handleComposerFieldChange = useCallback(
     (nextDraft: MailComposerDraft) => {
@@ -1631,6 +1696,12 @@ export function MailPage() {
     return entry.detail;
   }, [activeThreadDetail?.aiSummary, activeThreadDetail?.lastMessageAt, activeThreadId, aiSummaryByThreadId]);
 
+  // Shown only while the thread in the address has nothing to display. A thread of another mailbox is never displayed.
+  const threadUnavailable =
+    threadDetailQuery.isError ||
+    (threadDetailQuery.data !== undefined && threadDetailQuery.data.thread.mailboxId !== activeMailboxId);
+  const pendingThreadState = !search.thread ? undefined : threadUnavailable ? 'unavailable' : 'loading';
+
   const openSettings = (tab: MailSettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -1755,6 +1826,9 @@ export function MailPage() {
           selectedFolderId={activeFolderId}
           threads={uiThreads}
           selectedThreadId={activeThreadId}
+          addressThreadId={search.thread ?? null}
+          pendingThreadState={pendingThreadState}
+          onCloseThread={closeOpened}
           activeThreadDetail={activeThreadDetail}
           forwardLanguage={aiLanguage}
           aiEnabled={aiEnabled}
@@ -1874,7 +1948,8 @@ export function MailPage() {
               composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
             updateSearch({
               filter: filter === 'all' ? undefined : filter,
-              thread: search.thread ?? replyThreadId,
+              // On a phone the list covers the reply, and an address with a thread would leave the list.
+              thread: search.thread ?? (isWideMailLayout() ? replyThreadId : undefined),
             });
           }}
           threadsLoading={Boolean(activeMailboxId) && threadsQuery.isPending}
@@ -1894,34 +1969,22 @@ export function MailPage() {
           isPinned={isPinned}
           onTogglePin={togglePin ? () => togglePin(MAIL_NAV_PATH) : undefined}
           onSelectMailbox={(mailboxId) => {
-            if (autosaveTimerRef.current) {
-              clearTimeout(autosaveTimerRef.current);
-              autosaveTimerRef.current = null;
-            }
-            pendingAutosaveSessionAfterUploadRef.current = null;
-            autoMarkedReadRef.current.clear();
-            composerSessionIdRef.current += 1;
-            composerReplyContextRef.current = null;
-            setDirectOpenThreadId(null);
-            setForwardChatThreadId(null);
-            setCreateTaskModal(null);
-            setLinkCrmThreadId(null);
-            setComposerDraft(null);
-            latestDraftRef.current = null;
-            setComposerConflict(null);
+            // The composer closes when the mailbox changes (see the layout effect above).
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
           }}
           onSelectFolder={(folderId) => {
             flushComposerDraftEdits();
-            setDirectOpenThreadId(null);
             updateSearch({ folder: folderId, thread: undefined, view: undefined });
           }}
           onSelectThread={(threadId) => {
             flushComposerDraftEdits();
-            setDirectOpenThreadId(null);
             releaseHeldUnread([threadId]);
             keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
-            updateSearch({ thread: threadId, view: undefined });
+            // With all panes visible, the first thread is already open before it is in the address.
+            updateSearch(
+              { thread: threadId, view: undefined },
+              { replace: threadId === activeThreadId && isWideMailLayout() },
+            );
           }}
           onToggleStar={(threadId, nextFlagged) => {
             toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
@@ -2108,7 +2171,6 @@ export function MailPage() {
                 onSearchChange={setAttachmentSearch}
                 onOpenThread={(threadId) => {
                   flushComposerDraftEdits();
-                  setDirectOpenThreadId(threadId);
                   releaseHeldUnread([threadId]);
                   updateSearch({ thread: threadId, view: undefined });
                 }}
@@ -2118,7 +2180,7 @@ export function MailPage() {
                 }
                 onBack={() => {
                   flushComposerDraftEdits();
-                  updateSearch({ view: undefined });
+                  closeOpened();
                 }}
               />
             ) : undefined
@@ -2158,7 +2220,10 @@ export function MailPage() {
         }}
         onMailboxDisconnected={(mailboxId) => {
           if (activeMailboxId === mailboxId) {
-            updateSearch({ mailbox: undefined, folder: undefined, thread: undefined, view: undefined });
+            updateSearch(
+              { mailbox: undefined, folder: undefined, thread: undefined, view: undefined },
+              { replace: true },
+            );
           }
           invalidateMailQueries();
         }}
