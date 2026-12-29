@@ -12,6 +12,31 @@ In the identity provider's OAuth App of the deployment (the one whose client id 
 - Bundle id and Android package: `vn.ludy.app` (`apps/mobile/app.config.ts`).
 - Add the app icon and splash before a store submission (not in this slice).
 
+## 2a. GitHub Actions cloud build workflow (optional, no local Mac needed)
+
+`.github/workflows/mobile-eas-build.yml` (`workflow_dispatch` only) runs secret-free validation and can queue Expo EAS Cloud builds without local Xcode or Android Studio. It never calls `eas submit` or `--auto-submit`.
+
+One-time owner setup in GitHub Settings -> Secrets and variables -> Actions (or inside a protected `mobile-release` GitHub Environment with required reviewers and deployment branch policy restricted to `main`, then add `environment: mobile-release` to the `eas-build` job):
+
+1. `EXPO_TOKEN` (required for `mode=build`): Expo Robot / Personal Access Token with build permission on the owner's Expo organization.
+2. `EXPO_PUBLIC_EAS_PROJECT_ID` (required for `mode=build`): the EAS project UUID from Expo dashboard (`apps/mobile/eas.json` and `apps/mobile/app.config.ts` intentionally omit it).
+3. `EXPO_PUBLIC_EAS_UPDATES_URL` (optional): HTTPS EAS Updates endpoint URL (without credentials) if OTA updates are configured.
+
+Manual workflow commands:
+
+```bash
+# Secret-free validation on any branch (typecheck, unit tests, eas.json and app.config.ts checks)
+gh workflow run mobile-eas-build.yml --ref dev -f mode=validate -f platform=all -f profile=preview
+
+# Internal preview cloud build (queues EAS build with --non-interactive --no-wait)
+gh workflow run mobile-eas-build.yml --ref dev -f mode=build -f platform=all -f profile=preview
+
+# Production cloud build (enforced: refs/heads/main only)
+gh workflow run mobile-eas-build.yml --ref main -f mode=build -f platform=all -f profile=production
+```
+
+If `EXPO_TOKEN` or `EXPO_PUBLIC_EAS_PROJECT_ID` is missing, the `eas-build` job fails closed immediately with an error message instead of hanging or retrying.
+
 ## 3. iPhone (TestFlight)
 
 1. Apple Developer Program account, an App Store Connect record for `vn.ludy.app`.
