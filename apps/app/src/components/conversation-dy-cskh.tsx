@@ -235,16 +235,18 @@ export function DyTriageBadge({
         });
         if (res.persisted || res.ai === 'cached') {
           showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
-        } else if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
+          return res.triage;
+        }
+        if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, expectedOrg] });
         }
-        return res.triage;
+        return null;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
       return res.triage;
     },
     enabled,
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (query.state.data == null ? 0 : 10 * 60_000),
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -264,7 +266,11 @@ export function DyTriageBadge({
       if (!res.persisted) {
         if (context.org) {
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, context.org] });
+          void queryClient.invalidateQueries({
+            queryKey: ['crm', 'dyCskh', 'triage', context.org, conversation.id, conversation.lastSeq, uiLocale],
+          });
         }
+        toast(t('triage.staleNotice'), 'error');
         return;
       }
       queryClient.setQueryData(

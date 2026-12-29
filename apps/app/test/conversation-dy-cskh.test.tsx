@@ -22,11 +22,19 @@ const state = vi.hoisted(() => ({
   orgEpoch: 1,
   triageData: null as DyConversationTriage | null,
   helpDraftData: null as DyHelpReplyDraftResult | null,
-  queries: [] as Array<{ queryKey?: unknown; enabled?: unknown; queryFn?: unknown }>,
+  queries: [] as Array<{ queryKey?: unknown; enabled?: unknown; queryFn?: unknown; staleTime?: unknown }>,
+  mutations: [] as Array<{ onMutate?: () => unknown; onSuccess?: (res: unknown, vars: unknown, ctx: unknown) => void }>,
   hotLeads: undefined as DyHotLead[] | undefined,
   hotLeadCalls: [] as string[][],
   setQueriesDataCalls: [] as Array<{ filters: unknown }>,
+  setQueryDataCalls: [] as Array<{ queryKey: unknown; data: unknown }>,
+  invalidateQueriesCalls: [] as Array<{ queryKey?: unknown }>,
+  toasts: [] as Array<[string, string | undefined]>,
   triageConversation: vi.fn(),
+}));
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (message: string, tone?: string) => state.toasts.push([message, tone]),
 }));
 
 vi.mock('../src/lib/org-modules.ts', () => ({
@@ -70,8 +78,12 @@ vi.mock('../src/lib/api.ts', () => ({
     },
   },
   queryClient: {
-    setQueryData: vi.fn(),
-    invalidateQueries: vi.fn(),
+    setQueryData: (queryKey: unknown, data: unknown) => {
+      state.setQueryDataCalls.push({ queryKey, data });
+    },
+    invalidateQueries: (filters: { queryKey?: unknown }) => {
+      state.invalidateQueriesCalls.push(filters);
+    },
     setQueriesData: (filters: unknown, updater: (prev: DyHotLead[] | undefined) => DyHotLead[] | undefined) => {
       state.setQueriesDataCalls.push({ filters });
       return updater(state.hotLeads);
@@ -81,8 +93,8 @@ vi.mock('../src/lib/api.ts', () => ({
 }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (opts: { queryKey?: unknown; enabled?: unknown; queryFn?: unknown }) => {
-    state.queries.push({ queryKey: opts.queryKey, enabled: opts.enabled, queryFn: opts.queryFn });
+  useQuery: (opts: { queryKey?: unknown; enabled?: unknown; queryFn?: unknown; staleTime?: unknown }) => {
+    state.queries.push({ queryKey: opts.queryKey, enabled: opts.enabled, queryFn: opts.queryFn, staleTime: opts.staleTime });
     const key = Array.isArray(opts.queryKey) ? opts.queryKey : [];
     if (Array.isArray(key[0]) && key[0].join('.') === 'crm.dyCskh.hotLeads') {
       return { data: state.hotLeads, isPending: false, isError: false };
@@ -95,7 +107,10 @@ vi.mock('@tanstack/react-query', () => ({
     }
     return { data: undefined, isPending: false, isError: false };
   },
-  useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useMutation: (opts: { onMutate?: () => unknown; onSuccess?: (res: unknown, vars: unknown, ctx: unknown) => void }) => {
+    state.mutations.push(opts);
+    return { mutate: vi.fn(), isPending: false, error: null };
+  },
 }));
 
 const { DyHelpReplyCard, DyTriageBadge, HOT_LEADS_KEY, HOT_LEAD_ROWS_MAX, HotLeadBadge, formatDyHelpReplyInsert, hotLeadCandidates, hotLeadFits, useHotLeads, withTriagedLead } = await import(
@@ -334,9 +349,13 @@ describe('hot leads in the conversation list (#13721)', () => {
     state.org = 'ludy-shop';
     state.orgEpoch = 1;
     state.queries = [];
+    state.mutations = [];
     state.hotLeads = undefined;
     state.hotLeadCalls = [];
     state.setQueriesDataCalls = [];
+    state.setQueryDataCalls = [];
+    state.invalidateQueriesCalls = [];
+    state.toasts = [];
     state.triageConversation.mockReset();
   });
 
@@ -434,5 +453,52 @@ describe('hot leads in the conversation list (#13721)', () => {
     wrap(<DyTriageBadge conversation={row('a')} canWrite />);
     await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn();
     expect(state.setQueriesDataCalls).toEqual([]);
+  });
+
+  it('does not cache or show stale triage on persisted=false (unless ai=cached), and invalidates + warns on refresh (#13746)', async () => {
+    const staleTriage: DyConversationTriage = {
+      intent: 'pricing_quote',
+      score: 88,
+      tier: 'hot',
+      rationale: '',
+      tags: [],
+      source: 'ai',
+      lastSeq: 1,
+      triagedAt: '2026-12-28T00:00:00.000Z',
+    };
+    state.triageConversation.mockImplementationOnce(async () => ({ ai: 'used', persisted: false, triage: staleTriage }));
+    wrap(<DyTriageBadge conversation={row('a')} canWrite />);
+    const q = state.queries[0] as {
+      queryFn: () => Promise<unknown>;
+      staleTime: (query: { state: { data: unknown } }) => number;
+    };
+    expect(await q.queryFn()).toBeNull();
+    expect(state.setQueriesDataCalls).toEqual([]);
+    expect(state.invalidateQueriesCalls).toEqual([{ queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] }]);
+    expect(q.staleTime({ state: { data: null } })).toBe(0);
+    expect(q.staleTime({ state: { data: staleTriage } })).toBe(10 * 60_000);
+
+    // Refresh mutation with persisted=false must not write stale data, must invalidate both queries, and toast an error.
+    const refreshOpts = state.mutations[0]!;
+    const ctx = refreshOpts.onMutate?.();
+    state.invalidateQueriesCalls = [];
+    refreshOpts.onSuccess?.({ ai: 'used', persisted: false, triage: staleTriage }, undefined, ctx);
+    expect(state.setQueryDataCalls).toEqual([]);
+    expect(state.invalidateQueriesCalls).toEqual([
+      { queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] },
+      { queryKey: ['crm', 'dyCskh', 'triage', 'ludy-shop', 'a', 1, 'vi'] },
+    ]);
+    expect(state.toasts).toHaveLength(1);
+    expect(state.toasts[0]?.[1]).toBe('error');
+
+    // Cached server result (ai: 'cached', persisted: false) is still returned and synced to the list.
+    state.queries = [];
+    state.setQueriesDataCalls = [];
+    state.invalidateQueriesCalls = [];
+    state.triageConversation.mockImplementationOnce(async () => ({ ai: 'cached', persisted: false, triage: staleTriage }));
+    wrap(<DyTriageBadge conversation={row('a')} canWrite />);
+    expect(await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn()).toEqual(staleTriage);
+    expect(state.setQueriesDataCalls).toHaveLength(1);
+    expect(state.invalidateQueriesCalls).toEqual([]);
   });
 });

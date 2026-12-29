@@ -26241,6 +26241,7 @@ export const vi = {
         internalOnlyNote: 'Gắn thẻ và chấm điểm nội bộ tự động; hệ thống không tự gửi tin tới khách.',
         refresh: 'Phân loại lại',
         refreshed: 'Đã cập nhật phân loại hội thoại',
+        staleNotice: 'Nội dung hội thoại vừa thay đổi nên chưa lưu được phân loại mới. Vui lòng thử lại.',
         hotLead: 'Khách nóng',
         intent: {
           support: 'Hỗ trợ',
