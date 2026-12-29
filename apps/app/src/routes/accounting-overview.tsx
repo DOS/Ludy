@@ -507,7 +507,7 @@ export function AccountingOverviewPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
-  const [view, chooseView] = useOverviewScreenView({ orgId: orgMatchesSlug ? org.data?.id : undefined, userId: me.data?.userId }, activeTab, 'overview', setActiveTab);
+  const [view, chooseView] = useOverviewScreenView({ orgId: orgMatchesSlug ? org.data?.orgId : undefined, userId: me.data?.userId }, activeTab, 'overview', setActiveTab);
   // The choice is kept per org and user, so the toggle waits for both.
   const viewReady = orgMatchesSlug && me.data !== undefined;
   // Money in and out exist for a calendar period only, so the simple view starts on this month.
