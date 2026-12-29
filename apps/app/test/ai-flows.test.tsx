@@ -10,15 +10,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PROJECT_TEMPLATE_KEYS,
   FLOW_TEMPLATE_CATEGORIES,
+  FLOW_TRIGGER_EVENTS,
   zBuiltinProjectTemplateKey,
   type FlowDryRunResult,
   type FlowRunView,
   type FlowStep,
   type FlowTemplateView,
+  type FlowTriggerEvent,
   type FlowView,
 } from '@ludy/kernel-contract';
-import { FLOW_STARTER_TEMPLATES } from '../../../packages/kernel/src/automation-flow-templates.ts';
-import { FLOW_TRIGGER_SPECS } from '../../../packages/kernel/src/automation-flow-triggers.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -26,7 +26,6 @@ import {
   BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
   DRY_RUN_SUPPORTED_TRIGGERS,
   FLOW_ACTION_CATALOG,
-  FLOW_TRIGGER_CATALOG,
   buildStepDeepLink,
   computeFlowRiskSummary,
   deriveFlowDisplayStatus,
@@ -505,38 +504,72 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       for (const category of FLOW_TEMPLATE_CATEGORIES) {
         expect((page.templates.categories as Record<string, string>)[category], category).toBeTruthy();
       }
-      for (const template of FLOW_STARTER_TEMPLATES) {
-        const key = template.triggerEvent.replaceAll('.', '_');
+      for (const event of FLOW_TRIGGER_EVENTS) {
+        const key = event.replaceAll('.', '_');
         expect((page.triggers as Record<string, string>)[key], key).toBeTruthy();
       }
     }
   });
 
-  it('knows the same trigger fields as the server', () => {
-    expect(Object.keys(FLOW_TRIGGER_CATALOG).toSorted()).toEqual(Object.keys(FLOW_TRIGGER_SPECS).toSorted());
-    for (const [event, spec] of Object.entries(FLOW_TRIGGER_SPECS)) {
-      const known = FLOW_TRIGGER_CATALOG[event as keyof typeof FLOW_TRIGGER_CATALOG];
-      const server = Object.entries(spec.fields).map(([key, field]) => `${key}:${field.kind}`);
-      expect(known.fields.map((field) => `${field.key}:${field.kind}`).toSorted(), event).toEqual(server.toSorted());
-    }
-  });
-
-  it('lets the step builder save every starter template unchanged', () => {
-    for (const template of FLOW_STARTER_TEMPLATES) {
-      const steps = template.buildSteps({
-        channelId: FLOW_A_ID,
-        projectId: FLOW_B_ID,
-        builtinKey: 'client-contract-delivery',
-        wonStageId: FLOW_C_ID,
-        assigneeUserId: USER_ID,
-        assigneePositionId: null,
-        legalEntityId: null,
-      });
+  it('lets the step builder save template steps that use the linked deal, party and conversation of their trigger', () => {
+    // As packages/kernel/src/automation-flow-templates.ts builds them; the app may not import a module's server code.
+    const cases: Array<{ event: FlowTriggerEvent; steps: FlowStep[] }> = [
+      {
+        event: 'sign.envelope.completed',
+        steps: [
+          {
+            id: 'move_deal',
+            kind: 'action',
+            actionType: 'crm.flow.move_deal',
+            when: { kind: 'rule', field: 'envelope.hasDeal', op: 'eq', value: true },
+            config: { dealId: '{{trigger.deal.id}}', stageId: FLOW_C_ID },
+          },
+        ],
+      },
+      {
+        event: 'crm.deal.stale',
+        steps: [
+          {
+            id: 'draft_followup',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: { coworkerKey: 'sales', language: 'vi', purpose: 'deal_followup' },
+          },
+          {
+            id: 'propose_followup',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+            config: {
+              title: 'Gửi tin nhắn hỏi thăm cơ hội {{trigger.deal.id}}',
+              payload: { conversationId: '{{trigger.conversation.id}}', body: '{{steps.draft_followup.body}}' },
+            },
+          },
+        ],
+      },
+      {
+        event: 'finance.invoice.overdue',
+        steps: [
+          {
+            id: 'propose_reminder',
+            kind: 'action',
+            actionType: 'finance.payment_reminder.send_approved',
+            config: {
+              title: 'Nhắc thanh toán {{trigger.invoice.id}} cho {{trigger.party.id}}',
+              payload: { partyId: '{{trigger.party.id}}', stage: 'overdue' },
+            },
+          },
+        ],
+      },
+    ];
+    for (const { event, steps } of cases) {
       const normalized = normalizeStepsForSubmit(steps);
-      expect(normalized, template.templateKey).toEqual(steps);
+      expect(normalized, event).toEqual(steps);
       const priorStepIds = new Set<string>();
       for (const step of normalized) {
-        expect(validateStepConfig(step, template.triggerEvent, priorStepIds), `${template.templateKey}/${step.id}`).toBe(true);
+        expect(validateStepConfig(step, event, priorStepIds), `${event}/${step.id}`).toBe(true);
         priorStepIds.add(step.id);
       }
     }

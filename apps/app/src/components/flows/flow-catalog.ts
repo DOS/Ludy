@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frontend metadata catalog and pure helpers for Ludy Flows UI (#13542, Refs #13365). The starter templates come from the server
-// (`flows.templatesList`, #13613); the trigger fields here mirror FLOW_TRIGGER_SPECS in packages/kernel (ai-flows.test.tsx keeps them equal).
+// (`flows.templatesList`, #13613); the trigger fields here mirror FLOW_TRIGGER_SPECS in packages/kernel.
 import {
   FLOW_LIMITS,
   type FlowAllowedAction,
