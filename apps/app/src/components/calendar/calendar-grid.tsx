@@ -733,14 +733,10 @@ export function CalendarGrid({
     const priEnd = secondaryZoneShortOffset(timeZone, lastMs);
     const secChanged = secStart !== secEnd;
     const priChanged = priStart !== priEnd;
-    const dstRange =
-      secChanged && priChanged
-        ? `${secStart} -> ${secEnd}, ${priStart} -> ${priEnd}`
-        : secChanged
-          ? `${secStart} -> ${secEnd}`
-          : priChanged
-            ? `${priStart} -> ${priEnd}`
-            : null;
+    const dstParts: string[] = [];
+    if (secChanged) dstParts.push(`${activeSecondaryTz} ${secStart} -> ${secEnd}`);
+    if (priChanged) dstParts.push(`${timeZone} ${priStart} -> ${priEnd}`);
+    const dstRange = dstParts.length > 0 ? dstParts.join(', ') : null;
     return {
       secondaryShort: secChanged ? `${secStart}/${secEnd}` : secStart,
       secondaryFull: secondaryZoneLabel(activeSecondaryTz, referenceMs),

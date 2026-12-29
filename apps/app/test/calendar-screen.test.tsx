@@ -817,6 +817,30 @@ describe('calendar-layout pure helpers (#13243)', () => {
     });
     expect(preservedSeconds.startsAt).toBe('2027-11-07T06:30:45.000Z');
     expect(preservedSeconds.endsAt).toBe('2027-11-07T07:30:45.000Z');
+
+    // Non-zero +15m drag inside the second occurrence stays in EST (06:45Z, not 05:45Z EDT).
+    const movedInSecond = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 12,
+      hourHeightPx: 48,
+    });
+    expect(movedInSecond.startsAt).toBe('2027-11-07T06:45:00.000Z');
+    expect(movedInSecond.endsAt).toBe('2027-11-07T07:45:00.000Z');
+    expect(movedInSecond.previewStartMinute).toBe(105);
+    expect(movedInSecond.previewEndMinute).toBe(165);
+
+    // Dragging earlier across the boundary (-45m to 00:45) falls back to the unique EDT instant (04:45Z).
+    const movedBeforeRepeat = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: -36,
+      hourHeightPx: 48,
+    });
+    expect(movedBeforeRepeat.startsAt).toBe('2027-11-07T04:45:00.000Z');
+    expect(movedBeforeRepeat.endsAt).toBe('2027-11-07T05:45:00.000Z');
   });
 });
 
@@ -2303,19 +2327,21 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     // Only primary shifts (America/New_York GMT-4 -> GMT-5; Asia/Ho_Chi_Minh stays GMT+7)
     const primaryOnly = await renderGrid('America/New_York', 'Asia/Ho_Chi_Minh', dstWeek);
     expect(primaryOnly.getAttribute('data-dst-varies')).toBe('true');
-    expect(primaryOnly.getAttribute('aria-label')).toContain('GMT-4 -> GMT-5');
+    expect(primaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
     expect(primaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
 
     // Only secondary shifts (Asia/Ho_Chi_Minh stays GMT+7; America/New_York GMT-4 -> GMT-5)
     const secondaryOnly = await renderGrid('Asia/Ho_Chi_Minh', 'America/New_York', dstWeek);
     expect(secondaryOnly.getAttribute('data-dst-varies')).toBe('true');
-    expect(secondaryOnly.getAttribute('aria-label')).toContain('GMT-4 -> GMT-5');
+    expect(secondaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
     expect(secondaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
 
     // Both shift (America/Chicago GMT-5 -> GMT-6 and America/New_York GMT-4 -> GMT-5)
     const bothShift = await renderGrid('America/New_York', 'America/Chicago', dstWeek);
     expect(bothShift.getAttribute('data-dst-varies')).toBe('true');
-    expect(bothShift.getAttribute('aria-label')).toContain('GMT-5 -> GMT-6, GMT-4 -> GMT-5');
+    expect(bothShift.getAttribute('aria-label')).toContain(
+      'America/Chicago GMT-5 -> GMT-6, America/New_York GMT-4 -> GMT-5',
+    );
 
     // Neither shifts
     const steadyWeek = [

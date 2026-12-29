@@ -1205,10 +1205,24 @@ export function resolveEventMoveRange(params: {
             Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
           ),
         );
-  const nextStartMs =
-    deltaMin === 0 && targetYmd === startParts.ymd
-      ? safeStartMs
-      : localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+  const nextStartMs = (() => {
+    if (targetYmd !== startParts.ymd) {
+      return localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+    }
+    if (deltaMin === 0) return safeStartMs;
+    // On a DST fall-back repeated hour, stay in the original occurrence when the shifted instant
+    // still lands on the target local date and snapped wall minute.
+    const candidateMs =
+      Math.floor(safeStartMs / 60_000) * 60_000 + (snappedStartMinute - anchorStartMinute) * 60_000;
+    const candidateParts = zonedPartsOf(new Date(candidateMs), timeZone);
+    if (
+      candidateParts.ymd === targetYmd &&
+      candidateParts.hour * 60 + candidateParts.minute === snappedStartMinute
+    ) {
+      return candidateMs;
+    }
+    return localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+  })();
   const nextEndMs = nextStartMs + durationMs;
   const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(targetYmd, timeZone);
   const resolvedStartParts = zonedPartsOf(new Date(nextStartMs), timeZone);
