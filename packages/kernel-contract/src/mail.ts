@@ -397,7 +397,8 @@ export function resolveMailReplyRecipients(input: {
   replyAll: boolean;
 }): { to: MailAddress[]; cc: MailAddress[] } {
   const self = input.selfEmail.trim().toLowerCase();
-  const seen = new Set<string>(self ? [self] : []);
+  const seen = new Set<string>(['redacted@erased.invalid']);
+  if (self) seen.add(self);
   const take = (list: readonly MailAddress[]): MailAddress[] => {
     const out: MailAddress[] = [];
     for (const entry of list) {

@@ -50,4 +50,17 @@ describe('resolveMailReplyRecipients (#13785)', () => {
     expect(resolveMailReplyRecipients(received).to.map((a) => a.email)).toEqual(['lan@customer.test']);
     expect(resolveMailReplyRecipients({ ...received, replyTo: [] }).to.map((a) => a.email)).toEqual(['boss@acme.test']);
   });
+
+  it('skips erased placeholder addresses so replies never target redacted@erased.invalid', () => {
+    const erased = {
+      ...form,
+      replyTo: [addr('redacted@erased.invalid'), addr('minh@customer.test')],
+    };
+    expect(resolveMailReplyRecipients(erased).to.map((a) => a.email)).toEqual(['minh@customer.test']);
+    const onlyErased = {
+      ...form,
+      replyTo: [addr('redacted@erased.invalid')],
+    };
+    expect(resolveMailReplyRecipients(onlyErased).to.map((a) => a.email)).toEqual(['noreply@forms.test']);
+  });
 });

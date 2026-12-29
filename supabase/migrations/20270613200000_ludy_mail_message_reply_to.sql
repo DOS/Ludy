@@ -11,6 +11,8 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_mail.message
   ADD COLUMN IF NOT EXISTS reply_to_addresses jsonb NOT NULL DEFAULT '[]'::jsonb;
 
+-- Validation runs in 20270613210000_ludy_mail_message_reply_to_validate.sql so the ACCESS EXCLUSIVE
+-- lock from ADD COLUMN is released before scanning existing rows.
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -25,8 +27,6 @@ BEGIN
         AND pg_catalog.jsonb_array_length(reply_to_addresses) <= 20
       ) NOT VALID;
   END IF;
-  ALTER TABLE ludy_mail.message
-    VALIDATE CONSTRAINT message_reply_to_addresses_check;
 END $$;
 
 -- Keep ludy_kernel.mail_shared_message_export_rows() untouched so re-applying 20270612000000 succeeds.

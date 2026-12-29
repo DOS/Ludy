@@ -196,10 +196,12 @@ function buildReplyDraft(
         const fallback =
           threadSummary?.participants.find((p) => {
             const lower = p.address.trim().toLowerCase();
-            return lower && lower !== selfEmail;
+            return lower && lower !== selfEmail && lower !== 'redacted@erased.invalid';
           })?.address ??
-          latestMessage.to[0]?.address ??
-          latestMessage.from.address;
+          [...latestMessage.to, latestMessage.from].find((a) => {
+            const lower = a.address.trim().toLowerCase();
+            return lower && lower !== 'redacted@erased.invalid';
+          })?.address;
         if (fallback) toSet.add(fallback.trim().toLowerCase());
       }
       for (const addr of recipients.cc) {
@@ -612,6 +614,10 @@ export function MailWorkspace({
       if (!canSend || !selectedThreadSummary) return;
       if (mode === 'forward' && !latestForwardableMessage(resolvedThreadDetail)) {
         setAnnouncement('Chưa có nội dung thư để chuyển tiếp. Hãy đợi thư tải xong rồi thử lại.');
+        return;
+      }
+      if (mode !== 'forward' && !resolvedThreadDetail?.messages.some((m) => m.status !== 'draft')) {
+        setAnnouncement('Chưa có nội dung thư để trả lời. Hãy đợi thư tải xong rồi thử lại.');
         return;
       }
       composeNonceRef.current += 1;

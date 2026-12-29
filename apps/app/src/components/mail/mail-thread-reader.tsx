@@ -759,7 +759,9 @@ export function MailThreadReader({
         )}
 
         <div className="space-y-3" data-testid="mail-messages-stack">
-          {thread.messages.map((message) => {
+          {(() => {
+            const replyTargetId = thread.messages.findLast((m) => m.status !== 'draft')?.id ?? null;
+            return thread.messages.map((message) => {
             const expanded = isMessageExpanded(message.id);
             const attachmentCount = message.attachments.filter((att) => !att.isInline).length;
             const replyTo = differentReplyTo(message, mailboxEmail);
@@ -804,7 +806,8 @@ export function MailThreadReader({
                             className="min-w-0 font-medium break-words text-foreground"
                             data-testid={`mail-message-reply-to-${message.id}`}
                           >
-                            Trả lời sẽ gửi đến: {replyTo.map(formatMailAddress).join(', ')}
+                            {message.id === replyTargetId ? 'Trả lời sẽ gửi đến: ' : 'Reply-To: '}
+                            {replyTo.map(formatMailAddress).join(', ')}
                           </span>
                         )}
                       </div>
@@ -872,7 +875,8 @@ export function MailThreadReader({
                 )}
               </article>
             );
-          })}
+            });
+          })()}
         </div>
           </>
         )}
