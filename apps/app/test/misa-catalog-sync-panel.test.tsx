@@ -299,10 +299,10 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
 
   it('maintains strict EN/VI copy parity with zero em dashes and zero coworker chat labels', () => {
     expect(collectLeafKeys(en.misaCatalog).sort()).toEqual(collectLeafKeys(viMessages.misaCatalog).sort());
-    expect(en.errors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
-    expect(en.errors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
-    expect(viMessages.errors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
-    expect(viMessages.errors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
+    expect(en.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
+    expect(en.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
+    expect(viMessages.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('10 MB');
+    expect(viMessages.kernelErrors.codes.MISA_CATALOG_TOO_LARGE).toContain('8 MB');
     expect(viMessages.exportTemplates.subtitle).toContain('Smart Pro');
     expect(viMessages.exportTemplates.subtitle).toContain('EasyBooks');
     expect(en.exportTemplates.subtitle).toContain('Smart Pro');
