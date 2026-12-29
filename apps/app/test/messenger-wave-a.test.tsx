@@ -48,6 +48,7 @@ const state = vi.hoisted(() => ({
     excerpt: string;
     createdAt: string;
   }>,
+  searchCalls: [] as unknown[],
   pendingMessageList: null as {
     promise: Promise<{ items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }>;
     resolve: (v: { items: MessengerMessageView[]; nextCursor: string | null; hasMore: boolean }) => void;
@@ -225,6 +226,7 @@ vi.mock('../src/lib/api.ts', async () => {
       return { ok: true };
     }
     if (joined === 'messenger.messageSearch') {
+      state.searchCalls.push(input);
       return { hits: state.searchHits };
     }
     return {};
@@ -404,7 +406,7 @@ async function flushAsync(): Promise<void> {
   }
 }
 
-async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
+async function waitUntil(predicate: () => boolean, label: string | (() => string)): Promise<void> {
   const deadline = Date.now() + 2000;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -412,7 +414,8 @@ async function waitUntil(predicate: () => boolean, label: string): Promise<void>
       await flushAsync();
     });
   }
-  throw new Error(`Timed out waiting for: ${label}`);
+  const msg = typeof label === 'function' ? label() : label;
+  throw new Error(`Timed out waiting for: ${msg}`);
 }
 
 function clickNode(node: FakeDomNode | null | undefined): void {
@@ -440,6 +443,7 @@ beforeEach(() => {
   state.messagesByChannel = new Map<string, MessengerMessageView[]>();
   state.threadReplies = [];
   state.searchHits = [];
+  state.searchCalls = [];
   state.pendingMessageList = null;
   state.scrolledTestIds = [];
   state.readMarkCalls = [];
@@ -932,15 +936,17 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       setInputValue(input, 'Alpha');
       await flushAsync();
     });
+    expect(input?.value).toBe('Alpha');
     // Wait past the 250ms debounce timer in ChannelSearchPanelBody.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => setTimeout(resolve, 450));
       await flushAsync();
     });
 
     await waitUntil(
       () => container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`) !== null,
-      'search hit rendered',
+      () =>
+        `search hit rendered (calls=${state.searchCalls.length}, hint=${Boolean(container.querySelector('[data-testid="messenger-search-hint"]'))}, empty=${Boolean(container.querySelector('[data-testid="messenger-search-empty"]'))}, busy=${Boolean(container.querySelector('[aria-busy="true"]'))}, val=${input?.value ?? ''}, panel=${container.querySelector('[data-testid="messenger-search-panel"]')?.textContent ?? ''})`,
     );
     const hitBtn = container.querySelector(`[data-testid="messenger-search-hit-${MSG_1}"]`);
     expect(hitBtn).not.toBeNull();
