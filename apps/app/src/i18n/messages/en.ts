@@ -22494,8 +22494,8 @@ export const en = {
       sentStatus: 'Approved and queued meeting summary email for {count, plural, one {# external guest} other {# external guests}}.',
       allSuppressedToast: 'Not sent: {suppressed, plural, one {# external guest email is} other {# external guest emails are}} blocked or unsubscribed.',
       allSuppressedStatus: 'No email sent: {suppressed, plural, one {# external guest address is} other {# external guest addresses are}} blocked or unsubscribed. Avoid retrying until unblocked.',
-      partialSuppressedToast: 'Queued {queued}; {suppressed, plural, one {# address was} other {# addresses were}} blocked or unsubscribed.',
-      partialSuppressedStatus: 'Queued meeting summary email for {queued, plural, one {# external guest} other {# external guests}}. {suppressed, plural, one {# address was} other {# addresses were}} blocked or unsubscribed and not sent.',
+      partialSuppressedToast: 'Queued {queued, number}; {suppressed, plural, one {# address was} other {# addresses were}} blocked or unsubscribed.',
+      partialSuppressedStatus: 'Queued {queued, number} external guest(s); {suppressed, plural, one {# address} other {# addresses}} blocked.',
     },
     followup: {
       open: 'Write a thank-you email',

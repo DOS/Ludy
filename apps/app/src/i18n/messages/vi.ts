@@ -22523,8 +22523,8 @@ export const vi = {
       sentStatus: 'Đã duyệt và xếp hàng gửi email tóm tắt cho {count, plural, other {# khách ngoài}}.',
       allSuppressedToast: 'Không gửi được: {suppressed, plural, other {# địa chỉ khách ngoài}} đang bị chặn hoặc đã hủy nhận thư.',
       allSuppressedStatus: 'Không gửi email nào: {suppressed, plural, other {# địa chỉ khách ngoài}} đang bị chặn hoặc đã hủy nhận thư. Hãy bỏ chặn trước khi thử lại.',
-      partialSuppressedToast: 'Đã xếp hàng {queued} email; {suppressed, plural, other {# địa chỉ}} bị chặn hoặc đã hủy nhận thư.',
-      partialSuppressedStatus: 'Đã xếp hàng gửi email tóm tắt cho {queued, plural, other {# khách ngoài}}. {suppressed, plural, other {# địa chỉ}} đang bị chặn hoặc đã hủy nhận thư nên không được gửi.',
+      partialSuppressedToast: 'Đã xếp hàng {queued, number} email; {suppressed, plural, other {# địa chỉ}} bị chặn hoặc đã hủy nhận thư.',
+      partialSuppressedStatus: 'Đã xếp hàng {queued, number} khách ngoài; {suppressed, plural, other {# địa chỉ}} bị chặn nên không gửi.',
     },
     followup: {
       open: 'Soạn thư cảm ơn',

@@ -1497,14 +1497,25 @@ export function MailPage() {
           const parkedSend = parkedSendsRef.current.get(sessionId);
           if (parkedSend) {
             const { mailboxId: parkedMailboxId, token: parkedToken, chainToken } = parkedSend;
+            const savedAttachments =
+              draftStateBySessionRef.current.get(sessionId)?.attachments ?? draftToSave.attachments;
+            const removedKeys = removedAttachmentsByTokenRef.current.get(chainToken);
             const savedEntry = {
               draftId: saved.message.id,
               threadId: saved.threadId,
               draftVersion: saved.draftVersion,
               draftContentHash: saved.draftContentHash,
-              attachments: draftToSave.attachments,
+              attachments: savedAttachments,
             };
-            draftStateByTokenRef.current.set(chainToken, savedEntry);
+            const tokenMap = draftStateByTokenRef.current;
+            const prevToken = tokenMap.get(chainToken);
+            if (!prevToken || prevToken.draftId !== savedEntry.draftId || prevToken.draftVersion <= savedEntry.draftVersion) {
+              tokenMap.set(chainToken, savedEntry);
+            }
+            if (tokenMap.size > 8) {
+              const oldestKey = tokenMap.keys().next().value;
+              if (oldestKey !== undefined) tokenMap.delete(oldestKey);
+            }
             const parked = parkedDraftsRef.current.get(parkedMailboxId);
             if (parked && parked.inFlightSaveToken === parkedToken) {
               parkedDraftsRef.current.set(parkedMailboxId, {
@@ -1517,6 +1528,7 @@ export function MailPage() {
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
                   visibility: saved.draftVisibility,
+                  attachments: mergeSavedAttachments(parked.draft.attachments, savedAttachments, removedKeys),
                 },
               });
             }
@@ -1536,6 +1548,7 @@ export function MailPage() {
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
                   visibility: saved.draftVisibility,
+                  attachments: mergeSavedAttachments(current.attachments, savedAttachments, removedKeys),
                 };
                 latestDraftRef.current = next;
                 return next;

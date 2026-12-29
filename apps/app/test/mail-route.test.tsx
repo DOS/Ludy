@@ -1222,6 +1222,8 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       existingAtt,
       uploadedAtt,
     ]);
+    // Aborted send after switch: merge newly uploaded attachments recorded under the send session while respecting removals.
+    expect(mergeSavedAttachments([], [uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([uploadedAtt]);
   });
 
   it('resolves reader folder kind from real thread_folder ids and releases held unread on Back (#13694)', () => {
