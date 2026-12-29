@@ -34476,7 +34476,7 @@ export const en = {
       resumeConfirmTitle: 'Resume paused campaign?',
       resumeCampaignButton: 'Resume campaign',
       testSendTitle: 'Send test email',
-      testSendHint: 'Test sends are tagged [TEST], leave real send approvals untouched, respect suppressions, and allow up to 5 external addresses per send (20/hour org cap).',
+      testSendHint: 'Tagged [TEST], leaves approvals untouched, respects opt-outs, max 5 external emails (20/hour cap).',
       testSendExternalLabel: 'External email addresses (optional, max 5 per send)',
       testSendExternalPlaceholder: 'alice@example.com, bob@example.com',
       testSendExternalHint: 'Separate addresses with commas, semicolons, or new lines.',

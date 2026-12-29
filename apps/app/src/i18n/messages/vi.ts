@@ -34505,7 +34505,7 @@ export const vi = {
       resumeConfirmTitle: 'Tiếp tục gửi chiến dịch đang tạm dừng?',
       resumeCampaignButton: 'Tiếp tục gửi',
       testSendTitle: 'Gửi thử bản nháp',
-      testSendHint: 'Thư gửi thử gắn nhãn [TEST], không vượt qua bước duyệt gửi thật, tôn trọng danh sách chặn và giới hạn 5 địa chỉ ngoài mỗi lần (tối đa 20 lượt/giờ).',
+      testSendHint: 'Thư gắn nhãn [TEST], giữ nguyên bước duyệt, tôn trọng hủy đăng ký/chặn, tối đa 5 địa chỉ ngoài (20 lượt/giờ).',
       testSendExternalLabel: 'Địa chỉ email ngoài (tùy chọn, tối đa 5 mỗi lần)',
       testSendExternalPlaceholder: 'alice@example.com, bob@example.com',
       testSendExternalHint: 'Ngăn cách bằng dấu phẩy, chấm phẩy hoặc xuống dòng.',
