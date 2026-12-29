@@ -454,25 +454,87 @@ function parseDraftCronField(
   return out.size > 0 ? out : null;
 }
 
+interface ParsedDraftCron {
+  readonly normalized: string;
+  readonly minute: number;
+  readonly hours: ReadonlySet<number>;
+  readonly daysOfMonth: ReadonlySet<number>;
+  readonly months: ReadonlySet<number>;
+  readonly daysOfWeek: ReadonlySet<number>;
+  readonly domExpr: string;
+  readonly monthExpr: string;
+  readonly dowExpr: string;
+}
+
+function parseVyRoutineDraftCron(cron: string | null | undefined): ParsedDraftCron | null {
+  if (!cron) return null;
+  const normalized = cron.trim().replace(/\s+/g, ' ');
+  if (normalized.length < 9 || normalized.length > 64) return null;
+  const parts = normalized.split(' ');
+  if (parts.length !== 5) return null;
+  const [minExpr, hourExpr, domExpr, monthExpr, dowExpr] = parts as [string, string, string, string, string];
+  if (!/^\d{1,2}$/.test(minExpr)) return null;
+  const minute = Number(minExpr);
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  const hours = parseDraftCronField(hourExpr, 0, 23);
+  const daysOfMonth = parseDraftCronField(domExpr, 1, 31);
+  const months = parseDraftCronField(monthExpr, 1, 12);
+  const daysOfWeek = parseDraftCronField(dowExpr, 0, 7, true);
+  if (!hours || !daysOfMonth || !months || !daysOfWeek) return null;
+  return {
+    normalized,
+    minute,
+    hours,
+    daysOfMonth,
+    months,
+    daysOfWeek,
+    domExpr,
+    monthExpr,
+    dowExpr,
+  };
+}
+
 /**
  * Mirrors `@ludy/kernel-contract`'s `validateRoutineSchedule` rule:
  * enforces 5-field cron with a single exact integer minute 0..59 (minimum 60-minute cadence).
  */
 export function isValidVyRoutineDraftCron(cron: string | null | undefined): boolean {
-  if (!cron) return false;
-  const normalized = cron.trim().replace(/\s+/g, ' ');
-  if (normalized.length < 9 || normalized.length > 64) return false;
-  const parts = normalized.split(' ');
-  if (parts.length !== 5) return false;
-  const [minExpr, hourExpr, domExpr, monthExpr, dowExpr] = parts as [string, string, string, string, string];
-  if (!/^\d{1,2}$/.test(minExpr)) return false;
-  const minute = Number(minExpr);
-  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return false;
-  const hours = parseDraftCronField(hourExpr, 0, 23);
-  const doms = parseDraftCronField(domExpr, 1, 31);
-  const months = parseDraftCronField(monthExpr, 1, 12);
-  const dows = parseDraftCronField(dowExpr, 0, 7, true);
-  return Boolean(hours && doms && months && dows);
+  return parseVyRoutineDraftCron(cron) !== null;
+}
+
+function isWeekdaysDowSet(daysOfWeek: ReadonlySet<number>): boolean {
+  return (
+    daysOfWeek.size === 5 &&
+    daysOfWeek.has(1) &&
+    daysOfWeek.has(2) &&
+    daysOfWeek.has(3) &&
+    daysOfWeek.has(4) &&
+    daysOfWeek.has(5)
+  );
+}
+
+/**
+ * Verifies that a preset scheduleKind ('daily', 'weekdays', 'weekly', 'monthly') matches the
+ * parsed cron fields (single exact hour, wildcard month, and matching dom/dow constraints) so
+ * human summaries and schedule badges never contradict `computeNextRoutineRunAt` (#13565).
+ */
+function isPresetScheduleKindConsistentWithCron(
+  scheduleKind: Exclude<VyRoutineDraftScheduleKind, 'manual' | 'custom_cron'>,
+  parsed: ParsedDraftCron,
+): boolean {
+  if (parsed.hours.size !== 1 || parsed.monthExpr !== '*') {
+    return false;
+  }
+  if (scheduleKind === 'daily') {
+    return parsed.domExpr === '*' && parsed.dowExpr === '*';
+  }
+  if (scheduleKind === 'weekdays') {
+    return parsed.domExpr === '*' && isWeekdaysDowSet(parsed.daysOfWeek);
+  }
+  if (scheduleKind === 'weekly') {
+    return parsed.domExpr === '*' && parsed.daysOfWeek.size === 1;
+  }
+  return parsed.dowExpr === '*' && parsed.daysOfMonth.size === 1;
 }
 
 function pad2(n: number): string {
@@ -488,58 +550,63 @@ export function formatVyRoutineDraftScheduleSummary(
   if (scheduleKind === 'manual' || !cronExpr) {
     return locale === 'en' ? `Manual run only (${timezone})` : `Chỉ chạy thủ công (${timezone})`;
   }
-  const parts = cronExpr.trim().split(/\s+/);
-  const minPart = parts[0] ?? '';
-  const hourPart = parts[1] ?? '';
-  const dom = parts[2] ?? '*';
-  const dow = parts[4] ?? '*';
-  const exactMin = /^\d{1,2}$/.test(minPart) ? Number(minPart) : Number.NaN;
-  const exactHour = /^\d{1,2}$/.test(hourPart) ? Number(hourPart) : Number.NaN;
-  if (!Number.isInteger(exactMin) || !Number.isInteger(exactHour) || exactHour < 0 || exactHour > 23) {
-    return locale === 'en'
-      ? `Custom schedule (${cronExpr}, ${timezone})`
-      : `Lịch tùy chỉnh (${cronExpr}, ${timezone})`;
+  const parsed = parseVyRoutineDraftCron(cronExpr);
+  const displayCron = parsed?.normalized ?? cronExpr.trim().replace(/\s+/g, ' ');
+  const customFallback =
+    locale === 'en'
+      ? `Custom schedule (${displayCron}, ${timezone})`
+      : `Lịch tùy chỉnh (${displayCron}, ${timezone})`;
+
+  if (!parsed || parsed.hours.size !== 1) {
+    return customFallback;
   }
-  const timeStr = `${pad2(exactHour)}:${pad2(exactMin)}`;
+
+  const exactHour = parsed.hours.values().next().value!;
+  const timeStr = `${pad2(exactHour)}:${pad2(parsed.minute)}`;
   const weekdayMap = locale === 'en' ? EN_WEEKDAYS : VI_WEEKDAYS;
 
-  if (scheduleKind === 'daily') {
-    return locale === 'en' ? `Daily at ${timeStr} (${timezone})` : `Hàng ngày lúc ${timeStr} (${timezone})`;
-  }
-  if (scheduleKind === 'weekdays') {
+  if (scheduleKind !== 'custom_cron') {
+    if (!isPresetScheduleKindConsistentWithCron(scheduleKind, parsed)) {
+      return customFallback;
+    }
+    if (scheduleKind === 'daily') {
+      return locale === 'en' ? `Daily at ${timeStr} (${timezone})` : `Hàng ngày lúc ${timeStr} (${timezone})`;
+    }
+    if (scheduleKind === 'weekdays') {
+      return locale === 'en'
+        ? `Mon - Fri at ${timeStr} (${timezone})`
+        : `Thứ 2 - Thứ 6 lúc ${timeStr} (${timezone})`;
+    }
+    if (scheduleKind === 'weekly') {
+      const dayIdx = parsed.daysOfWeek.values().next().value!;
+      const dayLabel = weekdayMap[dayIdx] ?? weekdayMap[1]!;
+      return locale === 'en'
+        ? `Every ${dayLabel} at ${timeStr} (${timezone})`
+        : `${dayLabel} hàng tuần lúc ${timeStr} (${timezone})`;
+    }
+    const domNum = parsed.daysOfMonth.values().next().value!;
     return locale === 'en'
-      ? `Mon - Fri at ${timeStr} (${timezone})`
-      : `Thứ 2 - Thứ 6 lúc ${timeStr} (${timezone})`;
+      ? `Day ${domNum} every month at ${timeStr} (${timezone})`
+      : `Ngày ${domNum} hàng tháng lúc ${timeStr} (${timezone})`;
   }
-  if (scheduleKind === 'weekly' && /^[0-7]$/.test(dow)) {
-    const dayIdx = Number(dow) === 7 ? 0 : Number(dow);
-    const dayLabel = weekdayMap[dayIdx] ?? weekdayMap[1]!;
-    return locale === 'en'
-      ? `Every ${dayLabel} at ${timeStr} (${timezone})`
-      : `${dayLabel} hàng tuần lúc ${timeStr} (${timezone})`;
-  }
-  if (scheduleKind === 'monthly' && /^\d{1,2}$/.test(dom)) {
-    return locale === 'en'
-      ? `Day ${Number(dom)} every month at ${timeStr} (${timezone})`
-      : `Ngày ${Number(dom)} hàng tháng lúc ${timeStr} (${timezone})`;
-  }
-  if (/^[0-7](?:,[0-7])+$/.test(dow)) {
-    const labels = dow
-      .split(',')
-      .map((d) => {
-        const idx = Number(d) === 7 ? 0 : Number(d);
-        return weekdayMap[idx] ?? '';
-      })
-      .filter(Boolean);
+
+  if (parsed.domExpr === '*' && parsed.monthExpr === '*' && /^[0-7](?:,[0-7])+$/.test(parsed.dowExpr)) {
+    const seenDays = new Set<number>();
+    const labels: string[] = [];
+    for (const token of parsed.dowExpr.split(',')) {
+      const idx = Number(token) === 7 ? 0 : Number(token);
+      if (seenDays.has(idx)) continue;
+      seenDays.add(idx);
+      const label = weekdayMap[idx];
+      if (label) labels.push(label);
+    }
     if (labels.length > 0) {
       return locale === 'en'
         ? `${labels.join(', ')} at ${timeStr} (${timezone})`
         : `${labels.join(', ')} lúc ${timeStr} (${timezone})`;
     }
   }
-  return locale === 'en'
-    ? `Custom schedule (${cronExpr}, ${timezone})`
-    : `Lịch tùy chỉnh (${cronExpr}, ${timezone})`;
+  return customFallback;
 }
 
 function foldVietnamese(text: string): string {
@@ -1034,13 +1101,20 @@ export function validateVyRoutineDraftAiOutput(
   }
 
   // Strict schedule validation: manual -> null, scheduled -> valid >= 60-min 5-field cron.
+  // Cross-check preset scheduleKind against cronExpr fields so mismatched AI presets downgrade
+  // to 'custom_cron' instead of rendering a misleading preset badge or summary (#13565).
+  let scheduleKind: VyRoutineDraftScheduleKind = data.scheduleKind;
   let cronExpr: string | null = null;
-  if (data.scheduleKind === 'manual') {
+  if (scheduleKind === 'manual') {
     if (data.cronExpr !== null && data.cronExpr.trim() !== '') return null;
     cronExpr = null;
   } else {
-    if (!isValidVyRoutineDraftCron(data.cronExpr)) return null;
-    cronExpr = data.cronExpr!.trim().replace(/\s+/g, ' ');
+    const parsedCron = parseVyRoutineDraftCron(data.cronExpr);
+    if (!parsedCron) return null;
+    cronExpr = parsedCron.normalized;
+    if (scheduleKind !== 'custom_cron' && !isPresetScheduleKindConsistentWithCron(scheduleKind, parsedCron)) {
+      scheduleKind = 'custom_cron';
+    }
   }
 
   // Validate timezone; default cleanly to input.timezone or Asia/Ho_Chi_Minh.
@@ -1086,12 +1160,12 @@ export function validateVyRoutineDraftAiOutput(
   if (coworkerPlan.length === 0) return null;
 
   const coworkers = deriveCoworkersFromPlan(coworkerPlan);
-  const scheduleSummary = formatVyRoutineDraftScheduleSummary(data.scheduleKind, cronExpr, timezone, locale);
+  const scheduleSummary = formatVyRoutineDraftScheduleSummary(scheduleKind, cronExpr, timezone, locale);
 
   return {
     title,
     description,
-    scheduleKind: data.scheduleKind,
+    scheduleKind,
     cronExpr,
     scheduleSummary,
     timezone,
