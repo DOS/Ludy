@@ -473,10 +473,16 @@ suite('tax risk audit Pair 6 cash threshold and exact unusual-entry counts (#835
          VALUES ($1, $2, $3, $4, 'failed.xlsx', 'application/octet-stream', 10, 'upload')`,
         [orgId, fileId, sha, `org/${orgId}/${sha}`],
       );
+      const failedListRow = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.portal_invoice_list (org_id, legal_entity_id, period, file_id, filename, direction)
+           VALUES ($1, $2, '2026-07', $3, 'failed.xlsx', 'purchase') RETURNING id`,
+          [orgId, entityFailedPortal, fileId],
+        )
+      ).rows[0]!;
       await c.query(
-        `INSERT INTO ludy_finance.portal_invoice_list (org_id, legal_entity_id, period, file_id, filename, direction, status, recorded_at, error)
-         VALUES ($1, $2, '2026-07', $3, 'failed.xlsx', 'purchase', 'failed', pg_catalog.now(), 'parse error')`,
-        [orgId, entityFailedPortal, fileId],
+        `UPDATE ludy_finance.portal_invoice_list SET status = 'failed', recorded_at = pg_catalog.now(), error = 'parse error' WHERE id = $1`,
+        [failedListRow.id],
       );
       await c.query(
         `INSERT INTO ludy_finance.document_request (org_id, legal_entity_id, recipient_name, channel, status, due_date, created_by)
