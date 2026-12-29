@@ -29,6 +29,7 @@ import { booksOn, regimeOf } from './books.ts';
 import {
   CustomsTieOutError,
   buildCustomsDraftVouchers,
+  classifyCustomsGntReceipt,
   computeCustomsVat01Defaults,
   reconcileCustomsImportVat,
   selectCustomsDraftByKind,
@@ -694,6 +695,44 @@ export const customsStageProposalCommand = defineCommand({
     const remImportVat = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportVatVnd).minus(ledger.tb33312PeriodCredit));
     const remImportDuty = Decimal.max(0, new Decimal(reconciled.totals.vnaccsImportDutyVnd).minus(ledger.tb3333PeriodCredit));
     const remPaidVat = Decimal.max(0, new Decimal(reconciled.totals.gntImportVatPaidVnd).minus(ledger.tb33312PeriodDebit));
+
+    // Refuse staging a single combined GNT 1702 payment voucher when matched receipts span multiple dates.
+    if (input.draftKind === 'import_vat_payment' && input.gntReceipts && input.gntReceipts.length > 0) {
+      const importDeclNos = new Set(
+        input.declarations
+          .filter(
+            (d) =>
+              d.direction === 'import' &&
+              d.clearanceDate >= period.from &&
+              d.clearanceDate <= period.to,
+          )
+          .map((d) => d.declarationNo.trim()),
+      );
+      const matchedDates = new Set(
+        input.gntReceipts
+          .filter((r) => {
+            if (r.paymentDate < period.from || r.paymentDate > period.to) return false;
+            if (classifyCustomsGntReceipt(r, importDeclNos) !== 'import_vat') return false;
+            return !r.declarationNo || importDeclNos.has(r.declarationNo.trim());
+          })
+          .map((r) => r.paymentDate),
+      );
+      if (matchedDates.size > 1) {
+        throw new DomainError(
+          'MULTIPLE_PAYMENT_DATES',
+          422,
+          'Verified GNT 1702 receipts span multiple payment dates; stage each payment date separately so bank balances stay accurate.',
+        );
+      }
+      const onlyDate = [...matchedDates][0];
+      if (onlyDate && input.entryDate !== onlyDate) {
+        throw new DomainError(
+          'PAYMENT_DATE_MISMATCH',
+          422,
+          `GNT 1702 payment draft entryDate (${input.entryDate}) must match receipt paymentDate (${onlyDate}).`,
+        );
+      }
+    }
 
     const drafts = buildCustomsDraftVouchers({
       period: input.period,

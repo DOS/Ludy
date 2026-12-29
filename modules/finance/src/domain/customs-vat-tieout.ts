@@ -836,13 +836,14 @@ export function reconcileCustomsImportVat(input: {
   const remImportVat = Decimal.max(0, roundVnd(vnaccsVat).minus(tb33312Credit));
   const remImportDuty = Decimal.max(0, roundVnd(vnaccsDuty).minus(tb3333Credit));
   const remPaidVat = Decimal.max(0, roundVnd(gntVat).minus(tb33312Debit));
-  // Default GNT payment draft date to the earliest verified 1702 receipt payment date.
-  const earliestPaymentDate =
-    matchedVatDates.length > 0 ? [...matchedVatDates].sort(cmpCodeUnits)[0] : undefined;
+  // Only default paymentEntryDate when all verified 1702 receipts share a single paymentDate;
+  // when receipts span multiple dates, fall back to periodTo in preview (stage_proposal refuses ambiguous multi-date batching).
+  const distinctPaymentDates = [...new Set(matchedVatDates)].sort(cmpCodeUnits);
+  const singlePaymentDate = distinctPaymentDates.length === 1 ? distinctPaymentDates[0] : undefined;
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,
     entryDate: periodInfo.to,
-    ...(earliestPaymentDate ? { paymentEntryDate: earliestPaymentDate } : {}),
+    ...(singlePaymentDate ? { paymentEntryDate: singlePaymentDate } : {}),
     regime: input.regime,
     vnaccsImportVatVnd: canonical(remImportVat),
     vnaccsImportDutyVnd: canonical(remImportDuty),

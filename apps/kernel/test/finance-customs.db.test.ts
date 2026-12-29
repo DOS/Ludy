@@ -294,10 +294,31 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
       budgetSubCode: '1702',
       amount: '10500000',
     };
-    const payStage = await rpc('financeCustoms/stageProposal', token, {
+    const multiDateStage = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-09-20',
+      declarations: parsed.declarations,
+      gntReceipts: [
+        { ...gntPaid, id: 'gnt-1702-a', receiptNo: 'GNT-1702-A', paymentDate: '2026-09-19', amount: '5000000' },
+        { ...gntPaid, id: 'gnt-1702-b', receiptNo: 'GNT-1702-B', paymentDate: '2026-09-20', amount: '5500000' },
+      ],
+    });
+    expect(multiDateStage.status).toBe(422);
+
+    const wrongDateStage = await rpc('financeCustoms/stageProposal', token, {
       period: '2026-09',
       draftKind: 'import_vat_payment',
       entryDate: '2026-09-30',
+      declarations: parsed.declarations,
+      gntReceipts: [gntPaid],
+    });
+    expect(wrongDateStage.status).toBe(422);
+
+    const payStage = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-09-20',
       declarations: parsed.declarations,
       gntReceipts: [gntPaid],
     });
