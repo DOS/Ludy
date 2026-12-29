@@ -546,5 +546,40 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // A bare mention referenced inside an already-claimed clause must not inherit the next clause's R3 action.
+    const referredThenR3Msg = '@Dy gửi báo giá cho @Vy; @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(referredThenR3Msg, 'gm')).toBe('gửi báo giá cho');
+    expect(extractCoworkerSegment(referredThenR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenR3Msg, 'gm'))).not.toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const referredThenSuffixR3Msg = '@Dy gửi báo giá cho @Vy; chuyển khoản 5 triệu @Ly';
+    expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm')).toBe('gửi báo giá cho');
+    expect(extractCoworkerSegment(referredThenSuffixR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenSuffixR3Msg, 'gm'))).not.toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(referredThenSuffixR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Bare leading read verb must not split when its object happens to start with another read keyword.
+    const bareReadVerbSharedMsg = 'Kiểm tra @Ly và @Dy báo cáo doanh thu';
+    expect(extractCoworkerSegment(bareReadVerbSharedMsg, 'finance')).toBe('Kiểm tra; báo cáo doanh thu');
+    expect(extractCoworkerSegment(bareReadVerbSharedMsg, 'sales')).toBe('Kiểm tra; báo cáo doanh thu');
+
+    // Text after a closing code fence stays on its own line so the fence remains valid Markdown.
+    const textAfterFenceMsg = '@Vy xem code:\n```\nx\n```\nrồi giải thích\n@Dy gửi báo giá';
+    expect(extractCoworkerSegment(textAfterFenceMsg, 'gm')).toBe('xem code\n```\nx\n```\nrồi giải thích');
+    expect(extractCoworkerSegment(textAfterFenceMsg, 'sales')).toBe('gửi báo giá');
   });
 });

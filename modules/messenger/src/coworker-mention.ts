@@ -333,6 +333,16 @@ function isIndependentActionClause(text: string): boolean {
   return READ_OR_DRAFT_ONLY_RE.test(norm);
 }
 
+function isSplittableLeadingAction(text: string): boolean {
+  if (detectR2R3ActionIntent(text) !== null) return true;
+  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  if (!READ_OR_DRAFT_ONLY_RE.test(norm)) return false;
+  // Require an object beyond the bare read/draft verb and polite fillers so
+  // "Kiểm tra @Ly và @Dy báo cáo doanh thu" stays shared instead of splitting.
+  const withoutVerb = norm.replace(READ_OR_DRAFT_ONLY_RE, '').trim();
+  return !isTrivialTrailingText(withoutVerb);
+}
+
 function actionIntentRank(intent: CoworkerActionIntent | null): number {
   if (!intent) return 0;
   if (intent.risk === 'R3' && intent.category === 'money') return 3;
@@ -345,9 +355,10 @@ function joinCoworkerSegments(segments: readonly string[]): string {
   let out = segments[0]!;
   for (let i = 1; i < segments.length; i += 1) {
     const next = segments[i]!;
-    // Keep fenced code blocks at the start of a line so Markdown fences stay valid.
-    const startsWithFence = /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(next);
-    out += startsWithFence ? `\n${next}` : `; ${next}`;
+    // Keep fenced code blocks bounded by newlines so opening and closing fences stay valid Markdown.
+    const nextStartsFence = /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(next);
+    const prevEndsFence = /(?:^|\n)[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*$/.test(out);
+    out += nextStartsFence || prevEndsFence ? `\n${next}` : `; ${next}`;
   }
   return out.trim();
 }
@@ -572,7 +583,7 @@ export function extractCoworkerSegment(
         gStart === 0 &&
         gHasUnclaimedLeading &&
         gHasTrailing &&
-        isIndependentActionClause([...pendingText, gLeading].join('; ')) &&
+        isSplittableLeadingAction(joinCoworkerSegments([...pendingText, gLeading])) &&
         isIndependentActionClause(gTrailing)
           ? findActionSplitIndex(nfc, groupSpans, gTrailingRaw)
           : -1;
@@ -589,7 +600,7 @@ export function extractCoworkerSegment(
           pendingText = [];
         }
         earlierParts.push(gLeading);
-        addFor(earlierKeys, earlierParts.join('; '));
+        addFor(earlierKeys, joinCoworkerSegments(earlierParts));
         addFor(laterKeys, gTrailing);
         lastActiveKeys = laterKeys;
         pendingMentions = new Set();
@@ -608,12 +619,12 @@ export function extractCoworkerSegment(
         const semiParts: string[] = [...consumedPending];
         if (gHasUnclaimedLeading) semiParts.push(gLeading);
         if (gHasTrailing) semiParts.push(gTrailing);
-        const semiJoined = semiParts.join('; ');
+        const semiJoined = joinCoworkerSegments(semiParts);
         let chosen = semiJoined;
         // Space-join only the two halves surrounding inline mentions (keeping pending lines separated by '; ')
         // and prefer it whenever it surfaces a strictly higher-risk R2/R3 intent (R3 money > R3 spend > R2 > null).
         if (gHasUnclaimedLeading && gHasTrailing) {
-          const inlineJoined = [...consumedPending, `${gLeading} ${gTrailing}`].join('; ');
+          const inlineJoined = joinCoworkerSegments([...consumedPending, `${gLeading} ${gTrailing}`]);
           if (
             actionIntentRank(detectR2R3ActionIntent(inlineJoined)) >
             actionIntentRank(detectR2R3ActionIntent(semiJoined))
@@ -624,10 +635,17 @@ export function extractCoworkerSegment(
         addFor(targetKeys, chosen);
         lastActiveKeys = targetKeys;
       } else if (pendingText.length > 0) {
-        addFor(groupKeys, pendingText.join('; '));
+        addFor(groupKeys, joinCoworkerSegments(pendingText));
         lastActiveKeys = groupKeys;
         pendingMentions = new Set();
         pendingText = [];
+      } else if (gStart > 0 && prevHasTrailing) {
+        // Bare mention inside an already-claimed clause (e.g. "@Dy gửi báo giá cho @Vy; @Ly chuyển khoản 5 triệu"):
+        // bind it to this clause's preceding text rather than leaking it into the next clause via pendingMentions.
+        if (!isTrivialTrailingText(gLeading)) {
+          addFor(groupKeys, gLeading);
+          lastActiveKeys = groupKeys;
+        }
       } else {
         for (const k of groupKeys) pendingMentions.add(k);
       }
