@@ -303,6 +303,20 @@ export function extractCoworkerPrompt(
 }
 
 const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
+const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
+const TAIL_PARTICLE_SET = new Set([
+  'nhe',
+  'nha',
+  'a',
+  'voi',
+  'di',
+  'nao',
+  'please',
+  'pls',
+  'plz',
+  'thanks',
+]);
+const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
 
 function cleanSegmentText(text: string): string {
   return text
@@ -321,11 +335,25 @@ function isConnectorOnlySegment(cleaned: string): boolean {
   return CONNECTOR_ONLY_RE.test(normCheck);
 }
 
+function isTrivialTrailingText(cleaned: string): boolean {
+  if (cleaned.length === 0) return true;
+  const norm = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+  if (norm.length === 0 || CONNECTOR_ONLY_RE.test(norm) || PUNCT_ONLY_RE.test(norm)) return true;
+  const withoutPhrases = norm.replace(TAIL_PHRASE_RE, ' ');
+  const tokens = withoutPhrases
+    .replace(/[.!?,;:/&+\-()]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.length === 0 || tokens.every((tok) => TAIL_PARTICLE_SET.has(tok));
+}
+
 /**
  * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
  * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
  * Adjacent mentions sharing a single instruction (e.g. "@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá") receive only
- * their shared clause, bounded by the next non-adjacent coworker mention.
+ * their shared clause, bounded by the next non-adjacent coworker mention. When a group has no real trailing clause
+ * (empty, punctuation-only, or polite closing particles), falls back to the unclaimed leading text before the group.
  */
 export function extractCoworkerSegment(
   body: string,
@@ -343,6 +371,8 @@ export function extractCoworkerSegment(
 
   interface MentionGroup {
     keys: Set<MessengerCoworkerKey>;
+    prevGroupEnd: number;
+    firstSpanStart: number;
     lastSpanEnd: number;
     nextGroupStart: number;
   }
@@ -350,7 +380,8 @@ export function extractCoworkerSegment(
   const groups: MentionGroup[] = [];
   let groupStartIdx = 0;
   while (groupStartIdx < allSpans.length) {
-    const keys = new Set<MessengerCoworkerKey>([allSpans[groupStartIdx]!.key]);
+    const firstSpan = allSpans[groupStartIdx]!;
+    const keys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
@@ -362,9 +393,12 @@ export function extractCoworkerSegment(
       break;
     }
     const lastSpan = allSpans[groupEndIdx]!;
+    const prevSpan = groupStartIdx > 0 ? allSpans[groupStartIdx - 1] : undefined;
     const nextSpan = allSpans[groupEndIdx + 1];
     groups.push({
       keys,
+      prevGroupEnd: prevSpan ? prevSpan.end : 0,
+      firstSpanStart: firstSpan.start,
       lastSpanEnd: lastSpan.end,
       nextGroupStart: nextSpan ? nextSpan.start : nfc.length,
     });
@@ -372,13 +406,25 @@ export function extractCoworkerSegment(
   }
 
   const segments: string[] = [];
+  let prevGroupHasTrailing = false;
   for (const group of groups) {
-    if (!group.keys.has(coworkerKey)) continue;
-    const rawSlice = nfc.slice(group.lastSpanEnd, group.nextGroupStart);
-    const cleaned = cleanSegmentText(rawSlice);
-    if (!isConnectorOnlySegment(cleaned)) {
-      segments.push(cleaned);
+    const trailingRaw = nfc.slice(group.lastSpanEnd, group.nextGroupStart);
+    const trailingCleaned = cleanSegmentText(trailingRaw);
+    const hasTrailing = !isTrivialTrailingText(trailingCleaned);
+
+    if (group.keys.has(coworkerKey)) {
+      if (hasTrailing) {
+        segments.push(trailingCleaned);
+      } else if (!prevGroupHasTrailing) {
+        const leadingRaw = nfc.slice(group.prevGroupEnd, group.firstSpanStart);
+        const leadingCleaned = cleanSegmentText(leadingRaw);
+        if (!isTrivialTrailingText(leadingCleaned)) {
+          segments.push(leadingCleaned);
+        }
+      }
     }
+
+    prevGroupHasTrailing = hasTrailing;
   }
 
   if (segments.length > 0) {
@@ -387,7 +433,7 @@ export function extractCoworkerSegment(
     return segments.join('; ').trim();
   }
 
-  // No clause followed any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.
+  // No clause matched any mention group for this coworker (e.g. trailing bare mentions): strip all coworker mentions.
   const shared = removeSpansPreservingText(nfc, allSpans);
   return shared.length > 0 ? shared : body.trim();
 }

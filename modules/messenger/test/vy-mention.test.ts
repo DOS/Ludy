@@ -247,5 +247,52 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(newlineMsg, 'gm')).toBe('tóm tắt doanh thu');
     expect(extractCoworkerSegment(newlineMsg, 'finance')).toBe('tóm tắt doanh thu');
     expect(extractCoworkerSegment(newlineMsg, 'sales')).toBe('gửi báo giá');
+
+    // Instructions written before a mention group are preserved when followed only by punctuation or closing particles.
+    const trailingPunctMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly.';
+    expect(extractCoworkerSegment(trailingPunctMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(trailingPunctMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingPunctMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingPunctMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const trailingParticleMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly nhé';
+    expect(extractCoworkerSegment(trailingParticleMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(trailingParticleMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingParticleMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingParticleMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const leadingGroupThenOtherMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly giúp nhé; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(leadingGroupThenOtherMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(leadingGroupThenOtherMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(leadingGroupThenOtherMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingGroupThenOtherMsg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingGroupThenOtherMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingGroupThenOtherMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const dotBoundedMsg = 'Chuyển khoản 5 triệu cho ABC @Vy @Ly. @Dy gửi báo giá';
+    expect(extractCoworkerSegment(dotBoundedMsg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(dotBoundedMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(dotBoundedMsg, 'sales')).toBe('gửi báo giá');
   });
 });
