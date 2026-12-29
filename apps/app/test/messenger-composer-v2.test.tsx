@@ -382,6 +382,13 @@ describe('messenger-markdown pure helpers (#13701)', () => {
     });
     // Does not jump over a new bold span when prior openers are balanced (even count).
     expect(insertMentionInsideFormatMarkers('**a** @**b**', 6, 7, 'Vy')).toBeNull();
+    // Ignores `* ` bullet prefixes so parity checks stay exact on bullet lines.
+    expect(insertMentionInsideFormatMarkers('* item *@*', 8, 9, 'Vy')).toEqual({
+      nextText: '* item *@Vy* ',
+      nextCursor: 13,
+      token: '@Vy',
+    });
+    expect(insertMentionInsideFormatMarkers('* @*b*', 2, 3, 'Vy')).toBeNull();
     // Respects maxLength.
     expect(insertMentionInsideFormatMarkers('**@**', 2, 3, 'Vy', 6)).toBeNull();
   });
@@ -450,6 +457,38 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       start: 0,
       end: 15,
     });
+
+    // Intraword or unbalanced openers never swallow or disable later valid spans on the same line.
+    expect(parseMessengerInlineNodes('dài*rộng*cao là *quan trọng*')).toEqual([
+      { kind: 'text', text: 'dài*rộng*cao là ' },
+      { kind: 'italic', children: [{ kind: 'text', text: 'quan trọng' }] },
+    ]);
+    expect(parseMessengerInlineNodes('a*b and *c*')).toEqual([
+      { kind: 'text', text: 'a*b and ' },
+      { kind: 'italic', children: [{ kind: 'text', text: 'c' }] },
+    ]);
+    expect(parseMessengerInlineNodes('a**b and **c**')).toEqual([
+      { kind: 'text', text: 'a**b and ' },
+      { kind: 'bold', children: [{ kind: 'text', text: 'c' }] },
+    ]);
+    expect(parseMessengerInlineNodes('foo**bar**baz and **x**')).toEqual([
+      { kind: 'text', text: 'foo**bar**baz and ' },
+      { kind: 'bold', children: [{ kind: 'text', text: 'x' }] },
+    ]);
+    expect(parseMessengerInlineNodes('**Lưu ý: **quan trọng** và **gấp**')).toEqual([
+      { kind: 'text', text: '**Lưu ý: ' },
+      { kind: 'bold', children: [{ kind: 'text', text: 'quan trọng' }] },
+      { kind: 'text', text: ' và ' },
+      { kind: 'bold', children: [{ kind: 'text', text: 'gấp' }] },
+    ]);
+    expect(parseMessengerInlineNodes('foo~~bar~~baz and ~~x~~')).toEqual([
+      { kind: 'text', text: 'foo~~bar~~baz and ' },
+      { kind: 'strike', children: [{ kind: 'text', text: 'x' }] },
+    ]);
+    expect(parseMessengerInlineNodes('**a****b**')).toEqual([
+      { kind: 'bold', children: [{ kind: 'text', text: 'a' }] },
+      { kind: 'bold', children: [{ kind: 'text', text: 'b' }] },
+    ]);
   });
 
   it('masks cross-block inline code ranges with exact parity to stripMarkdownCodePreservingOffsets (#13718)', () => {
