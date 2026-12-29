@@ -244,7 +244,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
         `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, phone, address, job_title, status, ended_on, erased_at, bank_code, created_by)
          VALUES
            ($1, $2, $3, $4, $5, $6, $7, 'active', NULL, NULL, 'VCB', $8),
-           ($1, $20, $3, 'Resolved Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
+           ($1, $19, $3, 'Resolved Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $9, $3, 'Pre Exit Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $10, $3, 'Disclosed Exit Emp', NULL, NULL, NULL, 'ended', $11, NULL, NULL, $8),
            ($1, $12, $3, 'Erased Emp', NULL, NULL, NULL, 'ended', $11, now(), NULL, $8),

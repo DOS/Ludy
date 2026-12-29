@@ -65602,6 +65602,11 @@ export const en = {
         reopen_item: 'Reopen a completed employee journey checklist item',
         self_list: 'List my own non-sensitive onboarding or exit checklist items',
       },
+      mcp: {
+        journey_gaps: 'Count missing onboarding and disclosed exit journey steps via MCP (PDPL-safe aggregates)',
+        lifecycle_alerts: 'List probation-end and contract-expiry alerts via MCP (E1..En aliases and day buckets only)',
+        pending_approvals: 'Count pending HR approval requests via MCP (aggregate counts only)',
+      },
       onboarding: {
         approve: 'Approve an employee onboarding confirmation and apply profile updates',
         list: 'List pending onboarding submissions for HR review',

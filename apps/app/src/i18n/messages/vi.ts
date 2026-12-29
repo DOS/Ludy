@@ -65635,6 +65635,11 @@ export const vi = {
         reopen_item: 'Mở lại một mục checklist hành trình đã hoàn thành',
         self_list: 'Xem danh sách checklist hành trình của riêng tôi (chỉ mục không nhạy cảm)',
       },
+      mcp: {
+        journey_gaps: 'Đếm số bước hành trình hội nhập và nghỉ việc còn thiếu qua MCP (ẩn danh, bỏ mục nhạy cảm)',
+        lifecycle_alerts: 'Xem cảnh báo hết thử việc và hết hạn hợp đồng qua MCP (mã ẩn danh E1..En và nhóm ngày)',
+        pending_approvals: 'Đếm số đơn nhân sự chờ duyệt qua MCP (chỉ trả số lượng tổng hợp)',
+      },
       onboarding: {
         approve: 'Duyệt phiếu xác nhận thông tin nhận việc và cập nhật hồ sơ nhân viên',
         list: 'Xem danh sách phiếu xác nhận nhận việc chờ duyệt',
