@@ -159,6 +159,7 @@ export interface NoteImageInsertHistory {
   applied: AppliedNoteImageEdit[];
   lastAppliedIdx: number;
   lastCaret: number;
+  selectionChanged: boolean;
 }
 
 function shiftRangePastAppliedEdits(
@@ -218,13 +219,18 @@ export function insertNoteImageMarkdownBatch(
       history: priorHistory ?? null,
     };
   }
+  const selectionMatchesPriorCaret =
+    liveSelection === null ||
+    (liveSelection.start === priorHistory?.lastCaret && liveSelection.end === priorHistory?.lastCaret);
   const usePrior =
     priorHistory != null &&
     priorHistory.resultBody === body &&
-    items[0]?.range?.sourceBody !== body;
+    items[0]?.range?.sourceBody !== body &&
+    selectionMatchesPriorCaret;
   const baseBody = usePrior ? priorHistory.baseBody : body;
   const applied: AppliedNoteImageEdit[] = usePrior ? priorHistory.applied.map((e) => ({ ...e })) : [];
   let lastAppliedIdx = usePrior ? priorHistory.lastAppliedIdx : -1;
+  let selectionChanged = usePrior ? priorHistory.selectionChanged : false;
   let currentValue = body;
   let caret = usePrior ? priorHistory.lastCaret : (liveSelection?.end ?? body.length);
   let inserted = false;
@@ -238,10 +244,22 @@ export function insertNoteImageMarkdownBatch(
 
     if (!usePrior && idx === 0) {
       const resolved = resolveNoteImageInsertRange(currentValue, item.range, liveSelection);
+      if (item.range) {
+        const len = currentValue.length;
+        const pStart = Math.max(0, Math.min(Math.min(item.range.start, item.range.end), len));
+        const pEnd = Math.max(0, Math.min(Math.max(item.range.start, item.range.end), len));
+        if (resolved.start !== pStart || resolved.end !== pEnd) {
+          selectionChanged = true;
+        }
+      }
       atStart = resolved.start;
       atEnd = resolved.end;
       trackedOrig = resolved;
-    } else if (item.range && (item.range.sourceBody === undefined || item.range.sourceBody === baseBody)) {
+    } else if (
+      !selectionChanged &&
+      item.range &&
+      (item.range.sourceBody === undefined || item.range.sourceBody === baseBody)
+    ) {
       const shifted = shiftRangePastAppliedEdits(item.range, baseBody.length, currentValue.length, applied);
       atStart = shifted.start;
       atEnd = shifted.end;
@@ -283,7 +301,7 @@ export function insertNoteImageMarkdownBatch(
     inserted = true;
   }
   const history: NoteImageInsertHistory | null = inserted
-    ? { baseBody, resultBody: currentValue, applied, lastAppliedIdx, lastCaret: caret }
+    ? { baseBody, resultBody: currentValue, applied, lastAppliedIdx, lastCaret: caret, selectionChanged }
     : (priorHistory ?? null);
   return { value: currentValue, caret, inserted, overflowed, history };
 }

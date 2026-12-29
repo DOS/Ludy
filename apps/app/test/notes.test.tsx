@@ -481,6 +481,34 @@ describe('note Markdown (#1671)', () => {
     );
     expect(seqFresh2.value).toBe(`${seq1.value}\n${secondMd}`);
 
+    // Codex review regression: when user selects [0, 5], pastes two images, then moves caret to end before uploads finish,
+    // neither completion may delete the old selection range.
+    const moved1 = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [{ markdown: firstMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: 16, end: 16 },
+      500,
+    );
+    expect(moved1.value).toBe(`alpha beta gamma\n${firstMd}`);
+    const moved2 = insertNoteImageMarkdownBatch(
+      moved1.value,
+      [{ markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: moved1.caret, end: moved1.caret },
+      500,
+      moved1.history,
+    );
+    expect(moved2.value).toBe(`alpha beta gamma\n${firstMd}\n${secondMd}`);
+
+    // If user moves the caret again after moved1, moved2 must insert at the new live caret without deleting [0, 5].
+    const movedAgain2 = insertNoteImageMarkdownBatch(
+      moved1.value,
+      [{ markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: 10, end: 10 },
+      500,
+      moved1.history,
+    );
+    expect(movedAgain2.value).toBe(`alpha beta\n${secondMd}\n gamma\n${firstMd}`);
+
     // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
     const partial = insertNoteImageMarkdownBatch(
       'hi',
