@@ -510,10 +510,11 @@ export interface ExtractedChannelLink {
 }
 
 const HTTP_LINK_RE = /https?:\/\/[^\s<>"]+/gi;
+const TRAILING_URL_DELIM_RE = /[.,;:!?'"`*_~]+$/;
 const MAX_EXTRACTED_LINKS = 100;
 
 function trimExtractedUrl(raw: string): string {
-  let url = raw.replace(/[.,;:!?'"`]+$/, '');
+  let url = raw.replace(TRAILING_URL_DELIM_RE, '');
   while (url.length > 0) {
     const last = url[url.length - 1];
     if (last === ')' || last === ']') {
@@ -521,7 +522,7 @@ function trimExtractedUrl(raw: string): string {
       const opens = url.split(openChar).length - 1;
       const closes = url.split(last).length - 1;
       if (closes > opens) {
-        url = url.slice(0, -1).replace(/[.,;:!?'"`]+$/, '');
+        url = url.slice(0, -1).replace(TRAILING_URL_DELIM_RE, '');
         continue;
       }
     }
