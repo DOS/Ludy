@@ -144,8 +144,9 @@ describe('date, amount, and row validation (#13683)', () => {
     // Native XLSX numeric cells always treat '.' as decimal.
     expect(parseImportAmount('1500.5', 'USD', 'number')).toEqual({ amount: '1500.5', negative: false });
     expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false });
-    // Ambiguous >= 4 integer digits + 3 trailing digits on text cells are rejected.
+    // Ambiguous >= 4 integer digits + 3 trailing digits or zero-prefixed "0.500" on text cells are rejected.
     expect(parseImportAmount('1000.000', 'VND', 'text')).toBeNull();
+    expect(parseImportAmount('0.500', 'USD', 'text')).toBeNull();
     expect(parseImportAmount('0', 'VND')).toBeNull();
     expect(parseImportAmount('100.5', 'VND')).toBeNull();
     expect(parseImportAmount('abc', 'VND')).toBeNull();

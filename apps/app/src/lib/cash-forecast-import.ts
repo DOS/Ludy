@@ -513,7 +513,7 @@ export function parseImportAmount(
       // (so USD "1,500" and EUR "1.500" become 1500 instead of silently truncating to 1.5).
       // Reject >= 4 integer digits with exactly 3 trailing digits on text cells as ambiguous (e.g. "1000.000").
       if (fracPart.length === 3) {
-        if (intPart.length >= 1 && intPart.length <= 3) canonicalText = `${intPart}${fracPart}`;
+        if (intPart.length >= 1 && intPart.length <= 3 && !/^0+$/.test(intPart)) canonicalText = `${intPart}${fracPart}`;
         else return null;
       } else {
         canonicalText = `${intPart}.${fracPart}`;

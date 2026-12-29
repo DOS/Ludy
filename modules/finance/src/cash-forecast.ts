@@ -727,6 +727,13 @@ async function openPit3335BalanceForPeriod(
         e.id AS entry_id,
         e.entry_date,
         e.reverses_entry_id,
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id
+            AND r.legal_entity_id = e.legal_entity_id
+            AND r.reverses_entry_id = e.id
+            AND r.entry_date <= ${today}::date
+        ) AS is_reversed,
         COALESCE(orig.entry_date, e.entry_date) AS effective_date,
         pg_catalog.sum(l.credit - l.debit) AS net_credit
       FROM ludy_finance.journal_line l
@@ -738,13 +745,14 @@ async function openPit3335BalanceForPeriod(
         AND l.legal_entity_id = ${entity}::uuid
         AND e.entry_date <= ${today}::date
         AND ${p3335}
-      GROUP BY e.id, e.entry_date, e.reverses_entry_id, orig.entry_date
+      GROUP BY e.org_id, e.legal_entity_id, e.id, e.entry_date, e.reverses_entry_id, orig.entry_date
     )
     SELECT
       COALESCE(pg_catalog.sum(net_credit) FILTER (WHERE effective_date <= ${periodEnd}::date), 0)::text AS accrued,
       COALESCE(pg_catalog.sum(-net_credit) FILTER (
         WHERE effective_date > ${periodEnd}::date
           AND reverses_entry_id IS NULL
+          AND NOT is_reversed
           AND net_credit < 0
       ), 0)::text AS settled_after
     FROM entry_net`.execute(ctx.trx);
