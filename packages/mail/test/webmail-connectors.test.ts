@@ -1403,7 +1403,7 @@ describe('@ludy/mail webmail connectors', () => {
     ]);
   });
 
-  it('never lets a folder a mail program added push out the usual one (#13790)', async () => {
+  it('keeps the usual folder of each kind ahead of one a mail program added (#13790)', async () => {
     const names = ['INBOX', 'Archive', 'Deleted Items', 'Deleted Messages', 'Junk', 'Sent', 'Sent Messages', 'Trash'];
     const { folders } = await listImapFolders({ plain: names.map((name) => `() "/" "${name}"`) });
     // The sync worker reads the first six.
