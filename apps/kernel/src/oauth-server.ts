@@ -303,7 +303,8 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   };
 
   const deleteGraceEntry = (entry: GraceCacheEntry): void => {
-    if (graceCache.get(entry.key) === entry) graceCache.delete(entry.key);
+    if (graceCache.get(entry.key) !== entry) return;
+    graceCache.delete(entry.key);
     removeFromIndex(entriesByOauthGrant, entry.grant.oauthGrantId, entry.key);
     removeFromIndex(entriesByAgentGrant, entry.grant.grantId, entry.key);
     removeEntryFromReturnedIndex(entriesByReturnedRefresh, entry.returnedRefreshKey, entry);
@@ -352,6 +353,7 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   // without extending the predecessor's original 30s deadline. Predecessors with a different resource/scope are dropped so
   // a retry never receives either a consumed refresh token or a token for a different scope/resource.
   const advancePredecessors = (consumedKey: string, nextKey: string, nextHash: Buffer, req: RefreshGraceRequest, grant: RefreshGrantCapture, body: Record<string, unknown>, expiresIn: number, createdAt: number): void => {
+    if (consumedKey === nextKey) return;
     const predecessors = entriesByReturnedRefresh.get(consumedKey);
     if (!predecessors) return;
     const currentNow = now();
@@ -507,32 +509,62 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
     Math.max(1, expiresIn - Math.floor(Math.max(0, now() - createdAt) / 1000));
 
   const serveVerifiedEntry = async (entry: GraceCacheEntry, flight?: InFlightRefresh): Promise<RefreshGraceOutcome> => {
-    let standing: StandingCheckResult;
-    try {
-      standing = await verifyRefreshGrantStanding(entry.grant, entry.returnedRefreshHash);
-    } catch {
-      return { kind: 'unavailable' };
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      // If the entry's current returned refresh token is actively rotating (R1 -> R2), wait for that flight to
+      // settle so advancePredecessors updates this entry before we check consumed_at in PostgreSQL.
+      const rotating = inFlight.get(entry.returnedRefreshKey);
+      if (rotating && rotating.clientId === entry.clientId && rotating.requestedResource === entry.requestedResource && rotating.requestedScope === entry.requestedScope) {
+        await rotating.promise;
+        if (entry.evicted || flight?.evicted) {
+          evictByOauthGrantId(entry.grant.oauthGrantId);
+          return INVALID_GRANT_OUTCOME;
+        }
+        if (now() >= entry.expiresAt) {
+          deleteGraceEntry(entry);
+          return { kind: 'bypass' };
+        }
+        if (graceCache.get(entry.key) !== entry) {
+          return { kind: 'bypass' };
+        }
+      }
+      const checkedHash = entry.returnedRefreshHash;
+      let standing: StandingCheckResult;
+      try {
+        standing = await verifyRefreshGrantStanding(entry.grant, checkedHash);
+      } catch {
+        return { kind: 'unavailable' };
+      }
+      if (standing === 'invalid_grant') {
+        evictByOauthGrantId(entry.grant.oauthGrantId);
+        return INVALID_GRANT_OUTCOME;
+      }
+      if (entry.evicted || flight?.evicted) {
+        evictByOauthGrantId(entry.grant.oauthGrantId);
+        return INVALID_GRANT_OUTCOME;
+      }
+      if (now() >= entry.expiresAt) {
+        deleteGraceEntry(entry);
+        return { kind: 'bypass' };
+      }
+      if (graceCache.get(entry.key) !== entry) {
+        return { kind: 'bypass' };
+      }
+      if (standing === 'refresh_consumed') {
+        // A concurrent R1 -> R2 rotation may have advanced this entry while our DB read was in flight.
+        if (!entry.returnedRefreshHash.equals(checkedHash)) continue;
+        // Or the rotation may still be in flight after consuming R1 in PostgreSQL.
+        const activeNext = inFlight.get(entry.returnedRefreshKey);
+        if (activeNext && activeNext.clientId === entry.clientId && activeNext.requestedResource === entry.requestedResource && activeNext.requestedScope === entry.requestedScope) continue;
+        deleteGraceEntry(entry);
+        return { kind: 'bypass' };
+      }
+      // If a newer rotation superseded checkedHash during our DB read, re-verify the new hash before returning.
+      if (!entry.returnedRefreshHash.equals(checkedHash)) continue;
+      return { kind: 'ok', status: 200, body: { ...entry.body, expires_in: remainingExpiresIn(entry.expiresIn, entry.createdAt) } };
     }
-    if (standing === 'invalid_grant') {
-      evictByOauthGrantId(entry.grant.oauthGrantId);
-      return INVALID_GRANT_OUTCOME;
-    }
-    if (entry.evicted || flight?.evicted) {
-      evictByOauthGrantId(entry.grant.oauthGrantId);
-      return INVALID_GRANT_OUTCOME;
-    }
-    if (standing === 'refresh_consumed') {
-      deleteGraceEntry(entry);
-      return { kind: 'bypass' };
-    }
-    if (now() >= entry.expiresAt) {
-      deleteGraceEntry(entry);
-      return { kind: 'bypass' };
-    }
-    if (graceCache.get(entry.key) !== entry) {
-      return { kind: 'bypass' };
-    }
-    return { kind: 'ok', status: 200, body: { ...entry.body, expires_in: remainingExpiresIn(entry.expiresIn, entry.createdAt) } };
+    deleteGraceEntry(entry);
+    return { kind: 'bypass' };
   };
 
   const refreshGrace: RefreshGraceController = {

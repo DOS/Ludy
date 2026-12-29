@@ -789,9 +789,10 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   const evictOnRevokeRpc = async (c: Context, next: () => Promise<void>) => {
     await next();
     if (c.req.method === 'POST' && c.res.ok && oauth.refreshGrace) {
-      const body = (await c.res.clone().json().catch(() => null)) as { json?: { grantId?: unknown; revoked?: unknown } } | null;
-      if (body?.json?.revoked === true && typeof body.json.grantId === 'string') {
-        oauth.refreshGrace.evictByAgentGrantId(body.json.grantId);
+      const raw = (await c.res.clone().json().catch(() => null)) as { json?: { grantId?: unknown; revoked?: unknown }; grantId?: unknown; revoked?: unknown } | null;
+      const body = raw?.json && typeof raw.json === 'object' ? raw.json : raw;
+      if (body?.revoked === true && typeof body.grantId === 'string') {
+        oauth.refreshGrace.evictByAgentGrantId(body.grantId);
       }
     }
   };
