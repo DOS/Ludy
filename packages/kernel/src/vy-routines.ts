@@ -1145,8 +1145,8 @@ export const vyRoutineClaimTick = defineCommand({
       afterBase,
     );
 
-    const modeB = runtimeContext.modeBGrantId !== null;
     const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
+    const modeB = runtimeContext.modeBGrantId !== null && !hrPrivate;
     await sql`SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
     let run: RawRoutineRunRow;
     try {
