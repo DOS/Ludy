@@ -181,6 +181,8 @@ export function VyTasksRail({
   // Up/Down/Home/End move through the item rows across sections; rows of a collapsed section are not in the way.
   const handleItemKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    // With a modifier these are the browser's own scroll keys.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const panel = event.currentTarget.closest('[role="tabpanel"]');
     if (!panel) return;
     const rows = Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-vy-rail-item-id]')).filter(
