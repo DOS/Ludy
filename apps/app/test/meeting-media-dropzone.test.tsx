@@ -201,12 +201,13 @@ describe('MeetingMediaDropzone (#13870)', () => {
     });
 
     const dropzone = container.querySelector('[data-testid="meeting-audio-dropzone"]')!;
-    const preventDefault = vi.fn();
     const dataTransfer = { dropEffect: 'copy', files: [] };
+    let notCancelled = true;
     await act(async () => {
-      dropzone.dispatchEvent({ type: 'dragover', bubbles: true, cancelable: true, preventDefault, dataTransfer });
+      // FakeDomNode.dispatchEvent returns !defaultPrevented using its own preventDefault() wrapper.
+      notCancelled = dropzone.dispatchEvent({ type: 'dragover', bubbles: true, cancelable: true, dataTransfer });
     });
-    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(notCancelled).toBe(false);
     expect(dataTransfer.dropEffect).toBe('none');
     expect(dropzone.getAttribute('data-dragging')).toBe('false');
 
