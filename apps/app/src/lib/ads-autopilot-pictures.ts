@@ -4,7 +4,8 @@
 // (coffee on a shoe ad) could reach the approver.
 import type { AdsAdVariant, AdsCreativeAssetView } from '@ludy/kernel-contract';
 
-const MIN_SHARED_WORDS = 2;
+// Vietnamese words are often two syllables, each counted here: two shared ones can be a single word ("chống nắng" on a shirt and on a sunscreen).
+const MIN_SHARED_WORDS = 3;
 const MIN_SHARED_PART = 0.6;
 
 // Words that say nothing about what is sold: two unrelated offers share them all the time ("giảm giá 20% cuối tuần").
@@ -12,6 +13,8 @@ const COMMON_WORDS = new Set(
   (
     'và cho của với các những trong tại từ là có một này khi để đến theo cùng hoặc giảm giá khuyến mãi ưu đãi miễn phí giao nhanh ngày tuần tháng năm cuối đầu ' +
     'mới mua bán đặt hàng hôm nay ngay sản phẩm dịch vụ khách chỉ còn chất lượng uy tín toàn quốc ' +
+    // The studio's own prefix on a template picture ("Mẫu chuẩn (1:1): ...").
+    'mẫu chuẩn ' +
     'the a an and for of with to in on at by from your our you we is are free sale off new buy now today shop delivery discount offer deal best quality product service'
   ).split(' '),
 );

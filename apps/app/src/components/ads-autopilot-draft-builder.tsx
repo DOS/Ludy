@@ -35,7 +35,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { adProviderName, isSandboxProvider, keyFor, type KeyHolder } from '../lib/ads.ts';
 import {
   budgetTextOf,
@@ -293,11 +293,9 @@ export function AdsAutopilotDraftBuilder({
   // stale budget or plan numbers until they regenerate.
   const inputsChangedSinceGenerate = result !== null && generatedSignature !== null && generatedSignature !== currentInputSignature;
 
-  // The same read as the Creative Studio on this page, so a picture made there shows up here too.
-  const creativeAssets = useQuery({
-    ...orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }),
-    enabled: rules.supportsMedia,
-  });
+  // The newest 100 pictures, the most the server gives. The Creative Studio on this page refreshes every read of this list, so a picture made there shows up here too.
+  const creativeAssetsRead = orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 100 } });
+  const creativeAssets = useQuery({ ...creativeAssetsRead, enabled: rules.supportsMedia });
   const pictures = rules.supportsMedia ? (creativeAssets.data ?? []) : [];
   // A picture archived since it was chosen is no longer in the list: the ad text shows, and saves, no picture.
   const pictureOf = (variant: EditableAutopilotVariant) => pictures.find((a) => a.id === variant.pictureId) ?? null;
@@ -341,7 +339,9 @@ export function AdsAutopilotDraftBuilder({
           if (generated.plan.pageConnectionId && pageConnectionId === '') {
             setPageConnectionId(generated.plan.pageConnectionId);
           }
-          const matched = picturesForBrief(brief, pictures, generated.variants.length);
+          // Read now, not when the button was pressed: the list may have arrived in between.
+          const available = rules.supportsMedia ? (queryClient.getQueryData(creativeAssetsRead.queryKey) ?? []) : [];
+          const matched = picturesForBrief(brief, available, generated.variants.length);
           setVariants(
             generated.variants.map((v, idx) => ({
               ...v,

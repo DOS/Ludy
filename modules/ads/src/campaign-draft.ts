@@ -265,10 +265,12 @@ export function columnsOf(plan: AdsCampaignPlanDraft) {
 }
 
 // The plan fields the AI coworker drafted and a person has since changed are no longer "drafted": compared as the canonical text of what was
-// stored and what is stored now.
+// stored and what is stored now. The ad texts are compared without their pictures: choosing a picture does not change who wrote the words (#13638).
 function stillDrafted(aiFields: readonly string[], before: AdsCampaignPlanDraft, after: AdsCampaignPlanDraft): string[] {
+  const adTexts = (plan: AdsCampaignPlanDraft) => (plan.variants ?? []).map(({ headline, primaryText, callToAction }) => ({ headline, primaryText, callToAction }));
   return aiFields.filter((field) => {
     const key = field as keyof AdsCampaignPlanDraft;
+    if (key === 'variants') return canonicalJson(adTexts(before)) === canonicalJson(adTexts(after));
     return canonicalJson(before[key] ?? null) === canonicalJson(after[key] ?? null);
   });
 }

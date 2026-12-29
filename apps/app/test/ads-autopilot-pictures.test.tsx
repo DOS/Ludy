@@ -69,6 +69,15 @@ describe('picturesForBrief', () => {
     expect(picturesForBrief(BRIEF, [shoes], 2)).toEqual([null, null]);
   });
 
+  it('does not match two products that share one two-syllable word', () => {
+    expect(pictureMatch('Áo chống nắng cho nữ', picture(1, { promptSummary: 'Kem chống nắng' }))).toBe(0);
+    expect(pictureMatch('Quần áo thể thao cho nam', picture(1, { promptSummary: 'Giày thể thao' }))).toBe(0);
+  });
+
+  it('ignores the prefix the Studio puts on a template picture', () => {
+    expect(pictureMatch('Cà phê mộc', picture(1, { promptSummary: 'Mẫu chuẩn (1:1): Cà phê mộc' }))).toBe(1);
+  });
+
   it('reads the headline when the picture has no description, and composed and decomposed Vietnamese alike', () => {
     expect(pictureMatch(BRIEF.normalize('NFD'), picture(1, { promptSummary: '' }))).toBe(1);
   });
