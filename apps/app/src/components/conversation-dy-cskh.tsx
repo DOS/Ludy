@@ -153,7 +153,7 @@ export function withTriagedLead(leads: DyHotLead[] | undefined, conversationId: 
   return triage.tier === 'hot' && intent ? [...others, { conversationId, intent, score: triage.score }] : others;
 }
 
-// A score saved from the open thread is shown in the list at once, without reading the whole list again.
+// The score the open thread shows is shown in the list at once (a teammate may have saved it since), without reading the whole list again.
 const showTriageInList = (conversationId: string, triage: DyConversationTriage): void => {
   queryClient.setQueriesData<DyHotLead[]>({ queryKey: HOT_LEADS_KEY }, (leads) => withTriagedLead(leads, conversationId, triage));
 };
@@ -205,7 +205,7 @@ export function DyTriageBadge({
           conversationId: conversation.id,
           locale: uiLocale,
         });
-        if (res.persisted) showTriageInList(conversation.id, res.triage);
+        showTriageInList(conversation.id, res.triage);
         return res.triage;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
