@@ -85,10 +85,10 @@ DECLARE
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF v_actor_type = 'user' THEN
-      IF NEW.created_by IS NULL OR NEW.created_by <> v_user_id THEN
+      IF NEW.created_by IS NULL OR NEW.created_by IS DISTINCT FROM v_user_id THEN
         RAISE EXCEPTION 'HR_JOURNEY_CREATED_BY_MISMATCH' USING ERRCODE = '42501';
       END IF;
-      IF NEW.status = 'completed' AND (NEW.completed_by IS NULL OR NEW.completed_by <> v_user_id) THEN
+      IF NEW.status = 'completed' AND (NEW.completed_by IS NULL OR NEW.completed_by IS DISTINCT FROM v_user_id) THEN
         RAISE EXCEPTION 'HR_JOURNEY_COMPLETED_BY_MISMATCH' USING ERRCODE = '42501';
       END IF;
     END IF;
@@ -131,7 +131,7 @@ BEGIN
 
   IF v_actor_type = 'user' THEN
     IF NEW.status = 'completed' AND OLD.status <> 'completed' THEN
-      IF NEW.completed_by IS NULL OR NEW.completed_by <> v_user_id THEN
+      IF NEW.completed_by IS NULL OR NEW.completed_by IS DISTINCT FROM v_user_id THEN
         RAISE EXCEPTION 'HR_JOURNEY_COMPLETED_BY_MISMATCH' USING ERRCODE = '42501';
       END IF;
       IF NEW.completed_at IS NULL THEN

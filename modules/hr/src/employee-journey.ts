@@ -29,7 +29,14 @@ import {
   type HrJourneyStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf, vietnamDay } from './employees.ts';
+import {
+  MANAGERS,
+  assertLegalEntityAllowed,
+  legalEntityScopeSql,
+  lockEmployeeErasure,
+  userOf,
+  vietnamDay,
+} from './employees.ts';
 import { resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -56,12 +63,16 @@ const JOURNEY_INSERT_COLS = [
 
 const employeeNotFound = () =>
   new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên trong phạm vi hiện tại');
+const employeeErased = () =>
+  new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
 const journeyItemNotFound = () =>
   new DomainError('HR_JOURNEY_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục checklist hành trình này');
 const assigneeNotInOrg = () =>
   new DomainError('HR_JOURNEY_ASSIGNEE_NOT_IN_ORG', 400, 'Người phụ trách không thuộc tổ chức hiện tại');
 const invalidTemplateKey = () =>
   new DomainError('HR_JOURNEY_INVALID_TEMPLATE_KEY', 400, 'Mã mẫu checklist không hợp lệ hoặc không khớp hành trình');
+const templateAlreadyExists = () =>
+  new DomainError('HR_JOURNEY_TEMPLATE_EXISTS', 409, 'Mục checklist mẫu này đã tồn tại cho nhân viên');
 
 const JOURNEY_READ_LIMIT = 200;
 
@@ -141,6 +152,7 @@ function buildJourneyListResult(
   employeeId: string,
   journeyKind: HrJourneyKind,
   todayIso: string,
+  anchorDate: string,
   rows: RawJourneyRow[],
 ): HrJourneyListResult {
   const items = rows.map((row) => mapJourneyItem(row, todayIso));
@@ -167,6 +179,7 @@ function buildJourneyListResult(
     employeeId,
     journeyKind,
     todayIso,
+    anchorDate,
     total,
     completed,
     overdue,
@@ -174,6 +187,26 @@ function buildJourneyListResult(
     milestones: milestoneOrder.map((ms) => milestoneMap.get(ms)!),
     items,
   };
+}
+
+async function resolveDefaultAnchorDate(
+  ctx: QueryContext,
+  emp: { id: string; ended_on: Date | string | null },
+  journeyKind: HrJourneyKind,
+  todayIso: string,
+): Promise<string> {
+  if (journeyKind === 'exit') {
+    return emp.ended_on !== null ? iso(emp.ended_on) : todayIso;
+  }
+  const firstEmployment = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employment')
+    .select('effective_from')
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', '=', emp.id)
+    .orderBy('effective_from', 'asc')
+    .limit(1)
+    .executeTakeFirst();
+  return firstEmployment ? iso(firstEmployment.effective_from) : todayIso;
 }
 
 async function requireScopedEmployee(
@@ -246,10 +279,13 @@ export const journeyList = defineQuery({
   input: zHrJourneyListInput,
   access: MANAGERS,
   handler: async (ctx, input): Promise<HrJourneyListResult> => {
-    await requireScopedEmployee(ctx, input.employeeId);
+    const emp = await requireScopedEmployee(ctx, input.employeeId);
     const todayIso = vietnamDay(new Date());
-    const rows = await loadJourneyRows(ctx, input.employeeId, input.journeyKind, false);
-    return buildJourneyListResult(input.employeeId, input.journeyKind, todayIso, rows);
+    const [anchorDate, rows] = await Promise.all([
+      resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso),
+      loadJourneyRows(ctx, input.employeeId, input.journeyKind, false),
+    ]);
+    return buildJourneyListResult(input.employeeId, input.journeyKind, todayIso, anchorDate, rows);
   },
 });
 
@@ -262,9 +298,18 @@ export const journeySelfList = defineQuery({
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
     const todayIso = vietnamDay(new Date());
+    const empRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'ended_on'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', emp.id)
+      .executeTakeFirst();
+    const anchorDate = empRow
+      ? await resolveDefaultAnchorDate(ctx, empRow, input.journeyKind, todayIso)
+      : todayIso;
     // Double defense-in-depth with RLS employee_journey_item_select (is_sensitive = false).
     const rows = await loadJourneyRows(ctx, emp.id, input.journeyKind, true);
-    return buildJourneyListResult(emp.id, input.journeyKind, todayIso, rows);
+    return buildJourneyListResult(emp.id, input.journeyKind, todayIso, anchorDate, rows);
   },
 });
 
@@ -279,11 +324,12 @@ export const journeyCreateFromTemplate = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'employee_journey_item', [...JOURNEY_INSERT_COLS])],
   handler: async (ctx, input): Promise<HrJourneyCreateFromTemplateResult> => {
     const callerUserId = userOf(ctx.actor);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const emp = await requireScopedEmployee(ctx, input.employeeId);
+    if (emp.erased_at !== null) throw employeeErased();
     const todayIso = vietnamDay(ctx.now);
     const anchorDate =
-      input.anchorDate ??
-      (input.journeyKind === 'exit' && emp.ended_on !== null ? iso(emp.ended_on) : todayIso);
+      input.anchorDate ?? (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
 
     const templates = HR_JOURNEY_CLOSED_CATALOG.filter((entry) => entry.journeyKind === input.journeyKind);
     const existingRows = await ctx.trx
@@ -359,13 +405,36 @@ export const journeyAddItem = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'employee_journey_item', [...JOURNEY_INSERT_COLS])],
   handler: async (ctx, input): Promise<HrJourneyItemView> => {
     const callerUserId = userOf(ctx.actor);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const emp = await requireScopedEmployee(ctx, input.employeeId);
+    if (emp.erased_at !== null) throw employeeErased();
 
+    let milestone = input.milestone;
+    let category = input.category;
+    let ownerRole = input.ownerRole;
+    let isSensitive = input.isSensitive;
     if (input.templateKey !== undefined) {
       const entry = HR_JOURNEY_CATALOG_BY_KEY.get(input.templateKey);
       if (!entry || entry.journeyKind !== input.journeyKind) {
         throw invalidTemplateKey();
       }
+      // Enforce closed-catalog invariants so callers cannot downgrade sensitivity or distort audits.
+      if (input.milestone !== entry.milestone || input.category !== entry.category) {
+        throw invalidTemplateKey();
+      }
+      const dup = await ctx.trx
+        .selectFrom('ludy_hr.employee_journey_item')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', emp.id)
+        .where('journey_kind', '=', input.journeyKind)
+        .where('template_key', '=', input.templateKey)
+        .executeTakeFirst();
+      if (dup) throw templateAlreadyExists();
+      milestone = entry.milestone;
+      category = entry.category;
+      ownerRole = entry.ownerRole;
+      isSensitive = entry.isSensitive;
     }
 
     if (input.assignedUserId !== undefined) {
@@ -385,16 +454,16 @@ export const journeyAddItem = defineCommand({
         legal_entity_id: emp.legal_entity_id,
         employee_id: emp.id,
         journey_kind: input.journeyKind,
-        milestone: input.milestone,
-        category: input.category,
+        milestone,
+        category,
         template_key: input.templateKey ?? null,
         title: input.title,
         description: input.description ?? null,
-        owner_role: input.ownerRole,
+        owner_role: ownerRole,
         assigned_user_id: input.assignedUserId ?? null,
         due_on: input.dueOn ?? null,
         status: 'pending',
-        is_sensitive: input.isSensitive,
+        is_sensitive: isSensitive,
         sort_order: input.sortOrder,
         created_by: callerUserId,
       })
@@ -468,6 +537,7 @@ export const journeyCompleteItem = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
+        .where('status', '!=', 'completed')
         .execute();
     }
 
@@ -514,6 +584,7 @@ export const journeyReopenItem = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
+        .where('status', '=', 'completed')
         .execute();
     }
 
@@ -642,6 +713,7 @@ export const journeyAiAuditRecord = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'hr.payroll_employee', id: input.employeeId }),
   handler: async (ctx, input): Promise<{ ok: true }> => {
+    await requireScopedEmployee(ctx, input.employeeId);
     const aiStatus: HrJourneyAiState = (HR_JOURNEY_AI_STATES as readonly string[]).includes(input.aiStatus)
       ? input.aiStatus
       : 'failed';

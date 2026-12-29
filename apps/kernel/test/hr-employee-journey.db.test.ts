@@ -57,6 +57,13 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     aal: 'aal1' as const,
     sessionId: randomUUID(),
   });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
 
   async function setupOrg() {
     const tag = randomUUID().slice(0, 8);
@@ -162,14 +169,14 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     const o = await setupOrg();
     const other = await setupOrg();
 
-    // 1. Idempotent starter template creation (onboarding Day 1/30/60/90 = 12 items).
+    // 1. Idempotent starter template creation using server-resolved onboarding default anchor
+    //    (earliest payroll_employment.effective_from = '2026-12-01').
     const seed1 = await o.exec<HrJourneyCreateFromTemplateResult>(
       o.admin,
       'hr.journey.create_from_template',
       {
         employeeId: o.employeeId,
         journeyKind: 'onboarding',
-        anchorDate: '2026-12-01',
         language: 'vi',
       },
     );
@@ -182,7 +189,6 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       {
         employeeId: o.employeeId,
         journeyKind: 'onboarding',
-        anchorDate: '2026-12-01',
         language: 'vi',
       },
     );
@@ -202,12 +208,19 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     );
     expect(exitSeed.insertedCount).toBe(5);
 
-    // 3. Employee self_list returns ONLY non-sensitive items.
+    // 3. Employee self_list returns ONLY non-sensitive items, AND direct RLS query enforces is_sensitive = false.
     const adminOnb = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
       employeeId: o.employeeId,
       journeyKind: 'onboarding',
     });
     expect(adminOnb.total).toBe(12);
+    expect(adminOnb.anchorDate).toBe('2026-12-01');
+    expect(adminOnb.items.find((i) => i.templateKey === 'onb_d1_paperwork_contract')?.dueOn).toBe(
+      '2026-12-01',
+    );
+    expect(adminOnb.items.find((i) => i.templateKey === 'onb_d30_training_basics')?.dueOn).toBe(
+      '2026-12-31',
+    );
     expect(adminOnb.items.some((item) => item.isSensitive)).toBe(true);
 
     const selfOnb = await o.query<HrJourneyListResult>(o.member, 'hr.journey.self_list', {
@@ -215,6 +228,60 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     });
     expect(selfOnb.total).toBe(adminOnb.items.filter((i) => !i.isSensitive).length);
     expect(selfOnb.items.every((item) => !item.isSensitive)).toBe(true);
+
+    const rlsClient = await adminPool.connect();
+    let rlsBroken = false;
+    try {
+      await rlsClient.query('BEGIN');
+      await rlsClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'member',
+          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.member],
+      );
+      await rlsClient.query('SET LOCAL ROLE ludy_tenant');
+      const sensitiveRows = await rlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND is_sensitive = true`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(sensitiveRows.rows[0]?.cnt ?? 0)).toBe(0);
+      const visibleRows = await rlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(visibleRows.rows[0]?.cnt ?? 0)).toBe(selfOnb.total);
+      await rlsClient.query('ROLLBACK');
+    } catch (err) {
+      await rlsClient.query('ROLLBACK').catch(() => {
+        rlsBroken = true;
+      });
+      throw err;
+    } finally {
+      rlsClient.release(rlsBroken);
+    }
+
+    // 3b. templateKey mismatch & duplicate rejected cleanly.
+    await expect(
+      o.exec(o.owner, 'hr.journey.add_item', {
+        employeeId: o.employeeId,
+        journeyKind: 'onboarding',
+        milestone: 'day_90',
+        category: 'paperwork',
+        templateKey: 'onb_d1_paperwork_contract',
+        title: 'Mismatched milestone',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_JOURNEY_INVALID_TEMPLATE_KEY' });
+    await expect(
+      o.exec(o.owner, 'hr.journey.add_item', {
+        employeeId: o.employeeId,
+        journeyKind: 'onboarding',
+        milestone: 'day_1',
+        category: 'paperwork',
+        templateKey: 'onb_d1_paperwork_contract',
+        title: 'Duplicate template key',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_JOURNEY_TEMPLATE_EXISTS' });
 
     // 4. RBAC: member and viewer cannot manage or read full list.
     await expect(
@@ -316,6 +383,52 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     expect(genCalled).toBe(false);
     expect(stoppedOut.status).toBe('off');
     expect(stoppedOut.usedAi).toBe(false);
+
+    // 7c. PDPL employee.erase redacts journey rows and blocks new checklist writes.
+    await o.exec(o.owner, 'hr.payroll.employee.end', {
+      employeeId: o.employeeId,
+      endedOn: '2026-12-20',
+    });
+    const exitListAfterEnd = await o.query<HrJourneyListResult>(o.owner, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(exitListAfterEnd.anchorDate).toBe('2026-12-20');
+
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, o.employeeId],
+    );
+    await rt.execute(
+      'hr.payroll.employee.erase',
+      { employeeId: o.employeeId },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    const erasedCheck = await adminPool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt
+         FROM ludy_hr.employee_journey_item
+        WHERE org_id = $1 AND employee_id = $2
+          AND (title <> '[erased]' OR description IS NOT NULL OR assigned_user_id IS NOT NULL)`,
+      [o.orgId, o.employeeId],
+    );
+    expect(Number(erasedCheck.rows[0]?.cnt ?? 0)).toBe(0);
+    await expect(
+      o.exec(o.owner, 'hr.journey.add_item', {
+        employeeId: o.employeeId,
+        journeyKind: 'onboarding',
+        milestone: 'day_1',
+        category: 'orientation',
+        title: 'Must be blocked after erase',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_EMPLOYEE_ERASED' });
+    await expect(
+      o.exec(o.owner, 'hr.journey.create_from_template', {
+        employeeId: o.employeeId,
+        journeyKind: 'onboarding',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_EMPLOYEE_ERASED' });
 
     // 8. Org purge cascades cleanly without restating ludy_kernel.org_purge.
     const adminClient = await adminPool.connect();

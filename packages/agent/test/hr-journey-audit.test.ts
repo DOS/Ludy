@@ -43,6 +43,12 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(viOut.proposals.length).toBeGreaterThan(0);
     expect(viOut.proposals.length).toBeLessThanOrEqual(5);
     expect(viOut.summary).not.toMatch(/[\u2014\u2013]/);
+    for (const proposal of viOut.proposals) {
+      expect(proposal.reason).not.toContain('day 1');
+      expect(proposal.reason).not.toContain('day 30');
+      expect(proposal.reason).not.toContain('access it');
+      expect(proposal.reason).not.toContain('knowledge transfer');
+    }
 
     const enExit = buildDeterministicJourneyAudit({
       language: 'en',

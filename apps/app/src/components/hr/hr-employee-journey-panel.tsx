@@ -44,12 +44,12 @@ function addDaysIso(baseIso: string, offsetDays: number): string {
 
 export interface HrEmployeeJourneyPanelProps {
   employeeId: string;
-  defaultAnchorDate?: string | null | undefined;
+  defaultExitDate?: string | null | undefined;
 }
 
 export function HrEmployeeJourneyPanel({
   employeeId,
-  defaultAnchorDate,
+  defaultExitDate,
 }: HrEmployeeJourneyPanelProps) {
   const t = useTranslations('hrEmployees.journeyPanel');
   const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
@@ -106,8 +106,10 @@ export function HrEmployeeJourneyPanel({
         employeeId,
         journeyKind,
         anchorDate:
-          defaultAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(defaultAnchorDate)
-            ? defaultAnchorDate
+          journeyKind === 'exit' &&
+          defaultExitDate &&
+          /^\d{4}-\d{2}-\d{2}$/.test(defaultExitDate)
+            ? defaultExitDate
             : undefined,
         language: locale,
       }),
@@ -209,14 +211,18 @@ export function HrEmployeeJourneyPanel({
     });
   };
 
-  const handleApproveProposal = (proposal: HrJourneyProposalView) => {
-    const baseIso =
-      journeyQuery.data?.todayIso ??
-      (defaultAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(defaultAnchorDate)
-        ? defaultAnchorDate
-        : undefined);
-    addMutation.mutate(
-      {
+  const approveProposalMutation = useMutation({
+    mutationFn: (proposal: HrJourneyProposalView) => {
+      const baseIso =
+        journeyQuery.data?.anchorDate ??
+        (journeyKind === 'exit' &&
+        defaultExitDate &&
+        /^\d{4}-\d{2}-\d{2}$/.test(defaultExitDate)
+          ? defaultExitDate
+          : journeyQuery.data?.todayIso);
+      return client.hr.journey.addItem({
+        employeeId,
+        journeyKind,
         milestone: proposal.milestone,
         category: proposal.category,
         ownerRole: proposal.ownerRole,
@@ -225,20 +231,25 @@ export function HrEmployeeJourneyPanel({
         ...(baseIso ? { dueOn: addDaysIso(baseIso, proposal.suggestedOffsetDays) } : {}),
         isSensitive: proposal.isSensitive,
         templateKey: proposal.templateKey,
-      },
-      {
-        onSuccess: () => {
-          setAuditResult((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  proposals: prev.proposals.filter((p) => p.templateKey !== proposal.templateKey),
-                }
-              : null,
-          );
-        },
-      },
-    );
+      });
+    },
+    onSuccess: async (_added, proposal) => {
+      await invalidate();
+      setAuditResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              proposals: prev.proposals.filter((p) => p.templateKey !== proposal.templateKey),
+            }
+          : null,
+      );
+      toast(t('toast.added'), 'success');
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const handleApproveProposal = (proposal: HrJourneyProposalView) => {
+    approveProposalMutation.mutate(proposal);
   };
 
   const data = journeyQuery.data;
@@ -513,7 +524,7 @@ export function HrEmployeeJourneyPanel({
                       size="sm"
                       variant="outline"
                       className={`${PHONE_TARGET} shrink-0 min-h-11 sm:min-h-9`}
-                      disabled={addMutation.isPending}
+                      disabled={approveProposalMutation.isPending}
                       onClick={() => handleApproveProposal(proposal)}
                     >
                       {t('audit.addProposal')}
@@ -551,14 +562,16 @@ export function HrEmployeeJourneyPanel({
                         className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 sm:flex-row sm:items-start sm:justify-between"
                         data-testid={`hr-journey-item-${item.id}`}
                       >
-                        <div className="flex min-w-0 flex-1 items-start gap-3">
-                          <Checkbox
-                            checked={done}
-                            disabled={toggleMutation.isPending}
-                            onCheckedChange={() => toggleMutation.mutate(item)}
-                            aria-label={done ? t('actions.reopenItem', { title: item.title }) : t('actions.completeItem', { title: item.title })}
-                            className="mt-0.5 size-5 shrink-0"
-                          />
+                        <div className="flex min-w-0 flex-1 items-start gap-2 sm:gap-3">
+                          <label className="flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center sm:min-h-0 sm:min-w-0 sm:pt-0.5">
+                            <Checkbox
+                              checked={done}
+                              disabled={toggleMutation.isPending}
+                              onCheckedChange={() => toggleMutation.mutate(item)}
+                              aria-label={done ? t('actions.reopenItem', { title: item.title }) : t('actions.completeItem', { title: item.title })}
+                              className="size-5"
+                            />
+                          </label>
                           <div className="min-w-0 space-y-1">
                             <div
                               className={`text-sm font-medium ${done ? 'line-through text-muted-foreground' : 'text-foreground'}`}

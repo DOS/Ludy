@@ -304,12 +304,9 @@ export const HR_JOURNEY_MILESTONE_BY_KIND: Record<HrJourneyKind, readonly HrJour
   exit: ['exit'],
 };
 
-const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const noNul = (value: string): boolean => !value.includes('\0');
 
-export const zHrJourneyIsoDay = z
-  .string()
-  .regex(ISO_DAY_RE, 'must be YYYY-MM-DD');
+export const zHrJourneyIsoDay = z.iso.date();
 
 export const zHrJourneyTitle = z
   .string()
@@ -372,6 +369,7 @@ export const zHrJourneyListResult = z.object({
   employeeId: zId,
   journeyKind: z.enum(HR_JOURNEY_KINDS),
   todayIso: z.string(),
+  anchorDate: z.string(),
   total: z.number().int().min(0),
   completed: z.number().int().min(0),
   overdue: z.number().int().min(0),

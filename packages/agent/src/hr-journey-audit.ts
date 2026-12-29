@@ -136,6 +136,28 @@ function classifyProviderCatch(error: unknown): HrJourneyAuditAiReason | null {
   return null;
 }
 
+const CATEGORY_LABEL_VI: Record<HrJourneyCategory, string> = {
+  paperwork: 'Hồ sơ',
+  access_it: 'Tài khoản & IT',
+  equipment: 'Thiết bị',
+  orientation: 'Hội nhập',
+  training: 'Đào tạo',
+  compliance: 'Tuân thủ',
+  feedback: 'Phản hồi',
+  goals: 'Mục tiêu',
+  knowledge_transfer: 'Bàn giao công việc',
+  final_pay: 'Lương cuối kỳ',
+  offboarding_admin: 'Thủ tục nghỉ việc',
+};
+
+const MILESTONE_LABEL_VI: Record<HrJourneyMilestone, string> = {
+  day_1: 'Ngày 1',
+  day_30: 'Ngày 30',
+  day_60: 'Ngày 60',
+  day_90: 'Ngày 90',
+  exit: 'Nghỉ việc',
+};
+
 function proposalReason(
   milestone: HrJourneyMilestone,
   category: HrJourneyCategory,
@@ -144,7 +166,7 @@ function proposalReason(
   if (language === 'en') {
     return `Missing ${category.replaceAll('_', ' ')} step in ${milestone.replaceAll('_', ' ')}.`;
   }
-  return `Thiếu nhóm việc ${category.replaceAll('_', ' ')} ở mốc ${milestone.replaceAll('_', ' ')}.`;
+  return `Thiếu nhóm việc ${CATEGORY_LABEL_VI[category]} ở mốc ${MILESTONE_LABEL_VI[milestone]}.`;
 }
 
 export function buildDeterministicJourneyAudit(
