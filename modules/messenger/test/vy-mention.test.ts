@@ -916,5 +916,24 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(paidContextSharedMsg, 'sales')).toBe('kiểm tra công nợ');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSharedMsg, 'finance'))).toBeNull();
     expect(detectR2R3ActionIntent(extractCoworkerSegment(paidContextSharedMsg, 'sales'))).toBeNull();
+
+    // Real R3 commands before '.' or newline (including payment verb "Chi" and multi-sentence leads) MUST stay R3.
+    for (const r3LeadMsg of [
+      'Cần chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
+      'Ngày mai chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý nhé',
+      'Đã nhận hàng. Chuyển khoản 5 triệu cho ABC.\n@Ly và @Dy xử lý nhé',
+      'Chi tiền cho NCC ABC. @Ly và @Dy xử lý nhé',
+      'Chi lương tháng 12.\n@Ly và @Dy xử lý nhé',
+      'Chị chi tiền cho NCC ABC. @Ly và @Dy xử lý nhé',
+    ]) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(r3LeadMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(r3LeadMsg, 'sales'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
   });
 });

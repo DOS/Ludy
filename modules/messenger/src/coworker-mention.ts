@@ -311,8 +311,12 @@ const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
   /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
-const POLITE_LEAD_IN_RE =
-  /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
+const POLITE_LEAD_IN_NFC_RE =
+  /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
+const COMPLETED_EVENT_ACTION_NFC_RE =
+  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển|thanh toán|chi|lập|ghi|hạch toán|xuất|phát hành|trả|giải ngân|duyệt chi|tăng|chạy|bật|gửi|đăng|phát)(?!\p{L})/iu;
+const NON_COMPLETED_GUARD_NFC_RE =
+  /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
   /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear|(?:mọi người|moi nguoi|team|các bạn|cac ban|cả nhà|ca nha)(?:\s+(?:ơi|oi))?)(?!\p{L})/iu;
 const NON_DEFERRABLE_TAIL_NFC_RE =
@@ -420,7 +424,7 @@ function isContinuationTail(text: string): boolean {
   );
 }
 
-function stripGreetingPrefix(text: string): string {
+function stripGreetingPrefixNfc(text: string): string {
   // Strip greetings/prefaces on NFC text so the pronoun "chị" never consumes the payment verb "chi".
   let cur = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 3; i += 1) {
@@ -428,14 +432,47 @@ function stripGreetingPrefix(text: string): string {
     if (next === cur) break;
     cur = next;
   }
-  return stripDiacritics(cur).replace(/\s+/g, ' ').trim();
+  return cur;
+}
+
+function stripGreetingPrefix(text: string): string {
+  return stripDiacritics(stripGreetingPrefixNfc(text)).replace(/\s+/g, ' ').trim();
 }
 
 function leadingStartsWithImperative(text: string): boolean {
-  const norm = stripGreetingPrefix(text);
-  if (norm.length === 0) return false;
-  const noPolite = norm.replace(POLITE_LEAD_IN_RE, '');
-  return IMPERATIVE_START_RE.test(noPolite) || READ_OR_DRAFT_ONLY_RE.test(noPolite);
+  const nfcClauses = text
+    .normalize('NFC')
+    .split(/[.!?\n]+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+  for (const clause of nfcClauses) {
+    const nfcGreetStripped = stripGreetingPrefixNfc(clause);
+    if (nfcGreetStripped.length === 0) continue;
+    // Test imperatives before stripping polite words so the payment verb "chi" is never mistaken for "chị".
+    const normDirect = stripDiacritics(nfcGreetStripped).replace(/\s+/g, ' ').trim();
+    if (IMPERATIVE_START_RE.test(normDirect) || READ_OR_DRAFT_ONLY_RE.test(normDirect)) return true;
+    const nfcNoPolite = nfcGreetStripped.replace(POLITE_LEAD_IN_NFC_RE, '').trim();
+    const normNoPolite = stripDiacritics(nfcNoPolite).replace(/\s+/g, ' ').trim();
+    if (IMPERATIVE_START_RE.test(normNoPolite) || READ_OR_DRAFT_ONLY_RE.test(normNoPolite)) return true;
+  }
+  return false;
+}
+
+function isCompletedEventContext(text: string): boolean {
+  const clauses = text
+    .normalize('NFC')
+    .split(/[.!?;,\n]+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+  let sawRiskClause = false;
+  for (const clause of clauses) {
+    if (detectR2R3ActionIntent(clause) === null) continue;
+    sawRiskClause = true;
+    if (NON_COMPLETED_GUARD_NFC_RE.test(clause) || !COMPLETED_EVENT_ACTION_NFC_RE.test(clause)) {
+      return false;
+    }
+  }
+  return sawRiskClause;
 }
 
 function isLeadingInstruction(text: string): boolean {
@@ -661,11 +698,11 @@ export function extractCoworkerSegment(
       (!leadingEndsSentence || hadDeferredLeading || leadingStartsWithImperative(leadingText));
     const leadingIsNonGreeting =
       hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
-    // Treat non-action text on a preceding line or ending in a clause terminator directly before the first
-    // mention (e.g. "Doanh thu tuần này giảm.\n@Vy\n@Ly\n...", "Hóa đơn ABC đến hạn hôm nay. @Ly và @Vy ...")
-    // as shared context so it never splits the shared instruction across coworkers.
+    // Treat a leading sentence ending in '.', '!', '?' or a newline (or non-action text ending in ':' or ',')
+    // as shared context so it never splits the shared instruction across coworkers or defers onto a referenced one.
     const leadingIsSharedContext =
-      !leadingIsAction && (leadingFollowedByNewline || (groupStartIdx === 0 && /[.!?:,]$/.test(rawLeading)));
+      !hadDeferredLeading &&
+      (leadingEndsSentence || (!leadingIsAction && groupStartIdx === 0 && /[:,]$/.test(rawLeading)));
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
@@ -726,14 +763,21 @@ export function extractCoworkerSegment(
 
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
-        // Omit declarative context sentences containing R2/R3 keywords when the coworker has its own trailing
-        // instruction (e.g. "Khách ABC đã thanh toán. @Ly kiểm tra công nợ" must not trigger an R3 proposal).
-        if (leadingIsSharedContext && leadingEndsSentence && detectR2R3ActionIntent(effectiveLeading) !== null) {
+        // Omit declarative completed-event statements (e.g. "Khách ABC đã thanh toán.") when the coworker has its
+        // own trailing instruction, while failing closed on any R2/R3 clause without an explicit completed-event marker.
+        if (
+          leadingIsSharedContext &&
+          leadingEndsSentence &&
+          !leadingIsAction &&
+          isCompletedEventContext(effectiveLeading)
+        ) {
           segments.push(trailingText);
         } else {
           const semiJoined = `${effectiveLeading}; ${trailingText}`;
           const spaceJoined = `${effectiveLeading} ${trailingText}`;
-          const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
+          const trailingNoPolite = stripDiacritics(
+            trailingText.normalize('NFC').replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_NFC_RE, ''),
+          ).trim();
           const trailingHasRisk = detectR2R3ActionIntent(trailingText) !== null;
           const isSplitReadVerbObject =
             !/^\s*[,;:\n]/.test(rawTrailing) &&
