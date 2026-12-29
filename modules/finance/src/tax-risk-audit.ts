@@ -2177,7 +2177,10 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     readCashPaymentVouchersAboveThreshold(ctx, entity, b),
     readCitDeductibilityProvisionalFacts(ctx, entity, b, today),
     readSupplierRiskScan(ctx, entity, b, today),
-    hasEntityAccountingActivity(ctx, entity, b, { includePortalLists: true }),
+    hasEntityAccountingActivity(ctx, entity, b, {
+      includePortalLists: true,
+      portalPeriodFilter: portalPeriods(b.month, kind),
+    }),
   ]);
 
   const tie = await vatLedgerTie(

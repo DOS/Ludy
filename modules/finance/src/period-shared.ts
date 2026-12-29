@@ -134,8 +134,29 @@ export async function hasEntityAccountingActivity(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   entity: string,
   bounds: MonthBounds,
-  options: { includePortalLists: boolean },
+  options: { includePortalLists: boolean; portalPeriodFilter?: readonly string[] | undefined },
 ): Promise<boolean> {
+  const periodList = options.portalPeriodFilter;
+  const portalExists =
+    options.includePortalLists && (!periodList || periodList.length > 0)
+      ? periodList
+        ? sql`EXISTS (
+            SELECT 1 FROM ludy_finance.portal_invoice_list p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.legal_entity_id = ${entity}::uuid
+              AND p.status = 'done'
+              AND p.period IN (${sql.join(periodList)})
+              AND p.removed_at IS NULL
+          )`
+        : sql`EXISTS (
+            SELECT 1 FROM ludy_finance.portal_invoice_list p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.legal_entity_id = ${entity}::uuid
+              AND p.status = 'done'
+              AND p.removed_at IS NULL
+          )`
+      : sql`false`;
+
   const { rows } = await sql<{ has_data: boolean }>`
     SELECT (
       EXISTS (
@@ -163,20 +184,7 @@ export async function hasEntityAccountingActivity(
           AND d.legal_entity_id = ${entity}::uuid
           AND d.invoice_date <= ${bounds.last}::date
       )
-      OR (
-        ${options.includePortalLists}::boolean
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.portal_invoice_list p
-          WHERE p.org_id = ${ctx.orgId}::uuid
-            AND p.legal_entity_id = ${entity}::uuid
-            AND p.removed_at IS NULL
-        )
-      )
-      OR EXISTS (
-        SELECT 1 FROM ludy_finance.document_request r
-        WHERE r.org_id = ${ctx.orgId}::uuid
-          AND r.legal_entity_id = ${entity}::uuid
-      )
+      OR ${portalExists}
     ) AS has_data`.execute(ctx.trx);
   return rows[0]?.has_data === true;
 }

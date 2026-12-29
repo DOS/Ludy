@@ -455,4 +455,52 @@ suite('tax risk audit Pair 6 cash threshold and exact unusual-entry counts (#835
     expect(stockReport.counts.hardBlockers).toBeGreaterThanOrEqual(1);
     expect(stockReport.findings.some((f) => f.code === 'stock_close_open')).toBe(true);
   });
+
+  it('keeps no_data when an entity has only a failed portal upload or a bare document request', async () => {
+    const entityFailedPortal = randomUUID();
+    const entityDocReq = randomUUID();
+    const fileId = randomUUID();
+    const sha = randomUUID().replaceAll('-', '').repeat(2);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh Failed Portal', 'company', $4),
+                ($1, $3, 'Chi nhanh DocReq Only', 'company', $4)`,
+        [orgId, entityFailedPortal, entityDocReq, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
+         VALUES ($1, $2, $3, $4, 'failed.xlsx', 'application/octet-stream', 10, 'upload')`,
+        [orgId, fileId, sha, `org/${orgId}/${sha}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.portal_invoice_list (org_id, legal_entity_id, period, file_id, filename, direction, status, recorded_at, error)
+         VALUES ($1, $2, '2026-07', $3, 'failed.xlsx', 'purchase', 'failed', pg_catalog.now(), 'parse error')`,
+        [orgId, entityFailedPortal, fileId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.document_request (org_id, legal_entity_id, recipient_name, channel, status, due_date, created_by)
+         VALUES ($1, $2, 'NCC Rong', 'link', 'draft', '2026-08-15', $3)`,
+        [orgId, entityDocReq, owner],
+      );
+    });
+
+    const failedPortalReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityFailedPortal },
+      { actor: asUser(member), orgId },
+    );
+    expect(failedPortalReport.hasData).toBe(false);
+    expect(failedPortalReport.riskBand).toBe('no_data');
+    expect(failedPortalReport.findings).toEqual([]);
+
+    const docReqOnlyReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: entityDocReq },
+      { actor: asUser(member), orgId },
+    );
+    expect(docReqOnlyReport.hasData).toBe(false);
+    expect(docReqOnlyReport.riskBand).toBe('no_data');
+    expect(docReqOnlyReport.findings).toEqual([]);
+  });
 });

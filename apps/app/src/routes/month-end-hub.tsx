@@ -913,6 +913,7 @@ function LySummaryCard({
   filingStatus,
   summaryData,
   aiStatus,
+  isGlobalOrg = false,
   month,
   slug,
   onSelectTab,
