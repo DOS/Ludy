@@ -2275,6 +2275,8 @@ export const chartGet = defineQuery({
 
 const zTaskStatus = z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled']);
 
+const FLOW_REDACTED_SOURCE_REF_KEYS: ReadonlySet<string> = new Set(['triggerActorUserId']);
+
 function taskView(t: {
   id: string;
   title: string;
@@ -2292,6 +2294,14 @@ function taskView(t: {
   revision: number;
   created_at: Date;
 }) {
+  const isFlowTask =
+    typeof t.source_ref === 'object' &&
+    t.source_ref !== null &&
+    !Array.isArray(t.source_ref) &&
+    (t.source_ref as Record<string, unknown>).type === 'kernel.automation_flow';
+  const sourceRef = isFlowTask
+    ? (stripSourceRefKeys(t.source_ref, FLOW_REDACTED_SOURCE_REF_KEYS) ?? t.source_ref)
+    : t.source_ref;
   return {
     id: t.id,
     title: t.title,
@@ -2300,7 +2310,7 @@ function taskView(t: {
     assigneePositionId: t.assignee_position_id,
     parentTaskId: t.parent_task_id,
     source: t.source,
-    sourceRef: t.source_ref,
+    sourceRef,
     requestDepth: t.request_depth,
     tainted: t.tainted,
     createdByType: t.created_by_type,

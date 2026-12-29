@@ -255,9 +255,17 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'leave.legalEntityId': { kind: 'string' },
     },
   },
+  'hr.approval.waiting': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'approval.requestKind': { kind: 'string' },
+      'approval.legalEntityId': { kind: 'string' },
+    },
+  },
   'hr.payslip.published': {
     module: 'hr',
-    confidential: false,
+    confidential: true,
     fields: {
       'payroll.runId': { kind: 'string' },
       'payroll.period': { kind: 'string' },
@@ -555,6 +563,17 @@ export function normalizeTriggerEvent(
         recordId: leaveRequestId,
         ids: { leaveRequestId, employeeId, legalEntityId },
         scalars: { daysCount },
+      };
+    }
+    case 'hr.approval.waiting': {
+      const requestId = readUuid(rawPayload, 'requestId', 'request_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const requestKind = readStr(rawPayload, 'requestKind', 'request_kind');
+      return {
+        eventType,
+        recordId: requestId,
+        ids: { requestId, legalEntityId },
+        scalars: { requestKind },
       };
     }
     case 'hr.payslip.published': {

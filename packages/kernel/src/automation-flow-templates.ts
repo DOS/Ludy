@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (15 one-click templates)
-// for Ludy Flows (#13534, #13754, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (19 one-click templates)
+// for Ludy Flows (#13534, #13754, #13796, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -831,6 +831,80 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           language: 'vi',
           purpose: 'finance.budget_alert',
           instruction: 'Viết cảnh báo ngắn có rào đón về nhóm chi phí tiệm cận hoặc vượt ngân sách tháng.',
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_approval_waiting_notify',
+    titleVi: 'Đơn nhân sự chờ duyệt -> Nhắc nội bộ & tạo việc kiểm tra',
+    titleEn: 'HR request awaiting approval -> Internal nudge & review task',
+    descriptionVi:
+      'Khi có đơn nhân sự mới chờ duyệt (nghỉ phép, tăng ca, giải trình công, công tác, tạm ứng, chi phí, hoa hồng hoặc ngân sách lương), tạo đầu việc nhắc rà soát nội bộ và gửi thông báo chỉ kèm liên kết (không chứa tên, lương, email, CCCD, lý do hay mã hồ sơ; không gọi AI).',
+    descriptionEn:
+      'When an HR request awaits approval (leave, overtime, attendance correction, business trip, salary advance, staff expense, commission, or payroll budget), create a content-free internal review task and send a link-only notice (zero names, salary, email, ID, reason, or UUIDs; zero AI calls).',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'hr.approval.waiting',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra đơn nhân sự đang chờ duyệt',
+          description:
+            'Có yêu cầu nhân sự mới đang chờ xem xét. Mở Ludy Nhân sự (Hàng chờ duyệt) để kiểm tra và phê duyệt. Thông báo này không chứa thông tin cá nhân hay số tiền lương.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_approvers',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_payslip_published_close_tasks',
+    titleVi: 'Phát hành phiếu lương -> Tạo checklist BHXH & thuế TNCN',
+    titleEn: 'Payslips published -> Monthly BHXH & PIT close checklist',
+    descriptionVi:
+      'Sau khi phát hành phiếu lương, tự động tạo việc checklist chốt sau kỳ lương (đối soát BHXH/BHYT/BHTN, thuế TNCN và lưu trữ chứng từ) kèm thông báo chỉ kèm liên kết. Không chứa số tiền lương hay thông tin nhân viên và không gọi AI.',
+    descriptionEn:
+      'After payslips are published, automatically create a post-payroll close checklist task (BHXH/BHYT/BHTN reconciliation, PIT filing check, and archival) with a link-only notice. Contains zero salary or employee PII and makes zero AI calls.',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'hr.payslip.published',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_close_checklist',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Checklist sau kỳ lương: BHXH & thuế TNCN',
+          description:
+            'Phiếu lương đã được phát hành. Vui lòng hoàn tất các bước sau kỳ lương trong Ludy Nhân sự / Kế toán:\n- Đối soát danh sách trích nộp BHXH, BHYT, BHTN và kinh phí công đoàn\n- Kiểm tra tờ khai và lịch nộp thuế TNCN theo kỳ\n- Đối chiếu chi trả ngân hàng và lưu trữ chứng từ kỳ lương\nThông báo này không chứa số tiền lương hay dữ liệu cá nhân.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
       {

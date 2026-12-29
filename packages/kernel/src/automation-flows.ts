@@ -16,6 +16,7 @@ import {
   FLOW_LIMITS,
   FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  HR_APPROVAL_REQUEST_KINDS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
   SIGN_FLOW_ALLOWED_SOURCE_KINDS,
@@ -206,6 +207,7 @@ export const FLOW_ACTION_REGISTRY: Readonly<Record<FlowAllowedAction, FlowAction
 };
 
 const PROPOSAL_ACTION_SET: ReadonlySet<string> = new Set(FLOW_PROPOSAL_ACTIONS);
+const FLOW_HR_APPROVAL_REQUEST_KINDS: ReadonlySet<string> = new Set(HR_APPROVAL_REQUEST_KINDS);
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : value;
@@ -3402,6 +3404,31 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: leave.legal_entity_id, confidential: false };
     }
 
+    case 'hr.approval.waiting': {
+      const legalEntityId = ref.ids.legalEntityId;
+      const requestKind =
+        typeof ref.scalars.requestKind === 'string' &&
+        FLOW_HR_APPROVAL_REQUEST_KINDS.has(ref.scalars.requestKind)
+          ? ref.scalars.requestKind
+          : null;
+      if (!legalEntityId || !requestKind) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly content-free, PDPL-safe context: requestKind and legalEntityId only
+      // (zero names, salaries, emails, CCCD, reasons, or request/user UUIDs).
+      values['approval.requestKind'] = requestKind;
+      values['approval.legalEntityId'] = entity.id;
+      return { ok: true, values, recordEntityId: entity.id, confidential: true };
+    }
+
     case 'hr.payslip.published': {
       const runId = ref.ids.runId ?? ref.recordId;
       if (!runId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -3422,7 +3449,7 @@ async function hydrateTriggerSnapshot(
       values['payroll.runId'] = run.id;
       values['payroll.period'] = run.month;
       values['payroll.legalEntityId'] = run.legal_entity_id;
-      return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: false };
+      return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: true };
     }
 
     case 'hr.probation.ending_soon':
@@ -4432,7 +4459,14 @@ export const flowDispatch = defineCommand({
     let flow = initialFlow;
     let actingUserId: string = initialFlow.enabled_by;
 
-    const idempotencyKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
+    const normalizedForKey =
+      input.triggerEventType === 'hr.payslip.published'
+        ? normalizeTriggerEvent(input.triggerEventType, input.rawPayload)
+        : null;
+    const payslipRunId = normalizedForKey?.ids.runId ?? normalizedForKey?.recordId ?? null;
+    const idempotencyKey =
+      input.idempotencyKey ??
+      (payslipRunId ? `hr.payslip.published:${payslipRunId}` : `event:${input.triggerEventId}`);
     const leaseExpiresAt = new Date(ctx.now.getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000);
 
     // Crash-safe deduplication and lease claim/reclaim (FOR UPDATE SKIP LOCKED).
@@ -5246,6 +5280,7 @@ export const flowDispatch = defineCommand({
         }
 
         const mode = step.onAiUnavailable ?? 'use_deterministic_fallback';
+        const aiUnavailableCode = hydrated.confidential ? 'CONFIDENTIAL_AI_BLOCKED' : 'AI_OFF';
         if (mode === 'use_deterministic_fallback') {
           const isBudgetAlert =
             input.triggerEventType === 'finance.expense_budget.threshold_crossed' &&
@@ -5284,7 +5319,7 @@ export const flowDispatch = defineCommand({
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: fallbackOutput,
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           nextStepIndex = stepIndex + 1;
           stepsExecutedCount += 1;
@@ -5301,7 +5336,7 @@ export const flowDispatch = defineCommand({
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: {},
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           nextStepIndex = stepIndex + 1;
           stepsExecutedCount += 1;
@@ -5318,7 +5353,7 @@ export const flowDispatch = defineCommand({
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: {},
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           stoppedEarly = true;
           nextStepIndex = stepIndex + 1;
@@ -6130,7 +6165,7 @@ export const flowDispatch = defineCommand({
     if (stoppedEarly) {
       return finalizeRun(
         stepsExecutedCount > 1 || startStepIndex > 0 ? 'partial' : 'skipped',
-        'AI_OFF',
+        hydrated.confidential ? 'CONFIDENTIAL_AI_BLOCKED' : 'AI_OFF',
         nextStepIndex,
         stepsExecutedCount,
       );
@@ -8652,6 +8687,8 @@ export const flowInstallTemplate = defineCommand({
       'project_budget_80pct_alert',
       'meeting_minutes_followup_tasks',
       'expense_budget_threshold_alert',
+      'hr_approval_waiting_notify',
+      'hr_payslip_published_close_tasks',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

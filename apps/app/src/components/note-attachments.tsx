@@ -76,11 +76,21 @@ export function validateNoteAttachmentFile(file: File): ClientError | null {
   return null;
 }
 
+export interface NoteAttachmentPasteRange {
+  start: number;
+  end: number;
+  sourceBody?: string | undefined;
+}
+
 export interface NoteAttachmentUploader {
   uploadingName: string | null;
   uploadError: unknown;
   clearUploadError: () => void;
-  uploadFiles: (files: readonly File[], source: 'picker' | 'paste') => Promise<void>;
+  uploadFiles: (
+    files: readonly File[],
+    source: 'picker' | 'paste',
+    range?: NoteAttachmentPasteRange,
+  ) => Promise<void>;
   onEditorPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
 
@@ -88,17 +98,31 @@ export function useNoteAttachmentUploader({
   noteId,
   slug,
   enabled,
+  onImageUploaded,
 }: {
   noteId: string;
   slug: string;
   enabled: boolean;
+  onImageUploaded?: (
+    attachments: readonly NoteAttachment[],
+    source: 'picker' | 'paste',
+    range?: NoteAttachmentPasteRange,
+  ) => void;
 }): NoteAttachmentUploader {
   const t = useTranslations('notes.attachments');
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<unknown>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const uploadFiles = useCallback(
-    async (files: readonly File[], source: 'picker' | 'paste') => {
+    async (files: readonly File[], source: 'picker' | 'paste', range?: NoteAttachmentPasteRange) => {
       if (!enabled || files.length === 0) return;
       setUploadError(null);
       for (const file of files) {
@@ -108,21 +132,47 @@ export function useNoteAttachmentUploader({
           return;
         }
       }
+      const uploadedImages: NoteAttachment[] = [];
+      let uploadedAny = false;
+      let failed = false;
       for (const file of files) {
-        setUploadingName(file.name || 'dinh-kem');
+        if (mountedRef.current) {
+          setUploadingName(file.name || 'dinh-kem');
+        }
         try {
-          await uploadNoteAttachment(noteId, file, slug);
-          await refreshNotes();
+          const created = await uploadNoteAttachment(noteId, file, slug);
+          uploadedAny = true;
+          if (isSafeNoteRasterImage(created.contentType)) {
+            uploadedImages.push(created);
+          }
         } catch (err) {
-          setUploadError(err);
-          setUploadingName(null);
-          return;
+          if (mountedRef.current) {
+            setUploadError(err);
+          }
+          failed = true;
+          break;
         }
       }
-      setUploadingName(null);
-      toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+      if (uploadedAny) {
+        if (mountedRef.current) {
+          setUploadingName(null);
+          if (uploadedImages.length > 0 && onImageUploaded) {
+            onImageUploaded(uploadedImages, source, range);
+          }
+          if (!failed) {
+            toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+          }
+        }
+        try {
+          await refreshNotes();
+        } catch {
+          // Upload already succeeded on the server; avoid surfacing noise on a transient refetch error.
+        }
+      } else if (mountedRef.current) {
+        setUploadingName(null);
+      }
     },
-    [enabled, noteId, slug, t],
+    [enabled, noteId, onImageUploaded, slug, t],
   );
 
   const onEditorPaste = useCallback(
@@ -130,8 +180,13 @@ export function useNoteAttachmentUploader({
       if (!enabled) return;
       const files = extractClipboardFiles(event.clipboardData);
       if (files.length === 0) return;
+      const range: NoteAttachmentPasteRange = {
+        start: event.currentTarget.selectionStart ?? 0,
+        end: event.currentTarget.selectionEnd ?? 0,
+        sourceBody: event.currentTarget.value,
+      };
       event.preventDefault();
-      void uploadFiles(files, 'paste');
+      void uploadFiles(files, 'paste', range);
     },
     [enabled, uploadFiles],
   );
@@ -143,6 +198,239 @@ export function useNoteAttachmentUploader({
     uploadFiles,
     onEditorPaste,
   };
+}
+
+export interface InlineImageCacheEntry {
+  objectUrl: string | null;
+  failed: boolean;
+  permanentFailure: boolean;
+  deleted: boolean;
+  sizeBytes: number;
+  refCount: number;
+  promise: Promise<string | null> | null;
+}
+
+const MAX_INLINE_IMAGE_CACHE = 32;
+const MAX_INLINE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
+const inlineImageCache = new Map<string, InlineImageCacheEntry>();
+
+function inlineImageCacheKey(slug: string, attachmentId: string): string {
+  return `${slug}\0${attachmentId.toLowerCase()}`;
+}
+
+function pruneInlineImageCache(): void {
+  let totalBytes = 0;
+  for (const entry of inlineImageCache.values()) {
+    totalBytes += entry.sizeBytes;
+  }
+  if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE && totalBytes <= MAX_INLINE_IMAGE_CACHE_BYTES) {
+    return;
+  }
+  for (const [key, entry] of inlineImageCache) {
+    if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE && totalBytes <= MAX_INLINE_IMAGE_CACHE_BYTES) {
+      break;
+    }
+    if (entry.refCount > 0 || entry.promise !== null) continue;
+    totalBytes -= entry.sizeBytes;
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+  }
+}
+
+export function evictInlineImageCacheEntry(slug: string, attachmentId: string): void {
+  const key = inlineImageCacheKey(slug, attachmentId);
+  const entry = inlineImageCache.get(key);
+  if (!entry) return;
+  entry.deleted = true;
+  entry.permanentFailure = true;
+  if (entry.refCount === 0 && entry.promise === null) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+  }
+}
+
+export function acquireInlineImageUrl(
+  slug: string,
+  attachment: Pick<NoteAttachment, 'id' | 'contentType'>,
+): { entry: InlineImageCacheEntry; promise: Promise<string | null> | null } {
+  const key = inlineImageCacheKey(slug, attachment.id);
+  let entry = inlineImageCache.get(key);
+  if (entry && entry.deleted && entry.refCount === 0 && entry.promise === null) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(key);
+    entry = undefined;
+  }
+  if (!entry) {
+    entry = {
+      objectUrl: null,
+      failed: false,
+      permanentFailure: false,
+      deleted: false,
+      sizeBytes: 0,
+      refCount: 0,
+      promise: null,
+    };
+    inlineImageCache.set(key, entry);
+  } else {
+    // Refresh insertion order for simple LRU eviction.
+    inlineImageCache.delete(key);
+    inlineImageCache.set(key, entry);
+  }
+  entry.refCount += 1;
+
+  if (entry.objectUrl || entry.permanentFailure) {
+    return { entry, promise: null };
+  }
+  if (entry.promise) {
+    return { entry, promise: entry.promise };
+  }
+  // Retry transient network or 5xx failures on remount or new mount (for example opening print preview).
+  if (entry.failed && !entry.deleted) {
+    entry.failed = false;
+  }
+  const current = entry;
+  const promise = fetchNoteAttachmentBlob(attachment.id, slug)
+    .then((blob) => {
+      const actualType = blob.type.trim().toLowerCase();
+      if (actualType && !isSafeNoteRasterImage(actualType)) {
+        current.failed = true;
+        current.permanentFailure = true;
+        return null;
+      }
+      if (current.deleted) {
+        current.failed = true;
+        current.permanentFailure = true;
+        return null;
+      }
+      const typed = new Blob([blob], { type: attachment.contentType });
+      current.sizeBytes = typed.size;
+      current.objectUrl = URL.createObjectURL(typed);
+      return current.objectUrl;
+    })
+    .catch(() => {
+      current.failed = true;
+      return null;
+    })
+    .finally(() => {
+      current.promise = null;
+      if (current.deleted && current.refCount === 0) {
+        if (current.objectUrl) URL.revokeObjectURL(current.objectUrl);
+        inlineImageCache.delete(key);
+      } else {
+        pruneInlineImageCache();
+      }
+    });
+  current.promise = promise;
+  return { entry: current, promise };
+}
+
+export function releaseInlineImageUrl(slug: string, attachmentId: string, entry: InlineImageCacheEntry): void {
+  entry.refCount = Math.max(0, entry.refCount - 1);
+  if (entry.deleted && entry.refCount === 0 && entry.promise === null) {
+    if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    inlineImageCache.delete(inlineImageCacheKey(slug, attachmentId));
+    return;
+  }
+  pruneInlineImageCache();
+}
+
+/** Renders a safe org-scoped note attachment raster image via shared, ref-counted blob object URLs. */
+export function NoteInlineAttachmentImage({
+  attachment,
+  alt,
+  slug,
+  eager = false,
+  onLoadStateChange,
+}: {
+  attachment: Pick<NoteAttachment, 'id' | 'filename' | 'contentType'>;
+  alt: string;
+  slug: string;
+  eager?: boolean | undefined;
+  onLoadStateChange?: ((attachmentId: string, loading: boolean) => void) | undefined;
+}) {
+  const t = useTranslations('notes.attachments');
+  const safeType = isSafeNoteRasterImage(attachment.contentType);
+  const label = alt.trim() || attachment.filename;
+  const cached = safeType ? inlineImageCache.get(inlineImageCacheKey(slug, attachment.id)) : undefined;
+  const [objectUrl, setObjectUrl] = useState<string | null>(() => (cached && !cached.deleted ? cached.objectUrl : null));
+  const [failed, setFailed] = useState<boolean>(
+    () => !safeType || Boolean(cached && !cached.deleted && cached.permanentFailure),
+  );
+
+  useEffect(() => {
+    if (!safeType) {
+      setFailed(true);
+      setObjectUrl(null);
+      onLoadStateChange?.(attachment.id, false);
+      return;
+    }
+    let cancelled = false;
+    const { entry, promise } = acquireInlineImageUrl(slug, attachment);
+    if (entry.objectUrl) {
+      setObjectUrl(entry.objectUrl);
+      setFailed(false);
+      onLoadStateChange?.(attachment.id, false);
+    } else if (entry.failed) {
+      setObjectUrl(null);
+      setFailed(true);
+      onLoadStateChange?.(attachment.id, false);
+    } else {
+      setObjectUrl(null);
+      setFailed(false);
+      onLoadStateChange?.(attachment.id, true);
+      if (promise) {
+        void promise.then((url) => {
+          if (cancelled) return;
+          if (url) {
+            setObjectUrl(url);
+            setFailed(false);
+          } else {
+            setObjectUrl(null);
+            setFailed(true);
+          }
+          onLoadStateChange?.(attachment.id, false);
+        });
+      }
+    }
+    return () => {
+      cancelled = true;
+      onLoadStateChange?.(attachment.id, false);
+      releaseInlineImageUrl(slug, attachment.id, entry);
+    };
+  }, [attachment.id, attachment.contentType, onLoadStateChange, safeType, slug]);
+
+  if (!safeType || failed) {
+    return (
+      <span
+        data-testid="note-inline-image-unavailable"
+        className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-1 text-xs text-subtle-foreground"
+      >
+        <span className="sr-only">{t('previewFailed')} </span>
+        {label}
+      </span>
+    );
+  }
+  if (!objectUrl) {
+    return (
+      <span
+        role="status"
+        data-testid="note-inline-image-loading"
+        className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
+      >
+        <span className="sr-only">{t('loadingPreview')} </span>
+        {label}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={objectUrl}
+      alt={label}
+      loading={eager ? 'eager' : 'lazy'}
+      className="my-1 max-h-96 w-auto max-w-full rounded-md border border-border object-contain"
+      data-testid="note-inline-image"
+    />
+  );
 }
 
 function ImageAttachmentPreview({
@@ -330,12 +618,16 @@ export function NoteAttachments({
   canUpload,
   canDelete,
   uploader,
+  onInsertImage,
+  onAttachmentDeleted,
 }: {
   attachments: readonly NoteAttachment[];
   slug: string;
   canUpload: boolean;
   canDelete: boolean;
   uploader: NoteAttachmentUploader;
+  onInsertImage?: ((attachment: NoteAttachment) => void) | undefined;
+  onAttachmentDeleted?: ((attachmentId: string) => void) | undefined;
 }) {
   const t = useTranslations('notes.attachments');
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -429,8 +721,10 @@ export function NoteAttachments({
 
   const removeMutation = useMutation({
     mutationFn: (attachmentId: string) => api.notes.attachments.delete({ attachmentId }),
-    onSuccess: () => {
+    onSuccess: (_data, attachmentId) => {
       setActionError(null);
+      evictInlineImageCacheEntry(slug, attachmentId);
+      onAttachmentDeleted?.(attachmentId);
       toast(t('deletedToast'), 'success');
       void refreshNotes();
     },
@@ -580,6 +874,19 @@ export function NoteAttachments({
                   <span className="text-xs text-subtle-foreground">{formatAttachmentBytes(att.sizeBytes, locale)}</span>
                   <ExtractStatusBadge status={att.extractStatus} />
                   <div className="ml-auto flex flex-wrap items-center gap-1">
+                    {canUpload && isSafeNoteRasterImage(att.contentType) && onInsertImage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`${t('insertImage')}: ${att.filename}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => onInsertImage(att)}
+                        data-testid="note-attachment-insert-image"
+                      >
+                        {t('insertImage')}
+                      </Button>
+                    )}
                     {isPdf && (
                       <Button
                         type="button"

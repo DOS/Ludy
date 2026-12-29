@@ -62,6 +62,7 @@ export const FLOW_EVENT_TRIGGER_EVENTS = [
   'projects.budget.threshold_crossed',
   'meetings.minutes.published',
   'hr.leave.approved',
+  'hr.approval.waiting',
   'hr.payslip.published',
   'kernel.conversation.inbound_recorded',
   'social.variant.outperforming',
