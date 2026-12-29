@@ -302,7 +302,7 @@ export function extractCoworkerPrompt(
   return cleaned.length > 0 ? cleaned : body.trim();
 }
 
-const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
+const CONNECTOR_ONLY_RE = /^(?:(?:va|and|cung|with|voi|hoac|or)\b|[,;:/&+\-\s])+$/i;
 const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
@@ -538,6 +538,9 @@ function isCompletedEventContext(text: string): boolean {
   for (const sentence of nfc.split(/[.!?\n]+/)) {
     const vuaMatches = sentence.match(/(?<!\p{L})vừa(?!\p{L})/giu);
     if (vuaMatches && vuaMatches.length >= 2) return false;
+    if (NON_COMPLETED_GUARD_NFC_RE.test(sentence) && detectR2R3ActionIntent(sentence) !== null) {
+      return false;
+    }
   }
   const clauses = nfc
     .split(/[.!?;,\n]+/)
@@ -648,7 +651,7 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   if (seqParts.length > 1) {
     const lastSeq = seqParts[seqParts.length - 1]!;
     if (
-      !isLeadingInstruction(lastSeq) ||
+      (!isLeadingInstruction(lastSeq) && !isTaskWithObject(lastSeq)) ||
       NON_DEFERRABLE_TAIL_NFC_RE.test(lastSeq) ||
       NOTIFY_HANDOFF_VERB_NFC_RE.test(lastSeq)
     ) {
@@ -673,11 +676,12 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     ) {
       return true;
     }
-    // Fail closed: defer a multi-part clause only when its last sub-clause is itself a full instruction
-    // or a recognized payment-detail qualifier with an object (e.g. "nội dung tiền hàng").
+    // Fail closed: defer a multi-part clause only when its last sub-clause is itself a full instruction,
+    // a concrete task with an object (e.g. "2. Cập nhật CRM"), or a recognized payment-detail qualifier.
+    const lastNoList = last.replace(/^\d+[.)]\s*/, '').trim();
     const isPaymentDetail =
-      QUALIFIER_LEAD_NFC_RE.test(last) && !isTrivialTrailingText(last.replace(QUALIFIER_LEAD_NFC_RE, '').trim());
-    if (!isLeadingInstruction(last) && !isPaymentDetail) {
+      QUALIFIER_LEAD_NFC_RE.test(lastNoList) && !isTrivialTrailingText(lastNoList.replace(QUALIFIER_LEAD_NFC_RE, '').trim());
+    if (!isLeadingInstruction(lastNoList) && !isTaskWithObject(lastNoList) && !isPaymentDetail) {
       return true;
     }
   }
@@ -774,6 +778,10 @@ export function extractCoworkerSegmentInfo(
       ) {
         return lastHard;
       }
+    }
+    // Keep the run together when a new sentence or line break begins right after the last mention.
+    if (/^[ \t]*[.!?;\n]/.test(rawTail)) {
+      return endIdx;
     }
     if (lastExplicit >= 0 && tailIsSeparate && (runLeadingIsAction || runLeadingIsTask)) {
       return lastExplicit;

@@ -1192,6 +1192,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     // Directive "đảm bảo đã ..." and correlative "vừa ... vừa ..." MUST fail closed as R3.
     for (const pendingDirectiveMsg of [
       'Đảm bảo đã thanh toán hóa đơn ABC trước 17h. @Ly và @Dy xử lý nhé',
+      'Đảm bảo hóa đơn ABC và XYZ đã thanh toán trước 17h. @Ly và @Dy xử lý nhé',
+      'Đảm bảo hóa đơn ABC, XYZ đã thanh toán trước 17h. @Ly và @Dy xử lý nhé',
       'Vừa chuyển khoản cho ABC vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
       'Vừa chuyển khoản cho ABC, vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
       'Vừa chuyển khoản cho ABC và vừa gửi email báo họ. @Ly và @Dy làm giúp anh',
@@ -1630,5 +1632,26 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       });
     }
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(pairThenCcMsg, 'sales').classificationText)).toBeNull();
+
+    // Multi-word connector "cùng với" groups adjacent mentions together.
+    const cungVoiMsg = '@Vy cùng với @Ly tóm tắt doanh thu';
+    expect(extractCoworkerSegment(cungVoiMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(cungVoiMsg, 'finance')).toBe('tóm tắt doanh thu');
+
+    // A new sentence following adjacent mentions does not split the shared leading instruction.
+    const sentenceAfterRunMsg = 'Tóm tắt doanh thu @Vy @Ly. Báo cáo trước 5h';
+    expect(extractCoworkerSegment(sentenceAfterRunMsg, 'gm')).toContain('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(sentenceAfterRunMsg, 'finance')).toContain('Tóm tắt doanh thu');
+
+    // Numbered list suffix task with an object still defers cleanly to the next coworker.
+    const numberedListMsg = '1. Chuyển khoản 5 triệu cho ABC @Ly\n2. Cập nhật CRM @Dy';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(numberedListMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(extractCoworkerSegment(numberedListMsg, 'sales')).toContain('Cập nhật CRM');
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(numberedListMsg, 'sales').classificationText)).toBeNull();
   });
 });
