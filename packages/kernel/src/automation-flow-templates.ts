@@ -639,6 +639,89 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'expense_budget_threshold_alert',
+    titleVi: 'Ngân sách chi phí chạm 80%/100% -> Cảnh báo chủ doanh nghiệp',
+    titleEn: 'Expense budget 80%/100% -> Owner threshold alert',
+    descriptionVi:
+      'Định kỳ kiểm tra nhóm chi phí vượt ngưỡng cảnh báo (mặc định 80%) hoặc 100% ngân sách tháng. Ly tóm tắt số liệu tổng hợp (không có tên đối tác/MST) kèm bản dự phòng khi tắt AI và gửi thông báo cho chủ doanh nghiệp.',
+    descriptionEn:
+      'Periodically checks operating expense categories crossing the warning threshold (default 80%) or 100% monthly cap. Ly writes a hedged aggregate-only alert (no party names or tax codes) with deterministic fallback and notifies owners.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.expense_budget.threshold_crossed',
+    triggerConfig: { minThreshold: 'warning' },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'budget.threshold', op: 'gte', value: 80 }],
+    },
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'summarize_budget_alert',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          purpose: 'finance.budget_alert',
+          instruction: 'Viết cảnh báo ngắn có rào đón về nhóm chi phí tiệm cận hoặc vượt ngân sách tháng.',
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'recurring_expense_due_voucher_draft',
+    titleVi: 'Chi phí định kỳ đến hạn -> Tạo đề xuất phiếu chi nháp',
+    titleEn: 'Recurring expense due -> Queue draft voucher proposal',
+    descriptionVi:
+      'Định kỳ quét các mẫu chi phí cố định đến hạn trong tháng chưa có chứng từ nháp và đưa đề xuất phiếu chi/báo Nợ vào Hộp duyệt (R3/MFA). Không bao giờ tự động ghi sổ.',
+    descriptionEn:
+      'Periodically scans due recurring fixed-expense templates without an active draft and queues proposal-only cash/bank payment vouchers for human R3/MFA approval. Never auto-posts.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.recurring_expense.due',
+    triggerConfig: { leadDays: 0 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: false,
+    buildSteps: () => [
+      {
+        id: 'propose_recurring_voucher',
+        kind: 'action',
+        actionType: 'finance.voucher.record',
+        config: {
+          title: 'Đề xuất phiếu chi định kỳ ({{trigger.recurring.month}})',
+          payload: {
+            templateId: '{{trigger.recurring.templateId}}',
+            month: '{{trigger.recurring.month}}',
+            type: '{{trigger.recurring.voucherType}}',
+            date: '{{trigger.recurring.voucherDate}}',
+            cashAccount: '{{trigger.recurring.cashAccount}}',
+            partyId: '{{trigger.recurring.partyId}}',
+            description: '{{trigger.recurring.description}}',
+            legalEntityId: '{{trigger.recurring.legalEntityId}}',
+            lines: [
+              {
+                account: '{{trigger.recurring.expenseAccount}}',
+                amount: '{{trigger.recurring.amount}}',
+              },
+            ],
+          },
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

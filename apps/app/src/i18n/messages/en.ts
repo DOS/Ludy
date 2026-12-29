@@ -1258,6 +1258,8 @@ export const en = {
       finance_payment_collection_received: 'Payment received',
       finance_voucher_recorded: 'Cash/bank voucher recorded',
       finance_invoice_overdue: 'Sales invoice overdue (scheduled)',
+      finance_expense_budget_threshold_crossed: 'Expense budget threshold 80%/100% crossed (scheduled)',
+      finance_recurring_expense_due: 'Recurring expense bill due for draft voucher (scheduled)',
       projects_task_created: 'Project task created',
       projects_cycle_completed: 'Project cycle completed',
       projects_budget_threshold_crossed: 'Project budget threshold crossed',

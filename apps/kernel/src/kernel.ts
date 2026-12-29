@@ -2101,6 +2101,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             vyRoutineWriter: resolved.vyRoutineWriter,
             flowAiRunner: resolved.flowAiRunner,
+            budgetAlertReader: resolved.inboxReader?.budgetAlertSentence
+              ? { budgetAlertSentence: resolved.inboxReader.budgetAlertSentence.bind(resolved.inboxReader) }
+              : null,
             meetingsSummaryWriter: summaryEnabled(config) && resolved.summaryModel ? createMeetingsSummaryWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,

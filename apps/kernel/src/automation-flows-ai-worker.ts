@@ -8,17 +8,96 @@
 // and hands continuation back to QUEUES.automationFlowRun.
 import {
   AiBudgetExhaustedError,
+  BUDGET_CATEGORY_LABELS,
+  budgetAlertFallbackText,
   runFlowAiDeterministicFallback,
   withAiScope,
   type AiMeter,
+  type BudgetAlertCategory,
+  type BudgetAlertFacts,
+  type BudgetAlertRegime,
   type FlowAiRunner,
   type FlowAiStepOutputData,
   type FlowAiStepRequest,
+  type InboxReader,
 } from '@ludy/agent';
 import type { FlowTriggerEvent } from '@ludy/kernel-contract';
 import type { FlowAiPreflightResult, FlowRecordAiStepResult } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
 import type { AutomationFlowRunJob } from './automation-flows-worker.ts';
+
+const BUDGET_ALERT_CATEGORIES: ReadonlySet<string> = new Set(Object.keys(BUDGET_CATEGORY_LABELS.vi));
+const BUDGET_ALERT_REGIMES: ReadonlySet<string> = new Set([
+  'tt133',
+  'tt99',
+  'us_gaap',
+  'uk_gaap',
+  'ifrs_sme',
+]);
+const BUDGET_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const BUDGET_MONTH_RE = /^20\d{2}-(0[1-9]|1[0-2])$/;
+
+function buildBudgetAlertFactsFromPreflight(
+  request: FlowAiStepRequest,
+): BudgetAlertFacts | null {
+  if (request.kind !== 'ai.summarize') return null;
+  const f = request.facts;
+  const rawCategory = f['budget.category'];
+  const rawMonth = f['budget.month'];
+  const rawStatus = f['budget.status'];
+  if (typeof rawCategory !== 'string' || !BUDGET_ALERT_CATEGORIES.has(rawCategory)) return null;
+  if (typeof rawMonth !== 'string' || !BUDGET_MONTH_RE.test(rawMonth)) return null;
+  if (rawStatus !== 'warning' && rawStatus !== 'over') return null;
+
+  const rawRegime = typeof f['budget.regime'] === 'string' ? f['budget.regime'] : 'tt133';
+  const regime: BudgetAlertRegime = BUDGET_ALERT_REGIMES.has(rawRegime)
+    ? (rawRegime as BudgetAlertRegime)
+    : 'tt133';
+  const currency = typeof f['budget.currency'] === 'string' ? f['budget.currency'] : 'VND';
+  const rawTotalBudget = f['budget.totalBudget'];
+  const rawTotalActual = f['budget.totalActual'];
+  const rawRemaining = f['budget.remainingAmount'];
+  const rawPercent = f['budget.percentUsed'];
+  const rawWarningPct = f['budget.warningPct'];
+
+  const totalBudget =
+    typeof rawTotalBudget === 'string' && BUDGET_DECIMAL_RE.test(rawTotalBudget) ? rawTotalBudget : '0';
+  const totalActual =
+    typeof rawTotalActual === 'string' && BUDGET_DECIMAL_RE.test(rawTotalActual) ? rawTotalActual : '0';
+  const remaining =
+    typeof rawRemaining === 'string' && BUDGET_DECIMAL_RE.test(rawRemaining) ? rawRemaining : '0';
+  const percentUsed =
+    typeof rawPercent === 'number' && Number.isFinite(rawPercent)
+      ? rawPercent.toFixed(1)
+      : typeof rawPercent === 'string' && BUDGET_DECIMAL_RE.test(rawPercent)
+        ? rawPercent
+        : null;
+  const warningPct =
+    typeof rawWarningPct === 'number' &&
+    Number.isInteger(rawWarningPct) &&
+    rawWarningPct >= 50 &&
+    rawWarningPct <= 99
+      ? rawWarningPct
+      : 80;
+
+  return {
+    language: request.language,
+    month: rawMonth,
+    regime,
+    currency,
+    totalBudget,
+    totalActual,
+    flaggedCategories: [
+      {
+        category: rawCategory as BudgetAlertCategory,
+        status: rawStatus,
+        percentUsed,
+        remaining,
+        warningPct,
+      },
+    ],
+  };
+}
 
 const ACTOR = { type: 'system' as const, component: 'kernel.flows.ai' };
 
@@ -50,6 +129,7 @@ export async function runAutomationFlowAiJob(
   deps: {
     readonly runtime: Runtime;
     readonly flowAiRunner: FlowAiRunner | null;
+    readonly budgetAlertReader?: Pick<InboxReader, 'budgetAlertSentence'> | null;
     readonly aiMeter: AiMeter;
   },
   job: AutomationFlowAiJob,
@@ -84,6 +164,11 @@ export async function runAutomationFlowAiJob(
   }
 
   const request = preflight.request as FlowAiStepRequest;
+  const budgetAlertFacts =
+    preflight.triggerEventType === 'finance.expense_budget.threshold_crossed' &&
+    preflight.actionType === 'ai.summarize'
+      ? buildBudgetAlertFactsFromPreflight(request)
+      : null;
 
   const degrade = (reasonCode: string): {
     executionMode: 'ai_fallback' | 'skipped';
@@ -96,6 +181,21 @@ export async function runAutomationFlowAiJob(
     stopRun: boolean;
   } => {
     if (preflight.onAiUnavailable === 'use_deterministic_fallback') {
+      if (budgetAlertFacts) {
+        const text = budgetAlertFallbackText(budgetAlertFacts);
+        if (text) {
+          return {
+            executionMode: 'ai_fallback',
+            status: 'succeeded',
+            taintedOutput: false,
+            outputSummary: { summary: text },
+            tokensIn: 0,
+            tokensOut: 0,
+            errorCode: reasonCode,
+            stopRun: false,
+          };
+        }
+      }
       const fb = runFlowAiDeterministicFallback(request, reasonCode);
       return {
         executionMode: 'ai_fallback',
@@ -140,6 +240,53 @@ export async function runAutomationFlowAiJob(
     outcome = degrade('COWORKER_NOT_ENTITLED');
   } else if (preflight.killSwitchBlocked) {
     outcome = degrade('AI_KILL_SWITCH');
+  } else if (budgetAlertFacts) {
+    if (!deps.budgetAlertReader) {
+      outcome = degrade('AI_OFF');
+    } else {
+      try {
+        const reader = deps.budgetAlertReader;
+        let tokensIn = 0;
+        let tokensOut = 0;
+        const alertRes = await withAiScope(
+          {
+            orgId: job.orgId,
+            ...(preflight.resolvedAgentId ? { agentId: preflight.resolvedAgentId } : {}),
+            ...(preflight.effectiveModule ? { moduleOverride: preflight.effectiveModule } : {}),
+            meter: deps.aiMeter,
+            onStepRecorded: (stepId) => {
+              recordedAiStepId = stepId;
+            },
+          },
+          () =>
+            reader.budgetAlertSentence(budgetAlertFacts, (usage) => {
+              tokensIn = usage.inputTokens ?? 0;
+              tokensOut = usage.outputTokens ?? 0;
+            }),
+        );
+        if (alertRes.kind === 'sentence') {
+          outcome = {
+            executionMode: 'ai_executed',
+            status: 'succeeded',
+            taintedOutput: true,
+            outputSummary: { summary: alertRes.text },
+            tokensIn,
+            tokensOut,
+            errorCode: null,
+            stopRun: false,
+          };
+        } else {
+          const degraded = degrade(`BUDGET_ALERT_${alertRes.code}`);
+          outcome = { ...degraded, tokensIn, tokensOut };
+        }
+      } catch (err) {
+        if (err instanceof AiBudgetExhaustedError) {
+          outcome = degrade('AI_BUDGET_EXHAUSTED');
+        } else {
+          outcome = degrade('AI_PROVIDER_ERROR');
+        }
+      }
+    }
   } else if (!deps.flowAiRunner) {
     outcome = degrade('AI_OFF');
   } else {
