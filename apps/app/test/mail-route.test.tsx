@@ -30,6 +30,7 @@ import {
   computePreviewTicketRefreshDelayMs,
   computePreviewTicketRetryDelayMs,
   extractDraftConflict,
+  isSameMailView,
   mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
@@ -40,6 +41,8 @@ import {
   mergeComposerFieldChange,
   mergeThreadPages,
   quickFilterToThreadListInput,
+  recordDraftEdit,
+  recordDraftSaved,
   resolveActiveThreadId,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
@@ -48,6 +51,7 @@ import {
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
+  shouldSaveDraftBeforeClosing,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -555,20 +559,53 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
 
   it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {
     const threads = [{ id: 't-1' }, { id: 't-2' }];
-    const base = { directOpenThreadId: null, threads, listSettled: true };
+    const base = { threads };
     expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'all' })).toBe('t-1');
     expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'unread' })).toBeNull();
     expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-2', quickFilter: 'unread' })).toBe('t-2');
     // The open thread stays open when the filter hides its row.
     expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'unread' })).toBe('t-9');
-    // Unfiltered: an unknown id falls back to the first thread once the list has settled.
-    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-1');
-    expect(
-      resolveActiveThreadId({ ...base, listSettled: false, requestedThreadId: 't-9', quickFilter: 'all' }),
-    ).toBe('t-9');
-    expect(
-      resolveActiveThreadId({ ...base, directOpenThreadId: 't-9', requestedThreadId: 't-9', quickFilter: 'all' }),
-    ).toBe('t-9');
+  });
+
+  it('opens the thread a link names, never another one in its place (#13657)', () => {
+    const threads = [{ id: 't-1' }, { id: 't-2' }];
+    // A linked email can be in Sent or Archive, so it is often missing from the inbox list.
+    expect(resolveActiveThreadId({ threads, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+    expect(resolveActiveThreadId({ threads: [], requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+  });
+
+  it('saves unsaved edits when Back changes the mailbox under an open composer (#13657)', () => {
+    const draft = mapServerDraftToComposer(
+      { ...SAMPLE_CONTRACT_MESSAGE, status: 'draft' as const, bodyText: 'Chào anh' },
+      'new',
+      null,
+      1,
+    );
+    const none = { sessionId: 0, revision: 0, savedRevision: 0 };
+    const base = { draft, sessionId: 1, hasConflict: false, sendInFlight: false };
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: none })).toBe(false);
+    // Edited and not saved: the send dialog is open, or the autosave failed.
+    const edited = recordDraftEdit(none, 1);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited })).toBe(true);
+    // A save clears only the edits it took with it.
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: recordDraftSaved(edited, edited) })).toBe(false);
+    const editedDuringSave = recordDraftSaved(recordDraftEdit(edited, 1), edited);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: editedDuringSave })).toBe(true);
+    // Edits of a closed composer say nothing about the next one.
+    expect(shouldSaveDraftBeforeClosing({ ...base, sessionId: 2, edits: edited })).toBe(false);
+    // A send saves its own draft, and a conflict is the user's to resolve.
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited, sendInFlight: true })).toBe(false);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited, hasConflict: true })).toBe(false);
+  });
+
+  it('tells a new view from the one already open, for the browser history (#13657)', () => {
+    const inbox = { mailbox: 'm-1', folder: 'f-1' };
+    expect(isSameMailView(inbox, { ...inbox, thread: undefined, filter: undefined, view: undefined })).toBe(true);
+    expect(isSameMailView(inbox, { ...inbox, thread: 't-1' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, folder: 'f-2' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, mailbox: 'm-2' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, filter: 'unread' })).toBe(false);
+    expect(isSameMailView(inbox, { ...inbox, view: 'attachments' })).toBe(false);
   });
 
   it('keeps a thread the user marked unread until it is opened again (#13641)', () => {

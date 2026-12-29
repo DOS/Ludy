@@ -25,6 +25,7 @@ import {
   MAIL_FOLDER_LABELS,
   MAIL_SHORTCUTS,
   isEditableKeyboardTarget,
+  isWideMailLayout,
 } from './mail-utils.ts';
 import type {
   MailAccountView,
@@ -69,6 +70,14 @@ export interface MailWorkspaceProps {
   composerSending?: boolean | undefined;
   composerSaving?: boolean | undefined;
   initialMobilePane?: MailMobilePane | undefined;
+  /**
+   * Thread named in the page address (null when none). When set, the phone pane follows the address, so a link and the
+   * browser's Back and Forward show the right pane. Leave undefined when the parent keeps no address.
+   */
+  addressThreadId?: string | null | undefined;
+  /** Called on a phone when the user leaves the reader for the list, so the parent can clear the address. */
+  onCloseThread?: (() => void) | undefined;
+  pendingThreadState?: 'loading' | 'unavailable' | undefined;
   attachmentSlot?: ReactNode | undefined;
   threadLinksSlot?: ReactNode | undefined;
   sendingFinanceAttachmentId?: string | null | undefined;
@@ -262,6 +271,9 @@ export function MailWorkspace({
   composerSending = false,
   composerSaving = false,
   initialMobilePane = 'list',
+  addressThreadId,
+  onCloseThread,
+  pendingThreadState,
   attachmentSlot,
   threadLinksSlot,
   sendingFinanceAttachmentId = null,
@@ -333,13 +345,46 @@ export function MailWorkspace({
     threadId: string | null;
     draft: MailComposerDraft;
   } | null>(null);
-  const [mobilePane, setMobilePane] = useState<MailMobilePane>(initialMobilePane);
+  const [mobilePane, setMobilePane] = useState<MailMobilePane>(
+    addressThreadId || (addressThreadId === null && attachmentsViewActive) ? 'reader' : initialMobilePane,
+  );
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composeNonceRef = useRef(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const focusRowThreadIdRef = useRef<string | null>(null);
+
+  // The phone pane follows the address when it changes (a link, Back or Forward). The folder drawer and the composer
+  // are not in the address, so a change never closes them.
+  const prevAddressRef = useRef({ threadId: addressThreadId, attachments: attachmentsViewActive });
+  useEffect(() => {
+    const prev = prevAddressRef.current;
+    if (prev.threadId === addressThreadId && prev.attachments === attachmentsViewActive) return;
+    prevAddressRef.current = { threadId: addressThreadId, attachments: attachmentsViewActive };
+    if (addressThreadId === undefined) return;
+    if (addressThreadId || attachmentsViewActive) {
+      setMobilePane('reader');
+      return;
+    }
+    if (mobilePane !== 'reader') return;
+    focusRowThreadIdRef.current = prev.threadId ?? null;
+    setMobilePane('list');
+  }, [addressThreadId, attachmentsViewActive, mobilePane]);
+
+  // Back on the list, keyboard and screen reader users continue from the row they had opened.
+  useEffect(() => {
+    if (mobilePane !== 'list') return;
+    const threadId = focusRowThreadIdRef.current;
+    focusRowThreadIdRef.current = null;
+    if (!threadId || isWideMailLayout()) return;
+    const row =
+      rootRef.current?.querySelector<HTMLElement>(`[data-testid="mail-thread-select-${threadId}"]`) ??
+      rootRef.current?.querySelector<HTMLElement>(`button[data-testid="mail-thread-item-${threadId}"]`);
+    row?.focus();
+  }, [mobilePane]);
 
   const requestedMailboxId = selectedMailboxId !== undefined ? selectedMailboxId : internalMailboxId;
   const activeMailbox = mailboxes.find((m) => m.id === requestedMailboxId) ?? mailboxes[0] ?? null;
@@ -627,10 +672,19 @@ export function MailWorkspace({
   const handleCloseComposer = useCallback(() => {
     setDraft(null);
     if (mobilePane === 'compose') {
-      setMobilePane(selectedThreadSummary ? 'reader' : 'list');
+      // With an address, the first thread can be selected without having been opened: go back to the list then.
+      const openThread = addressThreadId === undefined ? selectedThreadSummary : addressThreadId;
+      setMobilePane(openThread ? 'reader' : 'list');
     }
     setAnnouncement('Đã đóng khung soạn thư.');
-  }, [mobilePane, selectedThreadSummary, setDraft]);
+  }, [addressThreadId, mobilePane, selectedThreadSummary, setDraft]);
+
+  const handleBackToList = useCallback(() => {
+    focusRowThreadIdRef.current = activeThreadId;
+    setMobilePane('list');
+    setAnnouncement('Đã quay lại danh sách email.');
+    if (!isWideMailLayout()) onCloseThread?.();
+  }, [activeThreadId, onCloseThread]);
 
   const handleToggleBulkSelect = useCallback((threadId: string, checked: boolean) => {
     setSelectedBulkIds((prev) => {
@@ -694,6 +748,10 @@ export function MailWorkspace({
   }, [syncStatus?.message]);
 
   useEffect(() => {
+    if (pendingThreadState === 'unavailable' && !resolvedThreadDetail) setAnnouncement('Không mở được email này.');
+  }, [pendingThreadState, resolvedThreadDetail]);
+
+  useEffect(() => {
     if (composerConflict?.code === 'DRAFT_CONFLICT') {
       setAnnouncement('Xung đột phiên bản bản nháp (409 DRAFT_CONFLICT). Hãy tải lại hoặc ghi đè trước khi gửi.');
     }
@@ -717,7 +775,10 @@ export function MailWorkspace({
           handleCloseComposer();
           return;
         }
-        if (mobilePane === 'reader' || mobilePane === 'folders') {
+        if (mobilePane === 'reader') {
+          event.preventDefault();
+          handleBackToList();
+        } else if (mobilePane === 'folders') {
           event.preventDefault();
           setMobilePane('list');
           setAnnouncement('Đã quay lại danh sách email.');
@@ -756,8 +817,7 @@ export function MailWorkspace({
 
       // Move and star keys act only on a thread the user can see: open in the reader (hidden behind the list on a
       // narrow screen) and still listed (an archived thread can stay open after its row has gone).
-      const allPanesVisible =
-        typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
+      const allPanesVisible = isWideMailLayout();
       const openThread =
         (allPanesVisible || mobilePane === 'reader'
           ? filteredThreads.find((t) => t.id === selectedThreadSummary?.id)
@@ -815,6 +875,7 @@ export function MailWorkspace({
     canSend,
     filteredThreads,
     handleArchive,
+    handleBackToList,
     handleCloseComposer,
     handleSelectThread,
     handleStartCompose,
@@ -834,6 +895,7 @@ export function MailWorkspace({
 
   return (
     <div
+      ref={rootRef}
       data-testid="mail-workspace"
       data-mobile-pane={mobilePane}
       data-ai-enabled={aiEnabled ? 'true' : 'false'}
@@ -943,10 +1005,7 @@ export function MailWorkspace({
           attachmentSlot={attachmentSlot}
           threadLinksSlot={threadLinksSlot}
           sendingFinanceAttachmentId={sendingFinanceAttachmentId}
-          onBack={() => {
-            setMobilePane('list');
-            setAnnouncement('Đã quay lại danh sách email.');
-          }}
+          onBack={handleBackToList}
           onStartReply={handleStartReply}
           onOpenAiDraft={handleOpenAiDraft}
           onRequestAiSummary={onRequestAiSummary}
@@ -990,7 +1049,9 @@ export function MailWorkspace({
             canMarkUnread
               ? (id) => {
                   handleMarkUnread([id]);
+                  focusRowThreadIdRef.current = id;
                   setMobilePane('list');
+                  if (!isWideMailLayout()) onCloseThread?.();
                 }
               : undefined
           }
@@ -1017,6 +1078,7 @@ export function MailWorkspace({
           onEditDraft={onEditDraft}
           onMessageExpand={onMessageExpand}
           overrideContent={readerOverrideSlot}
+          pendingThreadState={pendingThreadState}
         />
       </div>
 

@@ -917,6 +917,63 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
   });
 
+  it('follows the page address on a phone: a link opens the email, Back returns to its row (#13657)', async () => {
+    const onCloseThread = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      onToggleStar: vi.fn(),
+      onCloseThread,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} addressThreadId="th-1" />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    const row = () => container.querySelector('button[data-testid="mail-thread-select-th-1"]');
+    const focused = () => (globalThis.document as unknown as { activeElement: unknown }).activeElement;
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('reader');
+
+    // Browser Back removes the thread from the address, Forward puts it back.
+    await rerender(<MailWorkspace {...props} addressThreadId={null} />);
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+    expect(row()).not.toBeNull();
+    expect(focused() === row()).toBe(true);
+    await rerender(<MailWorkspace {...props} addressThreadId="th-1" />);
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('reader');
+
+    // The in-app back button also asks the parent to clear the address.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-reader-back-btn"]')!);
+    });
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+    expect(onCloseThread).toHaveBeenCalledTimes(1);
+
+    // A change of address never closes the folder drawer.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-mobile-folders-btn"]')!);
+    });
+    await rerender(<MailWorkspace {...props} addressThreadId={null} />);
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('folders');
+  });
+
+  it('says when a linked email is loading or cannot be opened, and shows no other email (#13657)', async () => {
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-gone',
+      addressThreadId: 'th-gone',
+      activeThreadDetail: null,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} pendingThreadState="loading" />);
+    expect(container.querySelector('[data-testid="mail-reader-loading"]')).not.toBeNull();
+    await rerender(<MailWorkspace {...props} pendingThreadState="unavailable" />);
+    expect(container.querySelector('[data-testid="mail-reader-unavailable"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-reader-subject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Không mở được email này');
+  });
+
   it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {
     const onQuickFilterChange = vi.fn();
     const props: MailWorkspaceProps = {

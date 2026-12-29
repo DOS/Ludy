@@ -91,6 +91,8 @@ export interface MailThreadReaderProps {
   onEditDraft?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
+  /** Why no thread is shown, when the address names one: still loading, or it cannot be opened. */
+  pendingThreadState?: 'loading' | 'unavailable' | undefined;
   className?: string | undefined;
 }
 
@@ -142,6 +144,7 @@ export function MailThreadReader({
   onEditDraft,
   onMessageExpand,
   overrideContent,
+  pendingThreadState,
   className,
 }: MailThreadReaderProps) {
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
@@ -181,14 +184,31 @@ export function MailThreadReader({
             </Button>
           </div>
         )}
-        <Empty data-testid="mail-reader-empty">
-          <EmptyHeader>
-            <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
-            <EmptyDescription>
-              Chọn email từ danh sách bên trái hoặc bấm Soạn thư để bắt đầu.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        {pendingThreadState === 'loading' ? (
+          <Empty data-testid="mail-reader-loading">
+            <EmptyHeader>
+              <EmptyTitle>Đang mở email...</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        ) : pendingThreadState === 'unavailable' ? (
+          <Empty data-testid="mail-reader-unavailable">
+            <EmptyHeader>
+              <EmptyTitle>Không mở được email này</EmptyTitle>
+              <EmptyDescription>
+                Email có thể đã bị xóa, hoặc bạn không có quyền xem. Hãy tải lại trang hoặc chọn email khác.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Empty data-testid="mail-reader-empty">
+            <EmptyHeader>
+              <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
+              <EmptyDescription>
+                Chọn email từ danh sách bên trái hoặc bấm Soạn thư để bắt đầu.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
       </main>
     );
   }

@@ -197,4 +197,34 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
 
   await setTheme(page, 'dark');
   await assertNoOverflowAndAxeClean(page, '375px dark');
+
+  // 8. On a phone, Back returns from an email to the list, and a link opens the email itself (#13657).
+  await page.goto(`/${slug}/mail`);
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list', { timeout: 20_000 });
+  await seededThreadText.first().click();
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'reader');
+  await expect(page).toHaveURL(/[?&]thread=/);
+  const linked = new URL(page.url());
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/${slug}/mail(?!.*thread=)`));
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list');
+
+  // The app's own back button steps back too, so the next Back does not land on the email again.
+  await seededThreadText.first().click();
+  await expect(page).toHaveURL(/[?&]thread=/);
+  await page.getByTestId('mail-reader-back-btn').click();
+  await expect(page).not.toHaveURL(/thread=/);
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'list');
+
+  // Links from chat, tasks and CRM carry only the mailbox and the thread.
+  linked.searchParams.delete('folder');
+  await page.goto(linked.toString());
+  await expect(workspace).toHaveAttribute('data-mobile-pane', 'reader', { timeout: 20_000 });
+  await expect(page.getByTestId('mail-reader-subject')).toContainText('Báo giá Q1');
+
+  // An email that does not exist says so; no other email opens in its place.
+  linked.searchParams.set('thread', '00000000-0000-4000-8000-000000000000');
+  await page.goto(linked.toString());
+  await expect(page.getByTestId('mail-reader-unavailable')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('mail-reader-subject')).toHaveCount(0);
 });
