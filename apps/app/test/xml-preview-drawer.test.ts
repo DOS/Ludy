@@ -47,7 +47,7 @@ function makeFakeXmlNode(tagName: string): FakeXmlNode {
       const out: FakeXmlNode[] = [];
       const visit = (cur: FakeXmlNode) => {
         for (const child of cur.children) {
-          if (child.tagName === tag) out.push(child);
+          if (tag === '*' || child.tagName === tag) out.push(child);
           visit(child);
         }
       };
@@ -458,6 +458,34 @@ describe('Wave 39-1 CQT visual renderer XML metadata & XSS safety (#13829)', () 
 
     const multiInvoice = `<Envelope><HDon><DLHDon><TTChung><SHDon>1</SHDon></TTChung></DLHDon></HDon><HDon><DLHDon><TTChung><SHDon>2</SHDon></TTChung></DLHDon></HDon></Envelope>`;
     expect(parseEInvoiceXmlPreview(multiInvoice)).toBeNull();
+
+    const prefixedEnvelope = `
+      <Envelope xmlns:inv="urn:vn:einvoice">
+        <NBan>
+          <Ten>Attacker Co</Ten>
+          <STKNHang>9999999999999</STKNHang>
+          <TNHang>Attacker Bank</TNHang>
+        </NBan>
+        <inv:HDon>
+          <inv:DLHDon>
+            <inv:TTChung><inv:KHMSHDon>1</inv:KHMSHDon><inv:KHHDon>C26TAA</inv:KHHDon><inv:SHDon>0000323</inv:SHDon></inv:TTChung>
+            <inv:NDHDon>
+              <inv:NBan>
+                <inv:Ten>Real Prefixed Seller</inv:Ten>
+                <inv:STKNHang>0011007654321</inv:STKNHang>
+                <inv:TNHang>BIDV</inv:TNHang>
+              </inv:NBan>
+            </inv:NDHDon>
+          </inv:DLHDon>
+          <inv:MCCQT>00999888777</inv:MCCQT>
+        </inv:HDon>
+      </Envelope>
+    `;
+    const prefixedParsed = parseEInvoiceXmlPreview(prefixedEnvelope);
+    expect(prefixedParsed?.seller.name).toBe('Real Prefixed Seller');
+    expect(prefixedParsed?.seller.bankAccount).toBe('0011007654321');
+    expect(prefixedParsed?.seller.bankName).toBe('BIDV');
+    expect(prefixedParsed?.taxAuthorityCode).toBe('00999888777');
   });
 
   it('keeps CqtEInvoiceVisualRenderer free of dangerous HTML/XSLT APIs and uses SPDX header', () => {

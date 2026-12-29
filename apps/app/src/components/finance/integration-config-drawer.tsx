@@ -136,7 +136,7 @@ const SIZE_CLASSES: Readonly<Record<'md' | 'lg' | 'xl', string>> = {
  * Reusable right-hand slide-over configuration drawer for integration settings.
  * - Full-width on 375px phones, capped column on desktop.
  * - Smooth slide motion obeying prefers-reduced-motion.
- * - Optional inline dirty-state confirmation (zero window.confirm, zero control jump).
+ * - Optional inline dirty-state confirmation (no native confirm dialog, zero control jump).
  */
 export function IntegrationConfigDrawer({
   open,

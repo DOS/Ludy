@@ -282,7 +282,7 @@ describe('Wave 39-1 CqtEInvoiceVisualRenderer (#13829)', () => {
   it('formats VND amounts via shared dongInWords (no rounding of decimals or duplicate tỷ)', () => {
     expect(formatVndInVietnameseWords('0')).toBe('Không đồng chẵn');
     expect(formatVndInVietnameseWords('1500000')).toBe('Một triệu năm trăm nghìn đồng chẵn');
-    expect(formatVndInVietnameseWords('1234000000000')).toBe('Một nghìn hai trăm ba mươi bốn tỷ đồng chẵn');
+    expect(formatVndInVietnameseWords('1234000000000')).toBe('Một nghìn hai trăm ba mươi tư tỷ đồng chẵn');
     expect(formatVndInVietnameseWords('9720000.4')).toBe('');
     expect(formatVndInVietnameseWords('-1000')).toBe('');
     expect(formatVndInVietnameseWords('not-a-number')).toBe('');

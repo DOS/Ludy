@@ -1403,13 +1403,14 @@ export function BankPage() {
   );
   const showInflows = directionFilter === 'all' || directionFilter === 'inflow';
   const showOutflows = directionFilter === 'all' || directionFilter === 'outflow';
+  const showZero = directionFilter === 'all';
   const visibleBankLineIds = useMemo(
     () => [
       ...(showInflows ? inflowLines : []),
       ...(showOutflows ? outflowLines : []),
-      ...zeroLines,
+      ...(showZero ? zeroLines : []),
     ].map((line) => line.id),
-    [showInflows, showOutflows, inflowLines, outflowLines, zeroLines],
+    [showInflows, showOutflows, showZero, inflowLines, outflowLines, zeroLines],
   );
   const bankShortcutEntries = useMemo(
     () =>
@@ -2352,7 +2353,7 @@ export function BankPage() {
                         </section>
                       )}
 
-                      {zeroLines.length > 0 && (
+                      {showZero && zeroLines.length > 0 && (
                         <section
                           aria-label={t('splitTables.otherRegion')}
                           data-testid="bank-zero-section"

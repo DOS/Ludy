@@ -118,14 +118,31 @@ export function detectPreviewAdjustmentKind(preview: EInvoiceXmlPreview): Previe
   return null;
 }
 
+function matchLocalName(el: Element, target: string): boolean {
+  const raw = el.localName || el.tagName || '';
+  const colon = raw.indexOf(':');
+  return (colon >= 0 ? raw.slice(colon + 1) : raw) === target;
+}
+
+function elementsByLocalName(parent: Element | Document | null, localName: string): Element[] {
+  if (!parent) return [];
+  const all = parent.getElementsByTagName('*');
+  const out: Element[] = [];
+  for (let i = 0; i < all.length; i += 1) {
+    const el = all[i];
+    if (el && matchLocalName(el, localName)) out.push(el);
+  }
+  return out;
+}
+
 function textOf(parent: Element | Document | null, tag: string): string {
   if (!parent) return '';
-  const el = parent.getElementsByTagName(tag)[0];
+  const el = elementsByLocalName(parent, tag)[0];
   return el?.textContent?.trim() ?? '';
 }
 
 function parseRelatedInvoice(scope: Element | Document): EInvoiceXmlRelatedInvoice | null {
-  const relNode = scope.getElementsByTagName('TTHDLQuan')[0] ?? null;
+  const relNode = elementsByLocalName(scope, 'TTHDLQuan')[0] ?? null;
   if (!relNode) return null;
   const tchDon = textOf(relNode, 'TCHDon');
   if (tchDon !== '1' && tchDon !== '2') return null;
@@ -162,10 +179,10 @@ function extractSignerName(rawSubject: string): string {
 }
 
 function parseSignatureMeta(scope: Element | Document): EInvoiceXmlSignatureMeta | null {
-  const dscks = scope.getElementsByTagName('DSCKS')[0] ?? null;
+  const dscks = elementsByLocalName(scope, 'DSCKS')[0] ?? null;
   if (!dscks) return null;
   // Scope strictly to the seller's <NBan> signature block inside <DSCKS> so unrelated/spoofed nodes cannot populate it.
-  const nBanSig = dscks.getElementsByTagName('NBan')[0] ?? null;
+  const nBanSig = elementsByLocalName(dscks, 'NBan')[0] ?? null;
   if (!nBanSig) return null;
   const signingTime = textOf(nBanSig, 'SigningTime') || textOf(nBanSig, 'signingTime');
   const rawSubject = textOf(nBanSig, 'X509SubjectName') || textOf(nBanSig, 'SubjectName');
@@ -175,9 +192,9 @@ function parseSignatureMeta(scope: Element | Document): EInvoiceXmlSignatureMeta
 }
 
 function parseVatBreakdown(tToan: Element | null, scope: Element | Document): EInvoiceXmlVatBreakdownRow[] {
-  const summaryRoot = tToan?.getElementsByTagName('THTTLTSuat')[0] ?? scope.getElementsByTagName('THTTLTSuat')[0] ?? null;
+  const summaryRoot = elementsByLocalName(tToan, 'THTTLTSuat')[0] ?? elementsByLocalName(scope, 'THTTLTSuat')[0] ?? null;
   if (!summaryRoot) return [];
-  const rows = [...summaryRoot.getElementsByTagName('LTSuat')].slice(0, 20);
+  const rows = elementsByLocalName(summaryRoot, 'LTSuat').slice(0, 20);
   return rows
     .map((row) => ({
       vatRate: textOf(row, 'TSuat'),
@@ -197,18 +214,18 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
   }
   if (doc.getElementsByTagName('parsererror').length > 0) return null;
 
-  // Scope strictly to the single <HDon> subtree (and its <DLHDon> payload) so outer envelope nodes
-  // or <DSCKS><NBan> signature wrappers can never spoof displayed invoice or bank account data.
-  const hDons = [...doc.getElementsByTagName('HDon')];
+  // Scope strictly to the single <HDon> subtree (namespace/prefix-aware via localName) and its <DLHDon> payload
+  // so outer envelope nodes or <DSCKS><NBan> signature wrappers can never spoof displayed invoice or bank account data.
+  const hDons = elementsByLocalName(doc, 'HDon');
   if (hDons.length > 1) return null;
   const hDonScope: Element | Document = hDons.length === 1 ? hDons[0]! : doc;
-  const dlHDon: Element | Document = hDonScope.getElementsByTagName('DLHDon')[0] ?? hDonScope;
+  const dlHDon: Element | Document = elementsByLocalName(hDonScope, 'DLHDon')[0] ?? hDonScope;
 
-  const ttChung = dlHDon.getElementsByTagName('TTChung')[0] ?? null;
-  const nBan = dlHDon.getElementsByTagName('NBan')[0] ?? null;
-  const nMua = dlHDon.getElementsByTagName('NMua')[0] ?? null;
-  const tToan = dlHDon.getElementsByTagName('TToan')[0] ?? null;
-  const lineNodes = [...dlHDon.getElementsByTagName('HHDVu')];
+  const ttChung = elementsByLocalName(dlHDon, 'TTChung')[0] ?? null;
+  const nBan = elementsByLocalName(dlHDon, 'NBan')[0] ?? null;
+  const nMua = elementsByLocalName(dlHDon, 'NMua')[0] ?? null;
+  const tToan = elementsByLocalName(dlHDon, 'TToan')[0] ?? null;
+  const lineNodes = elementsByLocalName(dlHDon, 'HHDVu');
 
   if (!ttChung && !nBan && !nMua && lineNodes.length === 0) return null;
 

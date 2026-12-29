@@ -438,20 +438,37 @@ function AccountRow({
   bankAccounts,
   entities,
   international,
+  onDirtyChange,
 }: {
   connection: Connection;
   row: FeedAccountRow;
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
   international?: boolean | undefined;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useTranslations('bankFeeds');
   const f = useFormat();
   const mapped = row.mapped;
   const defaultEntity = entities.find((e) => e.isDefault) ?? entities[0];
-  const [bankAccount, setBankAccount] = useState(mapped?.bankAccount ?? '');
-  const [legalEntityId, setLegalEntityId] = useState(mapped?.legalEntityId ?? defaultEntity?.id ?? '');
-  const [feedFrom, setFeedFrom] = useState(mapped?.feedFrom ?? '');
+  const initialBankAccount = mapped?.bankAccount ?? '';
+  const initialLegalEntityId = mapped?.legalEntityId ?? defaultEntity?.id ?? '';
+  const initialFeedFrom = mapped?.feedFrom ?? '';
+  const [bankAccount, setBankAccount] = useState(initialBankAccount);
+  const [legalEntityId, setLegalEntityId] = useState(initialLegalEntityId);
+  const [feedFrom, setFeedFrom] = useState(initialFeedFrom);
+  const isDirty =
+    bankAccount !== initialBankAccount ||
+    legalEntityId !== initialLegalEntityId ||
+    feedFrom !== initialFeedFrom;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
+  useEffect(() => () => {
+    onDirtyChangeRef.current?.(false);
+  }, []);
   const bankId = useId();
   const entityId = useId();
   const feedFromId = useId();
@@ -779,6 +796,7 @@ function ConnectionItem({
   entities,
   international,
   onOneTimeSecretChange,
+  onAccountDirtyChange,
 }: {
   connection: Connection;
   mapped: readonly BankFeedAccountView[];
@@ -786,6 +804,7 @@ function ConnectionItem({
   entities: readonly LegalEntity[];
   international?: boolean | undefined;
   onOneTimeSecretChange?: (connectionId: string, visible: boolean) => void;
+  onAccountDirtyChange?: (sourceKey: string, dirty: boolean) => void;
 }) {
   const t = useTranslations('bankFeeds');
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
@@ -924,7 +943,15 @@ function ConnectionItem({
         <ul className="mt-1 divide-y">
           {visibleRows.map((row) => (
             // Keyed by the mapping too, so the form starts from a mapping made or removed since.
-            <AccountRow key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`} connection={connection} row={row} bankAccounts={bankAccounts} entities={entities} international={international} />
+            <AccountRow
+              key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`}
+              connection={connection}
+              row={row}
+              bankAccounts={bankAccounts}
+              entities={entities}
+              international={international}
+              onDirtyChange={(dirty) => onAccountDirtyChange?.(`map:${connection.id}:${row.externalAccountId}`, dirty)}
+            />
           ))}
         </ul>
       )}
@@ -1088,6 +1115,7 @@ export function BankFeedsCard({
                     entities={scopedEntities}
                     international={explicitInternational}
                     onOneTimeSecretChange={(connectionId, visible) => setDirtySource(`hook:${connectionId}`, visible)}
+                    onAccountDirtyChange={setDirtySource}
                   />
                 ))}
               </ul>
