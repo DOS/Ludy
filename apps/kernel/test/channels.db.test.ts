@@ -94,6 +94,7 @@ suite('channel connections through the API (ADR-0025)', () => {
     hubId: randomUUID(),
     mode: 'ok' as 'ok' | 'expired' | 'publish_only',
     subscribed: [] as string[],
+    unsubscribed: [] as string[],
   };
   const fbHubFetch: Fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -133,6 +134,10 @@ suite('channel connections through the API (ADR-0025)', () => {
     const match = /\/(\d+)\/subscribed_apps$/.exec(url.pathname);
     if (match && init?.method === 'POST') {
       fbHubState.subscribed.push(match[1] as string);
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    if (match && init?.method === 'DELETE') {
+      fbHubState.unsubscribed.push(match[1] as string);
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     }
     return new Response(JSON.stringify({ error: { message: 'unexpected' } }), { status: 404 });
@@ -1606,6 +1611,58 @@ suite('channel connections through the API (ADR-0025)', () => {
           { actor: asUser(owner), orgId: orgC.orgId },
         ),
       ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+
+      // 11. Reconnecting a publish-only Page with requireComments omitted preserves publish-only scopes
+      // and does not subscribe webhooks; opting out an inbox-enabled Page removes its Meta subscription.
+      const orgD = await createTestOrg(owner, 'FB Hub Org D');
+      const hubIdD = fbHubState.hubId;
+      fbHubState.mode = 'ok';
+      fbHubState.subscribed.length = 0;
+      fbHubState.unsubscribed.length = 0;
+      const pubOnly = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20001',
+        displayName: 'Page Active',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: pubOnly.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      const reconnectedPub = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20001', sourceConnectionId: pubOnly.connectionId },
+        { app: 'fbHub', slug: orgD.slug },
+      );
+      expect(reconnectedPub.status).toBe(200);
+      expect(reconnectedPub.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'not_needed' });
+      expect(fbHubState.subscribed).toEqual([]);
+      const listD = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgD.slug });
+      expect((listD.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === pubOnly.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+      ]);
+
+      const inboxConn = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20002',
+        displayName: 'Page Expired',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      const optedOut = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: inboxConn.connectionId, requireComments: false },
+        { app: 'fbHub', slug: orgD.slug },
+      );
+      expect(optedOut.status).toBe(200);
+      expect(optedOut.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'not_needed' });
+      expect(fbHubState.unsubscribed).toEqual(['20002']);
     });
   });
 });

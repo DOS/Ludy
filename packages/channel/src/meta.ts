@@ -469,6 +469,14 @@ export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string
   return false;
 }
 
+/** Removes Ludy's webhook subscription for a Facebook Page when downgrading to publish-only. */
+export async function unsubscribeFacebookPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string): Promise<boolean> {
+  if (!NUMERIC_ID.test(pageId)) return false;
+  return graph
+    .call('DELETE', `${pageId}/subscribed_apps`, { token: pageAccessToken })
+    .then(() => true, (err: unknown) => err instanceof GraphError && err.status === 404);
+}
+
 // Graph error codes (developers.facebook.com/docs/graph-api/guides/error-handling).
 const TOKEN_CODES = new Set([102, 190, 463, 467]);
 const PERMISSION_CODES = new Set([3, 10]);

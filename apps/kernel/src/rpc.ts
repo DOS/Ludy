@@ -11198,12 +11198,25 @@ export function createRpcHandler(
           if (!input.hubConnectionId && !preferredSourceConnectionId) {
             preferredSourceConnectionId = existingTarget?.id;
           }
+          const existingInboxScopes = existingTarget
+            ? existingTarget.scopes.filter((s) =>
+                ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'].includes(s.toLowerCase()),
+              )
+            : [];
+          const existingHadInbox =
+            existingTarget !== undefined &&
+            existingInboxScopes.some((s) => s.toLowerCase() === 'pages_manage_metadata') &&
+            existingInboxScopes.some((s) => {
+              const lower = s.toLowerCase();
+              return lower === 'pages_read_user_content' || lower === 'pages_messaging';
+            });
+          // Preserve a publish-only connection's opt-out when reconnecting with requireComments omitted (#13678).
+          const effectiveComments =
+            input.requireComments !== undefined ? input.requireComments : existingTarget && !existingHadInbox ? false : undefined;
           const requiredInboxScopes =
-            input.requireComments === true
-              ? existingTarget
-                ? existingTarget.scopes.filter((s) =>
-                    ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'].includes(s.toLowerCase()),
-                  )
+            effectiveComments === true
+              ? existingTarget && existingInboxScopes.length > 0
+                ? existingInboxScopes
                 : ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging']
               : null;
           if (!hasExplicitRef && !(connector instanceof SocialOAuthHubConnector)) {
@@ -11232,7 +11245,7 @@ export function createRpcHandler(
             let discovery: Awaited<ReturnType<SocialOAuthHubConnector['discoverFacebookGrant']>>;
             try {
               discovery = await connector.discoverFacebookGrant(grant.hubConnectionId, {
-                comments: input.requireComments,
+                comments: effectiveComments,
               });
             } catch (error) {
               if (isHubFacebookReauthError(error)) sawReauthError = true;
@@ -11241,7 +11254,7 @@ export function createRpcHandler(
             }
             const account = discovery.accounts.find((a) => a.externalAccountId === input.externalAccountId);
             if (!account) continue;
-            if (requiredInboxScopes !== null && !hasFacebookInboxScopes(discovery.scopes, requiredInboxScopes.length > 0 ? requiredInboxScopes : undefined)) {
+            if (requiredInboxScopes !== null && !hasFacebookInboxScopes(discovery.scopes, requiredInboxScopes)) {
               sawMissingScopes = true;
               continue;
             }
@@ -11263,7 +11276,12 @@ export function createRpcHandler(
               }
               throw error;
             }
-            const webhookStatus = await discovery.subscribe(account);
+            const webhookStatus =
+              effectiveComments === false && existingHadInbox
+                ? (await discovery.unsubscribe(account))
+                  ? ('not_needed' as const)
+                  : ('failed' as const)
+                : await discovery.subscribe(account);
             if (social && account.avatarUrl) {
               try {
                 const avatarDataUrl = await (channels.fetchChannelAvatar ?? fetchChannelAvatarDataUrl)(account.avatarUrl);
