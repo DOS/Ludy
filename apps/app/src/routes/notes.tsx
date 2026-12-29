@@ -50,6 +50,7 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import {
   NoteAttachments,
   NoteInlineAttachmentImage,
+  evictSyncedUploadedAttachments,
   isSafeNoteRasterImage,
   useNoteAttachmentUploader,
 } from '../components/note-attachments.tsx';
@@ -175,13 +176,14 @@ import {
 import {
   Markdown,
   formatNoteImageMarkdown,
-  insertNoteImageMarkdown,
-  resolveNoteImageInsertRange,
+  insertNoteImageMarkdownBatch,
+  resolveNoteImageFocusAction,
   toggleMarkdownTaskLine,
   type CalloutVariant,
   type MarkdownEmbedBlock,
   type MarkdownImage,
   type NoteImageInsertRange,
+  type PendingNoteImageInsert,
   type WikiLinkResolver,
 } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
@@ -663,13 +665,16 @@ function Editor({
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
   const [uploadedImages, setUploadedImages] = useState<Readonly<Record<string, NoteAttachment>>>({});
-  const [pendingPaste, setPendingPaste] = useState<{ markdown: string; range?: NoteImageInsertRange } | null>(null);
+  const [pendingPaste, setPendingPaste] = useState<readonly PendingNoteImageInsert[]>([]);
   const [loadingPrintImageIds, setLoadingPrintImageIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     setUploadedImages({});
-    setPendingPaste(null);
+    setPendingPaste([]);
     setLoadingPrintImageIds(new Set());
   }, [note.id]);
+  useEffect(() => {
+    setUploadedImages((prev) => evictSyncedUploadedAttachments(prev, note.attachments));
+  }, [note.attachments]);
   useEffect(() => {
     if (!printOpen) {
       setLoadingPrintImageIds((prev) => (prev.size === 0 ? prev : new Set()));
@@ -813,58 +818,69 @@ function Editor({
     setValues(next);
     saver.edit(next);
   };
-  const insertImageMarkdownAt = (markdown: string, preferredRange?: NoteImageInsertRange) => {
-    if (!editable || locked) return;
+  const insertImageMarkdownBatchAt = (items: readonly PendingNoteImageInsert[], fromPaste: boolean) => {
+    if (!editable || locked || items.length === 0) return;
     const body = latestBodyRef.current;
     const el = bodyRef.current;
     // Manual inserts keep the textarea's saved caret even after keyboard Tab blurs the field.
     const useLiveSelection =
-      el !== null && (!preferredRange || typeof document === 'undefined' || document.activeElement === el);
+      el !== null && (!fromPaste || typeof document === 'undefined' || document.activeElement === el);
     const liveSelection = useLiveSelection
       ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
       : null;
-    const { start, end } = resolveNoteImageInsertRange(body, preferredRange, liveSelection);
-    const next = insertNoteImageMarkdown(body, start, end, markdown);
-    if (next.value.length > NOTE_BODY_MAX) {
+    const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX);
+    if (result.overflowed) {
       toast(t('embeds.bodyTooLong'), 'error');
-      return;
     }
-    edit({ body: next.value });
-    setCursorPos(next.caret);
-    setSelection({ start: next.caret, end: next.caret });
+    if (!result.inserted) return;
+    edit({ body: result.value });
+    setCursorPos(result.caret);
+    setSelection({ start: result.caret, end: result.caret });
     requestAnimationFrame(() => {
       const target = bodyRef.current;
       if (!target) return;
-      target.focus();
-      target.setSelectionRange(next.caret, next.caret);
+      const editorFocused = typeof document !== 'undefined' && document.activeElement === target;
+      const focusAction = resolveNoteImageFocusAction(fromPaste, editorFocused);
+      if (focusAction === 'skip') return;
+      if (focusAction === 'focus-and-select') {
+        target.focus();
+      }
+      target.setSelectionRange(result.caret, result.caret);
     });
+  };
+  const insertImageMarkdownAt = (markdown: string, preferredRange?: NoteImageInsertRange, fromPaste = false) => {
+    insertImageMarkdownBatchAt([preferredRange ? { markdown, range: preferredRange } : { markdown }], fromPaste);
   };
   onImagesUploadedRef.current = (attachments, source, range) => {
     const raster = attachments.filter((att) => att.noteId === note.id && isSafeNoteRasterImage(att.contentType));
     if (raster.length === 0) return;
+    const serverIds = new Set((note.attachments ?? []).map((att) => att.id.toLowerCase()));
     setUploadedImages((prev) => {
-      const next = { ...prev };
+      let next: Record<string, NoteAttachment> | null = null;
       for (const att of raster) {
-        next[att.id.toLowerCase()] = att;
+        const key = att.id.toLowerCase();
+        if (serverIds.has(key)) continue;
+        next ??= { ...prev };
+        next[key] = att;
       }
-      return next;
+      return next ?? prev;
     });
     if (source === 'paste' && editable) {
       const markdown = raster.map(formatNoteImageMarkdown).join('\n');
       if (locked) {
-        setPendingPaste(range ? { markdown, range } : { markdown });
+        setPendingPaste((prev) => [...prev, range ? { markdown, range } : { markdown }]);
       } else {
-        insertImageMarkdownAt(markdown, range);
+        insertImageMarkdownAt(markdown, range, true);
       }
     }
   };
-  const insertImageMarkdownAtRef = useRef(insertImageMarkdownAt);
-  insertImageMarkdownAtRef.current = insertImageMarkdownAt;
+  const insertImageMarkdownBatchAtRef = useRef(insertImageMarkdownBatchAt);
+  insertImageMarkdownBatchAtRef.current = insertImageMarkdownBatchAt;
   useEffect(() => {
-    if (!editable || locked || pendingPaste === null) return;
+    if (!editable || locked || pendingPaste.length === 0) return;
     const queued = pendingPaste;
-    setPendingPaste(null);
-    insertImageMarkdownAtRef.current(queued.markdown, queued.range);
+    setPendingPaste([]);
+    insertImageMarkdownBatchAtRef.current(queued, true);
   }, [editable, locked, pendingPaste]);
   const handleInsertAttachmentImage = (attachment: NoteAttachment) => {
     if (!editable || locked || attachment.noteId !== note.id || !isSafeNoteRasterImage(attachment.contentType)) return;

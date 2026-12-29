@@ -171,8 +171,10 @@ const {
   NOTE_ATTACHMENT_POLL_MAX_ATTEMPTS,
   NOTE_ATTACHMENT_POLL_MAX_MS,
   NoteAttachments,
+  NoteInlineAttachmentImage,
   acquireInlineImageUrl,
   evictInlineImageCacheEntry,
+  evictSyncedUploadedAttachments,
   extractClipboardFiles,
   formatAttachmentBytes,
   isNotePdf,
@@ -682,6 +684,97 @@ describe('NoteAttachments bounded polling lifecycle and accessible retry recover
       expect(mockFetchNoteAttachmentBlob).toHaveBeenCalledTimes(3);
       releaseInlineImageUrl('demo-org', badMime.id, bad2.entry);
       evictInlineImageCacheEntry('demo-org', badMime.id);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('evicts synced uploaded attachment entries once seen in server note.attachments so cross-tab deletes stay gone (#13881)', () => {
+    const attA = makeAttachment({ id: 'AAAAAAAA-1111-4111-8111-111111111111', filename: 'a.png', contentType: 'image/png' });
+    const attB = makeAttachment({ id: 'bbbbbbbb-2222-4222-8222-222222222222', filename: 'b.png', contentType: 'image/png' });
+    const uploaded: Readonly<Record<string, NoteAttachment>> = {
+      [attA.id.toLowerCase()]: attA,
+      [attB.id.toLowerCase()]: attB,
+    };
+
+    expect(evictSyncedUploadedAttachments(uploaded, undefined)).toBe(uploaded);
+    expect(evictSyncedUploadedAttachments(uploaded, [])).toBe(uploaded);
+
+    const attOther = makeAttachment({ id: 'cccccccc-3333-4333-8333-333333333333', filename: 'c.png', contentType: 'image/png' });
+    expect(evictSyncedUploadedAttachments(uploaded, [attOther])).toBe(uploaded);
+
+    // Server list now includes attA (mixed case): attA is evicted while unsynced attB remains.
+    const afterSync = evictSyncedUploadedAttachments(uploaded, [attA]);
+    expect(afterSync).not.toBe(uploaded);
+    expect(afterSync[attA.id.toLowerCase()]).toBeUndefined();
+    expect(afterSync[attB.id.toLowerCase()]).toBe(attB);
+
+    // After a cross-tab delete removes attA from serverAttachments, attA stays absent.
+    expect(evictSyncedUploadedAttachments(afterSync, [])).toBe(afterSync);
+    expect(afterSync[attA.id.toLowerCase()]).toBeUndefined();
+  });
+
+  it('marks in-flight evicted inline images as failed so mounted readers settle instead of spinning (#13881)', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:inline-evict');
+    URL.revokeObjectURL = vi.fn();
+
+    let resolveFetch!: (blob: Blob) => void;
+    const att = { id: 'att-evict-inflight', filename: 'shot.png', contentType: 'image/png' };
+    mockFetchNoteAttachmentBlob.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    try {
+      const first = acquireInlineImageUrl('demo-org', att);
+      expect(first.promise).not.toBeNull();
+
+      // Evict while the blob fetch is still pending.
+      evictInlineImageCacheEntry('demo-org', att.id);
+      expect(first.entry.deleted).toBe(true);
+      expect(first.entry.failed).toBe(true);
+      expect(first.entry.permanentFailure).toBe(true);
+
+      const loadStates: Array<[string, boolean]> = [];
+      const onLoadStateChange = (id: string, loading: boolean) => {
+        loadStates.push([id, loading]);
+      };
+      function InlineProbe() {
+        hookDriver.inTarget = true;
+        hookDriver.stateIdx = 0;
+        hookDriver.refIdx = 0;
+        hookDriver.memoIdx = 0;
+        hookDriver.idIdx = 0;
+        hookDriver.effectIdx = 0;
+        try {
+          return NoteInlineAttachmentImage({ attachment: att, alt: 'shot', slug: 'demo-org', onLoadStateChange });
+        } finally {
+          hookDriver.inTarget = false;
+        }
+      }
+      const renderInline = () =>
+        renderToStaticMarkup(
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <InlineProbe />
+          </IntlProvider>,
+        );
+
+      renderInline();
+      expect(loadStates).toEqual([[att.id, false]]);
+      const settledHtml = renderInline();
+      expect(settledHtml).toContain('data-testid="note-inline-image-unavailable"');
+      expect(settledHtml).not.toContain('data-testid="note-inline-image-loading"');
+
+      // Cleanup effects and settle the pending fetch.
+      for (const entry of hookDriver.effects) entry.cleanup?.();
+      releaseInlineImageUrl('demo-org', att.id, first.entry);
+      resolveFetch(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+      expect(await first.promise).toBeNull();
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;

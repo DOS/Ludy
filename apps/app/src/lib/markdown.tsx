@@ -112,6 +112,57 @@ export function insertNoteImageMarkdown(
   return { value: nextValue, caret: from + snippet.length };
 }
 
+export interface PendingNoteImageInsert {
+  markdown: string;
+  range?: NoteImageInsertRange | undefined;
+}
+
+export type NoteImageFocusAction = 'focus-and-select' | 'select-only' | 'skip';
+
+/**
+ * Determines whether focus and caret should be updated after inserting image Markdown.
+ * Async paste completions never steal focus back if the user moved to another field mid-upload.
+ */
+export function resolveNoteImageFocusAction(fromPaste: boolean, editorFocused: boolean): NoteImageFocusAction {
+  if (!fromPaste) return 'focus-and-select';
+  return editorFocused ? 'select-only' : 'skip';
+}
+
+/**
+ * Inserts one or more queued image Markdown snippets atomically in FIFO order.
+ * The first item honors `resolveNoteImageInsertRange`; each subsequent item inserts right after the previous caret.
+ */
+export function insertNoteImageMarkdownBatch(
+  body: string,
+  items: readonly PendingNoteImageInsert[],
+  liveSelection: { start: number; end: number } | null,
+  maxLength?: number,
+): { value: string; caret: number; inserted: boolean; overflowed: boolean } {
+  if (items.length === 0) {
+    return { value: body, caret: liveSelection?.end ?? body.length, inserted: false, overflowed: false };
+  }
+  let currentValue = body;
+  let caret = liveSelection?.end ?? body.length;
+  let inserted = false;
+  let overflowed = false;
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx]!;
+    const range =
+      idx === 0
+        ? resolveNoteImageInsertRange(currentValue, item.range, liveSelection)
+        : { start: caret, end: caret };
+    const next = insertNoteImageMarkdown(currentValue, range.start, range.end, item.markdown);
+    if (maxLength !== undefined && next.value.length > maxLength) {
+      overflowed = true;
+      break;
+    }
+    currentValue = next.value;
+    caret = next.caret;
+    inserted = true;
+  }
+  return { value: currentValue, caret, inserted, overflowed };
+}
+
 function renderFormattedSpan(text: string, keyPrefix: string, startIndex: number): { nodes: ReactNode[]; nextIndex: number } {
   const nodes: ReactNode[] = [];
   let last = 0;
@@ -803,13 +854,29 @@ export function Markdown({
           return <hr key={i} data-testid="note-divider" className="my-4 border-0 border-t border-border" />;
         }
         if (block.kind === 'blockquote') {
+          if (!onMakeTodo) {
+            return (
+              <blockquote
+                key={i}
+                data-testid="note-blockquote"
+                className="whitespace-pre-line border-l-4 border-border py-1 pl-4 text-muted-foreground"
+              >
+                {renderInline(block.lines.join('\n'), `bq${i}`, resolveWikiLink, renderImage)}
+              </blockquote>
+            );
+          }
           return (
             <blockquote
               key={i}
               data-testid="note-blockquote"
-              className="whitespace-pre-line border-l-4 border-border py-1 pl-4 text-muted-foreground"
+              className="space-y-1 border-l-4 border-border py-1 pl-4 text-muted-foreground"
             >
-              {renderInline(block.lines.join('\n'), `bq${i}`, resolveWikiLink, renderImage)}
+              {block.lines.map((line, j) => (
+                <div key={j} className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1">{renderInline(line, `bq${i}-${j}`, resolveWikiLink, renderImage)}</p>
+                  <MakeTodoButton raw={line} onMakeTodo={onMakeTodo} label={makeTodoLabel} ariaLabel={makeTodoAriaLabel} disabled={makeTodoDisabled} />
+                </div>
+              ))}
             </blockquote>
           );
         }

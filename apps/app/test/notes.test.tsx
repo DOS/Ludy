@@ -6,8 +6,10 @@ import {
   Markdown,
   formatNoteImageMarkdown,
   insertNoteImageMarkdown,
+  insertNoteImageMarkdownBatch,
   parseBlocks,
   parseSafeNoteImageUrl,
+  resolveNoteImageFocusAction,
   resolveNoteImageInsertRange,
   type MarkdownImage,
 } from '../src/lib/markdown.tsx';
@@ -130,6 +132,33 @@ describe('note Markdown (#1671)', () => {
     expect(out).toContain('data-testid="note-callout"');
     expect(out).toContain('data-callout-variant="note"');
     expect(out).toContain('data-callout-variant="warning"');
+  });
+
+  it('renders per-line MakeTodoButton parity inside plain blockquotes while skipping empty lines and callouts (#13881)', () => {
+    const md = [
+      '> Dòng trích dẫn 1',
+      '>',
+      '> **Dòng trích dẫn 2**',
+      '> [!NOTE]',
+      '> Nội dung lưu ý',
+    ].join('\n');
+
+    const withoutAction = html(md);
+    expect(withoutAction).not.toContain('data-testid="note-line-make-todo"');
+
+    const withAction = renderToStaticMarkup(
+      <Markdown
+        text={md}
+        onMakeTodo={() => undefined}
+        makeTodoLabel="Tạo việc"
+        makeTodoAriaLabel={(title) => `Tạo việc: ${title}`}
+      />,
+    );
+    expect(withAction).toContain('data-testid="note-blockquote"');
+    expect(withAction.match(/data-testid="note-line-make-todo"/g)).toHaveLength(2);
+    expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 1"');
+    expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 2"');
+    expect(withAction).not.toContain('aria-label="Tạo việc: Nội dung lưu ý"');
   });
 
   it('renders h4, h5, and h6 cleanly while keeping ToC heading anchors aligned with h1-h3 (#13800)', () => {
@@ -310,6 +339,57 @@ describe('note Markdown (#1671)', () => {
 
     // Manual insert with no preferred range uses live selection.
     expect(resolveNoteImageInsertRange('abc def', undefined, { start: 4, end: 7 })).toEqual({ start: 4, end: 7 });
+  });
+
+  it('does not steal focus on async paste completion when the editor lost focus mid-upload (#13881)', () => {
+    expect(resolveNoteImageFocusAction(true, false)).toBe('skip');
+    expect(resolveNoteImageFocusAction(true, true)).toBe('select-only');
+    expect(resolveNoteImageFocusAction(false, false)).toBe('focus-and-select');
+    expect(resolveNoteImageFocusAction(false, true)).toBe('focus-and-select');
+  });
+
+  it('drains queued pending image pastes atomically in FIFO order and stops cleanly on overflow (#13881)', () => {
+    const firstMd = '![one.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)';
+    const secondMd = '![two.png](/api/notes/attachments/22222222-2222-4222-8222-222222222222)';
+    const empty = insertNoteImageMarkdownBatch('hello world', [], { start: 5, end: 5 }, 500);
+    expect(empty).toEqual({ value: 'hello world', caret: 5, inserted: false, overflowed: false });
+
+    const ordered = insertNoteImageMarkdownBatch(
+      'hello world',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'hello world' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'hello world' } },
+      ],
+      null,
+      500,
+    );
+    expect(ordered.inserted).toBe(true);
+    expect(ordered.overflowed).toBe(false);
+    expect(ordered.value).toBe(`hello\n${firstMd}\n${secondMd}\n world`);
+    expect(ordered.value.indexOf(firstMd)).toBeLessThan(ordered.value.indexOf(secondMd));
+
+    // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
+    const partial = insertNoteImageMarkdownBatch(
+      'hi',
+      [
+        { markdown: firstMd, range: { start: 2, end: 2, sourceBody: 'hi' } },
+        { markdown: secondMd, range: { start: 2, end: 2, sourceBody: 'hi' } },
+      ],
+      null,
+      2 + 1 + firstMd.length,
+    );
+    expect(partial.inserted).toBe(true);
+    expect(partial.overflowed).toBe(true);
+    expect(partial.value).toBe(`hi\n${firstMd}`);
+
+    // When the first item itself exceeds maxLength, nothing is inserted.
+    const none = insertNoteImageMarkdownBatch(
+      'hi',
+      [{ markdown: firstMd, range: { start: 2, end: 2, sourceBody: 'hi' } }],
+      null,
+      10,
+    );
+    expect(none).toEqual({ value: 'hi', caret: 2, inserted: false, overflowed: true });
   });
 
   it('caps table columns and total padded cells to prevent quadratic expansion (#13800)', () => {
