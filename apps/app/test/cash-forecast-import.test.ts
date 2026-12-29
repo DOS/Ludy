@@ -38,6 +38,44 @@ describe('parseScheduleCsvText (#13683)', () => {
     });
   });
 
+  it('rejects unquoted comma-separated overflow rows instead of padding extra headers (#13748)', () => {
+    expect(parseScheduleCsvText('label,date,amount\nRent,2026-12-31,1,500,000')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    expect(parseScheduleCsvText('label,date,amount\n\nRent,2026-12-31,1,500,000')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    // Non-empty column past the 32-column cap is also rejected instead of silently truncated.
+    const headers32 = Array.from({ length: 32 }, (_, i) => `C${i + 1}`).join(',');
+    const row33 = `${Array.from({ length: 32 }, (_, i) => `v${i + 1}`).join(',')},overflow`;
+    expect(parseScheduleCsvText(`${headers32}\n${row33}`)).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    // Quoted formatted amounts continue to parse cleanly with exact header width.
+    const quoted = parseScheduleCsvText('label,date,amount\nRent,2026-12-31,"1,500,000"');
+    expect(quoted.ok).toBe(true);
+    if (!quoted.ok) return;
+    expect(quoted.table.headers).toEqual(['label', 'date', 'amount']);
+    expect(quoted.table.rows).toEqual([['Rent', '2026-12-31', '1,500,000']]);
+    const preview = parseCashForecastImportRows(
+      quoted.table,
+      guessCashForecastColumnMapping(quoted.table.headers),
+      { direction: 'out', category: 'rent', recurrence: 'once' },
+      'VND',
+    );
+    expect(preview.validCount).toBe(1);
+    expect(preview.rows[0]?.payload?.amount).toBe('1500000');
+    // Benign trailing empty delimiter does not pad headers or fail.
+    const trailingEmpty = parseScheduleCsvText('label,date,amount\nRent,2026-12-31,1500000,');
+    expect(trailingEmpty.ok).toBe(true);
+    if (!trailingEmpty.ok) return;
+    expect(trailingEmpty.table.headers).toEqual(['label', 'date', 'amount']);
+    expect(trailingEmpty.table.rows).toEqual([['Rent', '2026-12-31', '1500000']]);
+  });
+
   it('caps parsed data rows at 1,000 and marks truncated=true', () => {
     const lines = ['Name,Amount,Date', ...Array.from({ length: 1005 }, (_, i) => `Item ${i},1000,2026-10-20`)];
     const res = parseScheduleCsvText(lines.join('\n'));
@@ -200,6 +238,16 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(parseImportAmount('1500.00', 'USD', 'number')).toEqual({ amount: '1500', negative: false, explicitPositive: false });
     expect(parseImportAmount('1234.5599999999999', 'USD', 'number')).toEqual({ amount: '1234.56', negative: false, explicitPositive: false });
     expect(parseImportAmount('1.5E7', 'VND', 'number')).toEqual({ amount: '15000000', negative: false, explicitPositive: false });
+    expect(parseImportAmount('999999999999999', 'VND', 'number')).toEqual({ amount: '999999999999999', negative: false, explicitPositive: false });
+    expect(parseImportAmount('1e14', 'VND', 'number')).toEqual({ amount: '100000000000000', negative: false, explicitPositive: false });
+    expect(parseImportAmount('0.9999999999999999', 'VND', 'number')).toEqual({ amount: '1', negative: false, explicitPositive: false });
+    expect(parseImportAmount('0.009999999999999999', 'USD', 'number')).toEqual({ amount: '0.01', negative: false, explicitPositive: false });
+    // Guard extreme Excel numeric exponents before Decimal.toFixed() so they fail fast (#13748).
+    expect(parseImportAmount('1e300', 'VND', 'number')).toBeNull();
+    expect(parseImportAmount('1e-300', 'USD', 'number')).toBeNull();
+    expect(parseImportAmount('1e10000000', 'VND', 'number')).toBeNull();
+    expect(parseImportAmount('1e15', 'VND', 'number')).toBeNull();
+    expect(parseImportAmount('0.0001', 'USD', 'number')).toBeNull();
     // Reject explicit currency suffixes that disagree with the org's book currency.
     expect(parseImportAmount('1,500 USD', 'VND', 'text')).toBeNull();
     expect(parseImportAmount('15.000.000 đ', 'USD', 'text')).toBeNull();
@@ -294,6 +342,7 @@ describe('date, amount, and row validation (#13683)', () => {
     expect(preview.rows[2]?.errors).toContain('missing_label');
     expect(preview.rows[3]?.errors).toContain('invalid_date');
     expect(preview.rows[4]?.errors).toContain('end_before_first');
+    expect(preview.rows[4]?.rawEndDate).toBe('20/10/2026');
   });
 
   it('infers outflow from negative amount when direction column is unmapped', () => {
