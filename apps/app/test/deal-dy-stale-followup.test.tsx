@@ -189,8 +189,9 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
 
   it('renders DyDealFollowupCard only for editable open deals with zero coworker Q&A chat UI', () => {
     const dealId = '11111111-1111-4111-8111-111111111111';
+    const partyId = '22222222-2222-4222-8222-222222222222';
 
-    const openVi = wrap(<DyDealFollowupCard dealId={dealId} stageKind="open" canEdit />, 'vi');
+    const openVi = wrap(<DyDealFollowupCard dealId={dealId} partyId={partyId} stageKind="open" canEdit />, 'vi');
     expect(openVi).toContain('data-testid="dy-deal-followup-card"');
     expect(openVi).toContain('data-testid="dy-deal-followup-generate"');
     expect(openVi).toContain('data-testid="dy-deal-followup-channel-email"');
@@ -198,12 +199,12 @@ describe('Dy CSKH & Sales Slice 2 CRM UI (#13463)', () => {
     expect(openVi).toContain('Soạn tin nhắc');
     expect(openVi).not.toContain('Hỏi Dy');
 
-    const openEn = wrap(<DyDealFollowupCard dealId={dealId} stageKind="open" canEdit />, 'en');
+    const openEn = wrap(<DyDealFollowupCard dealId={dealId} partyId={partyId} stageKind="open" canEdit />, 'en');
     expect(openEn).toContain('Draft follow-up');
     expect(openEn).not.toContain('Ask Dy');
 
-    expect(wrap(<DyDealFollowupCard dealId={dealId} stageKind="won" canEdit />)).toBe('');
-    expect(wrap(<DyDealFollowupCard dealId={dealId} stageKind="lost" canEdit />)).toBe('');
-    expect(wrap(<DyDealFollowupCard dealId={dealId} stageKind="open" canEdit={false} />)).toBe('');
+    expect(wrap(<DyDealFollowupCard dealId={dealId} partyId={partyId} stageKind="won" canEdit />)).toBe('');
+    expect(wrap(<DyDealFollowupCard dealId={dealId} partyId={partyId} stageKind="lost" canEdit />)).toBe('');
+    expect(wrap(<DyDealFollowupCard dealId={dealId} partyId={partyId} stageKind="open" canEdit={false} />)).toBe('');
   });
 });
