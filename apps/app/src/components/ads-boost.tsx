@@ -60,7 +60,7 @@ function BoostState({ slug, state }: { slug: string; state: AdsBoostStateView })
           <Link
             to="/$slug/inbox/$id"
             params={{ slug, id: state.proposalId }}
-            className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t('boost.viewInbox')}
           </Link>
@@ -69,7 +69,7 @@ function BoostState({ slug, state }: { slug: string; state: AdsBoostStateView })
           to="/$slug/ads/campaigns"
           params={{ slug }}
           search={{ draft: state.draftId }}
-          className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
           {t('boost.viewCampaign')}
         </Link>

@@ -106,12 +106,12 @@ export function AdsBankLines({
                                 to="/$slug/bank"
                                 params={{ slug }}
                                 search={bankLineSearch(line)}
-                                className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 max-w-full items-center rounded-sm break-words text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 max-w-full items-center rounded-sm break-words text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                               >
                                 {line.description}
                               </Link>
                             ) : (
-                              <span>{line.description}</span>
+                              <span className="min-w-0 max-w-full break-words">{line.description}</span>
                             )}
                             <span className="ml-auto tabular-nums">{f.money(line.amount)}</span>
                           </li>

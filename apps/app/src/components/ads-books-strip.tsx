@@ -106,7 +106,7 @@ function BooksTable({
                       <Link
                         to="/$slug/inbox"
                         params={{ slug }}
-                        className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {t('books.documentUpload')}
                       </Link>

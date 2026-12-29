@@ -196,7 +196,7 @@ export function AskedNote({ slug, proposalId }: { slug: string; proposalId: stri
       <Link
         to="/$slug/inbox/$id"
         params={{ slug, id: proposalId }}
-        className="inline-flex w-fit max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex w-fit max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
       >
         {t('manage.openInbox')}
       </Link>

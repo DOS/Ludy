@@ -22,7 +22,7 @@ export function AdsRunStatus({ slug, canManage, variant = 'status' }: { slug: st
         to="/$slug/ads"
         params={{ slug }}
         search={{ settings: true }}
-        className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="ads-run-status-link"
       >
         {t('open')}
