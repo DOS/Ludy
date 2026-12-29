@@ -106,18 +106,6 @@ export interface SidebarMyWorkData {
   lists: readonly SidebarTodoListItem[];
 }
 
-export interface SidebarNotebookItem {
-  id: string;
-  name: string;
-  stackName?: string | null | undefined;
-  noteCount?: number | undefined;
-}
-
-export interface SidebarNotesData {
-  allCount?: number | undefined;
-  notebooks: readonly SidebarNotebookItem[];
-}
-
 export interface SidebarEngageData {
   newCount?: number | undefined;
   pendingCount?: number | undefined;
@@ -168,8 +156,6 @@ export interface ShellNavProps {
   sidebarProjects?: readonly SidebarProjectItem[] | undefined;
   // My Work smart buckets and personal lists nested directly under Viec in Ludy Cong tac (Wave 14C #6950, DESIGN.md §3.8).
   sidebarMyWork?: SidebarMyWorkData | undefined;
-  // Notes smart buckets and notebooks nested directly under Ghi chu in Ludy Cong tac (Wave 14D #6953, DESIGN.md §3.8).
-  sidebarNotes?: SidebarNotesData | undefined;
   // Live conversation counts for the nested Engage secondary sidebar tree.
   sidebarEngage?: SidebarEngageData | undefined;
   // Live status counts, write flag, and org folders for the eSign secondary sidebar CTA & shortcuts (Slice 86 #8762).
@@ -336,7 +322,6 @@ export function ShellNav({
   badges,
   sidebarProjects,
   sidebarMyWork,
-  sidebarNotes: _sidebarNotes,
   sidebarEngage: _sidebarEngage,
   sidebarSign,
   notesEnabled = false,

@@ -1427,6 +1427,17 @@ export function AppRail({
           />
         )}
 
+        {apps.length > 0 && (orderedApps.length > 0 || transientActiveApp !== null) && (
+          <div
+            aria-hidden="true"
+            data-testid="rail-apps-hub-divider"
+            className={cn(
+              'shrink-0 border-t border-sidebar-border/70',
+              isDrawer ? 'my-0.5 w-6' : 'mx-2 my-1',
+            )}
+          />
+        )}
+
         {apps.length > 0 && (() => {
           const appsHubAnchor = (
             <a

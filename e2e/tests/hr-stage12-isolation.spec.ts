@@ -414,11 +414,12 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     const journalCheck = await postRpc(memberPage.request, 'journal/list', memberToken, slug, {});
     expect(journalCheck.status).toBe(200);
 
-    // Admin HR navigation links stay hidden for non-admin/non-owner roles; members only see self-service /hr/my.
-    await memberPage.goto(`/${slug}/overview`);
+    // Admin HR navigation links stay hidden for non-admin/non-owner roles; under Model B1 (#13691) members open self-service /hr/my from Apps & AI Hub.
+    await memberPage.goto(`/${slug}/apps`);
     const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
-    const hrNavLink = nav.getByRole('link', { name: 'HRM', exact: true });
-    await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
+    await expect(nav.getByTestId('rail-app-link-hr')).toHaveCount(0);
+    const hrHubLink = memberPage.getByTestId('apps-hub-open-hr');
+    await expect(hrHubLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);
     }

@@ -1381,10 +1381,35 @@ describe('AppRail', () => {
       />,
     );
     expect(html.match(/data-testid="rail-app-link-ai"/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="rail-apps-hub-divider"');
+    expect(html.indexOf('rail-apps-hub-divider')).toBeLessThan(html.indexOf('rail-app-link-ai'));
     expect(html).not.toContain('data-testid="rail-workplace-trigger"');
     expect(html).not.toContain('data-app-id="ai"');
     expect(html).toContain('href="/acme/apps"');
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-ai"[^>]*aria-current="page"/);
+  });
+
+  it('omits the Apps & AI divider when no workspace apps render above it (#13691)', () => {
+    const onlyAi: InstalledApp[] = [
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={onlyAi}
+        currentAppId={'ai' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html).toContain('data-testid="rail-app-link-ai"');
+    expect(html).not.toContain('data-testid="rail-apps-hub-divider"');
   });
 
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {

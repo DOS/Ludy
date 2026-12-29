@@ -43,6 +43,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(toggleBtn).toHaveCount(0);
   await expect(appRail.getByRole('link', { name: 'Chat' })).toBeVisible();
   await expect(appRail.getByRole('link', { name: 'Công việc' })).toBeVisible();
+  // Model B1 default rail (#13691): daily collaboration apps + owner auto-pinned Finance -> divider -> Apps & AI;
+  // other Business Domain Suites (CRM, Marketing, HRM, eSign, Analytics) start unpinned in the Hub.
+  await expect(appRail.getByTestId('rail-apps-hub-divider')).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Finance' })).toBeVisible();
+  await expect(appRail.getByTestId('rail-app-link-crm')).toHaveCount(0);
+  await expect(appRail.getByTestId('rail-app-link-marketing')).toHaveCount(0);
 
   const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
   const quickCreateX = Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1);
@@ -253,7 +259,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.getByTestId('apps-hub-reset-rail').click();
   await expect(appRail.getByTestId('rail-app-link-finance')).toBeVisible();
 
-  // Re-unpin one app right before logout so we verify clearShellChromeCache wipes ludy-app-rail-hidden:* on sign-out.
+  // Re-unpin one app right before logout so we verify clearShellChromeCache wipes rail prefs and preset markers on sign-out.
   await page.getByTestId('apps-hub-pin-finance').click();
 
   // Back to the home screen: some linked screens have their own layout without this sidebar.
@@ -261,10 +267,15 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await account.click();
   await appRail.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
-  const remainingHiddenKeys = await page.evaluate(() =>
-    Object.keys(window.localStorage).filter((k) => k.startsWith('ludy-app-rail-hidden:')),
+  const remainingRailKeys = await page.evaluate(() =>
+    Object.keys(window.localStorage).filter(
+      (k) =>
+        k.startsWith('ludy-app-rail-hidden:') ||
+        k.startsWith('ludy-app-rail-v2-migrated:') ||
+        k.startsWith('ludy-app-rail-b1-preset:'),
+    ),
   );
-  expect(remainingHiddenKeys).toEqual([]);
+  expect(remainingRailKeys).toEqual([]);
 });
 
 

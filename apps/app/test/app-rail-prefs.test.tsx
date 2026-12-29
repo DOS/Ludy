@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  APP_RAIL_B1_PRESET_STORAGE_PREFIX,
   APP_RAIL_COMPACT_WIDTH,
   APP_RAIL_EXPANDED_DEFAULT_WIDTH,
   APP_RAIL_EXPANDED_MAX_WIDTH,
@@ -10,11 +11,17 @@ import {
   APP_RAIL_ORDER_STORAGE_PREFIX,
   APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
+  BUSINESS_SUITE_APP_IDS,
+  DEFAULT_COLLABORATION_APP_IDS,
+  appRailB1PresetStorageKey,
   appRailHiddenStorageKey,
   appRailOrderStorageKey,
   appRailV2MigratedStorageKey,
   applyAppRailOrder,
   clampAppRailExpandedWidth,
+  computeDefaultHiddenSuites,
+  ensureAppRailB1Preset,
+  isSoloOrgPreset,
   mergeVisibleAppRailOrder,
   migrateAppRailPrefsV2,
   moveAppRailId,
@@ -23,9 +30,11 @@ import {
   readAppRailOrder,
   readAppRailWidth,
   reorderAppRailIds,
+  resetAppRailB1Preset,
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailToPreset,
   resetAppRailV2Migrated,
   resetAppRailWidth,
   resolveAppRailDragSnap,
@@ -331,6 +340,133 @@ describe('app-rail-prefs', () => {
     expect(migrateAppRailPrefsV2(null)).toBe(false);
     expect(migrateAppRailPrefsV2('')).toBe(false);
     expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['teamwork']));
+  });
+
+  it('computes Model B1 default hidden suites per org kind and role preset (#13691)', () => {
+    expect(DEFAULT_COLLABORATION_APP_IDS).toEqual([
+      'messenger',
+      'mail',
+      'calendar',
+      'meetings',
+      'work',
+      'notes',
+    ]);
+    expect(BUSINESS_SUITE_APP_IDS).toEqual([
+      'finance',
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+
+    const soloModules = ['kernel', 'messenger', 'mail', 'meetings', 'projects', 'notes', 'finance'];
+    const teamModules = [...soloModules, 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'];
+    expect(isSoloOrgPreset(soloModules)).toBe(true);
+    expect(isSoloOrgPreset(teamModules)).toBe(false);
+    expect(isSoloOrgPreset(['kernel', 'messenger'])).toBe(false);
+
+    // Solo org auto-pins Finance and hides all other suites (even ones enabled later in Settings).
+    expect(computeDefaultHiddenSuites({ role: 'member', installedModules: soloModules })).toEqual([
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+    // Team owner/admin auto-pins Finance.
+    expect(computeDefaultHiddenSuites({ role: 'owner', installedModules: teamModules })).toEqual([
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+    expect(computeDefaultHiddenSuites({ role: 'admin', installedModules: teamModules })).toEqual([
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+    // Team member/viewer starts with the lean 7-icon daily rail.
+    expect(computeDefaultHiddenSuites({ role: 'member', installedModules: teamModules })).toEqual([
+      'finance',
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+    expect(computeDefaultHiddenSuites({ role: 'viewer', installedModules: teamModules })).toEqual([
+      'finance',
+      'crm',
+      'marketing',
+      'hr',
+      'sign',
+      'analytics',
+    ]);
+  });
+
+  it('seeds Model B1 preset once for fresh users and Slice 1 fresh users while leaving existing users untouched (#13691)', () => {
+    const teamModules = ['kernel', 'messenger', 'mail', 'projects', 'notes', 'finance', 'crm', 'social', 'hr', 'sign', 'analytics'];
+
+    // Fresh org/owner receives owner preset.
+    expect(
+      ensureAppRailB1Preset('fresh-owner', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('fresh-owner')).toEqual(['crm', 'marketing', 'hr', 'sign', 'analytics']);
+    expect(store.get(appRailB1PresetStorageKey('fresh-owner')!)).toBe('1');
+
+    // Second run is a no-op even if user later unpins Finance.
+    toggleAppRailHidden('fresh-owner', 'finance');
+    expect(
+      ensureAppRailB1Preset('fresh-owner', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(false);
+    expect(readAppRailHidden('fresh-owner')).toEqual(['crm', 'marketing', 'hr', 'sign', 'analytics', 'finance']);
+
+    // Slice 1 fresh user (v2-migrated='1', empty order/hidden) still receives Model B1 member preset.
+    store.set(appRailV2MigratedStorageKey('slice1-member')!, '1');
+    expect(
+      ensureAppRailB1Preset('slice1-member', { role: 'member', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('slice1-member')).toEqual(['finance', 'crm', 'marketing', 'hr', 'sign', 'analytics']);
+
+    // Existing user with saved order keeps all suites visible (non-destructive).
+    store.set('ludy-app-rail-order:existing-order', JSON.stringify(['crm', 'finance', 'work']));
+    expect(
+      ensureAppRailB1Preset('existing-order', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(false);
+    expect(readAppRailHidden('existing-order')).toEqual([]);
+    expect(store.get(appRailB1PresetStorageKey('existing-order')!)).toBe('1');
+
+    // Existing user with saved hidden keeps exact hidden list (non-destructive).
+    store.set('ludy-app-rail-hidden:existing-hidden', JSON.stringify(['sign']));
+    expect(
+      ensureAppRailB1Preset('existing-hidden', { role: 'member', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(false);
+    expect(readAppRailHidden('existing-hidden')).toEqual(['sign']);
+
+    // Existing user with legacy/server pins keeps all suites visible (non-destructive).
+    expect(
+      ensureAppRailB1Preset('existing-pins', { role: 'member', installedModules: teamModules }, { hasLegacyPins: true }),
+    ).toBe(false);
+    expect(readAppRailHidden('existing-pins')).toEqual([]);
+
+    // Fail-closed on null/blank orgKey.
+    expect(ensureAppRailB1Preset(null, { role: 'owner', installedModules: teamModules })).toBe(false);
+    expect(ensureAppRailB1Preset('   ', { role: 'owner', installedModules: teamModules })).toBe(false);
+
+    // resetAppRailToPreset restores default preset and marks preset applied.
+    resetAppRailToPreset('fresh-owner', { role: 'owner', installedModules: teamModules });
+    expect(readAppRailHidden('fresh-owner')).toEqual(['crm', 'marketing', 'hr', 'sign', 'analytics']);
+
+    // Cleanup removes B1 preset markers for one org or all orgs.
+    resetAppRailB1Preset('fresh-owner');
+    expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}fresh-owner`)).toBe(false);
+    expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(true);
+    resetAppRailB1Preset();
+    expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(false);
   });
 
   it('builds org-scoped hidden-app storage keys safely and fails closed on empty/null orgKey (#13302)', () => {

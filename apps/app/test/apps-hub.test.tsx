@@ -14,7 +14,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
-import { resetAppRailHidden, resetAppRailOrder } from '../src/lib/app-rail-prefs.ts';
+import { resetAppRailB1Preset, resetAppRailHidden, resetAppRailOrder, setAppRailHidden } from '../src/lib/app-rail-prefs.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
 import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
 
@@ -209,6 +209,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     state.navigate.mockReset();
     resetAppRailOrder('acme');
     resetAppRailHidden('acme');
+    resetAppRailB1Preset('acme');
   });
 
   afterEach(async () => {
@@ -390,13 +391,24 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(state.setAppMutate).toHaveBeenCalledWith({ module: 'finance', enabled: false });
     expect(body.querySelector('[data-testid="apps-hub-confirm-dialog"]')).toBeNull();
 
-    // Reset rail prefs restores hidden Finance back into pinned strip.
+    // Reset rail prefs restores Model B1 default (Finance pinned, other Business Suites unpinned).
     const resetBtn = body.querySelector('[data-testid="apps-hub-reset-rail"]')!;
     await act(async () => {
       resetBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
-    expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(
+      JSON.stringify(['crm', 'marketing', 'hr', 'sign', 'analytics']),
+    );
     expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-crm"]')).toBeNull();
+    // Already matching the Model B1 default preset hides the Reset button cleanly.
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).toBeNull();
+
+    // Customizing again (pinning CRM) reveals the Reset button immediately.
+    await act(async () => {
+      setAppRailHidden('acme', ['marketing', 'hr', 'sign', 'analytics']);
+    });
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).not.toBeNull();
   });
 
   it('exposes Mail and Calendar as standalone app cards (no duplicate quick-pin pills) (#13691)', async () => {
@@ -445,7 +457,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/settings/security', hash: 'meeting-platforms' });
     expect(resolveAppSetupTarget('work', ['kernel', 'projects'])).toEqual({ to: '/$slug/settings/apps' });
     expect(resolveAppSetupTarget('notes', ['kernel', 'notes'])).toEqual({ to: '/$slug/settings/apps' });
-    expect(resolveAppSetupTarget('calendar', ['kernel'])).toEqual({ to: '/$slug/settings/apps' });
+    expect(resolveAppSetupTarget('calendar', ['kernel'])).toBeNull();
     expect(resolveAppSetupTarget('mail', ['kernel', 'mail'])).toEqual({ to: '/$slug/settings/apps' });
     expect(resolveAppSetupTarget('ai', ['kernel'])).toBeNull();
 

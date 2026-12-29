@@ -45,7 +45,7 @@ import {
   resolvePinnedNavItems,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
-import { migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
+import { ensureAppRailB1Preset, migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
 import { AppRailPinProvider } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -523,11 +523,27 @@ export function OrgLayout() {
     // Run BEFORE onServerData so local pins not yet cleared by server reconciliation are preserved.
     const legacyPaths = [...new Set([...readAppRailPins(pinScope), ...navPrefsQuery.data.pinnedPaths])];
     migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
+    if (orgMatchesSlug && roleHere !== undefined && orgApps.isSuccess && !orgApps.isPlaceholderData) {
+      const hasExistingPinPrefs = legacyPaths.length > 0 || navPrefsQuery.data.updatedAt !== null;
+      ensureAppRailB1Preset(
+        verifiedRailOrgKey,
+        {
+          role: roleHere,
+          installedModules: effectiveModules(getConfig().modules, orgApps.data.apps),
+        },
+        { hasLegacyPins: hasExistingPinPrefs, notify: true },
+      );
+    }
   }, [
     activeQueryClient,
     verifiedRailOrgKey,
     pinScope,
     slug,
+    orgMatchesSlug,
+    roleHere,
+    orgApps.isSuccess,
+    orgApps.isPlaceholderData,
+    orgApps.data,
     navPrefsQuery.isSuccess,
     navPrefsQuery.isPlaceholderData,
     navPrefsQuery.data,
