@@ -1383,7 +1383,9 @@ function FilesLinksPanelBody({
           data-testid="messenger-files-tab-files"
         >
           {filesQuery.data
-            ? t('filesTabCount', { count: String(sharedFiles.length) })
+            ? filesQuery.data.hasMore
+              ? t('filesTabCountMore', { count: String(sharedFiles.length) })
+              : t('filesTabCount', { count: String(sharedFiles.length) })
             : t('filesTab')}
           {tab === 'files' ? (
             <span aria-hidden="true" className="absolute right-0 bottom-0 left-0 h-0.5 bg-primary" />
@@ -1419,55 +1421,62 @@ function FilesLinksPanelBody({
               <p className="text-xs text-muted-foreground">{t('emptyFilesBody')}</p>
             </div>
           ) : (
-            <ul className="space-y-2" data-testid="messenger-shared-files-list">
-              {sharedFiles.map((file) => {
-                const authorLabel = file.authorUserId
-                  ? memberNames.get(file.authorUserId) ??
-                    memberNames.get(file.authorUserId.toLowerCase()) ??
-                    t('unknownSender')
-                  : t('unknownSender');
-                const isImage = isSafeMessengerInlineImage(file.contentType);
-                return (
-                  <li
-                    key={`${file.messageId}:${file.fileId}`}
-                    className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-background/70 p-2"
-                    data-testid={`messenger-shared-file-${file.fileId}`}
-                  >
-                    {isImage ? (
-                      <MessengerImageThumbnail
-                        slug={slug}
-                        channelId={channel.id}
-                        attachment={file}
-                        compact
-                        onOpenLightbox={setLightbox}
-                      />
-                    ) : (
-                      <div className="flex size-11 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                        <ProjectIcon name="file" className="size-4" />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium text-foreground">{file.filename}</p>
-                      <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
-                        {formatFileSize(file.sizeBytes, locale)} · {authorLabel} · {f.date(file.createdAt)}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={downloadingId === file.fileId}
-                      onClick={() => void handleDownloadSharedFile(file.fileId, file.filename)}
-                      aria-label={tAtt('downloadFile', { name: file.filename })}
-                      className="min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground md:min-h-8 md:min-w-8"
-                      data-testid={`messenger-shared-file-download-${file.fileId}`}
+            <div className="space-y-2">
+              <ul className="space-y-2" data-testid="messenger-shared-files-list">
+                {sharedFiles.map((file) => {
+                  const authorLabel = file.authorUserId
+                    ? memberNames.get(file.authorUserId) ??
+                      memberNames.get(file.authorUserId.toLowerCase()) ??
+                      t('unknownSender')
+                    : t('unknownSender');
+                  const isImage = isSafeMessengerInlineImage(file.contentType);
+                  return (
+                    <li
+                      key={`${file.messageId}:${file.fileId}`}
+                      className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-background/70 p-2"
+                      data-testid={`messenger-shared-file-${file.fileId}`}
                     >
-                      <ProjectIcon name="download" className="size-4" />
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
+                      {isImage ? (
+                        <MessengerImageThumbnail
+                          slug={slug}
+                          channelId={channel.id}
+                          attachment={file}
+                          compact
+                          onOpenLightbox={setLightbox}
+                        />
+                      ) : (
+                        <div className="flex size-11 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                          <ProjectIcon name="file" className="size-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-foreground">{file.filename}</p>
+                        <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
+                          {formatFileSize(file.sizeBytes, locale)} · {authorLabel} · {f.date(file.createdAt)}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={downloadingId === file.fileId}
+                        onClick={() => void handleDownloadSharedFile(file.fileId, file.filename)}
+                        aria-label={tAtt('downloadFile', { name: file.filename })}
+                        className="min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground md:min-h-8 md:min-w-8"
+                        data-testid={`messenger-shared-file-download-${file.fileId}`}
+                      >
+                        <ProjectIcon name="download" className="size-4" />
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {filesQuery.data?.hasMore ? (
+                <p className="px-1 text-center text-xs text-muted-foreground">
+                  {t('recentFilesNote', { count: String(sharedFiles.length) })}
+                </p>
+              ) : null}
+            </div>
           )
         ) : links.length === 0 ? (
           <div className="flex flex-col items-center justify-center space-y-2 px-3 py-10 text-center">
@@ -1905,6 +1914,7 @@ export function MessengerChatRightPanel({
                 />
               ) : panel.kind === 'files' ? (
                 <FilesLinksPanelBody
+                  key={channel.id}
                   slug={slug}
                   channel={channel}
                   messages={messages}

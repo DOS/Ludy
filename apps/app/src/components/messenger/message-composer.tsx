@@ -89,9 +89,14 @@ export interface MessengerComposerProps {
 const MAX_MESSAGE_LENGTH = 10_000;
 const AUTO_GROW_MAX_PX = 160;
 const INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
-const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar)$/i;
+const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar|vbs|vbe|hta|lnk|pif|wsf|wsh|reg|inf)$/i;
 const FILE_INPUT_ACCEPT =
   'image/jpeg,image/png,image/webp,image/gif,application/pdf,.docx,.xlsx,.zip,.txt,.csv,.md';
+
+function normalizeFilenameForCheck(rawName: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return rawName.replace(/[\u0000-\u001f\u007f]/g, '').replace(/[.\s]+$/g, '').trim().toLowerCase();
+}
 
 const ICON_SVG_PROPS = {
   viewBox: '0 0 24 24',
@@ -246,6 +251,7 @@ export function MessengerComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const reservedCountRef = useRef(0);
   const draftAttachmentsRef = useRef<MessengerDraftAttachment[]>([]);
   draftAttachmentsRef.current = draftAttachments;
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -280,7 +286,7 @@ export function MessengerComposer({
   const handleFilesSelected = useCallback(
     (incoming: readonly File[]) => {
       if (!channelId || disabled || incoming.length === 0) return;
-      const existingCount = draftAttachmentsRef.current.length;
+      const existingCount = Math.max(draftAttachmentsRef.current.length, reservedCountRef.current);
       const remaining = MESSENGER_MAX_ATTACHMENTS - existingCount;
       if (remaining <= 0) {
         toast(tAtt('tooManyFiles', { max: String(MESSENGER_MAX_ATTACHMENTS) }), 'error');
@@ -292,7 +298,7 @@ export function MessengerComposer({
       }
 
       for (const file of batch) {
-        const lowerName = (file.name || '').trim().toLowerCase();
+        const lowerName = normalizeFilenameForCheck(file.name || '');
         const lowerMime = (file.type || '').split(';')[0]?.trim().toLowerCase() ?? '';
         if (file.size < 1) {
           toast(tAtt('emptyFile'), 'error');
@@ -332,6 +338,7 @@ export function MessengerComposer({
             : null;
         if (previewUrl) previewUrlsRef.current.add(previewUrl);
 
+        reservedCountRef.current += 1;
         const nextItem: MessengerDraftAttachment = {
           id: itemId,
           file,
@@ -381,7 +388,9 @@ export function MessengerComposer({
       setDraftAttachments((prev) => {
         const target = prev.find((entry) => entry.id === id);
         if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
-        return prev.filter((entry) => entry.id !== id);
+        const next = prev.filter((entry) => entry.id !== id);
+        reservedCountRef.current = next.length;
+        return next;
       });
     },
     [revokePreviewUrl],
@@ -594,6 +603,7 @@ export function MessengerComposer({
   };
 
   const hasUploadingAttachment = draftAttachments.some((item) => item.status === 'uploading');
+  const hasErrorAttachment = draftAttachments.some((item) => item.status === 'error');
   const readyAttachments = draftAttachments.filter(
     (item): item is MessengerDraftAttachment & { uploaded: NonNullable<MessengerDraftAttachment['uploaded']> } =>
       item.status === 'ready' && item.uploaded !== undefined,
@@ -601,7 +611,7 @@ export function MessengerComposer({
 
   const submit = () => {
     const trimmed = draft.trim();
-    if ((!trimmed && readyAttachments.length === 0) || hasUploadingAttachment || disabled || sending) return;
+    if ((!trimmed && readyAttachments.length === 0) || hasUploadingAttachment || hasErrorAttachment || disabled || sending) return;
     const savedHumans = pickedHumans;
     const savedCoworkerAliases = pickedCoworkerAliases;
     const savedAttachments = draftAttachments;
@@ -614,6 +624,7 @@ export function MessengerComposer({
     );
     setDraft('');
     setDraftAttachments([]);
+    reservedCountRef.current = 0;
     selectionRef.current = { start: 0, end: 0 };
     setPickedHumans([]);
     setPickedCoworkerAliases([]);
@@ -636,7 +647,16 @@ export function MessengerComposer({
       .catch(() => {
         // Restore draft, tracked mentions, and attachments when send fails.
         setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
-        setDraftAttachments((prev) => (prev.length === 0 ? savedAttachments : prev));
+        setDraftAttachments((prev) => {
+          if (prev.length === 0) {
+            reservedCountRef.current = savedAttachments.length;
+            return savedAttachments;
+          }
+          for (const item of savedAttachments) {
+            if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+          }
+          return prev;
+        });
         setPickedHumans((prev) => (prev.length === 0 ? savedHumans : prev));
         setPickedCoworkerAliases((prev) => (prev.length === 0 ? savedCoworkerAliases : prev));
       });
@@ -773,7 +793,12 @@ export function MessengerComposer({
     vyEnabled && !unhiredMentioned && (mentionedCoworkers.length > 0 || mentionsVy);
 
   const hasDraft = draft.trim().length > 0;
-  const canSubmit = (hasDraft || readyAttachments.length > 0) && !hasUploadingAttachment && !disabled && !sending;
+  const canSubmit =
+    (hasDraft || readyAttachments.length > 0) &&
+    !hasUploadingAttachment &&
+    !hasErrorAttachment &&
+    !disabled &&
+    !sending;
 
   return (
     <TooltipProvider delay={300}>
@@ -823,6 +848,15 @@ export function MessengerComposer({
               onRemove={handleRemoveDraftAttachment}
               testIdPrefix={testIdPrefix}
             />
+            {hasErrorAttachment ? (
+              <p
+                role="alert"
+                className="border-b border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+                data-testid={`${testIdPrefix}-attachment-error-hint`}
+              >
+                {tAtt('resolveFailedAttachment')}
+              </p>
+            ) : null}
             {formatOpen ? (
               <div
                 role="toolbar"

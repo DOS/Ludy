@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Inline attachment rendering, draft chips, download cards, and lightbox image zoom modal
 // for Ludy Messenger (#13802 Slice 2).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { MESSENGER_INLINE_IMAGE_TYPES, type MessengerAttachmentView } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -27,6 +27,38 @@ export function isSafeMessengerInlineImage(contentType: string): boolean {
   return SAFE_INLINE_IMAGE_SET.has(contentType.trim().toLowerCase());
 }
 
+// Lightweight concurrency limiter so a 50-message page with many images never floods the server.
+const MAX_CONCURRENT_THUMB_FETCHES = 6;
+let activeThumbFetches = 0;
+const thumbFetchWaiters: Array<() => void> = [];
+
+function runWithThumbConcurrency<T>(
+  task: () => Promise<T>,
+  isCancelled: () => boolean,
+): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      if (isCancelled()) {
+        resolve(null);
+        return;
+      }
+      activeThumbFetches += 1;
+      void task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeThumbFetches = Math.max(0, activeThumbFetches - 1);
+          const next = thumbFetchWaiters.shift();
+          if (next) next();
+        });
+    };
+    if (activeThumbFetches < MAX_CONCURRENT_THUMB_FETCHES) {
+      start();
+    } else {
+      thumbFetchWaiters.push(start);
+    }
+  });
+}
+
 export interface MessengerDraftAttachment {
   readonly id: string;
   readonly file: File;
@@ -40,7 +72,6 @@ export interface MessengerDraftAttachment {
 }
 
 export interface LightboxImageState {
-  readonly url: string;
   readonly filename: string;
   readonly channelId: string;
   readonly fileId: string;
@@ -59,10 +90,43 @@ export function MessengerLightboxModal({
   const t = useTranslations('messenger.attachments');
   const [zoom, setZoom] = useState(1);
   const [downloading, setDownloading] = useState(false);
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
+  // Own a dedicated object URL inside the lightbox so unmounting the source thumbnail never breaks it.
   useEffect(() => {
     setZoom(1);
-  }, [image?.url]);
+    setFailed(false);
+    setObjectUrl(null);
+    if (!image) return;
+    if (!isSafeMessengerInlineImage(image.contentType)) {
+      setFailed(true);
+      return;
+    }
+    let cancelled = false;
+    let currentUrl: string | null = null;
+
+    void fetchMessengerAttachmentBlob(image.channelId, image.fileId, slug)
+      .then((blob) => {
+        if (cancelled) return;
+        const actualType = blob.type.trim().toLowerCase();
+        if (actualType && !isSafeMessengerInlineImage(actualType)) {
+          setFailed(true);
+          return;
+        }
+        const typed = new Blob([blob], { type: image.contentType });
+        currentUrl = URL.createObjectURL(typed);
+        setObjectUrl(currentUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+    };
+  }, [image?.channelId, image?.fileId, image?.contentType, slug]);
 
   const handleDownload = async () => {
     if (!image) return;
@@ -137,24 +201,44 @@ export function MessengerLightboxModal({
               size="sm"
               disabled={downloading}
               onClick={() => void handleDownload()}
+              aria-label={t('download')}
               className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
               data-testid="messenger-lightbox-download"
             >
               <ProjectIcon name="download" className="size-3.5" />
-              <span className="hidden sm:inline">{t('download')}</span>
+              <span className="sr-only sm:not-sr-only">{t('download')}</span>
             </Button>
           </div>
         </DialogHeader>
 
         {image ? (
-          <div className="app-shell-scroll mt-2 flex max-h-[75vh] items-center justify-center overflow-auto rounded-lg border border-border/70 bg-muted/30 p-2">
-            <img
-              src={image.url}
-              alt={image.filename}
-              style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-              className="max-h-[70vh] w-auto max-w-full rounded object-contain transition-transform duration-150 motion-reduce:transition-none"
-              data-testid="messenger-lightbox-image"
-            />
+          <div className="app-shell-scroll mt-2 flex max-h-[75vh] overflow-auto rounded-lg border border-border/70 bg-muted/30 p-2">
+            {failed ? (
+              <div className="m-auto flex flex-col items-center gap-2 py-12 text-xs text-muted-foreground">
+                <ProjectIcon name="file" className="size-8" />
+                <span>{t('downloadFailed')}</span>
+              </div>
+            ) : !objectUrl ? (
+              <div aria-busy="true" className="m-auto py-8">
+                <span className="sr-only">{t('loadingPreview')}</span>
+                <Skeleton className="h-64 w-80 max-w-full rounded-lg" />
+              </div>
+            ) : (
+              <img
+                src={objectUrl}
+                alt={image.filename}
+                style={
+                  zoom === 1
+                    ? undefined
+                    : { width: `${Math.round(zoom * 100)}%`, maxWidth: 'none' }
+                }
+                className={cn(
+                  'm-auto h-auto rounded object-contain',
+                  zoom === 1 && 'max-h-[70vh] w-auto max-w-full',
+                )}
+                data-testid="messenger-lightbox-image"
+              />
+            )}
           </div>
         ) : null}
       </DialogContent>
@@ -176,10 +260,35 @@ export function MessengerImageThumbnail({
   onOpenLightbox: (image: LightboxImageState) => void;
 }) {
   const t = useTranslations('messenger.attachments');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(
+    () => typeof window === 'undefined' || typeof IntersectionObserver === 'undefined',
+  );
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (inView) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    if (!inView) return;
     if (!isSafeMessengerInlineImage(attachment.contentType)) {
       setFailed(true);
       setObjectUrl(null);
@@ -190,9 +299,12 @@ export function MessengerImageThumbnail({
     setFailed(false);
     setObjectUrl(null);
 
-    void fetchMessengerAttachmentBlob(channelId, attachment.fileId, slug)
+    void runWithThumbConcurrency(
+      () => fetchMessengerAttachmentBlob(channelId, attachment.fileId, slug),
+      () => cancelled,
+    )
       .then((blob) => {
-        if (cancelled) return;
+        if (cancelled || blob === null) return;
         const actualType = blob.type.trim().toLowerCase();
         if (actualType && !isSafeMessengerInlineImage(actualType)) {
           setFailed(true);
@@ -210,7 +322,7 @@ export function MessengerImageThumbnail({
       cancelled = true;
       if (currentUrl) URL.revokeObjectURL(currentUrl);
     };
-  }, [slug, channelId, attachment.fileId, attachment.contentType]);
+  }, [inView, slug, channelId, attachment.fileId, attachment.contentType]);
 
   if (failed) {
     return (
@@ -226,7 +338,7 @@ export function MessengerImageThumbnail({
 
   if (!objectUrl) {
     return (
-      <div aria-busy="true" className="inline-block">
+      <div ref={containerRef} aria-busy="true" className="inline-block">
         <span className="sr-only">{t('loadingPreview')}</span>
         <Skeleton className={cn('rounded-lg', compact ? 'size-12' : 'h-36 w-52 max-w-full')} />
       </div>
@@ -238,7 +350,6 @@ export function MessengerImageThumbnail({
       type="button"
       onClick={() =>
         onOpenLightbox({
-          url: objectUrl,
           filename: attachment.filename,
           channelId,
           fileId: attachment.fileId,

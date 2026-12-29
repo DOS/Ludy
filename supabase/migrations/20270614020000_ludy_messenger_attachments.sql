@@ -239,3 +239,30 @@ CREATE INDEX IF NOT EXISTS message_attachments_gin_idx
 CREATE INDEX IF NOT EXISTS message_channel_files_idx
   ON ludy_messenger.message (org_id, channel_id, created_at DESC, id DESC)
   WHERE deleted_at IS NULL AND pg_catalog.jsonb_array_length(attachments) > 0;
+
+-- 7. Restrictive RLS policy on ludy_kernel.file for messenger_attachment metadata isolation:
+-- non-members of private/DM channels and non-user/AI contexts cannot read filename, sha256,
+-- storage_key, or created_by of Messenger attachments directly from ludy_kernel.file.
+DROP POLICY IF EXISTS file_messenger_attachment_read ON ludy_kernel.file;
+-- migration-lint: cross-module the policy checks channel access on ludy_messenger.message (#13802 Slice 2)
+CREATE POLICY file_messenger_attachment_read ON ludy_kernel.file
+  AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    source <> 'messenger_attachment'
+    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (
+        created_by = (SELECT ludy_kernel.ctx_user_id())
+        OR EXISTS (
+          SELECT 1
+            FROM ludy_messenger.message m
+           WHERE m.org_id = file.org_id
+             AND m.deleted_at IS NULL
+             AND pg_catalog.jsonb_array_length(m.attachments) > 0
+             AND m.attachments @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', file.id::text))
+             AND ludy_messenger.can_access_channel(m.org_id, m.channel_id)
+        )
+      )
+    )
+  );

@@ -46,7 +46,20 @@ const MESSENGER_ATTACHMENT_CSP = "default-src 'none'; sandbox";
 const ALLOWED_SET: ReadonlySet<string> = new Set(MESSENGER_ALLOWED_ATTACHMENT_TYPES);
 const INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
 const STRIPPABLE_IMAGE_SET: ReadonlySet<string> = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar)$/i;
+const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar|vbs|vbe|hta|lnk|pif|wsf|wsh|reg|inf)$/i;
+const CANONICAL_SAFE_EXT: Readonly<Record<string, string>> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/zip': 'zip',
+  'text/plain': 'txt',
+  'text/csv': 'csv',
+  'text/markdown': 'md',
+};
 const BLOCKED_DECLARED_MIMES: ReadonlySet<string> = new Set([
   'image/svg+xml',
   'text/html',
@@ -61,11 +74,27 @@ const BLOCKED_DECLARED_MIMES: ReadonlySet<string> = new Set([
   'application/x-httpd-php',
 ]);
 
+function normalizeNameForCheck(rawName: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return rawName.replace(/[\u0000-\u001f\u007f]/g, '').replace(/[.\s]+$/g, '').trim();
+}
+
 function isBlockedActiveUpload(filename: string, declaredType: string | null): boolean {
   const declared = (declaredType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
   if (declared && BLOCKED_DECLARED_MIMES.has(declared)) return true;
-  if (BLOCKED_ACTIVE_EXTENSIONS.test(filename.trim())) return true;
+  if (BLOCKED_ACTIVE_EXTENSIONS.test(normalizeNameForCheck(filename))) return true;
   return false;
+}
+
+function forceCanonicalSafeFilename(rawName: string, contentType: string): string {
+  const sanitized = sanitizeAttachmentFilename(rawName || 'dinh-kem', contentType, MESSENGER_ATTACHMENT_FILENAME_MAX);
+  const ext = CANONICAL_SAFE_EXT[contentType];
+  if (!ext) return sanitized;
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, MESSENGER_ATTACHMENT_FILENAME_MAX - ext.length - 1);
+  const base = (rawBase.replace(/[.\s]+$/g, '') || 'dinh-kem').slice(0, maxBaseLen);
+  return `${base}.${ext}`;
 }
 
 function isStrippableImageMime(mime: string): mime is SiteLogPhotoMime {
@@ -213,11 +242,7 @@ export function mountMessengerAttachmentRoutes(
           );
         }
 
-        const sanitizedFilename = sanitizeAttachmentFilename(
-          rawName || 'dinh-kem',
-          contentType,
-          MESSENGER_ATTACHMENT_FILENAME_MAX,
-        );
+        const sanitizedFilename = forceCanonicalSafeFilename(rawName, contentType);
         const dims = isImage && contentType !== 'image/gif' ? imageSize(finalBytes, contentType) : null;
         const sha256 = sha256Hex(finalBytes);
         const storageKey = fileKey(orgId, sha256);
@@ -239,13 +264,21 @@ export function mountMessengerAttachmentRoutes(
           { actor: actorOf(user), orgId },
         );
 
-        const attachment: MessengerAttachmentView = {
-          fileId: ingested.fileId,
-          filename: sanitizedFilename,
-          contentType,
-          sizeBytes: finalBytes.byteLength,
-          ...(dims ? { imageWidth: dims.width, imageHeight: dims.height } : {}),
-        };
+        // Return the authoritative stored metadata on duplicate re-uploads so the draft chip matches
+        // exactly what messengerMessageSend will persist in the message.
+        const attachment: MessengerAttachmentView = ingested.duplicate
+          ? await runtime.query<MessengerAttachmentView>(
+              'messenger.attachment.file_meta',
+              { fileId: ingested.fileId },
+              { actor: actorOf(user), orgId },
+            )
+          : {
+              fileId: ingested.fileId,
+              filename: sanitizedFilename,
+              contentType,
+              sizeBytes: finalBytes.byteLength,
+              ...(dims ? { imageWidth: dims.width, imageHeight: dims.height } : {}),
+            };
 
         c.header('cache-control', 'private, no-store');
         return c.json({ attachment }, 201);

@@ -23,7 +23,6 @@ import { MESSENGER_IMAGE_MAX_BYTES } from '@ludy/kernel-contract';
 import {
   Runtime,
   contentGeneration,
-  fileKey,
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
@@ -380,6 +379,9 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
       [Buffer.from('<?xml version="1.0"?><doc/>'), 'x.xml', 'application/xml'],
       [Buffer.from('console.log(1)'), 'x.js', 'text/plain'],
       [Buffer.from('body { color: red }'), 'x.css', 'text/plain'],
+      [Buffer.from('MsgBox "x"'), 'x.vbs', 'text/plain'],
+      [Buffer.from('hello'), 'evil.html\x00', 'text/plain'],
+      [Buffer.from('hello'), 'evil.html.', 'text/plain'],
       [Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]), 'x.bin', 'application/octet-stream'],
     ];
     for (const [bytes, name, mime] of badUploads) {
@@ -408,10 +410,36 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     expect(sendPriv.status).toBe(200);
     const privateMessageId = String(sendPriv.body?.message?.id);
 
-    // Stored bytes must not retain the EXIF marker.
-    const storedEntry = [...blobs.entries()].find(([k]) => k.startsWith(`${orgA.orgId}/`) || k === fileKey(orgA.orgId, createHash('sha256').update(blobs.get(k)!).digest('hex')));
-    expect(storedEntry).toBeDefined();
-    expect(Buffer.from(storedEntry![1]).includes(Buffer.from('MSG_EXIF_SECRET'))).toBe(false);
+    // Stored bytes must not retain the EXIF marker (look up the exact stored file row by id).
+    const storedKey = await admin(async (client) => {
+      const { rows } = await client.query<{ storage_key: string }>(
+        'SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+        [orgA.orgId, jpegFileId],
+      );
+      return rows[0]?.storage_key ?? '';
+    });
+    const storedBytes = blobs.get(storedKey);
+    expect(storedBytes).toBeDefined();
+    expect(Buffer.from(storedBytes!).includes(Buffer.from('MSG_EXIF_SECRET'))).toBe(false);
+
+    // Direct SQL RLS check: non-member of private channel cannot read metadata from ludy_kernel.file.
+    const hiddenFileRows = await admin(async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
+        await enterUser(client, member.userId, orgA.orgId);
+        const { rows } = await client.query(
+          'SELECT id FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+          [orgA.orgId, jpegFileId],
+        );
+        await client.query('COMMIT');
+        return rows;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    });
+    expect(hiddenFileRows).toEqual([]);
 
     // Owner downloads inline JPEG with strict sandbox CSP + nosniff + private, no-store.
     const dlPrivOwner = await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId);
@@ -444,13 +472,13 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     );
     expect(stealAttempt.status).toBe(403);
 
-    // Direct SQL attack: member tries inserting a message referencing owner's fileId -> blocked by trigger.
+    // Direct SQL attack as ludy_app -> enterUser -> ludy_tenant RLS: member tries inserting a message referencing owner's fileId -> blocked by trigger.
     await expect(
       admin(async (client) => {
         await client.query('BEGIN');
         try {
-          await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant'}`);
-          await enterUser(client, orgA.orgId, member.userId);
+          await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
+          await enterUser(client, member.userId, orgA.orgId);
           await client.query(
             `INSERT INTO ludy_messenger.message (org_id, channel_id, sender_kind, author_user_id, body, attachments)
              VALUES ($1::uuid, $2::uuid, 'user', $3::uuid, 'sql spoof', $4::jsonb)`,

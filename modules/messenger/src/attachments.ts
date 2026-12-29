@@ -215,8 +215,38 @@ export const messengerAttachmentList = defineQuery({
   },
 });
 
+export const messengerAttachmentFileMeta = defineQuery({
+  name: 'messenger.attachment.file_meta',
+  input: z.strictObject({ fileId: zId }),
+  access: PARTICIPANTS,
+  handler: async (ctx, input): Promise<MessengerAttachmentView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên đã đăng nhập mới xem tệp đính kèm');
+    }
+    const file = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'filename', 'content_type', 'size_bytes', 'source', 'created_by', 'erased_at', 'image_width', 'image_height'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.fileId.toLowerCase())
+      .executeTakeFirst();
+    if (!file || file.source !== 'messenger_attachment' || file.erased_at !== null || file.created_by !== ctx.actor.userId) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm');
+    }
+    return {
+      fileId: file.id,
+      filename: file.filename,
+      contentType: file.content_type,
+      sizeBytes: Number(file.size_bytes),
+      ...(file.image_width !== null && file.image_height !== null
+        ? { imageWidth: file.image_width, imageHeight: file.image_height }
+        : {}),
+    };
+  },
+});
+
 export const attachmentQueries = [
   messengerAttachmentUploadCheck,
   messengerAttachmentDownloadMeta,
+  messengerAttachmentFileMeta,
   messengerAttachmentList,
 ];

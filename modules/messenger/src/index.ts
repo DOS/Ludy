@@ -6,6 +6,7 @@ import { messageCommands, messageQueries } from './messages.ts';
 import { webhookCommands, webhookQueries } from './webhooks.ts';
 
 export { messengerManifest } from './manifest.ts';
+export type { MessengerAttachmentDownloadMeta } from './attachments.ts';
 export {
   MESSENGER_COWORKER_ROLE_TITLES,
   detectCoworkerMentions,
