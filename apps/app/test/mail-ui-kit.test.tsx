@@ -1028,5 +1028,182 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+
+    // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
+    await domHarness.teardownScopedDom();
+    const sharedSessionDraft: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      draftId: null,
+      threadId: SAMPLE_THREAD_DETAIL.id,
+      mode: 'reply',
+      replyToMessageId: 'msg-1',
+      to: ['khach@partner.example'],
+      subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+      bodyText: 'Ban dau',
+      draftVersion: 1,
+      resetNonce: 42,
+    };
+    const { container: persistContainer, rerender: rerenderPersist } = await mountNode(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInput = persistContainer.querySelector('textarea[data-testid="mail-composer-body-input"]')!;
+    await act(async () => {
+      setInputValue(bodyInput, 'Noi dung dang soan chua kip luu');
+    });
+    await rerenderPersist(
+      <MailThreadReader
+        thread={threadBDetail}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputAfterSwitch = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputAfterSwitch.value).toBe('Noi dung dang soan chua kip luu');
+
+    // Transitioning thread -> null (e.g. search empties list) -> thread also keeps unsaved edits intact.
+    await rerenderPersist(
+      <MailThreadReader
+        thread={null}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputWhenNull = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputWhenNull.value).toBe('Noi dung dang soan chua kip luu');
+
+    await rerenderPersist(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputRestored = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputRestored.value).toBe('Noi dung dang soan chua kip luu');
+
+    // 7. Expanding a collapsed message invokes onMessageExpand so expired preview tickets can re-mint (#13569).
+    await domHarness.teardownScopedDom();
+    const onMessageExpand = vi.fn();
+    const twoMsgThread: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        SAMPLE_MESSAGE_HTML,
+        {
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-2-latest',
+          sentAt: '2026-12-28T06:00:00.000Z',
+        },
+      ],
+    };
+    const { container: expandContainer } = await mountNode(
+      <MailThreadReader
+        thread={twoMsgThread}
+        onMessageExpand={onMessageExpand}
+      />,
+    );
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
+    expect(onMessageExpand).toHaveBeenCalledWith(SAMPLE_MESSAGE_HTML.id);
+    // Collapsing again does not re-trigger onMessageExpand.
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
+
+    // 8. Before iframe onLoad (lazy offscreen or expired ticket re-mint), newer URLs are adopted;
+    // once loaded, proactive background refreshes keep src stable without mid-read reload,
+    // while pruning expired URLs or toggling remote images updates src immediately (#13569).
+    await domHarness.teardownScopedDom();
+    const { container: frameContainer, rerender: rerenderFrame } = await mountNode(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t1-expired',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    const frameEl = frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')!;
+    expect(frameEl.getAttribute('src')).toBe('/api/mail/message-preview?ticket=t1-expired');
+    // Before load fires (lazy/expired), re-minted URL replaces the expired one immediately.
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-fresh',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Once iframe finishes loading, proactive background refresh keeps mounted src pinned.
+    await act(async () => {
+      frameContainer
+        .querySelector('iframe[data-testid="mail-message-iframe"]')!
+        .dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t3-bg-refresh',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Pruning an expired URL (null) and re-minting adopts the new ticket.
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t4-reminted');
+    await act(async () => {
+      clickNode(frameContainer.querySelector('button[data-testid="mail-show-remote-images-btn"]')!);
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1',
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1');
   });
 });

@@ -219,6 +219,7 @@ export function mapAiDraftResultToComposer(
   const msg = result.draft.message;
   return {
     draftId: msg.id,
+    threadId: result.draft.threadId,
     mode,
     replyToMessageId: msg.inReplyTo,
     to: msg.toAddresses.map((a) => a.email),
@@ -363,6 +364,7 @@ export function mapServerDraftToComposer(
 ): MailComposerDraft {
   return {
     draftId: msg.id,
+    threadId: msg.threadId,
     mode,
     replyToMessageId: msg.inReplyTo,
     to: msg.toAddresses.map((a) => a.email),
@@ -432,4 +434,147 @@ export function appendSignatureToBody(
   const trimmedSig = sig.markdown.trim();
   if (bodyText.includes(trimmedSig)) return bodyText;
   return bodyText.trim().length > 0 ? `${bodyText.trimEnd()}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
+}
+
+export function mergeComposerFieldChange(
+  prev: MailComposerDraft | null,
+  nextDraft: MailComposerDraft,
+): MailComposerDraft {
+  const preserveServerMetadata =
+    prev !== null &&
+    ((!nextDraft.draftId && Boolean(prev.draftId)) ||
+      (Boolean(nextDraft.draftId) &&
+        nextDraft.draftId === prev.draftId &&
+        prev.draftVersion > nextDraft.draftVersion));
+
+  if (preserveServerMetadata && prev) {
+    return {
+      ...nextDraft,
+      draftId: prev.draftId,
+      threadId: prev.threadId ?? nextDraft.threadId ?? null,
+      draftVersion: prev.draftVersion,
+      draftContentHash: prev.draftContentHash,
+      visibility: prev.visibility,
+      attachments: prev.attachments,
+      cautionNote: nextDraft.cautionNote ?? prev.cautionNote ?? null,
+    };
+  }
+  return {
+    ...nextDraft,
+    threadId: nextDraft.threadId ?? prev?.threadId ?? null,
+    cautionNote: nextDraft.cautionNote ?? prev?.cautionNote ?? null,
+  };
+}
+
+export function resolveDraftReloadThreadId(
+  draft: Pick<MailComposerDraft, 'mode' | 'threadId'> | null | undefined,
+  replyContextThreadId: string | null | undefined,
+  activeThreadId: string | null | undefined,
+): string | null {
+  if (!draft) return null;
+  if (draft.threadId) return draft.threadId;
+  if (draft.mode === 'new') return null;
+  return replyContextThreadId ?? activeThreadId ?? null;
+}
+
+export function computePreviewTicketRefreshDelayMs(
+  expiresInSeconds: number,
+  leadSeconds = 30,
+): number {
+  const ttlSeconds = Math.max(30, Number.isFinite(expiresInSeconds) ? expiresInSeconds : 30);
+  const refreshSeconds = Math.max(10, ttlSeconds - Math.max(0, leadSeconds));
+  return Math.round(refreshSeconds * 1000);
+}
+
+export function computePreviewTicketRetryDelayMs(attempt: number, maxRetries = 5): number | null {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt >= maxRetries) return null;
+  return Math.min(120_000, 15_000 * 2 ** attempt);
+}
+
+export function shouldAbortSendAfterUploadWait(input: {
+  expectedSessionId: number;
+  currentSessionId: number;
+  uploadFailuresBefore: number;
+  uploadFailuresAfter: number;
+}): 'session_changed' | 'upload_failed' | null {
+  if (input.expectedSessionId !== input.currentSessionId) return 'session_changed';
+  if (input.uploadFailuresAfter > input.uploadFailuresBefore) return 'upload_failed';
+  return null;
+}
+
+export function canDisconnectMailbox(
+  mailbox: Pick<MailMailboxView, 'scope' | 'callerRole'>,
+  canManageShared: boolean,
+  canConnect = true,
+): boolean {
+  if (mailbox.scope === 'private') {
+    return mailbox.callerRole === 'owner' || mailbox.callerRole === 'manager';
+  }
+  return (
+    canManageShared ||
+    (canConnect && (mailbox.callerRole === 'manager' || mailbox.callerRole === 'org_admin'))
+  );
+}
+
+export function buildAutoMarkReadKey(
+  thread: Pick<ContractMailThreadSummaryView, 'id' | 'lastMessageAt' | 'messageCount' | 'unreadCount'>,
+): string {
+  return `${thread.id}:${thread.lastMessageAt}:${thread.messageCount}:${thread.unreadCount}`;
+}
+
+export function resolveReplyThreadingHeaders(input: {
+  mode: MailComposerDraft['mode'];
+  draftId: string | null | undefined;
+  replyToMessageId: string | null | undefined;
+  resolvedThreadId: string | null;
+  capturedReply: {
+    threadId: string | null;
+    inReplyTo: string | undefined;
+    referencesIds: string[] | undefined;
+  } | null;
+  loadedThreadDetail:
+    | {
+        thread: { id: string };
+        messages: readonly Pick<
+          ContractMailMessageView,
+          'id' | 'status' | 'rfcMessageId' | 'referencesIds'
+        >[];
+      }
+    | null
+    | undefined;
+}): { inReplyTo: string | undefined; referencesIds: string[] | undefined } {
+  if (input.mode === 'new') {
+    return { inReplyTo: undefined, referencesIds: undefined };
+  }
+  const matchingCaptured =
+    input.capturedReply &&
+    input.resolvedThreadId !== null &&
+    input.capturedReply.threadId === input.resolvedThreadId
+      ? input.capturedReply
+      : null;
+  const matchingMessages =
+    input.loadedThreadDetail &&
+    input.resolvedThreadId !== null &&
+    input.loadedThreadDetail.thread.id === input.resolvedThreadId
+      ? input.loadedThreadDetail.messages.filter(
+          (m) => m.id !== input.draftId && m.status !== 'draft',
+        )
+      : [];
+  const targetMsg =
+    (input.replyToMessageId
+      ? matchingMessages.find(
+          (m) => m.id === input.replyToMessageId || m.rfcMessageId === input.replyToMessageId,
+        )
+      : undefined) ?? matchingMessages[matchingMessages.length - 1];
+  const fallbackRfcInReplyTo =
+    input.replyToMessageId && input.replyToMessageId.startsWith('<')
+      ? input.replyToMessageId
+      : undefined;
+  const inReplyTo = matchingCaptured?.inReplyTo ?? targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo;
+  const referencesIds =
+    matchingCaptured?.referencesIds ??
+    (targetMsg?.rfcMessageId
+      ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+      : undefined);
+  return { inReplyTo, referencesIds };
 }

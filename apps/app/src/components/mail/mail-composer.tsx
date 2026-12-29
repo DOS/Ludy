@@ -208,6 +208,7 @@ export function MailComposer({
 
   const currentDraftState = (): MailComposerDraft => ({
     draftId: initialDraft.draftId ?? null,
+    threadId: initialDraft.threadId ?? null,
     mode: initialDraft.mode,
     replyToMessageId: initialDraft.replyToMessageId ?? null,
     to: toList,
@@ -221,6 +222,7 @@ export function MailComposer({
     draftContentHash: initialDraft.draftContentHash,
     visibility: initialDraft.visibility,
     tainted: initialDraft.tainted,
+    cautionNote: initialDraft.cautionNote,
     resetNonce: initialDraft.resetNonce,
   });
 
@@ -230,6 +232,7 @@ export function MailComposer({
     lastNotifiedFieldsRef.current = serialized;
     onDraftChange?.({
       draftId: initialDraft.draftId ?? null,
+      threadId: initialDraft.threadId ?? null,
       mode: initialDraft.mode,
       replyToMessageId: initialDraft.replyToMessageId ?? null,
       to: toList,
@@ -243,6 +246,7 @@ export function MailComposer({
       draftContentHash: initialDraft.draftContentHash,
       visibility: initialDraft.visibility,
       tainted: initialDraft.tainted,
+      cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,
     });
   }, [toList, ccList, bccList, subject, bodyText, signatureId]);

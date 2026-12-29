@@ -167,6 +167,7 @@ export interface MailDraftConflict {
 
 export interface MailComposerDraft {
   draftId?: string | null | undefined;
+  threadId?: string | null | undefined;
   mode: MailComposerMode;
   replyToMessageId?: string | null | undefined;
   to: string[];
