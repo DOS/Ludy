@@ -177,10 +177,8 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
 
     const createdA = await createOrg(runtime, browser(users.ownerA), 'Org A');
     orgA = createdA.orgId;
-    entityA1 = createdA.legalEntityId;
     const createdB = await createOrg(runtime, browser(users.ownerB), 'Org B');
     orgB = createdB.orgId;
-    entityB1 = createdB.legalEntityId;
 
     entityA2 = randomUUID();
     companyGrantA = randomUUID();
@@ -204,10 +202,20 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
     const monthVn = vnToday.slice(0, 7);
 
     await admin(async (c) => {
+      const leA = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgA],
+      );
+      entityA1 = leA.rows[0]!.id;
+      const leB = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgB],
+      );
+      entityB1 = leB.rows[0]!.id;
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default)
-         VALUES ($1, $2, 'Org A Branch 2', false)`,
-        [orgA, entityA2],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default, created_by)
+         VALUES ($1, $2, 'Org A Branch 2', false, $3)`,
+        [orgA, entityA2, users.ownerA],
       );
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
@@ -264,9 +272,9 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       await c.query(
         `INSERT INTO ludy_hr.leave_request (org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason)
          VALUES
-           ($1, $2, $3, $4, $5, $6, $6, 'annual', 1, 'pending_l1', $7),
-           ($1, $8, $9, $10, $5, $6, $6, 'annual', 1, 'pending_final', 'Branch 2 leave'),
-           ($11, $12, $13, $14, $5, $6, $6, 'annual', 1, 'pending_l1', 'Org B leave')`,
+           ($1, $2, $3, $4, $5, $6, $6, 'annual_leave', 1, 'pending_l1', $7),
+           ($1, $8, $9, $10, $5, $6, $6, 'annual_leave', 1, 'pending_final', 'Branch 2 leave'),
+           ($11, $12, $13, $14, $5, $6, $6, 'annual_leave', 1, 'pending_l1', 'Org B leave')`,
         [
           orgA, randomUUID(), entityA1, empActiveA1, monthVn, vnToday, privateLeaveReason,
           randomUUID(), entityA2, empActiveA2,
@@ -280,7 +288,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       );
       await c.query(
         `INSERT INTO ludy_hr.employment_letter_request (org_id, id, legal_entity_id, employee_id, letter_kind, include_salary, status)
-         VALUES ($1, $2, $3, $4, 'employment_verification', true, 'pending')`,
+         VALUES ($1, $2, $3, $4, 'income_verification', true, 'pending')`,
         [orgA, randomUUID(), entityA1, empActiveA1],
       );
 
@@ -455,7 +463,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
   });
 
   it('serves hr_operations_pulse in Vy Routines for owner/admin system and member_vy contexts while gating members and HR-off', async () => {
-    const sysRes = await runtime.query<{
+    const sysRes = await workerRuntime.query<{
       recordsReadCount: number;
       counts: Record<string, number>;
       privateRead: boolean;
@@ -474,8 +482,16 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
     });
     assertNoPdplLeak(sysRes);
 
+    // Non-null legalEntityId exercises uuid[] binding and isolates Branch 1 from Branch 2
+    const sysEntityA1 = await workerRuntime.query<{ counts: Record<string, number> }>(
+      'kernel.vy.routine.domain_read_system',
+      { ownerUserId: users.ownerA, domainRead: 'hr_operations_pulse', legalEntityId: entityA1 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sysEntityA1.counts.hr_pending_approvals).toBe(3);
+
     // Plain member receives zero counts (no HR aggregate leak)
-    const memberRes = await runtime.query<{ counts: Record<string, number> }>(
+    const memberRes = await workerRuntime.query<{ counts: Record<string, number> }>(
       'kernel.vy.routine.domain_read_system',
       { ownerUserId: users.memberA, domainRead: 'hr_operations_pulse', legalEntityId: null },
       { actor: SYSTEM_ACTOR, orgId: orgA },
@@ -506,7 +522,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       ),
     );
     try {
-      const offRes = await runtime.query<{ counts: Record<string, number> }>(
+      const offRes = await workerRuntime.query<{ counts: Record<string, number> }>(
         'kernel.vy.routine.domain_read_system',
         { ownerUserId: users.ownerA, domainRead: 'hr_operations_pulse', legalEntityId: null },
         { actor: SYSTEM_ACTOR, orgId: orgA },
@@ -518,5 +534,36 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
         c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'hr') WHERE org_id = $1`, [orgA]),
       );
     }
+  });
+
+  it('refuses creating a shared task from a routine run whose plan includes hr_operations_pulse', async () => {
+    const routineId = randomUUID();
+    const runId = randomUUID();
+    const mixedPlan = [
+      { stepKey: 'hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'proj_check', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
+    ];
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine
+           (org_id, id, owner_user_id, legal_entity_id, name, instruction, schedule_kind, timezone, coworker_plan, status, created_by)
+         VALUES ($1, $2, $3, NULL, 'Mixed HR Pulse', 'Summarize HR and projects', 'manual', 'Asia/Ho_Chi_Minh', $4::jsonb, 'active', $3)`,
+        [orgA, routineId, users.ownerA, JSON.stringify(mixedPlan)],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run
+           (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, source_scope, private_read, status)
+         VALUES ($1, $2, $3, $4, 'scheduled', now(), 'open_core_deterministic', 'worker', 'org', false, 'running')`,
+        [orgA, runId, routineId, users.ownerA],
+      );
+    });
+    await expectRefused(
+      workerRuntime.execute(
+        'kernel.task.create_from_routine_run',
+        { runId, title: 'Shared leak test', description: 'Should be refused' },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      ),
+      403,
+    );
   });
 });

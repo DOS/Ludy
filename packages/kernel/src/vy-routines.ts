@@ -2051,7 +2051,7 @@ export const createTaskFromRoutineRun = defineCommand({
     }
     const routine = await ctx.trx
       .selectFrom('ludy_kernel.vy_routine')
-      .select(['id', 'owner_user_id', 'legal_entity_id', 'status'])
+      .select(['id', 'owner_user_id', 'legal_entity_id', 'status', 'coworker_plan'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', lookup.routine_id)
       .forShare()
@@ -2074,6 +2074,9 @@ export const createTaskFromRoutineRun = defineCommand({
     }
     if (run.private_read) {
       throw new DomainError('FORBIDDEN', 403, 'Không được tạo công việc chung từ lượt chạy có đọc dữ liệu riêng tư');
+    }
+    if (parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse')) {
+      throw new DomainError('FORBIDDEN', 403, 'Không được tạo công việc chung từ lịch chạy có dữ liệu nhân sự tổng hợp');
     }
     if (routine.status === 'archived' || routine.status === 'halted_permission' || routine.status === 'halted_kill_switch') {
       throw new DomainError('ROUTINE_HALTED', 409, 'Lịch chạy đã bị tạm dừng hoặc lưu trữ');
@@ -2689,15 +2692,27 @@ export const vyRoutineDomainRead = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Phạm vi pháp nhân không cho phép đọc dữ liệu này');
     }
     const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
-    const { rows: roleRows } = await sql<{ role: string | null }>`SELECT ludy_kernel.ctx_verified() ->> 'role' AS role`.execute(ctx.trx);
-    const callerRole = roleRows[0]?.role;
+    const { rows: ctxRows } = await sql<{
+      actor: string | null;
+      kind: string | null;
+      role: string | null;
+    }>`SELECT
+         ludy_kernel.ctx_verified() ->> 'actor' AS actor,
+         ludy_kernel.ctx_verified() ->> 'kind' AS kind,
+         ludy_kernel.ctx_verified() ->> 'role' AS role`.execute(ctx.trx);
+    const caller = ctxRows[0];
     return executeRoutineDomainReadSql(
       ctx.trx,
       ctx.orgId,
       input.domainRead,
       { wholeOrg: hasWholeOrg, allowedEntityIds: hasWholeOrg ? [] : scope, targetLegalEntityId: targetLe },
       offApps,
-      { allowHrPulse: callerRole === 'owner' || callerRole === 'admin' },
+      {
+        allowHrPulse:
+          caller?.actor === 'agent' &&
+          caller?.kind === 'member_vy' &&
+          (caller?.role === 'owner' || caller?.role === 'admin'),
+      },
     );
   },
 });

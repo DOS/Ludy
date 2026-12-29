@@ -160,6 +160,9 @@ function formatScheduledOn(iso: string, timeZone: string): string {
 }
 
 function moduleForStep(step: VyRoutinePlanStep): string | null {
+  if (step.domainRead === 'hr_operations_pulse') {
+    return 'hr';
+  }
   if (step.coworkerKey === 'finance' || step.domainRead === 'finance_overview' || step.domainRead === 'finance_receivables') {
     return 'finance';
   }
@@ -174,9 +177,6 @@ function moduleForStep(step: VyRoutinePlanStep): string | null {
   }
   if (step.domainRead === 'projects_today') {
     return 'projects';
-  }
-  if (step.domainRead === 'hr_operations_pulse') {
-    return 'hr';
   }
   return null;
 }
@@ -746,7 +746,8 @@ export async function executeVyRoutineRunModeA(
     }
 
     let linkedTaskId: string | null = run.linkedTaskId;
-    if (completedReviewTaskStep && !privateRead && run.triggerKind !== 'manual_test' && !linkedTaskId) {
+    const hasHrPulseStep = stepsPlan.some((step) => step.domainRead === 'hr_operations_pulse');
+    if (completedReviewTaskStep && !privateRead && !hasHrPulseStep && run.triggerKind !== 'manual_test' && !linkedTaskId) {
       const taskRes = await deps.runtime.execute<{ taskId: string; created: boolean }>(
         'kernel.task.create_from_routine_run',
         {

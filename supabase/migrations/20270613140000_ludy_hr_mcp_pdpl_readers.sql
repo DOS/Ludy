@@ -31,6 +31,7 @@ DECLARE
     WHERE pg_catalog.jsonb_typeof(v_ctx -> 'le_scope') = 'array'
   );
   v_grantor uuid;
+  v_grant_id uuid;
   v_leave bigint;
   v_overtime bigint;
   v_corr bigint;
@@ -43,20 +44,32 @@ BEGIN
     RAISE EXCEPTION 'hr_mcp_pending_approvals: org context mismatch' USING ERRCODE = '42501';
   END IF;
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
-     OR (v_ctx ->> 'kind') IS DISTINCT FROM 'mcp_company'
+     OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
+     OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
      OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
-    RAISE EXCEPTION 'hr_mcp_pending_approvals: owner/admin mcp_company context required' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_pending_approvals: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
     v_grantor := (v_ctx ->> 'grantor')::uuid;
+    v_grant_id := (v_ctx ->> 'agent')::uuid;
   EXCEPTION WHEN invalid_text_representation THEN
     v_grantor := NULL;
+    v_grant_id := NULL;
   END;
-  IF v_grantor IS NULL OR NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = v_org AND m.user_id = v_grantor AND m.role IN ('owner', 'admin')
+  IF v_grantor IS NULL OR v_grant_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.agent_grant g
+      INNER JOIN ludy_kernel.tenant_member m ON m.org_id = g.org_id AND m.user_id = g.user_id
+      INNER JOIN ludy_kernel.user_account u ON u.id = m.user_id
+     WHERE g.org_id = v_org
+       AND g.id = v_grant_id
+       AND g.user_id = v_grantor
+       AND g.kind = 'company'
+       AND g.revoked_at IS NULL
+       AND g.expires_at > pg_catalog.clock_timestamp()
+       AND m.role IN ('owner', 'admin')
+       AND u.disabled_at IS NULL
   ) THEN
-    RAISE EXCEPTION 'hr_mcp_pending_approvals: grantor is not an active owner/admin' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_pending_approvals: grantor is not an active owner/admin company grant' USING ERRCODE = '42501';
   END IF;
   IF p_legal_entity_id IS NOT NULL AND NOT ('*' = ANY (v_scope) OR p_legal_entity_id::text = ANY (v_scope)) THEN
     RAISE EXCEPTION 'hr_mcp_pending_approvals: legal entity outside caller scope' USING ERRCODE = '42501';
@@ -106,7 +119,7 @@ BEGIN
      AND e.erased_at IS NULL
      AND ('*' = ANY (v_scope) OR p.legal_entity_id::text = ANY (v_scope))
      AND ('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope))
-     AND (p_legal_entity_id IS NULL OR p.legal_entity_id = p_legal_entity_id);
+     AND (p_legal_entity_id IS NULL OR (p.legal_entity_id = p_legal_entity_id AND e.legal_entity_id = p_legal_entity_id));
 
   SELECT pg_catalog.count(*) INTO v_letter
     FROM ludy_hr.employment_letter_request l
@@ -117,7 +130,7 @@ BEGIN
      AND e.erased_at IS NULL
      AND ('*' = ANY (v_scope) OR l.legal_entity_id::text = ANY (v_scope))
      AND ('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope))
-     AND (p_legal_entity_id IS NULL OR l.legal_entity_id = p_legal_entity_id);
+     AND (p_legal_entity_id IS NULL OR (l.legal_entity_id = p_legal_entity_id AND e.legal_entity_id = p_legal_entity_id));
 
   RETURN pg_catalog.jsonb_build_object(
     'totalPending', (v_leave + v_overtime + v_corr + v_swap + v_trip + v_profile + v_letter),
@@ -153,6 +166,7 @@ DECLARE
     WHERE pg_catalog.jsonb_typeof(v_ctx -> 'le_scope') = 'array'
   );
   v_grantor uuid;
+  v_grant_id uuid;
   v_cutoff date;
   v_counts jsonb;
   v_alerts jsonb;
@@ -162,20 +176,32 @@ BEGIN
     RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: org context mismatch' USING ERRCODE = '42501';
   END IF;
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
-     OR (v_ctx ->> 'kind') IS DISTINCT FROM 'mcp_company'
+     OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
+     OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
      OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
-    RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: owner/admin mcp_company context required' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
     v_grantor := (v_ctx ->> 'grantor')::uuid;
+    v_grant_id := (v_ctx ->> 'agent')::uuid;
   EXCEPTION WHEN invalid_text_representation THEN
     v_grantor := NULL;
+    v_grant_id := NULL;
   END;
-  IF v_grantor IS NULL OR NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = v_org AND m.user_id = v_grantor AND m.role IN ('owner', 'admin')
+  IF v_grantor IS NULL OR v_grant_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.agent_grant g
+      INNER JOIN ludy_kernel.tenant_member m ON m.org_id = g.org_id AND m.user_id = g.user_id
+      INNER JOIN ludy_kernel.user_account u ON u.id = m.user_id
+     WHERE g.org_id = v_org
+       AND g.id = v_grant_id
+       AND g.user_id = v_grantor
+       AND g.kind = 'company'
+       AND g.revoked_at IS NULL
+       AND g.expires_at > pg_catalog.clock_timestamp()
+       AND m.role IN ('owner', 'admin')
+       AND u.disabled_at IS NULL
   ) THEN
-    RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: grantor is not an active owner/admin' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: grantor is not an active owner/admin company grant' USING ERRCODE = '42501';
   END IF;
   IF p_legal_entity_id IS NOT NULL AND NOT ('*' = ANY (v_scope) OR p_legal_entity_id::text = ANY (v_scope)) THEN
     RAISE EXCEPTION 'hr_mcp_lifecycle_alerts: legal entity outside caller scope' USING ERRCODE = '42501';
@@ -200,6 +226,7 @@ BEGIN
       AND e.org_id = v_org
       AND e.status = 'active'
       AND e.erased_at IS NULL
+      AND pe.effective_from <= p_as_of
       AND ('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope))
       AND ('*' = ANY (v_scope) OR pe.legal_entity_id::text = ANY (v_scope))
       AND (p_legal_entity_id IS NULL OR e.legal_entity_id = p_legal_entity_id)
@@ -302,6 +329,7 @@ DECLARE
     WHERE pg_catalog.jsonb_typeof(v_ctx -> 'le_scope') = 'array'
   );
   v_grantor uuid;
+  v_grant_id uuid;
   v_counts jsonb;
   v_by_milestone jsonb;
   v_by_owner_role jsonb;
@@ -310,20 +338,32 @@ BEGIN
     RAISE EXCEPTION 'hr_mcp_journey_gaps: org context mismatch' USING ERRCODE = '42501';
   END IF;
   IF (v_ctx ->> 'actor') IS DISTINCT FROM 'agent'
-     OR (v_ctx ->> 'kind') IS DISTINCT FROM 'mcp_company'
+     OR (v_ctx ->> 'max_risk') IS DISTINCT FROM 'R0'
+     OR (v_ctx ->> 'module') IS DISTINCT FROM 'kernel'
      OR (v_ctx ->> 'role') NOT IN ('owner', 'admin') THEN
-    RAISE EXCEPTION 'hr_mcp_journey_gaps: owner/admin mcp_company context required' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_journey_gaps: owner/admin company MCP read context required' USING ERRCODE = '42501';
   END IF;
   BEGIN
     v_grantor := (v_ctx ->> 'grantor')::uuid;
+    v_grant_id := (v_ctx ->> 'agent')::uuid;
   EXCEPTION WHEN invalid_text_representation THEN
     v_grantor := NULL;
+    v_grant_id := NULL;
   END;
-  IF v_grantor IS NULL OR NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = v_org AND m.user_id = v_grantor AND m.role IN ('owner', 'admin')
+  IF v_grantor IS NULL OR v_grant_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.agent_grant g
+      INNER JOIN ludy_kernel.tenant_member m ON m.org_id = g.org_id AND m.user_id = g.user_id
+      INNER JOIN ludy_kernel.user_account u ON u.id = m.user_id
+     WHERE g.org_id = v_org
+       AND g.id = v_grant_id
+       AND g.user_id = v_grantor
+       AND g.kind = 'company'
+       AND g.revoked_at IS NULL
+       AND g.expires_at > pg_catalog.clock_timestamp()
+       AND m.role IN ('owner', 'admin')
+       AND u.disabled_at IS NULL
   ) THEN
-    RAISE EXCEPTION 'hr_mcp_journey_gaps: grantor is not an active owner/admin' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'hr_mcp_journey_gaps: grantor is not an active owner/admin company grant' USING ERRCODE = '42501';
   END IF;
   IF p_legal_entity_id IS NOT NULL AND NOT ('*' = ANY (v_scope) OR p_legal_entity_id::text = ANY (v_scope)) THEN
     RAISE EXCEPTION 'hr_mcp_journey_gaps: legal entity outside caller scope' USING ERRCODE = '42501';
@@ -437,7 +477,7 @@ BEGIN
   END IF;
   IF v_actor = 'agent' AND p_legal_entity_ids IS NOT NULL THEN
     FOREACH v_le_id IN ARRAY p_legal_entity_ids LOOP
-      IF NOT ('*' = ANY (v_scope) OR v_le_id::text = ANY (v_scope)) THEN
+      IF v_le_id IS NULL OR NOT ('*' = ANY (v_scope) OR v_le_id::text = ANY (v_scope)) THEN
         RAISE EXCEPTION 'vy_routine_hr_pulse_counts: legal entity outside caller scope' USING ERRCODE = '42501';
       END IF;
     END LOOP;
@@ -491,13 +531,14 @@ BEGIN
       AND e.org_id = v_org
       AND e.status = 'active'
       AND e.erased_at IS NULL
+      AND pe.effective_from <= p_as_of
       AND (p_legal_entity_ids IS NULL OR e.legal_entity_id = ANY (p_legal_entity_ids))
       AND (v_actor = 'system' OR (('*' = ANY (v_scope) OR e.legal_entity_id::text = ANY (v_scope)) AND ('*' = ANY (v_scope) OR pe.legal_entity_id::text = ANY (v_scope))))
     ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
   )
   SELECT
-    pg_catalog.count(*) FILTER (WHERE probation_end_on IS NOT NULL AND probation_end_on <= v_cutoff),
-    pg_catalog.count(*) FILTER (WHERE contract_end_on IS NOT NULL AND contract_end_on <= v_cutoff)
+    pg_catalog.count(*) FILTER (WHERE probation_end_on IS NOT NULL AND probation_end_on BETWEEN p_as_of AND v_cutoff),
+    pg_catalog.count(*) FILTER (WHERE contract_end_on IS NOT NULL AND contract_end_on BETWEEN p_as_of AND v_cutoff)
   INTO v_probation, v_contract
   FROM latest_emp;
 
