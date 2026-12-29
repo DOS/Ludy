@@ -300,7 +300,9 @@ export function TodoDetailEditor({
       : remindCustomEdited !== null
         ? remindCustomEdited.time
         : projectedInitialCustom.time;
-  const remindFieldKey = `${remindInputResetKey}:${remindCustomEdited === null || remindPresetIso !== null ? activeTimeZone : 'manual'}`;
+  const remindFieldKey = String(remindInputResetKey);
+  const remindOffDisabled = !dueOn && todo.remindAt === null;
+  const enabledRemindModes = TODO_REMINDER_MODES.filter((mode) => !(mode === 'off' && remindOffDisabled));
   const remindRawInvalid = remindMode === 'custom' && (remindDateInvalid || remindTimeInvalid);
   const reminderDirty =
     remindMode !== initialReminder.mode ||
@@ -359,6 +361,7 @@ export function TodoDetailEditor({
     (visibleReminderError === 'missing' && remindCustomTime.trim() === '') ||
     (visibleReminderError === 'invalid' && remindTimeInvalid);
   const selectRemindMode = (nextMode: TodoReminderMode) => {
+    if (nextMode === 'off' && remindOffDisabled) return;
     setRemindMode(nextMode);
     setRemindSubmitAttempted(false);
     if (nextMode !== 'custom') {
@@ -366,18 +369,21 @@ export function TodoDetailEditor({
       setRemindTimeInvalid(false);
     }
   };
-  const onRemindRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % TODO_REMINDER_MODES.length;
+  const onRemindRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentMode: TodoReminderMode) => {
+    const pos = enabledRemindModes.indexOf(currentMode);
+    if (pos < 0 || enabledRemindModes.length === 0) return;
+    let nextPos: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextPos = (pos + 1) % enabledRemindModes.length;
     else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp')
-      nextIndex = (index - 1 + TODO_REMINDER_MODES.length) % TODO_REMINDER_MODES.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = TODO_REMINDER_MODES.length - 1;
-    if (nextIndex === null) return;
+      nextPos = (pos - 1 + enabledRemindModes.length) % enabledRemindModes.length;
+    else if (event.key === 'Home') nextPos = 0;
+    else if (event.key === 'End') nextPos = enabledRemindModes.length - 1;
+    if (nextPos === null) return;
     event.preventDefault();
-    const nextMode = TODO_REMINDER_MODES[nextIndex]!;
+    const nextMode = enabledRemindModes[nextPos]!;
+    const refIndex = TODO_REMINDER_MODES.indexOf(nextMode);
     selectRemindMode(nextMode);
-    remindRadioRefs.current[nextIndex]?.focus();
+    remindRadioRefs.current[refIndex]?.focus();
   };
   const focusReminderErrorField = (error: 'missing' | 'invalid' | 'past') => {
     const container = remindSectionRef.current;
@@ -785,7 +791,17 @@ export function TodoDetailEditor({
           <div className="space-y-2.5 border-t border-border/60 pt-3">
             <label className="block text-xs">
               <span className="text-subtle-foreground">{t('fieldDueOn')}</span>
-              <DateInput value={dueOn} onChange={setDueOn} className="mt-1" aria-label={t('fieldDueOn')} />
+              <DateInput
+                value={dueOn}
+                onChange={(nextDueOn) => {
+                  setDueOn(nextDueOn);
+                  if (!nextDueOn && todo.remindAt === null && remindMode === 'off') {
+                    setRemindMode('auto');
+                  }
+                }}
+                className="mt-1"
+                aria-label={t('fieldDueOn')}
+              />
             </label>
             <label className="block text-xs">
               <span className="text-subtle-foreground">{t('fieldDueTime')}</span>
@@ -847,6 +863,7 @@ export function TodoDetailEditor({
             >
               {TODO_REMINDER_MODES.map((mode, index) => {
                 const selected = remindMode === mode;
+                const disabled = mode === 'off' && remindOffDisabled;
                 return (
                   <button
                     key={mode}
@@ -856,12 +873,14 @@ export function TodoDetailEditor({
                     type="button"
                     role="radio"
                     aria-checked={selected}
-                    tabIndex={selected ? 0 : -1}
+                    disabled={disabled}
+                    title={disabled ? t('remindAutoNoDueHint') : undefined}
+                    tabIndex={!disabled && selected ? 0 : -1}
                     data-testid={`todo-remind-mode-${mode}`}
                     onClick={() => selectRemindMode(mode)}
-                    onKeyDown={(e) => onRemindRadioKeyDown(e, index)}
+                    onKeyDown={(e) => onRemindRadioKeyDown(e, mode)}
                     className={cn(
-                      'inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8',
+                      'inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8',
                       selected
                         ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
                         : 'text-subtle-foreground hover:text-foreground',

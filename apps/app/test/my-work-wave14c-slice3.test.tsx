@@ -536,5 +536,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
     );
     expect(htmlUndated).toContain('data-testid="todo-remind-auto-hint"');
     expect(htmlUndated).toContain('Will remind automatically once you set a due day.');
+    // Off option is disabled for an undated to-do with no reminder, matching backend null+no-due=auto semantics
+    expect(htmlUndated).toMatch(/disabled=""[^>]*data-testid="todo-remind-mode-off"|data-testid="todo-remind-mode-off"[^>]*disabled=""/);
   });
 });
