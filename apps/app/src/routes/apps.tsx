@@ -341,11 +341,14 @@ export function AppsPage() {
     return WORKPLACE_CATEGORIES.map((def) => def.id).filter((id) => present.has(id));
   }, [activeEntries]);
 
+  const effectiveCategory: CategoryFilter =
+    category !== 'all' && !availableCategories.includes(category) ? 'all' : category;
+
   const filteredApps = useMemo(() => {
     const foldedQuery = fold(query.trim());
     const tokens = foldedQuery ? foldedQuery.split(/\s+/).filter(Boolean) : [];
     return activeEntries.filter((entry) => {
-      if (category !== 'all' && entry.categoryId !== category) return false;
+      if (effectiveCategory !== 'all' && entry.categoryId !== effectiveCategory) return false;
       if (tokens.length > 0) {
         const catTitle = tNav(`workplace.categories.${entry.categoryId}`);
         const subModuleNames = entry.multiModuleRows.map((row) => nameOfModule(row.id)).join(' ');
@@ -356,7 +359,7 @@ export function AppsPage() {
       }
       return true;
     });
-  }, [activeEntries, category, query, tNav, tModules]); // oxlint-disable-line react-hooks/exhaustive-deps
+  }, [activeEntries, effectiveCategory, query, tNav, tModules]); // oxlint-disable-line react-hooks/exhaustive-deps
 
   const askingTarget = askingModule ? deploymentRows.find((row) => row.id === askingModule) : undefined;
   const encodedSlug = encodeURIComponent(slug);
@@ -384,11 +387,11 @@ export function AppsPage() {
           <button
             type="button"
             data-testid="apps-hub-category-all"
-            aria-pressed={category === 'all'}
+            aria-pressed={effectiveCategory === 'all'}
             onClick={() => setCategory('all')}
             className={cn(
               'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
-              category === 'all'
+              effectiveCategory === 'all'
                 ? 'bg-accent text-foreground'
                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
@@ -400,11 +403,11 @@ export function AppsPage() {
               key={catId}
               type="button"
               data-testid={`apps-hub-category-${catId}`}
-              aria-pressed={category === catId}
+              aria-pressed={effectiveCategory === catId}
               onClick={() => setCategory(catId)}
               className={cn(
                 'inline-flex min-h-11 shrink-0 items-center rounded-lg px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:px-2.5',
-                category === catId
+                effectiveCategory === catId
                   ? 'bg-accent text-foreground'
                   : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               )}
@@ -456,7 +459,7 @@ export function AppsPage() {
       {filteredApps.length === 0 ? (
         <div data-testid="apps-hub-empty">
           <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-          {(query.trim() !== '' || category !== 'all') && (
+          {(query.trim() !== '' || effectiveCategory !== 'all') && (
             <div className="mt-3 flex justify-center">
               <Button
                 type="button"

@@ -541,7 +541,7 @@ describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', (
     }
     expect(viMessages.nav.apps.ai).toBe('Ứng dụng & AI');
     expect(en.nav.apps.ai).toBe('Apps & AI');
-    expect(viMessages.appsHub).toBe('Ứng dụng');
-    expect(en.appsHub).toBe('Apps');
+    expect(viMessages.nav.appsHub).toBe('Ứng dụng');
+    expect(en.nav.appsHub).toBe('Apps');
   });
 });
