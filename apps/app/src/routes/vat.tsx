@@ -1910,6 +1910,8 @@ export function VatPage() {
                 legalEntityId={entity.legalEntityId}
                 canStage={orgMatchesSlug && canMarkPayment(orgRole)}
                 ready={tenantReady}
+                carriedForward={carried}
+                deductChoice={deduct}
               />
             </TabsContent>
 

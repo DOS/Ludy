@@ -58,6 +58,8 @@ export interface CustomsReconcilePanelProps {
   legalEntityId?: string | null;
   canStage: boolean;
   ready: boolean;
+  carriedForward?: string | null;
+  deductChoice?: 'none' | 'all' | 'suggested';
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -109,6 +111,8 @@ export function CustomsReconcilePanel({
   legalEntityId,
   canStage,
   ready,
+  carriedForward,
+  deductChoice,
 }: CustomsReconcilePanelProps) {
   const t = useTranslations('vat.customs');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -143,6 +147,7 @@ export function CustomsReconcilePanel({
   const [staged, setStaged] = useState<CustomsStageProposalOut[]>([]);
   const [xmlStatus, setXmlStatus] = useState<string | null>(null);
   const [outOfPeriodPolicy, setOutOfPeriodPolicy] = useState<'reject' | 'skip'>('reject');
+  const [customsMode, setCustomsMode] = useState<'add' | 'included'>('add');
 
   const invalidatePreview = () => {
     scopeSeqRef.current += 1;
@@ -279,6 +284,9 @@ export function CustomsReconcilePanel({
         ...(gntReceipts.length > 0 ? { gntReceipts: [...gntReceipts] } : {}),
         ...(effectiveCt23aOverride !== undefined ? { importedGoodsValue: effectiveCt23aOverride } : {}),
         ...(effectiveCt24aOverride !== undefined ? { importedGoodsVat: effectiveCt24aOverride } : {}),
+        customsMode,
+        ...(carriedForward !== undefined && carriedForward !== null ? { carriedForward } : {}),
+        ...(deductChoice === 'suggested' ? { deductSuggested: true } : deductChoice === 'all' ? { deductInput: true } : {}),
       });
       return { capturedScopeKey, seq, res };
     },
@@ -620,7 +628,17 @@ export function CustomsReconcilePanel({
             <h3 className="text-sm font-semibold text-foreground">{t('indicators.title')}</h3>
             <p className="text-xs text-muted-foreground break-words">{t('indicators.subtitle')}</p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect
+              aria-label={t('indicators.customsModeLabel')}
+              className="min-h-11 w-48"
+              value={customsMode}
+              onChange={(e) => setCustomsMode(e.target.value as 'add' | 'included')}
+              data-testid="customs-mode-select"
+            >
+              <NativeSelectOption value="add">{t('indicators.customsModeAdd')}</NativeSelectOption>
+              <NativeSelectOption value="included">{t('indicators.customsModeIncluded')}</NativeSelectOption>
+            </NativeSelect>
             {(overrides.ct23a !== null || overrides.ct24a !== null) && (
               <Button
                 type="button"

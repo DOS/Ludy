@@ -201,10 +201,15 @@ function roundVnd(value: DecimalValue): DecimalValue {
 
 function normalizeTaxCode(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.replace(/[\s.]/g, '').trim();
+  const unwrapped = unwrapNumericHint(raw, 'auto');
+  let cleaned = unwrapped.text.replace(/[\s.]/g, '').trim();
   if (!cleaned) return undefined;
+  // Excel numeric cells strip the leading zero from 10-digit Vietnamese tax codes (e.g. 0101234564 -> 101234564).
+  if (unwrapped.locale === 'en' && /^\d{9}$/.test(cleaned)) {
+    cleaned = `0${cleaned}`;
+  }
   if (!TAX_CODE_RE.test(cleaned)) {
-    throw new CustomsParseError('INVALID_TAX_CODE', `Invalid Vietnamese tax code "${sanitizeCustomsText(raw, 40)}"`);
+    throw new CustomsParseError('INVALID_TAX_CODE', `Invalid Vietnamese tax code "${sanitizeCustomsText(unwrapped.text, 40)}"`);
   }
   return cleaned;
 }
@@ -1318,7 +1323,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
         direction: val(row, 'direction'),
         clearanceDate: val(row, 'clearanceDate'),
         registrationDate: val(row, 'registrationDate'),
-        importerTaxCode: val(row, 'importerTaxCode'),
+        importerTaxCode: numStr('importerTaxCode'),
         supplierName: val(row, 'supplierName'),
         customsOfficeCode: val(row, 'customsOfficeCode'),
         currencyCode: val(row, 'currencyCode'),
@@ -1368,17 +1373,55 @@ const HS_LINE_TAGS = new Set([
   'commodity',
 ]);
 
-function collectOutermostContainers(root: XmlNode, tagLowerSet: ReadonlySet<string>): XmlNode[] {
+const DECL_NO_TAGS = ['declarationNo', 'soToKhai', 'maToKhai', 'declarationNumber'] as const;
+
+function collectDeclarationNodes(root: XmlNode, tagLowerSet: ReadonlySet<string>): XmlNode[] {
   const out: XmlNode[] = [];
-  const walk = (node: XmlNode) => {
-    if (tagLowerSet.has(node.tagLower)) {
-      out.push(node);
-      return;
+  const walk = (node: XmlNode): boolean => {
+    let foundDescendant = false;
+    for (const child of node.children) {
+      if (walk(child)) foundDescendant = true;
     }
-    for (const child of node.children) walk(child);
+    if (tagLowerSet.has(node.tagLower) && !foundDescendant) {
+      if (findDirectOrShallowText(node, DECL_NO_TAGS, HS_LINE_TAGS) !== undefined) {
+        out.push(node);
+        return true;
+      }
+    }
+    return foundDescendant;
   };
   walk(root);
   return out;
+}
+
+function findDirectOrShallowText(
+  node: XmlNode,
+  candidates: readonly string[],
+  excluded?: ReadonlySet<string>,
+): string | undefined {
+  const wanted = new Set(candidates.map((c) => c.toLowerCase()));
+  for (const child of node.children) {
+    if (excluded?.has(child.tagLower)) continue;
+    if (wanted.has(child.tagLower)) {
+      const val = child.text.trim();
+      if (val) return val;
+    }
+  }
+  return findText(node, candidates, excluded);
+}
+
+function findDirectChildText(node: XmlNode, candidates: readonly string[]): string | undefined {
+  const wanted = new Set(candidates.map((c) => c.toLowerCase()));
+  for (const cand of candidates) {
+    const target = cand.toLowerCase();
+    for (const child of node.children) {
+      if (child.tagLower === target && wanted.has(child.tagLower)) {
+        const val = child.text.trim();
+        if (val) return val;
+      }
+    }
+  }
+  return undefined;
 }
 
 function collectLeafHsLines(root: XmlNode, tagLowerSet: ReadonlySet<string>, maxLines: number): XmlNode[] {
@@ -1407,10 +1450,10 @@ function collectLeafHsLines(root: XmlNode, tagLowerSet: ReadonlySet<string>, max
 
 function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[] {
   const root = parseSafeXml(xml);
-  let declNodes = collectOutermostContainers(root, DECL_CONTAINER_TAGS);
+  let declNodes = collectDeclarationNodes(root, DECL_CONTAINER_TAGS);
   if (declNodes.length === 0) {
     // Allow a single flat declaration root if declarationNo is present
-    if (findText(root, ['declarationNo', 'soToKhai', 'maToKhai', 'declarationNumber'])) {
+    if (findDirectChildText(root, DECL_NO_TAGS)) {
       declNodes = [root];
     } else {
       throw new CustomsParseError('EMPTY_DECLARATION', 'No VNACCS declaration elements found in XML');
@@ -1450,12 +1493,22 @@ function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[
       customsOfficeCode: findText(node, ['customsOfficeCode', 'maChiCuc', 'chiCucHaiQuan'], HS_LINE_TAGS),
       currencyCode: findText(node, ['currencyCode', 'loaiTien', 'maNT', 'currency'], HS_LINE_TAGS),
       customsExchangeRate: findText(node, ['customsExchangeRate', 'tyGia', 'tyGiaHaiQuan', 'exchangeRate'], HS_LINE_TAGS),
-      cifForeign: findText(node, ['cifForeign', 'tongTriGiaNT', 'triGiaNT'], HS_LINE_TAGS),
-      cifVnd: findText(node, ['cifVnd', 'tongTriGiaTinhThue', 'triGiaTinhThue', 'tongTriGiaVND'], HS_LINE_TAGS),
-      importDutyVnd: findText(node, ['importDutyVnd', 'tongThueNK', 'thueNK', 'importDuty'], HS_LINE_TAGS),
-      sctVnd: findText(node, ['sctVnd', 'tongThueTTDB', 'thueTTDB', 'sct'], HS_LINE_TAGS),
-      envTaxVnd: findText(node, ['envTaxVnd', 'tongThueBVMT', 'thueBVMT', 'envTax'], HS_LINE_TAGS),
-      importVatVnd: findText(node, ['importVatVnd', 'tongThueGTGT', 'thueGTGTNK', 'thueGTGT', 'importVat'], HS_LINE_TAGS),
+      cifForeign: findText(node, ['cifForeign', 'tongTriGiaNT'], HS_LINE_TAGS) ?? findDirectChildText(node, ['triGiaNT']),
+      cifVnd:
+        findText(node, ['cifVnd', 'tongTriGiaTinhThue', 'tongTriGiaVND'], HS_LINE_TAGS) ??
+        findDirectChildText(node, ['triGiaTinhThue']),
+      importDutyVnd:
+        findText(node, ['importDutyVnd', 'tongThueNK'], HS_LINE_TAGS) ??
+        findDirectChildText(node, ['thueNK', 'importDuty']),
+      sctVnd:
+        findText(node, ['sctVnd', 'tongThueTTDB'], HS_LINE_TAGS) ??
+        findDirectChildText(node, ['thueTTDB', 'sct']),
+      envTaxVnd:
+        findText(node, ['envTaxVnd', 'tongThueBVMT'], HS_LINE_TAGS) ??
+        findDirectChildText(node, ['thueBVMT', 'envTax']),
+      importVatVnd:
+        findText(node, ['importVatVnd', 'tongThueGTGT'], HS_LINE_TAGS) ??
+        findDirectChildText(node, ['thueGTGTNK', 'thueGTGT', 'importVat']),
       ...(hsLines.length > 0 ? { hsLines } : {}),
     };
   });

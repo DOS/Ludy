@@ -144,6 +144,18 @@ describe('customs-vat-tieout', () => {
     expect(unmatched.vat01GtgtSummary.ct24aBasis).toBe('declarations_only');
     expect(unmatched.vat01GtgtSummary.ct24aComputed).toBe('10500000');
     expect(unmatched.findings.map((f) => f.ruleCode)).toContain('CUSTOMS_VAT_GNT_UNMATCHED_DECLARATION');
+
+    const nextMonthGnt = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl({ importVatVnd: '10500000' })],
+      gntReceipts: [gnt({ id: 'gnt-oct', receiptNo: 'GNT-1702-OCT', paymentDate: '2026-10-05', amount: '10500000' })],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(nextMonthGnt.findings.map((f) => f.ruleCode)).toContain('CUSTOMS_GNT_OUT_OF_PERIOD');
   });
 
   it('caps [24a] at min(VNACCS VAT, verified GNT 1702 paid) and rejects duplicates', () => {

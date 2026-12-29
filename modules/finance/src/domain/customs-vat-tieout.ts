@@ -326,6 +326,7 @@ export function reconcileCustomsImportVat(input: {
   let gntSct = new Decimal(0);
   let gntEnv = new Decimal(0);
   let excludedDomesticGntCount = 0;
+  let excludedOutOfPeriodGntCount = 0;
   let hasGntImportVatReceipt = false;
   let hasAnyRelevantGnt = false;
   const unmatchedLinkedReceipts: CustomsGntReceipt[] = [];
@@ -339,8 +340,11 @@ export function reconcileCustomsImportVat(input: {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }
       seenReceiptNos.add(receiptKey);
-      if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       const kind = classifyCustomsGntReceipt(receipt, knownImportDeclNos);
+      if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) {
+        if (kind === 'import_vat') excludedOutOfPeriodGntCount += 1;
+        continue;
+      }
       if (kind === 'domestic_excluded') {
         excludedDomesticGntCount += 1;
         continue;
@@ -501,6 +505,22 @@ export function reconcileCustomsImportVat(input: {
       titleEn: 'Missing GNT 1702 import VAT payment receipts',
       descriptionVi: 'Chưa có giấy nộp tiền vào NSNN (tiểu mục 1702) để xác minh thuế GTGT nhập khẩu đủ điều kiện khấu trừ [24a].',
       descriptionEn: 'Missing State Treasury GNT receipts (subcode 1702) required to verify deductible import VAT [24a].',
+    });
+  }
+
+  if (excludedOutOfPeriodGntCount > 0) {
+    findings.push({
+      id: `customs-gnt-out-of-period-${input.period}`,
+      pair: 'customs_vs_gnt',
+      checkCode: 'customs_vat_gnt_tieout',
+      ruleCode: 'CUSTOMS_GNT_OUT_OF_PERIOD',
+      severity: 'medium',
+      status: 'flagged',
+      accountCode: '33312',
+      titleVi: 'Có chứng từ GNT 1702 ngày nộp nằm ngoài kỳ đối chiếu',
+      titleEn: 'GNT 1702 receipt(s) have payment dates outside this period',
+      descriptionVi: `Đã bỏ qua ${excludedOutOfPeriodGntCount} chứng từ GNT 1702 có ngày nộp ngoài kỳ ${input.period}; [24a] chưa được xác minh từ các chứng từ đó.`,
+      descriptionEn: `Skipped ${excludedOutOfPeriodGntCount} GNT 1702 receipt(s) with payment dates outside ${input.period}; [24a] is not verified by them.`,
     });
   }
 

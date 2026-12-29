@@ -356,6 +356,10 @@ export const zCustomsXmlPreviewAsk = z.object({
   gntReceipts: z.array(zCustomsGntReceipt).max(CUSTOMS_MAX_GNT_RECEIPTS).optional(),
   importedGoodsValue: zCustomsNonNegativeMoney.optional(),
   importedGoodsVat: zCustomsNonNegativeMoney.optional(),
+  // 'add': purchase invoices are domestic-only so add [23a]/[24a] to [23]/[24].
+  // 'included': purchase invoices already include imports so floor [23] >= [23a], [24] >= [24a].
+  // When omitted and foreign/import purchase documents exist in the period, the query fails closed with 422.
+  customsMode: z.enum(['add', 'included']).optional(),
   carriedForward: zCustomsNonNegativeMoney.optional(),
   deductInput: z.boolean().optional(),
   deductSuggested: z.boolean().optional(),

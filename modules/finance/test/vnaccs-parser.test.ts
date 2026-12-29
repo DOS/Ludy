@@ -394,14 +394,15 @@ describe('vnaccs-parser', () => {
     expect(missingVat.warnings.some((w) => w.includes('no import VAT amount or VAT rate'))).toBe(true);
   });
 
-  it('handles nested XML declaration wrappers without double-counting', () => {
-    const xml = `<Root><ToKhaiHQ><ToKhai><SoToKhai>105007</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-10</NgayThongQuan><TongTriGiaTinhThue>50000000</TongTriGiaTinhThue><TongThueGTGT>5000000</TongThueGTGT></ToKhai></ToKhaiHQ></Root>`;
+  it('handles nested XML declaration wrappers with multiple inner declarations without losing any', () => {
+    const xml = `<Root><ToKhaiHQ><ToKhai><SoToKhai>105007</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-10</NgayThongQuan><TongTriGiaTinhThue>50000000</TongTriGiaTinhThue><TongThueGTGT>5000000</TongThueGTGT></ToKhai><ToKhai><SoToKhai>105012</SoToKhai><MaLoaiHinh>A11</MaLoaiHinh><NgayThongQuan>2026-09-15</NgayThongQuan><TongTriGiaTinhThue>30000000</TongTriGiaTinhThue><TongThueGTGT>3000000</TongThueGTGT></ToKhai></ToKhaiHQ></Root>`;
     const parsed = parseVnaccsCustomsDeclarations(
       { kind: 'file', filename: 'nested.xml', content: xml },
       { orgId: 'org-1', period: '2026-09' },
     );
-    expect(parsed.declarations).toHaveLength(1);
-    expect(parsed.totals.importVatVnd).toBe('5000000');
+    expect(parsed.declarations).toHaveLength(2);
+    expect(parsed.totals.cifVnd).toBe('80000000');
+    expect(parsed.totals.importVatVnd).toBe('8000000');
   });
 
   it('parses CSV declarations and preserves USD decimal values without mangling single-dot decimals', () => {

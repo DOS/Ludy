@@ -443,6 +443,42 @@ export const customsReconcileQuery = defineQuery({
   },
 });
 
+export function customsKeyReserved(): DomainError {
+  return new DomainError(
+    'CUSTOMS_KEY_RESERVED',
+    403,
+    'The [CUSTOMS:...] journal voucher tag is reserved for finance.customs.stage_proposal.',
+  );
+}
+
+/**
+ * Verifies and consumes a transaction-local grant issued by `finance.customs.stage_proposal`
+ * so plain user journal voucher requests cannot spoof `[CUSTOMS:...]` tags.
+ */
+export async function consumeCustomsGrant(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  description: string,
+): Promise<void> {
+  const match = CUSTOMS_TAG_RE.exec(description);
+  if (!match?.[1] || !match[2]) return;
+  const expected = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${match[1]}:${match[2]}]`;
+  const { rows } = await sql<{ val: string | null }>`SELECT pg_catalog.current_setting('ludy.customs_grant', true) AS val`.execute(ctx.trx);
+  if (rows[0]?.val !== expected) {
+    throw customsKeyReserved();
+  }
+  await sql`SELECT pg_catalog.set_config('ludy.customs_grant', '', true)`.execute(ctx.trx);
+}
+
+const CUSTOMS_MARKER_RE = /hai quan|to khai|customs|thue nhap khau/i;
+
+function foldMarker(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd');
+}
+
 export const customsXmlPreviewQuery = defineQuery({
   name: 'finance.customs.xml_preview',
   input: zCustomsXmlPreviewAsk,
@@ -521,6 +557,45 @@ export const customsXmlPreviewQuery = defineQuery({
     });
 
     const report = await loadVatReport(ctx, input.period, legalEntityId);
+    const hasCustomsValues =
+      Number(resolved.importedGoodsValue) > 0 || Number(resolved.importedGoodsVat) > 0;
+    let customsIncludedInInput = input.customsMode === 'included';
+    if (hasCustomsValues && input.customsMode === undefined && report.input.documents.length > 0) {
+      // Check if any recorded purchase document in the period is foreign-currency or customs-related;
+      // if so, refuse silent double-counting and require explicit accountant mode ('add' | 'included').
+      const docIds = report.input.documents.map((d) => d.id);
+      const foreignDoc = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', docIds)
+        .where('currency', '<>', 'VND')
+        .limit(1)
+        .executeTakeFirst();
+      const suspectImportDoc =
+        Boolean(foreignDoc) ||
+        report.input.documents.some(
+          (d) => !d.partyTaxCode || CUSTOMS_MARKER_RE.test(foldMarker(d.partyName)),
+        );
+      if (suspectImportDoc) {
+        throw new DomainError(
+          'CUSTOMS_INPUT_OVERLAP',
+          422,
+          'This period contains foreign-currency or import-suspect purchase documents. Explicitly set customsMode to "add" or "included" before exporting 01/GTGT XML.',
+        );
+      }
+    }
+
+    const effectiveCustomsDefaults = customsDefaults
+      ? { ...customsDefaults, customsIncludedInInput }
+      : hasCustomsValues
+        ? {
+            importedGoodsValue: resolved.importedGoodsValue,
+            importedGoodsVat: resolved.importedGoodsVat,
+            customsIncludedInInput,
+          }
+        : undefined;
+
     const carried = xmlCarryForward(report, input.carriedForward);
     const xml = buildVat01Xml(
       {
@@ -535,7 +610,7 @@ export const customsXmlPreviewQuery = defineQuery({
       {
         carriedForward: carried.amount,
         ...(input.deductSuggested ? { deductible: report.paymentChecks.suggested25 } : { deductInput: Boolean(input.deductInput) }),
-        ...(customsDefaults ? { customsDefaults } : {}),
+        ...(effectiveCustomsDefaults ? { customsDefaults: effectiveCustomsDefaults } : {}),
         ...(input.importedGoodsValue !== undefined ? { importedGoodsValue: resolved.importedGoodsValue } : {}),
         ...(input.importedGoodsVat !== undefined ? { importedGoodsVat: resolved.importedGoodsVat } : {}),
       },
@@ -629,6 +704,13 @@ export const customsStageProposalCommand = defineCommand({
         409,
         `No unposted shortfall remains for customs draft kind "${input.draftKind}" in ${input.period}.`,
       );
+    }
+
+    // Issue one-shot transaction-local grant so journal-voucher.ts accepts [CUSTOMS:...] only from this command.
+    const grantMatch = CUSTOMS_TAG_RE.exec(draft.description);
+    if (grantMatch?.[1] && grantMatch[2]) {
+      const grantVal = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${grantMatch[1]}:${grantMatch[2]}]`;
+      await sql`SELECT pg_catalog.set_config('ludy.customs_grant', ${grantVal}, true)`.execute(ctx.trx);
     }
 
     // Stage through existing Runtime.execute() approval workflow (zero auto-posting).
