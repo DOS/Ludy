@@ -351,6 +351,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       currency: 'VND',
       totalAmount: '55000',
       itemCount: 1,
+      totalOpenCount: 1,
       suggestedCount: 1,
       ambiguousCount: 0,
       items: [
@@ -388,6 +389,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       currency: 'VND',
       totalAmount: '55000',
       itemCount: 1,
+      totalOpenCount: 1,
       suggestedCount: 1,
       ambiguousCount: 0,
       items: [

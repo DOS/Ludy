@@ -638,6 +638,26 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(vat3331.kind).toBe('vat_tie_audit_brief');
     expect(vat3331.month).toBe('2026-10');
 
+    // Vietnamese quarter phrasings: "quý 4 năm 2026", "quý 4/2026", and bare "quý 4".
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu thuế GTGT quý 4 năm 2026',
+      }).month,
+    ).toBe('2026-Q4');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu thuế GTGT quý 3/2026',
+      }).month,
+    ).toBe('2026-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu thuế GTGT quý 2',
+      }).month,
+    ).toBe('2026-Q2');
+
     const bankTriage = deterministicVyLyDispatchPlanFallback({
       ...FACTS,
       taskText: 'Nho Ly phan loai cac dong sao ke chua khop',

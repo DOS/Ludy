@@ -40789,6 +40789,7 @@ export const en = {
     vyLyDraftDirIn: 'In',
     vyLyDraftDirOut: 'Out',
     vyLyDraftNoSuggestion: 'Manual review',
+    vyLyDraftPartyMatchHint: 'Matched party/invoice candidate',
     vyLyDraftOpenVatScreen: 'Open VAT working',
     vyLyDraftOpenBankScreen: 'Open bank statements',
     expenseClaimSubtitle: 'Expense claim / settlement for {name} on {date}: approve to post expenses and any delta voucher.',

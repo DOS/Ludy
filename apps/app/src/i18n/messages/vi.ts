@@ -40816,6 +40816,7 @@ export const vi = {
     vyLyDraftDirIn: 'Thu',
     vyLyDraftDirOut: 'Chi',
     vyLyDraftNoSuggestion: 'Cần rà soát tay',
+    vyLyDraftPartyMatchHint: 'Có ứng viên đối tác/hóa đơn',
     vyLyDraftOpenVatScreen: 'Mở bảng kê Thuế GTGT',
     vyLyDraftOpenBankScreen: 'Mở sao kê Ngân hàng',
     expenseClaimSubtitle: 'Bảng quyết toán / hoàn chi cho {name} ngày {date}: duyệt để hạch toán và lập chứng từ chênh lệch.',

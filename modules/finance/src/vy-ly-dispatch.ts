@@ -1944,6 +1944,19 @@ async function handleBankUnmatchedTriagePackDispatch(
   const effectiveDate = input.asOfDate ?? (await databaseToday(ctx.trx));
   const currency = (await orgBookCurrency(queryCtx)).trim().toUpperCase();
 
+  let countQuery = ctx.trx
+    .selectFrom('ludy_finance.bank_line as l')
+    .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('l.value_date', '<=', effectiveDate)
+    .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS));
+  if (input.bankAccount) {
+    countQuery = countQuery.where('l.bank_account', '=', input.bankAccount);
+  }
+  const countRow = await countQuery.executeTakeFirst();
+  const totalOpenCount = Number(countRow?.cnt ?? '0');
+
   let openQuery = ctx.trx
     .selectFrom('ludy_finance.bank_line as l')
     .select('l.id')
@@ -1958,11 +1971,11 @@ async function handleBankUnmatchedTriagePackDispatch(
     .orderBy('l.value_date', 'asc')
     .orderBy('l.import_id', 'asc')
     .orderBy('l.position', 'asc')
-    .limit(input.maxLines + 1)
+    .limit(input.maxLines)
     .execute();
 
-  const selectedIds = foundIds.slice(0, input.maxLines).map((r) => r.id);
-  const overflowCount = Math.max(0, foundIds.length - input.maxLines);
+  const selectedIds = foundIds.map((r) => r.id);
+  const overflowCount = Math.max(0, totalOpenCount - selectedIds.length);
 
   if (selectedIds.length === 0) {
     ctx.audit({
@@ -2033,13 +2046,16 @@ async function handleBankUnmatchedTriagePackDispatch(
     const suggestion = match
       ? await suggestBankLineAccountFromMatch(queryCtx, line, currency, match.made, suggestCache)
       : { regime: null, read: emptyRead };
+    const hasPartyMatch = Boolean(match && (match.made.suggested !== null || match.made.candidates.length > 0));
     const picked = suggestion.read.eligible
       ? suggestion.read.learned
         ? { source: 'learned' as const, account: suggestion.read.learned }
         : suggestion.read.keyword
           ? { source: 'keyword' as const, account: suggestion.read.keyword }
           : { source: 'none' as const, account: null }
-      : { source: 'none' as const, account: null };
+      : hasPartyMatch
+        ? { source: 'party_match' as const, account: null }
+        : { source: 'none' as const, account: null };
     items.push({
       bankLineId: line.id,
       bankAccount: line.bankAccount,
@@ -2106,6 +2122,7 @@ async function handleBankUnmatchedTriagePackDispatch(
     currency,
     totalAmount,
     itemCount: items.length,
+    totalOpenCount,
     suggestedCount,
     ambiguousCount,
     items,
@@ -2115,7 +2132,9 @@ async function handleBankUnmatchedTriagePackDispatch(
     ledgerPostAllowed: false,
   });
 
-  const title = `Vy -> Ly: Phân loại ${items.length} dòng sao kê chưa khớp (${suggestedCount} có gợi ý TK, ${totalAmount} ${currency}) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const countLabel =
+    totalOpenCount > items.length ? `${items.length}/${totalOpenCount}` : `${items.length}`;
+  const title = `Vy -> Ly: Phân loại ${countLabel} dòng sao kê chưa khớp (${suggestedCount} có gợi ý TK, ${totalAmount} ${currency}) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
   const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   if (!actorUserId) {

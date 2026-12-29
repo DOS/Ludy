@@ -1445,11 +1445,45 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(bankDetail.vyLyDraft?.draftType).toBe('bank_unmatched_triage_pack');
     expect(JSON.stringify(bankDetail.vyLyDraft)).not.toContain(rawBankDesc);
     if (bankDetail.vyLyDraft?.draftType === 'bank_unmatched_triage_pack') {
+      expect(bankDetail.vyLyDraft.totalOpenCount).toBe(1);
       expect(bankDetail.vyLyDraft.suggestedCount).toBe(1);
       expect(bankDetail.vyLyDraft.items[0]?.suggestionSource).toBe('keyword');
       expect(bankDetail.vyLyDraft.items[0]?.suggestedAccountCode).toBe('6422');
       expect(bankDetail.vyLyDraft.items[0]?.amount).toBe('55000');
       expect(bankDetail.vyLyDraft.items[0]?.direction).toBe('out');
+    }
+
+    // Seed two additional open lines to verify exact overflow skippedCount and totalOpenCount when maxLines caps the pack.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
+         VALUES ($1, '1121', $2, 2, '2026-10-19'::date, 'PHI CHUYEN KHOAN B', -10000::numeric, $3),
+                ($1, '1121', $2, 3, '2026-10-20'::date, 'PHI CHUYEN KHOAN C', -20000::numeric, $3)`,
+        [orgId, randomUUID(), entityId],
+      ),
+    );
+    const bankPartialRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bank_unmatched_triage_pack',
+        legalEntityId: entityId,
+        asOfDate: '2026-10-31',
+        maxLines: 1,
+        idempotencyKey: 'bank-partial-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(bankPartialRes.status).toBe('prepared');
+    expect(bankPartialRes.itemCount).toBe(1);
+    expect(bankPartialRes.skippedCount).toBe(2);
+    const bankPartialDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: bankPartialRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    if (bankPartialDetail.vyLyDraft?.draftType === 'bank_unmatched_triage_pack') {
+      expect(bankPartialDetail.vyLyDraft.totalOpenCount).toBe(3);
     }
 
     // Zero auto-posting or voucher creation occurred.

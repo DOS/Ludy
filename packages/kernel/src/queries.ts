@@ -1158,6 +1158,7 @@ export const inboxGet = defineQuery({
           currency: parsedVyLyDraft.currency,
           totalAmount: parsedVyLyDraft.totalAmount,
           itemCount: parsedVyLyDraft.itemCount,
+          totalOpenCount: parsedVyLyDraft.totalOpenCount,
           suggestedCount: parsedVyLyDraft.suggestedCount,
           ambiguousCount: parsedVyLyDraft.ambiguousCount,
           taintedAiInput: parsedVyLyDraft.taintedAiInput,

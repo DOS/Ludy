@@ -46,6 +46,7 @@ export function VyLyDraftProposalCard({
   pending?: boolean | undefined;
 }) {
   const t = useTranslations('inboxDetail');
+  const tVat = useTranslations('vat');
   const f = useFormat();
   const isAr = draft.draftType === 'ar_reminder_drafts';
   const isAp = draft.draftType === 'ap_payout_batch_draft';
@@ -107,7 +108,11 @@ export function VyLyDraftProposalCard({
         </div>
         <div>
           <dt className="text-xs text-subtle-foreground">{t('vyLyDraftItemCount')}</dt>
-          <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">{draft.itemCount}</dd>
+          <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">
+            {isBankTriage && draft.totalOpenCount !== undefined && draft.totalOpenCount > draft.itemCount
+              ? `${draft.itemCount}/${draft.totalOpenCount}`
+              : draft.itemCount}
+          </dd>
         </div>
         <div>
           <dt className="text-xs text-subtle-foreground">
@@ -411,7 +416,13 @@ export function VyLyDraftProposalCard({
                         {item.direction === 'purchase' ? t('vyLyDraftDirPurchase') : t('vyLyDraftDirSale')}
                       </TableCell>
                       <TableCell className="px-2 py-2 text-xs text-muted-foreground">
-                        {item.warnings.join(', ')}
+                        <div className="flex flex-wrap gap-1">
+                          {item.warnings.map((w) => (
+                            <Badge key={w} variant="warning" className="h-auto whitespace-normal text-left leading-snug">
+                              {tVat(`warnings.${w}`)}
+                            </Badge>
+                          ))}
+                        </div>
                       </TableCell>
                       <TableCell className="px-0 py-2 text-right font-medium text-foreground tabular-nums">
                         {f.money(item.vatAmount, draft.currency)}
@@ -460,6 +471,8 @@ export function VyLyDraftProposalCard({
                         {item.suggestedAccountCode}
                         {item.suggestedAccountName ? ` - ${item.suggestedAccountName}` : ''}
                       </span>
+                    ) : item.suggestionSource === 'party_match' ? (
+                      <span className="text-muted-foreground">{t('vyLyDraftPartyMatchHint')}</span>
                     ) : (
                       <span className="text-muted-foreground">{t('vyLyDraftNoSuggestion')}</span>
                     )}
@@ -518,6 +531,7 @@ export function VyLyDraftProposalCard({
           <Link
             to="/$slug/vat"
             params={{ slug }}
+            search={{ period: draft.period }}
             className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t('vyLyDraftOpenVatScreen')}

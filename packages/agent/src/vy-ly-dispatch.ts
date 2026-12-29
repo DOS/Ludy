@@ -299,9 +299,20 @@ function extractMonthFromText(text: string, defaultMonth: string): string {
 function extractVatPeriodFromText(text: string, defaultMonth: string): string {
   const yq = text.match(/\b(20\d{2}|2100)-q([1-4])\b/i);
   if (yq) return `${yq[1]}-Q${yq[2]}`;
-  const qy = text.match(/\b(?:q|quy)\s*([1-4])\s*[/-]?\s*(20\d{2}|2100)\b/i);
+  const qy = text.match(/\b(?:q|quy)\s*([1-4])\s*(?:[/-]|nam)?\s*(20\d{2}|2100)\b/i);
   if (qy) return `${qy[2]}-Q${qy[1]}`;
-  return extractMonthFromText(text, defaultMonth);
+  const ym = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+  if (ym) return `${ym[1]}-${ym[2]}`;
+  const mmyyyy = text.match(/\b(0?[1-9]|1[0-2])\/(20\d{2})\b/);
+  if (mmyyyy) return `${mmyyyy[2]}-${mmyyyy[1]!.padStart(2, '0')}`;
+  const qOnly = text.match(/\b(?:q|quy)\s*([1-4])(?![0-9])/i);
+  if (qOnly) {
+    const year = defaultMonth.slice(0, 4);
+    if (/^(?:20\d{2}|2100)$/.test(year)) {
+      return `${year}-Q${qOnly[1]}`;
+    }
+  }
+  return defaultMonth;
 }
 
 /**
