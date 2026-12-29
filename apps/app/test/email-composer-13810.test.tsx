@@ -524,11 +524,11 @@ describe('Email composer, template picker, preview toggle, and external test-sen
 
       const subjectInput = container.querySelector('#email-campaign-subject')!;
       await act(async () => {
-        valueSetter.call(subjectInput, 'Hello');
-        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionStart = 5;
-        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionEnd = 5;
-        subjectInput.dispatchEvent({ type: 'focus', bubbles: true, cancelable: true });
-        subjectInput.dispatchEvent({ type: 'select', bubbles: true, cancelable: true });
+        valueSetter.call(subjectInput, 'Hi there');
+        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionStart = 8;
+        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionEnd = 8;
+        subjectInput.dispatchEvent({ type: 'focusin', bubbles: true, cancelable: true });
+        subjectInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
         await Promise.resolve();
       });
 
@@ -538,7 +538,7 @@ describe('Email composer, template picker, preview toggle, and external test-sen
         await Promise.resolve();
       });
 
-      expect((subjectInput as unknown as { value: string }).value).toBe('Hello{{recipient_name}}');
+      expect((subjectInput as unknown as { value: string }).value).toBe('Hi there{{recipient_name}}');
       expect((subjectInput as unknown as { value: string }).value).not.toContain('[QC');
     } finally {
       client.onQuery = null;

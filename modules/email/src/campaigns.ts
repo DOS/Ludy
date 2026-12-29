@@ -4310,8 +4310,37 @@ export const emailCampaignRenderContext = defineQuery({
           feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
         };
       }
-      // Fail closed at send time if an external test recipient unsubscribed after enqueue.
+      // Fail closed at send time if an external test recipient unsubscribed or the org guard paused/breached after enqueue.
       if (input.isExternalTest) {
+        if (setting.guardPausedAt) {
+          return {
+            sendable: false,
+            skipReason: 'paused',
+            subject: subjectTemplate,
+            html: '',
+            text: '',
+            fromName: from.name || input.brandName,
+            fromAddress: from.address,
+            replyTo: from.replyTo,
+            listId: `<${campaign.topic_id}.${from.domain}>`,
+            feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
+          };
+        }
+        const liveGuard = await computeGuardMetrics(ctx, setting, new Date());
+        if (liveGuard.breached) {
+          return {
+            sendable: false,
+            skipReason: 'paused',
+            subject: subjectTemplate,
+            html: '',
+            text: '',
+            fromName: from.name || input.brandName,
+            fromAddress: from.address,
+            replyTo: from.replyTo,
+            listId: `<${campaign.topic_id}.${from.domain}>`,
+            feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
+          };
+        }
         const unsub = await unsubscribedEmails(ctx, [{ email: input.testRecipientEmail }]);
         if (unsub.emails.has(input.testRecipientEmail.trim().toLowerCase())) {
           return {

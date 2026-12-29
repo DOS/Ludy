@@ -588,6 +588,13 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         { actor: asUser(owner.userId), orgId: owner.orgId },
       ),
     ).rejects.toThrow(/MARKETING_GUARD_PAUSED|guard/);
+    const pausedRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      { campaignId: camp.id, testRecipientEmail: 'guard-check@example.test', isExternalTest: true },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(pausedRender.sendable).toBe(false);
+    expect(pausedRender.skipReason).toBe('paused');
     await admin(
       `UPDATE ludy_email.marketing_setting SET guard_paused_at = $2, guard_pause_reason = NULL WHERE org_id = $1::uuid`,
       [owner.orgId, savedPause[0]?.guard_paused_at ?? null],
