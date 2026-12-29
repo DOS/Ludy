@@ -14,6 +14,11 @@ import {
   fileKey,
 } from '@ludy/kernel-runtime';
 import { releaseOrgStorageReservation } from './billing-quotas.ts';
+import {
+  DEFAULT_UPLOAD_BYTES_PER_DAY,
+  admitOrgUploadBytes,
+  type AdmitUploadOptions,
+} from './usage-limits.ts';
 
 const ALL_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 
@@ -40,16 +45,44 @@ export interface MemberAvatarFile {
   sizeBytes: string;
 }
 
+export function admitAvatarUploadCommand(
+  limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+  options?: AdmitUploadOptions,
+) {
+  if (!/^[1-9]\d{0,13}$/.test(limitBytes)) {
+    throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
+  }
+  return defineCommand({
+    name: 'kernel.member.avatar.admit',
+    input: z.strictObject({
+      sizeBytes: z.number().int().min(1).max(MAX_USER_AVATAR_BYTES),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: [...ALL_ROLES],
+    handler: async (ctx, input): Promise<{ counted: boolean }> => {
+      if (ctx.actor.type !== 'user') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tải lên ảnh đại diện cá nhân');
+      }
+      if (ctx.actor.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+          rule: 'extension_scope',
+        });
+      }
+      return admitOrgUploadBytes(ctx, input, limitBytes, options);
+    },
+  });
+}
+
+export const admitAvatarUpload = admitAvatarUploadCommand();
+
 export const setMyAvatar = defineCommand({
   name: 'kernel.member.avatar.set',
   input: zSetMyAvatarInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: [...ALL_ROLES],
-  target: (_input, actor) => ({
-    type: 'kernel.member',
-    id: actor.type === 'user' ? actor.userId : 'system',
-  }),
   handler: async (ctx, input): Promise<{ userId: string; avatarFileId: string }> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới cập nhật được ảnh đại diện cá nhân');
@@ -137,7 +170,7 @@ export const setMyAvatar = defineCommand({
       .where('user_id', '=', userId)
       .execute();
 
-    ctx.audit({ previous_file_id: member.avatar_file_id, file_id: fileId });
+    ctx.audit({ target_user: userId, previous_file_id: member.avatar_file_id, file_id: fileId });
     return { userId, avatarFileId: fileId };
   },
 });
@@ -148,10 +181,6 @@ export const clearMyAvatar = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: [...ALL_ROLES],
-  target: (_input, actor) => ({
-    type: 'kernel.member',
-    id: actor.type === 'user' ? actor.userId : 'system',
-  }),
   handler: async (ctx): Promise<{ userId: string; avatarFileId: null }> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới gỡ được ảnh đại diện cá nhân');
@@ -184,7 +213,11 @@ export const clearMyAvatar = defineCommand({
         .execute();
     }
 
-    ctx.audit({ previous_file_id: member.avatar_file_id });
+    ctx.audit({
+      target_user: userId,
+      previous_file_id: member.avatar_file_id,
+      changed: member.avatar_file_id !== null,
+    });
     return { userId, avatarFileId: null };
   },
 });

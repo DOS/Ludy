@@ -67113,6 +67113,7 @@ export const vi = {
       },
       member: {
         avatar: {
+          admit: 'Kiểm tra hạn mức tải ảnh đại diện',
           clear: 'Gỡ ảnh đại diện cá nhân',
           get: 'Xem ảnh đại diện của thành viên',
           set: 'Tải ảnh đại diện cá nhân',

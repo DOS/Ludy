@@ -35,7 +35,7 @@ export function UserAvatar({
   size?: UserAvatarSize;
   className?: string;
 }) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [entry, setEntry] = useState<{ blob: Blob; url: string } | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const canFetch = Boolean(userId && orgSlug && avatarFileId);
@@ -50,17 +50,20 @@ export function UserAvatar({
   useEffect(() => {
     const blob = avatarQuery.data;
     if (!canFetch || !blob || !ALLOWED_IMAGE_TYPES.has(blob.type)) {
-      setObjectUrl(null);
+      setEntry(null);
       return;
     }
     const url = URL.createObjectURL(blob);
-    setObjectUrl(url);
+    setEntry({ blob, url });
     return () => {
       URL.revokeObjectURL(url);
     };
   }, [avatarQuery.data, canFetch]);
 
-  const activeUrl = canFetch && objectUrl && objectUrl !== failedUrl ? objectUrl : null;
+  const activeUrl =
+    canFetch && avatarQuery.data && entry?.blob === avatarQuery.data && entry.url !== failedUrl
+      ? entry.url
+      : null;
   const initials = humanInitials(name || '?');
 
   return (

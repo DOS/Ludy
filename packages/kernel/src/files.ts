@@ -142,6 +142,10 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     if (existing.source === 'hr_evidence' && existing.erased_at !== null) {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
     }
+    // Isolated user_avatar files (#13783) never collide with direct uploads, social media, imports, or other purposes.
+    if (existing.source === 'user_avatar' && input.source !== 'email') {
+      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
+    }
     // The original of a marketplace report deleted after 90 days (#2516, ADR-0045 point 8): the same bytes arriving again were stored under the same content-addressed key, so the original
     // is back. The marker is cleared so the file reads and downloads again, and the nightly run deletes this copy again; left set, the copy would be kept for ever.
     if (existing.original_deleted_at) await sql`SELECT ludy_kernel.file_original_restore(${existing.id}::uuid)`.execute(ctx.trx);
@@ -167,10 +171,6 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // Emailed copies (direct attachments or entries inside an emailed archive) of an existing eSign artifact stay a
     // duplicate (preserving the sign source so one colliding PDF never fails the whole inbound message, #506/#3323).
     // Direct uploads or sign writes with mismatched sources still fail with FILE_SOURCE_CONFLICT.
-    // Isolated sources (including user_avatar, #13783) never collide with direct uploads, social media, imports, or other purposes.
-    if (existing.source === 'user_avatar' && input.source !== 'email') {
-      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
-    }
     if ((isIsolatedSource(input.source) || (isIsolatedSource(existing.source) && input.source !== 'email')) && input.source !== existing.source) {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
     }

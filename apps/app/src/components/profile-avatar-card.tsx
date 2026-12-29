@@ -28,8 +28,10 @@ export function ProfileAvatarCard({
   const t = useTranslations('settings.profileAvatar');
   const inputId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<
+    { kind: 'local'; key: 'invalidType' | 'tooLarge' } | { kind: 'api'; error: unknown } | null
+  >(null);
+  const [statusKey, setStatusKey] = useState<'updated' | 'removed' | null>(null);
 
   const labelName = displayName?.trim() || email;
 
@@ -41,14 +43,14 @@ export function ProfileAvatarCard({
   const upload = useMutation({
     mutationFn: (file: File) => uploadMyAvatar(orgSlug, file),
     onSuccess: async () => {
-      setLocalError(null);
-      setStatusMessage(t('updated'));
+      setErrorState(null);
+      setStatusKey('updated');
       if (fileRef.current) fileRef.current.value = '';
       await refresh();
     },
     onError: (err) => {
-      setStatusMessage(null);
-      setLocalError(errorMessage(err));
+      setStatusKey(null);
+      setErrorState({ kind: 'api', error: err });
       if (fileRef.current) fileRef.current.value = '';
     },
   });
@@ -56,13 +58,13 @@ export function ProfileAvatarCard({
   const remove = useMutation({
     mutationFn: () => deleteMyAvatar(orgSlug),
     onSuccess: async () => {
-      setLocalError(null);
-      setStatusMessage(t('removed'));
+      setErrorState(null);
+      setStatusKey('removed');
       await refresh();
     },
     onError: (err) => {
-      setStatusMessage(null);
-      setLocalError(errorMessage(err));
+      setStatusKey(null);
+      setErrorState({ kind: 'api', error: err });
     },
   });
 
@@ -71,22 +73,28 @@ export function ProfileAvatarCard({
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (!(USER_AVATAR_TYPES as readonly string[]).includes(file.type)) {
-      setStatusMessage(null);
-      setLocalError(t('invalidType'));
+    if (file.type && !(USER_AVATAR_TYPES as readonly string[]).includes(file.type)) {
+      setStatusKey(null);
+      setErrorState({ kind: 'local', key: 'invalidType' });
       event.target.value = '';
       return;
     }
     if (file.size < 1 || file.size > MAX_USER_AVATAR_BYTES) {
-      setStatusMessage(null);
-      setLocalError(t('tooLarge'));
+      setStatusKey(null);
+      setErrorState({ kind: 'local', key: 'tooLarge' });
       event.target.value = '';
       return;
     }
-    setLocalError(null);
-    setStatusMessage(null);
+    setErrorState(null);
+    setStatusKey(null);
     upload.mutate(file);
   };
+
+  const visibleError = errorState
+    ? errorState.kind === 'local'
+      ? t(errorState.key)
+      : errorMessage(errorState.error)
+    : null;
 
   return (
     <Card padding="md" className="block min-w-0" data-testid="profile-avatar-card">
@@ -112,8 +120,9 @@ export function ProfileAvatarCard({
             type="file"
             accept={ACCEPT_ATTR}
             className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
             disabled={busy}
-            aria-label={t('upload')}
             onChange={handleFileChange}
           />
           <Button
@@ -144,14 +153,14 @@ export function ProfileAvatarCard({
           )}
         </div>
       </div>
-      {statusMessage && (
+      {statusKey && (
         <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {statusMessage}
+          {t(statusKey)}
         </p>
       )}
-      {localError && (
+      {visibleError && (
         <div className="mt-2">
-          <ErrorText>{localError}</ErrorText>
+          <ErrorText>{visibleError}</ErrorText>
         </div>
       )}
     </Card>

@@ -48,7 +48,14 @@ export * from './ai-budget.ts';
 export * from './billing-quotas.ts';
 export * from './usage-limits.ts';
 export * from './user-status.ts';
-export { userAvatarCommands, userAvatarQueries, type MemberAvatarFile, type SetMyAvatarInput } from './user-avatar.ts';
+export {
+  admitAvatarUpload,
+  admitAvatarUploadCommand,
+  userAvatarCommands,
+  userAvatarQueries,
+  type MemberAvatarFile,
+  type SetMyAvatarInput,
+} from './user-avatar.ts';
 export { WAITING_FOR_AI_BUDGET, WAITING_FOR_BUDGET } from './file-status.ts';
 export { approvalPolicies, decideAgentApproval, decideApproval, eligibleApprovers, HUMAN_REVIEW_RULES, LEDGER_APPROVE_PERMISSION, liveApprovalCommands, PROPOSAL_CO_AUTHOR_COMMANDS } from './approval.ts';
 export { ROLE_LABELS } from './roles.ts';

@@ -76,7 +76,7 @@ import {
 } from './approval.ts';
 import { archiveCommands } from './archives.ts';
 import { imageSizeCommands } from './image-sizes.ts';
-import { userAvatarCommands } from './user-avatar.ts';
+import { admitAvatarUpload, admitAvatarUploadCommand, userAvatarCommands } from './user-avatar.ts';
 import { fileHoldCommands } from './evidence-holds.ts';
 import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileReextracting } from './extraction.ts';
 import { ingestFileRow, zIngestFile } from './files.ts';
@@ -2203,6 +2203,9 @@ export function buildKernelCommands(
     options.uploadBytesPerDay || quotaBillingSnapshot
       ? admitUploadCommand(options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
       : admitUpload,
+    options.uploadBytesPerDay || quotaBillingSnapshot
+      ? admitAvatarUploadCommand(options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
+      : admitAvatarUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,
   ];

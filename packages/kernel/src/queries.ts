@@ -183,7 +183,14 @@ export function orgDetailQuery(options: OrgDetailOptions) {
         // The Inbox's own address (#2439), issued the first time an owner or admin opens the Inbox; null until then.
         conversationAddress: seesInbound && tenant.conversation_token ? `${tenant.conversation_token}@${options.inboundDomain}` : null,
         inboundDroppedCount,
-        members: members.map((m) => ({ userId: m.user_id, email: m.email, displayName: m.display_name, role: m.role, avatarFileId: m.avatar_file_id })),
+        members: members.map((m) => ({
+          userId: m.user_id,
+          email: m.email,
+          displayName: m.display_name,
+          role: m.role,
+          // Omit avatarFileId when null so existing member-profile exact-shape invariants stay intact (#13783).
+          ...(m.avatar_file_id ? { avatarFileId: m.avatar_file_id } : {}),
+        })),
         // What the signed-in member holds through org-wide role assignments (#1279).
         permissions: await myPermissions(ctx),
         approvalPreset: tenant.approval_preset,

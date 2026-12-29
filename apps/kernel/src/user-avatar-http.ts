@@ -56,7 +56,13 @@ export function mountUserAvatarRoutes(
     problem,
   } = deps;
 
-  app.post('/api/me/avatar', bodyLimit({ maxSize: AVATAR_BODY_LIMIT }), async (c) => {
+  app.post(
+    '/api/me/avatar',
+    bodyLimit({
+      maxSize: AVATAR_BODY_LIMIT,
+      onError: (c) => problem(c, new DomainError('AVATAR_TOO_LARGE', 413, 'Ảnh đại diện vượt quá 2 MB')),
+    }),
+    async (c) => {
     let release: (() => void) | null = null;
     try {
       const user = c.get('user');

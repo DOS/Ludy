@@ -67056,6 +67056,7 @@ export const en = {
       },
       member: {
         avatar: {
+          admit: 'Check avatar upload quota',
           clear: 'Remove your profile photo',
           get: "Read a member's profile photo",
           set: 'Upload your profile photo',

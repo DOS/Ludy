@@ -2,16 +2,16 @@
 // Self-contained PostgreSQL 17 security invariant suite for first-party user profile avatars (#13783):
 // - Self-only upload, replace, and clear for all roles (owner, admin, member, viewer)
 // - EXIF/APP1 metadata stripped server-side before hashing and storing
-// - Strict cross-user upload/set denial (command z.strictObject, foreign created_by, and raw SQL trigger AVATAR_SELF_ONLY)
+// - Strict cross-user upload/set denial (command z.strictObject VALIDATION 422, foreign created_by 409, and raw SQL trigger AVATAR_SELF_ONLY)
 // - Strict file source isolation (cannot attach non-user_avatar files or re-ingest user_avatar as a document)
-// - Strict cross-org read denial (404/403) and replaced/cleared avatar file hidden from other org members (404)
-// - Invalid MIME (SVG/HTML/PDF/corrupt JPEG) rejected with 415; oversized (> 2 MiB) rejected with 413
+// - Strict cross-org read denial (404) and replaced/cleared avatar file hidden from other org members (404)
+// - Invalid MIME (SVG/PDF/corrupt JPEG) rejected with 415; oversized (> 2 MiB) rejected with JSON 413 AVATAR_TOO_LARGE
 // - Same-org member avatar read returns sandbox CSP, nosniff, and private, no-store headers
-// - Extension tokens refused with 403 on avatar upload, delete, and read routes
-// - org_purge deletes tenant_member before file cleanly with zero FK violations
+// - org.get omits avatarFileId when unset (preserving member-profile exact-shape invariants)
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -46,19 +46,43 @@ const ISSUER = 'ludy-auth';
 
 const suite = ADMIN ? describe : describe.skip;
 
-// Minimal valid 1x1 PNG (67 bytes).
-const PNG_1X1 = Buffer.from(
-  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489' +
-    '0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
-  'hex',
-);
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i]!;
+    for (let j = 0; j < 8; j += 1) {
+      crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 
-// Alternate valid 1x1 PNG (different bytes / sha256 via harmless PLTE/tRNS-free IDAT padding: valid 1x1 red pixel).
-const PNG_1X1_ALT = Buffer.from(
-  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de' +
-    '0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082',
-  'hex',
-);
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeAndData = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(typeAndData), 0);
+  return Buffer.concat([len, typeAndData, crc]);
+}
+
+function makeSolidPng(r: number, g: number, b: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0); // width
+  ihdr.writeUInt32BE(1, 4); // height
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rawScanline = Buffer.from([0, r, g, b]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(rawScanline)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const PNG_1X1 = makeSolidPng(12, 34, 56);
+const PNG_1X1_ALT = makeSolidPng(200, 100, 50);
 
 // Minimal valid JPEG with an APP1 EXIF marker containing a distinctive marker string ("GPS_SECRET_MARKER").
 function jpegWithExifMarker(): Buffer {
@@ -326,13 +350,14 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
     const servedBytes = Buffer.from(await memberAvatarRes.arrayBuffer());
     expect(servedBytes.includes(Buffer.from('GPS_SECRET_MARKER', 'ascii'))).toBe(false);
 
-    // org/get exposes avatarFileId for active members in org A.
+    // org/get exposes avatarFileId for active members with an avatar, and omits it when unset.
     const orgGet = await rpc('org/get', await tokenFor(owner), undefined, orgA.slug);
     expect(orgGet.status).toBe(200);
-    const memberEntry = (orgGet.body?.members as Array<Record<string, unknown>>).find(
-      (m) => m.userId === member.userId,
-    );
+    const orgMembers = orgGet.body?.members as Array<Record<string, unknown>>;
+    const memberEntry = orgMembers.find((m) => m.userId === member.userId);
     expect(memberEntry?.avatarFileId).toBe(memberFirstFileId);
+    const ownerEntry = orgMembers.find((m) => m.userId === owner.userId);
+    expect('avatarFileId' in (ownerEntry ?? {})).toBe(false);
 
     // Cross-org member cannot read Org A's avatar even with the exact userId or fileId.
     const crossOrgAvatar = await app.request(`/api/org/members/${member.userId}/avatar`, {
@@ -409,9 +434,15 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
     const pdf = Buffer.from('%PDF-1.7\n1 0 obj<<>>endobj\n', 'ascii');
     expect((await uploadAvatar(member, org.slug, pdf, 'doc.jpg', 'image/jpeg')).status).toBe(415);
 
-    // Oversized buffer (> 2 MiB) is refused with 413.
+    // Corrupt JPEG is rejected with 415 during EXIF/container verification.
+    const corruptJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x20, 0x45, 0x78, 0x69, 0x66]);
+    expect((await uploadAvatar(member, org.slug, corruptJpeg, 'broken.jpg', 'image/jpeg')).status).toBe(415);
+
+    // Oversized buffer (> 2 MiB) is refused with JSON 413 AVATAR_TOO_LARGE.
     const tooBig = Buffer.concat([PNG_1X1, Buffer.alloc(MAX_USER_AVATAR_BYTES + 100)]);
-    expect((await uploadAvatar(member, org.slug, tooBig, 'big.png')).status).toBe(413);
+    const tooBigRes = await uploadAvatar(member, org.slug, tooBig, 'big.png');
+    expect(tooBigRes.status).toBe(413);
+    expect(tooBigRes.body?.code).toBe('AVATAR_TOO_LARGE');
 
     // Upload a valid avatar for owner.
     const ownerUp = await uploadAvatar(owner, org.slug, PNG_1X1, 'owner.png');
@@ -428,15 +459,21 @@ suite('user profile avatars on PostgreSQL (#13783)', () => {
       mfaAt: null,
     };
 
-    // Member attempting to pass extra userId to clearMyAvatar fails validation.
-    const extraUserClear = await runtime
-      .execute(
+    // Member attempting to pass extra userId to clearMyAvatar fails strict input validation (422 VALIDATION).
+    await expect(
+      runtime.execute(
         'kernel.member.avatar.clear',
         { userId: owner.userId } as Record<string, unknown>,
         { actor: asMemberActor, orgId: org.orgId },
-      )
-      .catch((e: unknown) => e);
-    expect(extraUserClear).toBeTruthy();
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    const ownerStillHasAvatar = await app.request(`/api/org/members/${owner.userId}/avatar`, {
+      headers: {
+        authorization: `Bearer ${await tokenFor(member)}`,
+        'x-ludy-org': org.slug,
+      },
+    });
+    expect(ownerStillHasAvatar.status).toBe(200);
 
     // Member attempting to attach owner's avatar file bytes (sha256 collision) fails with 409 FILE_SOURCE_CONFLICT.
     const sha = createHash('sha256').update(PNG_1X1).digest('hex');

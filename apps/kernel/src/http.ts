@@ -12404,6 +12404,10 @@ export function createHttpApp(deps: HttpDeps) {
     }
   };
 
+  function admitAvatarUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
+    return runtime.execute<{ counted: boolean }>('kernel.member.avatar.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
+  }
+
   mountUserAvatarRoutes(app, {
     runtime,
     store,
@@ -12412,7 +12416,7 @@ export function createHttpApp(deps: HttpDeps) {
     readOrgHeader,
     resolveOrg,
     assertUploadOrigin,
-    admitUploadBytes,
+    admitUploadBytes: admitAvatarUploadBytes,
     putFile,
     readVerified,
     problem,
