@@ -306,7 +306,8 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
     expect(care('Đã trả lời 12 lượt khách nhắn.')).toEqual([['12', 'support.answered']]);
     expect(care('Chờ trả lời 2 lượt khách nhắn.')).toEqual([]);
     expect(care('Chờ trả lời 12 lượt khách nhắn.')).toEqual([['12', 'support.waiting']]);
-    expect(care('Đã trả lời 2 báo giá của khách nhắn.')).toEqual([['2', 'quotes.sent']]);
+    expect(care('Đã trả lời 2 báo giá của khách nhắn.')).toEqual([]);
+    expect(care('Đã trả lời 77 báo giá của khách nhắn.')).toEqual([['77', 'quotes.sent']]);
     expect(care('Có 95 lượt khách nhắn.')).toEqual([['95', 'support.inquiries']]);
     expect(care('Có 3 báo giá đang chờ phản hồi.')).toEqual([]);
     // A reply time never vouches for an order count.

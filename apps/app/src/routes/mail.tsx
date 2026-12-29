@@ -164,6 +164,7 @@ export function MailPage() {
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [remoteImagesMap, setRemoteImagesMap] = useState<Record<string, boolean>>({});
   const [composerDraft, setComposerDraft] = useState<MailComposerDraft | null>(null);
+  const [restoredDraftNonce, setRestoredDraftNonce] = useState<number | null>(null);
   const [composerConflict, setComposerConflict] = useState<MailDraftConflict | null>(null);
   const [pendingSend, setPendingSend] = useState<{
     payload: MailComposerSendPayload;
@@ -1351,12 +1352,44 @@ export function MailPage() {
       const conflict = extractDraftConflict(err, msg);
       if (vars.parkedOrigin) {
         const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
+        const latestSaved =
+          draftStateByTokenRef.current.get(vars.parkedOrigin.chainToken) ??
+          draftStateBySessionRef.current.get(vars.sessionId);
+        const removedKeys = removedAttachmentsByTokenRef.current.get(vars.parkedOrigin.chainToken);
+        const applyLatestSaved = (base: MailComposerDraft): MailComposerDraft => {
+          if (!latestSaved || (base.draftId && base.draftId !== latestSaved.draftId)) return base;
+          return {
+            ...base,
+            draftId: latestSaved.draftId,
+            threadId: base.threadId ?? latestSaved.threadId,
+            draftVersion: Math.max(base.draftVersion, latestSaved.draftVersion),
+            draftContentHash:
+              latestSaved.draftVersion >= base.draftVersion
+                ? latestSaved.draftContentHash
+                : base.draftContentHash,
+            attachments: mergeSavedAttachments(base.attachments, latestSaved.attachments, removedKeys),
+          };
+        };
         if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
           parkedDraftsRef.current.set(vars.parkedOrigin.mailboxId, {
             ...parked,
+            draft: applyLatestSaved(parked.draft),
             inFlightSaveToken: null,
             conflict: conflict ?? parked.conflict,
             saveError: msg,
+          });
+        }
+        if (
+          vars.sessionId !== composerSessionIdRef.current &&
+          activeMailboxIdRef.current === vars.parkedOrigin.mailboxId &&
+          activeDraftTokenRef.current === vars.parkedOrigin.saveToken &&
+          latestDraftRef.current
+        ) {
+          setComposerDraft((prev) => {
+            if (!prev) return prev;
+            const next = applyLatestSaved(latestDraftRef.current ?? prev);
+            latestDraftRef.current = next;
+            return next;
           });
         }
       }
@@ -1752,6 +1785,7 @@ export function MailPage() {
       };
       setComposerDraft(restored);
       latestDraftRef.current = restored;
+      setRestoredDraftNonce(nextSessionId);
       setComposerConflict(transition.restoredDraft.conflict);
       setActionError(transition.restoredDraft.saveError ?? null);
     } else {
@@ -1761,6 +1795,7 @@ export function MailPage() {
       composerReplyContextRef.current = null;
       setComposerDraft(null);
       latestDraftRef.current = null;
+      setRestoredDraftNonce(null);
       setComposerConflict(null);
       setActionError(null);
     }
@@ -2267,6 +2302,7 @@ export function MailPage() {
           syncStatus={syncBanner}
           signatures={signatures}
           composerDraft={composerDraft}
+          restoredDraftNonce={restoredDraftNonce}
           composerConflict={composerConflict}
           composerSending={sendMessageMutation.isPending}
           composerSaving={saveDraftMutation.isPending}

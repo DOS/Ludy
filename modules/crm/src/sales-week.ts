@@ -491,34 +491,54 @@ export async function loadSalesWeekSummary(
           AND e.platform_removed_at IS NULL
           AND e.hidden_at IS NULL
       ) m
-      -- Order turns by effective time (at, seq) so late-synced replies never split a waiting turn
-      -- nor hide a newer unanswered message (#13694).
+      -- Order turns by effective time (at, seq) with indexable top-1 inbound/outbound branches
+      -- so email threads use conversation_message_recent_idx without scanning full history (#13694).
       LEFT JOIN LATERAL (
         SELECT sub.direction
         FROM (
-          SELECT p.direction, p.sent_at AS at, p.seq
-          FROM ludy_kernel.conversation_message p
-          WHERE r.kind = 'direct'
-            AND p.org_id = m.org_id
-            AND p.conversation_id = m.conversation_id
-            AND (p.sent_at, p.seq) < (m.at, m.seq)
-            AND (
-              (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
-              OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
-            )
+          (
+            SELECT p.direction, p.sent_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'direct'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND (p.sent_at, p.seq) < (m.at, m.seq)
+              AND (
+                (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
+                OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
+              )
+            ORDER BY p.sent_at DESC, p.seq DESC
+            LIMIT 1
+          )
           UNION ALL
-          SELECT p.direction,
-                 CASE WHEN p.direction = 'in' THEN p.received_at ELSE p.sent_at END AS at,
-                 p.seq
-          FROM ludy_kernel.conversation_message p
-          WHERE r.kind = 'email'
-            AND p.org_id = m.org_id
-            AND p.conversation_id = m.conversation_id
-            AND (
-              (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
-              OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
-            )
-            AND (CASE WHEN p.direction = 'in' THEN p.received_at ELSE p.sent_at END, p.seq) < (m.at, m.seq)
+          (
+            SELECT p.direction, p.received_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'email'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND p.direction = 'in'
+              AND NOT p.from_bot
+              AND p.platform_removed_at IS NULL
+              AND p.hidden_at IS NULL
+              AND (p.received_at, p.seq) < (m.at, m.seq)
+            ORDER BY p.received_at DESC, p.seq DESC
+            LIMIT 1
+          )
+          UNION ALL
+          (
+            SELECT p.direction, p.sent_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'email'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND p.direction = 'out'
+              AND NOT p.is_auto_reply
+              AND p.send_state = 'sent'
+              AND (p.sent_at, p.seq) < (m.at, m.seq)
+            ORDER BY p.sent_at DESC, p.seq DESC
+            LIMIT 1
+          )
         ) sub
         ORDER BY sub.at DESC, sub.seq DESC
         LIMIT 1

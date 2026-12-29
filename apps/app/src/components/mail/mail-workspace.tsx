@@ -67,6 +67,8 @@ export interface MailWorkspaceProps {
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
+  /** Incremented whenever a parked draft is restored on mailbox switch so mobile opens the composer (#13694). */
+  restoredDraftNonce?: number | null | undefined;
   composerConflict?: MailDraftConflict | null | undefined;
   composerSending?: boolean | undefined;
   composerSaving?: boolean | undefined;
@@ -268,6 +270,7 @@ export function MailWorkspace({
   syncStatus,
   signatures = [],
   composerDraft,
+  restoredDraftNonce = null,
   composerConflict = null,
   composerSending = false,
   composerSaving = false,
@@ -471,6 +474,14 @@ export function MailWorkspace({
       ? internalDraft.draft
       : null;
   const activeDraft = composerDraft !== undefined ? composerDraft : scopedInternalDraft;
+
+  const lastRestoredDraftNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!restoredDraftNonce || restoredDraftNonce === lastRestoredDraftNonceRef.current) return;
+    lastRestoredDraftNonceRef.current = restoredDraftNonce;
+    if (!activeDraft) return;
+    setMobilePane('compose');
+  }, [activeDraft, restoredDraftNonce]);
 
   const prevMailboxIdRef = useRef<string | null>(effectiveMailboxId);
   useEffect(() => {
