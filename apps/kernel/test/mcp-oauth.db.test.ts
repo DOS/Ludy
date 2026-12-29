@@ -28,7 +28,7 @@ import { BlobNotFoundError, Runtime, sha256Hex, type BlobStore } from '@ludy/ker
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { createOauthServer } from '../src/oauth-server.ts';
+import { createOauthServer, REFRESH_GRACE_SECONDS, type OauthServerOptions } from '../src/oauth-server.ts';
 import { installJsonLogs } from '../src/log.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -173,7 +173,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const { code } = await codeOf(c);
     const t = await tokens(c, code);
     expect(t.status).toBe(200);
-    return { ...c, code, access: String(t.body.access_token), refresh: String(t.body.refresh_token) };
+    return { ...c, code, access: String(t.body.access_token), refresh: String(t.body.refresh_token), expiresIn: Number(t.body.expires_in) };
   }
 
   const modernHeaders = (access: string, method: string, name?: string) => ({
@@ -289,8 +289,14 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(c.details.status).toBe(200);
     expect(c.details.body).toMatchObject({ client: { name: 'Test MCP client', redirectHost: '127.0.0.1:39999', selfDeclared: true }, scopes: ['ludy.read'] });
     expect(c.access.split('.')).toHaveLength(3);
+    // Access tokens live 60 minutes (3600s, #13664 / ADR-0032 2026-12-29 amendment) and stay ES256 RFC 9068 at+jwt.
+    expect(c.expiresIn).toBe(3600);
+    const jwtHeader = JSON.parse(Buffer.from(c.access.split('.')[0] as string, 'base64url').toString()) as { alg: string; typ: string };
+    expect(jwtHeader).toMatchObject({ alg: 'ES256', typ: 'at+jwt' });
+    const jwtPayload = JSON.parse(Buffer.from(c.access.split('.')[1] as string, 'base64url').toString()) as { iat: number; exp: number; scope: string; aud: string; client_id: string; iss: string };
+    expect(jwtPayload.exp - jwtPayload.iat).toBe(3600);
     // Whatever scope a client asks for, the token's is the one the grant has.
-    expect(JSON.parse(Buffer.from(c.access.split('.')[1] as string, 'base64url').toString())).toMatchObject({ scope: 'ludy.read', aud: resource, client_id: c.clientId, iss: base });
+    expect(jwtPayload).toMatchObject({ scope: 'ludy.read', aud: resource, client_id: c.clientId, iss: base });
     const about = await mcpModern(c.access, 'tools/call', { name: 'ludy_about', arguments: {} }, 'ludy_about');
     expect(about.status).toBe(200);
     expect(about.body?.result?.structuredContent).toMatchObject({ clientName: 'Test MCP client', scopes: ['ludy.read'] });
@@ -300,13 +306,13 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(rows.rows[0].detail).toMatchObject({ mcpCall: true, tool: 'ludy_about', result: 'ok', mcpClientName: 'Test MCP client' });
   });
 
-  const refreshWith = async (clientId: string, refresh: string) => {
-    const response = await fetch(`${base}/oauth/token`, {
+  const refreshWith = async (clientId: string, refresh: string, targetBase = base, targetResource = resource) => {
+    const response = await fetch(`${targetBase}/oauth/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh, client_id: clientId, resource }).toString(),
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh, client_id: clientId, resource: targetResource }).toString(),
     });
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, cacheControl: response.headers.get('cache-control') ?? '', body: (await response.json()) as Record<string, unknown> };
   };
   const grantsOf = async (name = 'owner') => (await rpc('mcp/grant/list', await asBrowser(name), {})).body as unknown as Array<{ id: string; clientName: string; revokedAt: string | null }>;
   const aboutStatus = async (access: string) => (await mcpModern(access, 'tools/call', { name: 'ludy_about', arguments: {} }, 'ludy_about')).status;
@@ -321,35 +327,147 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(onApi.status).toBe(401);
   });
 
-  it('stores no authorization code, refresh token or access token in clear', async () => {
+  it('stores no authorization code, refresh token or access token in clear, even after a grace-window refresh', async () => {
     const c = await connect();
+    const rotated = await refreshWith(c.clientId, c.refresh);
+    expect(rotated.status).toBe(200);
+    const replay = await refreshWith(c.clientId, c.refresh);
+    expect(replay.status).toBe(200);
+    const rotatedAccess = String(rotated.body.access_token);
+    const rotatedRefresh = String(rotated.body.refresh_token);
     const dump = await admin(async (client) => (await client.query<{ blob: string }>(`SELECT pg_catalog.string_agg(payload::text || encode(key_hash, 'hex') || coalesce(grant_id, '') || coalesce(uid, ''), ' ') AS blob FROM ludy_kernel.oauth_record`)).rows[0]?.blob ?? '');
-    for (const secret of [c.refresh, c.access, c.code]) expect(dump).not.toContain(secret);
+    for (const secret of [c.refresh, c.access, c.code, rotatedAccess, rotatedRefresh]) expect(dump).not.toContain(secret);
     const hashed = await admin(async (client) => (await client.query(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'RefreshToken' AND key_hash = $1`, [createHash('sha256').update(c.refresh).digest()])).rowCount);
     expect(hashed).toBe(1);
+    const hashedNext = await admin(async (client) => (await client.query(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'RefreshToken' AND key_hash = $1`, [createHash('sha256').update(rotatedRefresh).digest()])).rowCount);
+    expect(hashedNext).toBe(1);
   });
 
-  it('rotates the refresh token and, on a reused one, ends the grant at once', async () => {
-    const c = await connect();
-    const next = await refreshWith(c.clientId, c.refresh);
-    expect(next.status).toBe(200);
-    expect(String(next.body.refresh_token)).not.toBe(c.refresh);
-    expect(await aboutStatus(String(next.body.access_token))).toBe(200);
-    const replay = await refreshWith(c.clientId, c.refresh);
-    expect(replay.status).toBe(400);
-    // The replay revoked the whole grant: the token issued from the rotation and its refresh token stop too.
-    expect(await aboutStatus(String(next.body.access_token))).toBe(401);
-    expect((await refreshWith(c.clientId, String(next.body.refresh_token))).status).toBe(400);
+  it('rotates the refresh token, allows within-30s same-client grace replays, rejects mismatched client_id, and ends the grant on replay after 30s (#13664)', async () => {
+    let clockMs = Date.now();
+    const s = await secondServer({}, { now: () => clockMs });
+    try {
+      const sResource = `${s.url}/mcp`;
+      const reg = await fetch(`${s.url}/oauth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: 'Grace MCP client', redirect_uris: ['http://127.0.0.1:39999/callback'], application_type: 'native', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }),
+      });
+      expect(reg.status).toBe(201);
+      const clientId = String(((await reg.json()) as Record<string, unknown>).client_id);
+      const otherReg = await fetch(`${s.url}/oauth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: 'Other MCP client', redirect_uris: ['http://127.0.0.1:39999/callback'], application_type: 'native', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }),
+      });
+      expect(otherReg.status).toBe(201);
+      const otherClientId = String(((await otherReg.json()) as Record<string, unknown>).client_id);
+      const verifier = randomBytes(32).toString('base64url');
+      const authUrl = new URL(`${s.url}/oauth/authorize`);
+      authUrl.search = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: 'http://127.0.0.1:39999/callback', scope: 'ludy.read', resource: sResource, code_challenge: challengeOf(verifier), code_challenge_method: 'S256', state: 'grace-1' }).toString();
+      const started = await fetch(authUrl, { redirect: 'manual' });
+      expect(started.status).toBe(303);
+      const uid = new URL(started.headers.get('location') ?? '', s.url).pathname.split('/').pop() as string;
+      const startCookie = cookiesOf(started);
+      const authHeaders = { ...(await asBrowser('owner', null)), cookie: startCookie };
+      const approved = await fetch(`${s.url}/oauth/interaction/${uid}/consent`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ decision: 'approve', orgId }) });
+      expect(approved.status).toBe(200);
+      const { redirectTo } = (await approved.json()) as { redirectTo: string };
+      const resumed = await fetch(redirectTo, { redirect: 'manual', headers: { cookie: `${startCookie}; ${cookiesOf(approved)}` } });
+      const code = new URL(resumed.headers.get('location') ?? 'http://none/', s.url).searchParams.get('code') ?? '';
+      const initialRes = await fetch(`${s.url}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: 'http://127.0.0.1:39999/callback', code_verifier: verifier, client_id: clientId, resource: sResource }).toString(),
+      });
+      expect(initialRes.status).toBe(200);
+      expect(initialRes.headers.get('cache-control')).toContain('no-store');
+      const initial = (await initialRes.json()) as Record<string, unknown>;
+      expect(initial.expires_in).toBe(3600);
+      const originalRefresh = String(initial.refresh_token);
+
+      const sAboutStatus = async (access: string) =>
+        (
+          await fetch(`${s.url}/mcp`, {
+            method: 'POST',
+            headers: modernHeaders(access, 'tools/call', 'ludy_about'),
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ludy_about', arguments: {}, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } }),
+          })
+        ).status;
+
+      // First rotation succeeds with 60m TTL and no-store.
+      const next = await refreshWith(clientId, originalRefresh, s.url, sResource);
+      expect(next.status).toBe(200);
+      expect(next.cacheControl).toContain('no-store');
+      expect(next.body.expires_in).toBe(3600);
+      expect(String(next.body.refresh_token)).not.toBe(originalRefresh);
+      expect(await sAboutStatus(String(next.body.access_token))).toBe(200);
+
+      // Within the 30s grace window, the same client_id receives the rotated pair without revoking the grant.
+      clockMs += 10_000;
+      const graceReplay = await refreshWith(clientId, originalRefresh, s.url, sResource);
+      expect(graceReplay.status).toBe(200);
+      expect(graceReplay.cacheControl).toContain('no-store');
+      expect(graceReplay.body.access_token).toBe(next.body.access_token);
+      expect(graceReplay.body.refresh_token).toBe(next.body.refresh_token);
+      expect(Number(graceReplay.body.expires_in)).toBeLessThanOrEqual(3590);
+      expect(await sAboutStatus(String(next.body.access_token))).toBe(200);
+
+      // Mismatched client_id bypasses the grace cache and fails closed without leaking tokens or harming the legitimate grant.
+      const wrongClient = await refreshWith(otherClientId, originalRefresh, s.url, sResource);
+      expect(wrongClient.status).toBe(400);
+      expect(wrongClient.cacheControl).toContain('no-store');
+      expect(wrongClient.body.error).toBe('invalid_grant');
+      expect(wrongClient.body.access_token).toBeUndefined();
+      expect(await sAboutStatus(String(next.body.access_token))).toBe(200);
+
+      // Replay after 30s bypasses the grace cache, hits oidc-provider reuse detection, and revokes the entire grant immediately.
+      clockMs += REFRESH_GRACE_SECONDS * 1000 + 1000;
+      const expiredReplay = await refreshWith(clientId, originalRefresh, s.url, sResource);
+      expect(expiredReplay.status).toBe(400);
+      expect(expiredReplay.cacheControl).toContain('no-store');
+      expect(expiredReplay.body.error).toBe('invalid_grant');
+      expect(await sAboutStatus(String(next.body.access_token))).toBe(401);
+      expect((await refreshWith(clientId, String(next.body.refresh_token), s.url, sResource)).status).toBe(400);
+    } finally {
+      s.close();
+    }
   });
 
-  it('closes access at once when the owner revokes the grant, and a refresh after it fails', async () => {
+  it('closes access at once when the owner revokes the grant, blocking both grace-cached replays and /mcp (#13664)', async () => {
     const c = await connect();
     expect(await aboutStatus(c.access)).toBe(200);
+    // Warm the 30s grace cache by rotating the refresh token once before revoking.
+    const rotated = await refreshWith(c.clientId, c.refresh);
+    expect(rotated.status).toBe(200);
     const mine = (await grantsOf()).filter((g) => g.clientName === 'Test MCP client' && !g.revokedAt);
     expect(mine.length).toBeGreaterThan(0);
     for (const g of mine) expect((await rpc('mcp/grant/revoke', await asBrowser('owner'), { grantId: g.id })).status).toBe(200);
     expect(await aboutStatus(c.access)).toBe(401);
-    expect((await refreshWith(c.clientId, c.refresh)).status).toBe(400);
+    expect(await aboutStatus(String(rotated.body.access_token))).toBe(401);
+    // Immediate replay of the old refresh token inside the 30s window must fail closed with 400 invalid_grant.
+    const cachedReplay = await refreshWith(c.clientId, c.refresh);
+    expect(cachedReplay.status).toBe(400);
+    expect(cachedReplay.cacheControl).toContain('no-store');
+    expect(cachedReplay.body.error).toBe('invalid_grant');
+    expect((await refreshWith(c.clientId, String(rotated.body.refresh_token))).status).toBe(400);
+  });
+
+  it('blocks a grace-cached refresh immediately when the org kill switch engages within 30s (#13664)', async () => {
+    const c = await connect();
+    const rotated = await refreshWith(c.clientId, c.refresh);
+    expect(rotated.status).toBe(200);
+    const owner = accounts.get('owner')?.subject;
+    await admin((client) => client.query(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, owner]));
+    try {
+      const blocked = await refreshWith(c.clientId, c.refresh);
+      expect(blocked.status).toBe(400);
+      expect(blocked.cacheControl).toContain('no-store');
+      expect(blocked.body.error).toBe('invalid_grant');
+      expect(await aboutStatus(String(rotated.body.access_token))).toBe(401);
+    } finally {
+      await admin((client) => client.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND released_at IS NULL`, [orgId]));
+    }
   });
 
   it('closes access at once when the consenting user loses the owner or admin role', async () => {
@@ -913,12 +1031,12 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect((await mcpModern(c.access, 'tools/call', { name: 'ludy_parties_list', arguments: { limit: 5 } }, 'ludy_parties_list')).body?.result?.isError).toBe(false);
   });
 
-  // A second server over the same database, with other limits, for the tests that need a budget they can spend.
-  async function secondServer(env: Record<string, string>) {
+  // A second server over the same database, with other limits or a custom clock, for the tests that need a budget they can spend or time travel.
+  async function secondServer(env: Record<string, string>, oauthOptions?: OauthServerOptions) {
     const port = await freePort();
     const url = `http://localhost:${port}`;
     const second = loadConfig({ ...bootEnv, ...env, PUBLIC_URL: url });
-    const oauth = await createOauthServer(second, (fn) => sharedRuntime.orgless(fn));
+    const oauth = await createOauthServer(second, (fn) => sharedRuntime.orgless(fn), oauthOptions);
     const app = createHttpApp({ config: second, oauth, runtime: sharedRuntime, store: new MemoryStore(), authenticate: createAuthenticator(second, sharedDb), pool, aiEnabled: false });
     const running = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }) as unknown as Server;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1039,10 +1157,15 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(new URL(resumed.headers.get('location') ?? 'http://none/', base).searchParams.get('code')).toBeTruthy();
   });
 
-  it('gives a code and a refresh token to one request only when two race with it', async () => {
+  it('deduplicates concurrent refresh requests via single-flight without revoking the grant (#13664)', async () => {
     const c = await connect();
     const results = await Promise.all([refreshWith(c.clientId, c.refresh), refreshWith(c.clientId, c.refresh)]);
-    expect(results.filter((r) => r.status === 200).length).toBeLessThanOrEqual(1);
+    expect(results.every((r) => r.status === 200)).toBe(true);
+    expect(results.every((r) => r.cacheControl.includes('no-store'))).toBe(true);
+    expect(results[0]!.body.access_token).toBe(results[1]!.body.access_token);
+    expect(results[0]!.body.refresh_token).toBe(results[1]!.body.refresh_token);
+    expect(results[0]!.body.refresh_token).not.toBe(c.refresh);
+    expect(await aboutStatus(String(results[0]!.body.access_token))).toBe(200);
   });
 
   // The one MCP write (#3227): the choice on the consent page, the token, the tool list and the draft it makes, end to end.

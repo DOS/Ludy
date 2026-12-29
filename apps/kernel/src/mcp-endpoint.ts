@@ -16,6 +16,7 @@
 // budget. Only then does a query run, and the runtime checks the grant once more in that query's own transaction. The answer is released only after its
 // audit row is written; a failure to write it fails the call.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import { sql } from 'kysely';
@@ -42,7 +43,7 @@ import { createAccountEmailAccess } from './auth-access.ts';
 import { appUrl, type Config } from './config.ts';
 import { logEvent, runWithLogContext } from './log.ts';
 import { handleMcp, RPC_INTERNAL, type McpHeaders, type ToolDescriptor } from './mcp-protocol.ts';
-import { ACCESS_TOKEN_SECONDS, MCP_COMPANY_SCOPES, MCP_DRAFT_SCOPE, MCP_MEMBER_READ_SCOPE, MCP_OFFERED_SCOPES, MCP_SCOPE, PARTNER_OFFERED_SCOPES, PARTNER_OPTIONAL_SCOPES, PARTNER_READ_SCOPE, type AccessTokenClaims, type OauthServer } from './oauth-server.ts';
+import { ACCESS_TOKEN_SECONDS, MCP_COMPANY_SCOPES, MCP_DRAFT_SCOPE, MCP_MEMBER_READ_SCOPE, MCP_OFFERED_SCOPES, MCP_SCOPE, PARTNER_OFFERED_SCOPES, PARTNER_OPTIONAL_SCOPES, PARTNER_READ_SCOPE, type AccessTokenClaims, type OauthServer, type RefreshGraceRequest } from './oauth-server.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 
 const MAX_MCP_BODY_BYTES = 64 * 1024;
@@ -274,8 +275,81 @@ const SECURITY_HEADERS: Record<string, string> = {
   'cache-control': 'no-store',
 };
 const MAX_OAUTH_BODY_BYTES = 64 * 1024;
+const MAX_TOKEN_CAPTURE_BYTES = 32 * 1024;
 const CORS_EXPOSED = 'x-request-id, retry-after, www-authenticate';
 const CORS_ALLOWED_REQUEST_HEADERS = 'authorization, content-type';
+const GRACE_INVALID_GRANT_JSON = { error: 'invalid_grant', error_description: 'the grant is no longer valid' } as const;
+
+async function readIncomingLimited(incoming: IncomingMessage, max: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of incoming) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.byteLength;
+    if (size > max) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function createReplayRequest(incoming: IncomingMessage, rawBody: Buffer): IncomingMessage {
+  const replay = Readable.from([rawBody], { objectMode: false }) as unknown as IncomingMessage;
+  Object.defineProperties(replay, {
+    method: { value: incoming.method, configurable: true },
+    url: { value: incoming.url, configurable: true },
+    httpVersion: { value: incoming.httpVersion, configurable: true },
+    httpVersionMajor: { value: incoming.httpVersionMajor, configurable: true },
+    httpVersionMinor: { value: incoming.httpVersionMinor, configurable: true },
+    headers: { value: { ...incoming.headers }, configurable: true },
+    rawHeaders: { value: [...incoming.rawHeaders], configurable: true },
+    socket: { value: incoming.socket, configurable: true },
+    connection: { value: incoming.socket, configurable: true },
+    complete: { value: true, configurable: true },
+    aborted: { value: false, configurable: true },
+  });
+  return replay;
+}
+
+function parseRefreshGraceRequest(contentType: string | undefined, authorization: string | undefined, rawBody: Buffer): RefreshGraceRequest | null {
+  if (authorization !== undefined) return null;
+  const mediaType = (contentType ?? '').split(';')[0]?.trim().toLowerCase();
+  if (mediaType !== 'application/x-www-form-urlencoded') return null;
+  const params = new URLSearchParams(rawBody.toString('utf8'));
+  const seen = new Set<string>();
+  for (const key of params.keys()) {
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  if (params.get('grant_type') !== 'refresh_token') return null;
+  const clientId = params.get('client_id') ?? '';
+  const refreshToken = params.get('refresh_token') ?? '';
+  if (clientId.length === 0 || clientId !== clientId.trim() || refreshToken.length === 0) return null;
+  return {
+    clientId,
+    refreshToken,
+    requestedResource: params.has('resource') ? `\x01${params.get('resource') ?? ''}` : '',
+    requestedScope: params.has('scope') ? `\x01${params.get('scope') ?? ''}` : '',
+  };
+}
+
+function filterOauthTokenHeaders(headers: Record<string, unknown> | readonly unknown[]): Record<string, unknown> | unknown[] {
+  if (Array.isArray(headers)) {
+    const filtered: unknown[] = [];
+    for (let i = 0; i < headers.length; i += 2) {
+      const name = String(headers[i] ?? '').toLowerCase();
+      if (name.startsWith('access-control-') || name === 'cache-control') continue;
+      filtered.push(headers[i], headers[i + 1]);
+    }
+    return filtered;
+  }
+  const filtered: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith('access-control-') || lower === 'cache-control') continue;
+    filtered[name] = value;
+  }
+  return filtered;
+}
 
 const OAUTH_ROUTE_METHODS: Record<string, readonly string[]> = {
   '/oauth/authorize': ['GET', 'HEAD'],
@@ -431,8 +505,193 @@ export function mountOauthProvider(
       if (!all.decision.allowed) return refuse(c, requestId, 429, RATE_LIMIT_REFUSED_BODY, all.decision.retryAfterSeconds);
     }
     if (path === PAIRING_REDEEM_PATH && method === 'POST') return redeemPairing(c, requestId);
+    if (path === '/oauth/token' && method === 'POST' && deps.oauth.refreshGrace) return handleTokenRequest(c, requestId, started);
     return delegate(c);
   });
+
+  // Handles POST /oauth/token with single-flight deduplication and a bounded fail-closed 30-second grace window
+  // for concurrent/retried refresh_token requests (#13664, ADR-0032 2026-12-29 amendment). All other grants and
+  // malformed/duplicate/basic-auth requests bypass the grace cache and run oidc-provider unchanged.
+  async function handleTokenRequest(c: Context, requestId: string, started: number) {
+    const refreshGrace = deps.oauth.refreshGrace;
+    const { incoming, outgoing } = c.env as unknown as NodeBindings;
+    const sendTokenJson = (status: number, body: Record<string, unknown>) => {
+      decorate(c, requestId);
+      c.header('cache-control', 'no-store');
+      c.header('pragma', 'no-cache');
+      logRequest('POST', '/oauth/token', status, started);
+      return c.json(body, status as 200 | 400 | 413 | 500 | 503);
+    };
+    const prepareTokenOutgoing = (forceNoStore: boolean) => {
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) outgoing.setHeader(name, value);
+      outgoing.setHeader('cache-control', 'no-store');
+      outgoing.setHeader('x-request-id', requestId);
+      const origin = c.req.header('origin');
+      if (origin !== undefined && deps.allowedOrigins.includes(origin)) {
+        outgoing.setHeader('access-control-allow-origin', origin);
+        outgoing.setHeader('access-control-expose-headers', CORS_EXPOSED);
+        outgoing.setHeader('vary', 'Origin');
+      }
+      const origSetHeader = outgoing.setHeader.bind(outgoing);
+      const origWriteHead = outgoing.writeHead.bind(outgoing);
+      outgoing.setHeader = ((name: string, value: unknown) => {
+        const lower = name.toLowerCase();
+        if (lower.startsWith('access-control-')) return outgoing;
+        if (forceNoStore && lower === 'cache-control') return outgoing;
+        return origSetHeader(name, value as never);
+      }) as typeof outgoing.setHeader;
+      outgoing.writeHead = ((statusCode: number, arg2?: unknown, arg3?: unknown) => {
+        if (typeof arg2 === 'string') {
+          const filtered = arg3 && typeof arg3 === 'object' ? filterOauthTokenHeaders(arg3 as Record<string, unknown> | readonly unknown[]) : undefined;
+          return filtered ? origWriteHead(statusCode, arg2, filtered as never) : origWriteHead(statusCode, arg2);
+        }
+        if (arg2 && typeof arg2 === 'object') {
+          return origWriteHead(statusCode, filterOauthTokenHeaders(arg2 as Record<string, unknown> | readonly unknown[]) as never);
+        }
+        return origWriteHead(statusCode);
+      }) as typeof outgoing.writeHead;
+      return { origSetHeader, origWriteHead };
+    };
+
+    const mediaType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (!refreshGrace || c.req.header('authorization') !== undefined || mediaType !== 'application/x-www-form-urlencoded') {
+      return delegate(c);
+    }
+
+    let rawBody: Buffer | null;
+    try {
+      rawBody = await readIncomingLimited(incoming, MAX_OAUTH_BODY_BYTES);
+    } catch {
+      return sendTokenJson(400, { error: 'invalid_request', error_description: 'failed to parse the request body' });
+    }
+    if (rawBody === null) {
+      return sendTokenJson(413, { error: 'invalid_request', error_description: 'Request body too large' });
+    }
+
+    const forwardReplay = async () => {
+      prepareTokenOutgoing(true);
+      outgoing.once('finish', () => logRequest('POST', '/oauth/token', outgoing.statusCode, started));
+      await runWithLogContext({ requestId }, () => callback(createReplayRequest(incoming, rawBody), outgoing));
+      return RESPONSE_ALREADY_SENT;
+    };
+
+    const graceReq = parseRefreshGraceRequest(c.req.header('content-type'), c.req.header('authorization'), rawBody);
+    if (!graceReq) return forwardReplay();
+
+    const claim = await refreshGrace.claim(graceReq);
+    if (claim.kind === 'bypass') return forwardReplay();
+    if (claim.kind === 'hit') {
+      const { outcome } = claim;
+      if (outcome.kind === 'bypass') return forwardReplay();
+      if (outcome.kind === 'ok') return sendTokenJson(200, outcome.body);
+      if (outcome.kind === 'http') return sendTokenJson(outcome.status, outcome.body);
+      if (outcome.kind === 'unavailable') return sendTokenJson(503, RATE_LIMIT_UNAVAILABLE_BODY);
+      return sendTokenJson(500, { error: 'server_error', error_description: 'The token request could not be completed' });
+    }
+
+    const { leader } = claim;
+    const { origSetHeader } = prepareTokenOutgoing(true);
+    const origWrite = outgoing.write.bind(outgoing);
+    const origEnd = outgoing.end.bind(outgoing);
+    const chunks: Buffer[] = [];
+    let capturedBytes = 0;
+    let overflow = false;
+    let finalized = false;
+
+    const recordChunk = (chunk: unknown, encoding: unknown): void => {
+      if (overflow || chunk === undefined || chunk === null) return;
+      if (typeof chunk === 'function') return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+      capturedBytes += buf.byteLength;
+      if (capturedBytes > MAX_TOKEN_CAPTURE_BYTES) {
+        overflow = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const writeEvictedAndEnd = (cb?: unknown): ServerResponse => {
+      const payload = Buffer.from(JSON.stringify(GRACE_INVALID_GRANT_JSON), 'utf8');
+      outgoing.statusCode = 400;
+      origSetHeader('content-type', 'application/json; charset=utf-8');
+      origSetHeader('cache-control', 'no-store');
+      origSetHeader('pragma', 'no-cache');
+      outgoing.removeHeader('content-length');
+      if (typeof cb === 'function') return origEnd(payload, cb as () => void);
+      return origEnd(payload);
+    };
+
+    outgoing.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+      recordChunk(chunk, encoding);
+      return origWrite(chunk as never, encoding as never, cb as never);
+    }) as typeof outgoing.write;
+
+    outgoing.end = ((arg1?: unknown, arg2?: unknown, arg3?: unknown) => {
+      if (!finalized) {
+        finalized = true;
+        const cb = typeof arg1 === 'function' ? arg1 : typeof arg2 === 'function' ? arg2 : typeof arg3 === 'function' ? arg3 : undefined;
+        if (typeof arg1 !== 'function') recordChunk(arg1, typeof arg2 === 'string' ? arg2 : undefined);
+        const status = outgoing.statusCode;
+        if (leader.isEvicted() && status === 200) {
+          leader.completeHttp(400, { ...GRACE_INVALID_GRANT_JSON });
+          if (!outgoing.headersSent) return writeEvictedAndEnd(cb);
+        } else if (!overflow && status === 200 && leader.capture.grant !== null) {
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            const candidate = JSON.parse(Buffer.concat(chunks, capturedBytes).toString('utf8')) as unknown;
+            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate as Record<string, unknown>;
+          } catch {
+            parsed = null;
+          }
+          if (
+            parsed &&
+            typeof parsed.access_token === 'string' &&
+            parsed.access_token.length > 0 &&
+            typeof parsed.refresh_token === 'string' &&
+            parsed.refresh_token.length > 0 &&
+            typeof parsed.expires_in === 'number' &&
+            Number.isFinite(parsed.expires_in) &&
+            parsed.expires_in > 0
+          ) {
+            const stored = leader.completeOk(leader.capture.grant, parsed, parsed.expires_in);
+            if (!stored && !outgoing.headersSent) return writeEvictedAndEnd(cb);
+          } else {
+            leader.completeError();
+          }
+        } else if (!overflow) {
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            const candidate = JSON.parse(Buffer.concat(chunks, capturedBytes).toString('utf8')) as unknown;
+            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate as Record<string, unknown>;
+          } catch {
+            parsed = null;
+          }
+          if (parsed) leader.completeHttp(status, parsed);
+          else leader.completeError();
+        } else {
+          leader.completeError();
+        }
+      }
+      if (arg3 !== undefined) return origEnd(arg1 as never, arg2 as never, arg3 as never);
+      if (arg2 !== undefined) return origEnd(arg1 as never, arg2 as never);
+      if (arg1 !== undefined) return origEnd(arg1 as never);
+      return origEnd();
+    }) as typeof outgoing.end;
+
+    outgoing.once('finish', () => logRequest('POST', '/oauth/token', outgoing.statusCode, started));
+    try {
+      await refreshGrace.runWithCapture(leader.capture, () =>
+        runWithLogContext({ requestId }, () => callback(createReplayRequest(incoming, rawBody), outgoing)),
+      );
+    } catch (error) {
+      leader.completeError();
+      throw error;
+    } finally {
+      leader.release();
+    }
+    return RESPONSE_ALREADY_SENT;
+  }
 
   // One generic refusal for a wrong, malformed, used, expired or void code (a code whose person lost their role since, an org that is stopped, a kill switch on): nothing tells them apart, and a refused
   // code leaves no grant behind. The answer is JSON and never cached; the body is read up to 1 KB.
@@ -542,6 +801,17 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       bearer_methods_supported: ['header'],
       resource_name: 'Ludy Accounting Partner Connect',
     });
+  });
+
+  // Proactively evict in-memory refresh grace entries when a grant is revoked via RPC (in addition to live DB re-checks and revokeByGrantId).
+  app.use('/api/rpc/mcp/grant/revoke', async (c, next) => {
+    await next();
+    if (c.req.method === 'POST' && c.res.ok && oauth.refreshGrace) {
+      const body = (await c.res.clone().json().catch(() => null)) as { json?: { grantId?: unknown; revoked?: unknown } } | null;
+      if (body?.json?.revoked === true && typeof body.json.grantId === 'string') {
+        oauth.refreshGrace.evictByAgentGrantId(body.json.grantId);
+      }
+    }
   });
 
   // --- the consent page's two calls: made by the SPA, with the signed-in user's own bearer and the interaction cookie the provider set ---
