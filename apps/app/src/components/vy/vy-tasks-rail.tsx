@@ -16,6 +16,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { isImeComposing } from '../../lib/ime.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
+import { ErrorText } from '../ui.tsx';
 import {
   VY_RAIL_FILTERS,
   groupVyRailItems,
@@ -60,6 +61,9 @@ export interface VyTasksRailProps {
   /** Legacy task list prop kept for standalone unit tests. */
   tasks?: readonly TaskItem[];
   isPending?: boolean | undefined;
+  isError?: boolean | undefined;
+  error?: unknown;
+  onRetry?: (() => void) | undefined;
   gmName?: string | undefined;
   canCreateTask?: boolean | undefined;
   onQuickCreateTask?: ((title: string) => Promise<void>) | undefined;
@@ -114,6 +118,9 @@ export function VyTasksRail({
   items,
   tasks,
   isPending = false,
+  isError = false,
+  error,
+  onRetry,
   gmName = 'Vy',
   canCreateTask = false,
   onQuickCreateTask,
@@ -464,6 +471,15 @@ export function VyTasksRail({
                 <Skeleton className="h-3 w-1/2" />
               </div>
             ))}
+          </div>
+        ) : isError ? (
+          <div data-testid="vy-rail-error" className="space-y-2 p-4">
+            <ErrorText>{formatRailError(error)}</ErrorText>
+            {onRetry ? (
+              <Button type="button" size="sm" variant="outline" onClick={onRetry} className={cn(PHONE_TARGET)}>
+                {t('retry')}
+              </Button>
+            ) : null}
           </div>
         ) : groups.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">

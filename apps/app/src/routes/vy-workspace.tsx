@@ -899,7 +899,7 @@ export function VyWorkspacePage() {
   );
 
   const railItems = useMemo(() => {
-    if (vyActivityQuery.isSuccess && vyActivityQuery.data && Array.isArray(vyActivityQuery.data.items)) {
+    if (vyActivityQuery.data && Array.isArray(vyActivityQuery.data.items)) {
       return vyActivityItemsToVyRailItems({
         slug,
         items: vyActivityQuery.data.items,
@@ -942,7 +942,6 @@ export function VyWorkspacePage() {
       dueLabel: (when) => tToday('due', { when }),
     });
   }, [
-    vyActivityQuery.isSuccess,
     vyActivityQuery.data,
     selectedChannelId,
     slug,
@@ -1059,12 +1058,21 @@ export function VyWorkspacePage() {
       const requestSlug = slug;
       if (!requestOrgId) return;
       if (channelDialog?.mode === 'edit') {
-        await orpc.vy.channels.update.call({
-          channelId: channelDialog.channel.id,
-          name: values.name,
-          scopeApp: values.scopeApp,
-          scopeProjectId: values.scopeProjectId,
-        });
+        const prev = channelDialog.channel;
+        const payload = {
+          channelId: prev.id,
+          ...(values.name !== prev.name ? { name: values.name } : {}),
+          ...(values.scopeApp !== prev.scopeApp ? { scopeApp: values.scopeApp } : {}),
+          ...(values.scopeProjectId !== prev.scopeProjectId ? { scopeProjectId: values.scopeProjectId } : {}),
+        };
+        if (
+          payload.name === undefined &&
+          payload.scopeApp === undefined &&
+          payload.scopeProjectId === undefined
+        ) {
+          return;
+        }
+        await orpc.vy.channels.update.call(payload);
         if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) return;
         void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.channels.list.key() });
         void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
@@ -1395,8 +1403,11 @@ export function VyWorkspacePage() {
   const railPending =
     (!orgId && me.isPending) ||
     (Boolean(orgId) &&
-      !vyActivityQuery.isSuccess &&
+      vyActivityQuery.data === undefined &&
       (selectedChannelId !== null ? vyActivityQuery.isPending : todayQuery.isPending || tasksQuery.isPending));
+
+  const railError =
+    Boolean(orgId) && selectedChannelId !== null && vyActivityQuery.isError && vyActivityQuery.data === undefined;
 
   const outputsPending = (!orgId && me.isPending) || (Boolean(orgId) && vyOutputsQuery.isPending);
 
@@ -1412,7 +1423,7 @@ export function VyWorkspacePage() {
       kindFilter={outputsKindFilter}
       onKindFilterChange={setOutputsKindFilter}
       isPending={outputsPending}
-      isError={vyOutputsQuery.isError}
+      isError={vyOutputsQuery.isError && vyOutputsQuery.data === undefined}
       error={vyOutputsQuery.error}
       onRetry={() => void vyOutputsQuery.refetch()}
       coworkerNames={coworkers}
@@ -1662,6 +1673,9 @@ export function VyWorkspacePage() {
             onFilterChange={setFilter}
             items={railItems}
             isPending={railPending}
+            isError={railError}
+            error={vyActivityQuery.error}
+            onRetry={() => void vyActivityQuery.refetch()}
             gmName={coworkers.gm}
             canCreateTask={canCreateTask}
             onQuickCreateTask={handleQuickCreateTask}
@@ -1731,6 +1745,9 @@ export function VyWorkspacePage() {
               onFilterChange={setFilter}
               items={railItems}
               isPending={railPending}
+              isError={railError}
+              error={vyActivityQuery.error}
+              onRetry={() => void vyActivityQuery.refetch()}
               gmName={coworkers.gm}
               canCreateTask={canCreateTask}
               onQuickCreateTask={handleQuickCreateTask}

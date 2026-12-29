@@ -81076,6 +81076,7 @@ export const vi = {
         outputs: 'Đầu ra',
       },
       clearChannel: 'Xem tất cả',
+      retry: 'Thử lại',
       filterLabel: 'Lọc công việc và hoạt động',
       tabs: {
         all: 'Tất cả',

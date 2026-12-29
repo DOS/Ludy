@@ -304,6 +304,7 @@ export function VyOutputsTab({
                             variant="outline"
                             onClick={() => onOpenProposal?.(item.proposalId!)}
                             data-testid={`vy-output-inspect-${item.proposalId}`}
+                            data-vy-rail-item-id={item.id}
                             className={cn('h-7 px-2 text-xs', PHONE_TARGET)}
                           >
                             {item.status === 'pending' ? t('reviewProposal') : t('inspectProposal')}

@@ -1064,4 +1064,46 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     expect(container.querySelector('[data-testid="vy-channel-reset-all"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)?.getAttribute('aria-current')).toBe('true');
   });
+
+  it('omits unchanged scopeProjectId when renaming a channel whose linked project is not in projects.list', async () => {
+    const HIDDEN_PROJECT_ID = '01950000-0000-7000-8000-00000000p999';
+    state.channels = [
+      {
+        id: CHANNEL_SALES_ID,
+        name: 'Du an cu',
+        scopeApp: null,
+        scopeProjectId: HIDDEN_PROJECT_ID,
+        archivedAt: null,
+        threadCount: 0,
+        createdAt: '2026-12-28T09:00:00Z',
+        updatedAt: '2026-12-28T09:00:00Z',
+      },
+    ];
+    const { body, container } = await mountPage('vi', 1440);
+
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="vy-channel-rename-${CHANNEL_SALES_ID}"]`)!);
+    });
+    await flushTicks(10);
+    const editDialog = body.querySelector('[data-testid="vy-channel-edit-dialog"]')!;
+    expect(editDialog).not.toBeNull();
+    await act(async () => {
+      typeInput(editDialog.querySelector('[data-testid="vy-channel-name-input"]')!, 'Du an doi ten');
+    });
+    await act(async () => {
+      editDialog.querySelector('[data-testid="vy-channel-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushTicks(15);
+
+    expect(state.channelUpdateCalls).toHaveLength(1);
+    expect(state.channelUpdateCalls[0]).toEqual({
+      channelId: CHANNEL_SALES_ID,
+      name: 'Du an doi ten',
+    });
+    expect('scopeProjectId' in (state.channelUpdateCalls[0] as Record<string, unknown>)).toBe(false);
+  });
 });

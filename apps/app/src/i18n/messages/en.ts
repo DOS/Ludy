@@ -81070,6 +81070,7 @@ export const en = {
         outputs: 'Outputs',
       },
       clearChannel: 'View all',
+      retry: 'Retry',
       filterLabel: 'Filter tasks and activity',
       tabs: {
         all: 'All',
