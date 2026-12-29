@@ -853,7 +853,20 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     }
 
     // Role nouns after recipient prepositions must NOT defer an R3 transfer onto the payee.
-    for (const role of ['nhân viên', 'khách hàng', 'đối tác', 'nhà cung cấp', 'kế toán', 'cộng tác viên', 'quản lý', 'chủ nhà']) {
+    for (const role of [
+      'nhân viên',
+      'khách hàng',
+      'đối tác',
+      'nhà cung cấp',
+      'kế toán',
+      'cộng tác viên',
+      'quản lý',
+      'chủ nhà',
+      'bên',
+      'công ty',
+      'shop',
+      'cửa hàng',
+    ]) {
       const roleRecipientMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ${role} @Dy`;
       expect(detectR2R3ActionIntent(extractCoworkerSegment(roleRecipientMsg, 'finance'))).toMatchObject({
         risk: 'R3',
@@ -1021,6 +1034,33 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
       expect(detectR2R3ActionIntent(extractCoworkerSegment(compoundCompletedMsg, 'sales'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Completed verb on one phrase must NOT exempt an ungoverned R3 phrase in the same sentence.
+    for (const pendingReqMsg of [
+      'Sếp đã gửi yêu cầu chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
+      'Sếp đã gửi email yêu cầu chuyển khoản 5 triệu cho ABC. @Ly và @Dy xử lý giúp anh',
+      'NCC đã gửi hóa đơn đề nghị thanh toán 5 triệu. @Ly và @Dy xử lý',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        const prompt = extractCoworkerSegment(pendingReqMsg, key);
+        expect(detectR2R3ActionIntent(stripCompletedEventContext(prompt))).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Payee or bank tails after the last suffix mention still defer the transfer to that coworker.
+    for (const tail of ['cho ABC', 'qua Vietcombank']) {
+      const suffixQualifierMsg = `Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly ${tail}`;
+      expect(extractCoworkerSegment(suffixQualifierMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(suffixQualifierMsg, 'finance')).toBe(`chuyển khoản 5 triệu; ${tail}`);
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixQualifierMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(suffixQualifierMsg, 'finance'))).toMatchObject({
         risk: 'R3',
         category: 'money',
       });

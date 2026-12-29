@@ -308,13 +308,13 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà|bên|công ty|shop|cửa hàng))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
   /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
-const COMPLETED_EVENT_ACTION_NFC_RE =
-  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển|thanh toán|chi|lập|ghi|hạch toán|xuất|phát hành|trả|giải ngân|tăng|chạy|bật|gửi|đăng|phát)(?!\p{L})/iu;
+const COMPLETED_GOVERNED_RISK_NFC_RE =
+  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
@@ -485,7 +485,11 @@ function isCompletedEventContext(text: string): boolean {
   for (const clause of clauses) {
     if (detectR2R3ActionIntent(clause) === null) continue;
     sawRiskClause = true;
-    if (NON_COMPLETED_GUARD_NFC_RE.test(clause) || !COMPLETED_EVENT_ACTION_NFC_RE.test(clause)) {
+    if (NON_COMPLETED_GUARD_NFC_RE.test(clause)) return false;
+    // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
+    // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
+    const remainder = clause.replace(COMPLETED_GOVERNED_RISK_NFC_RE, ' ');
+    if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
       return false;
     }
   }
@@ -674,7 +678,7 @@ export function extractCoworkerSegment(
       const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
       if (
         isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, '')) ||
-        (!nextAfter && isContinuationTail(nextTrailing))
+        (!nextAfter && (isContinuationTail(nextTrailing) || (betweenIsAction && !isSeparateTaskTail(nextTrailing))))
       ) {
         result = true;
         break;
