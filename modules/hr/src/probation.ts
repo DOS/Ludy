@@ -45,6 +45,7 @@ import {
 } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { defaultEmployeeCode } from './contract-pdf.ts';
+import { isProbationReviewStillActive } from './contract-renewal.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, lockEmployeeErasure, userOf } from './employees.ts';
 import { assertNotSelfApprover } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -1154,173 +1155,205 @@ export const flowLifecycleCandidates = defineQuery({
       throw new DomainError('INTERNAL', 500, 'Lỗi xử lý ngày hệ thống');
     }
 
-    let empQuery = ctx.trx
-      .selectFrom('ludy_hr.payroll_employee as e')
-      .select(['e.id', 'e.legal_entity_id'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where('e.status', '=', 'active')
-      .where('e.erased_at', 'is', null)
-      .where(legalEntityScopeSql('e.legal_entity_id'))
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_hr.payroll_employment as pe')
-            .select('pe.id')
-            .whereRef('pe.org_id', '=', 'e.org_id')
-            .whereRef('pe.employee_id', '=', 'e.id')
-            .where('pe.effective_from', '<=', todayIso)
-            .where(
-              parsed.kind === 'probation'
-                ? eb('pe.probation_end_on', 'is not', null)
-                : eb('pe.contract_type', '=', 'fixed_term'),
-            ),
-        ),
-      );
-    if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
-      empQuery = empQuery.where('e.legal_entity_id', '=', parsed.legalEntityId);
-    }
-    const employees = await empQuery.orderBy('e.id', 'asc').limit(500).execute();
-    if (employees.length === 0) return [];
-
-    const employeeIds = employees.map((e) => e.id);
-    const [employmentRows, reviewRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select([
-          'id',
-          'employee_id',
-          'effective_from',
-          'contract_type',
-          'contract_form',
-          'term_months',
-          'contract_end_on',
-          'fixed_term_sequence',
-          'probation_end_on',
-          'created_at',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', 'in', employeeIds)
-        .orderBy('effective_from', 'asc')
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .execute(),
-      parsed.kind === 'probation'
-        ? ctx.trx
-            .selectFrom('ludy_hr.probation_review')
-            .distinctOn('employee_id')
-            .select(['employee_id', 'decision', 'extended_until'])
-            .where('org_id', '=', ctx.orgId)
-            .where('employee_id', 'in', employeeIds)
-            .orderBy('employee_id', 'asc')
-            .orderBy('decided_at', 'desc')
-            .orderBy('created_at', 'desc')
-            .orderBy('id', 'desc')
-            .execute()
-        : Promise.resolve([]),
-    ]);
-
-    const rowsByEmp = new Map<string, typeof employmentRows>();
-    for (const row of employmentRows) {
-      const bucket = rowsByEmp.get(row.employee_id) ?? [];
-      bucket.push(row);
-      rowsByEmp.set(row.employee_id, bucket);
-    }
-    const reviewByEmp = new Map(reviewRows.map((r) => [r.employee_id, r]));
-
+    // Keyset-paginate active employees in bounded batches so eligible candidates past the first
+    // 500 UUIDs are never silently dropped (matching the SQL snapshot used by live sweeps).
+    const batchSize = 500;
+    const maxBatches = 20;
+    let lastEmployeeId: string | null = null;
     const out: HrFlowLifecycleCandidate[] = [];
-    for (const emp of employees) {
-      const empTerms = rowsByEmp.get(emp.id) ?? [];
-      const activeTerms = empTerms.filter((t) => iso(t.effective_from) <= todayIso);
-      const futureTerms = empTerms.filter((t) => iso(t.effective_from) > todayIso);
-      const latest = activeTerms[activeTerms.length - 1];
-      if (!latest) continue;
 
-      const effectiveFrom = iso(latest.effective_from);
-      if (parsed.kind === 'probation') {
-        if (latest.probation_end_on === null) continue;
-        const latestReview = reviewByEmp.get(emp.id);
-        if (latestReview && (latestReview.decision === 'pass' || latestReview.decision === 'terminate')) {
-          continue;
-        }
-        const dueDate =
-          latestReview?.decision === 'extend' && latestReview.extended_until
-            ? iso(latestReview.extended_until)
-            : iso(latest.probation_end_on);
-        if (dueDate > horizonEndIso) continue;
-        const convertedFuture = futureTerms.some(
-          (fut) => fut.probation_end_on === null && iso(fut.effective_from) > dueDate,
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      let empQuery = ctx.trx
+        .selectFrom('ludy_hr.payroll_employee as e')
+        .select(['e.id', 'e.legal_entity_id'])
+        .where('e.org_id', '=', ctx.orgId)
+        .where('e.status', '=', 'active')
+        .where('e.erased_at', 'is', null)
+        .where(legalEntityScopeSql('e.legal_entity_id'))
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_hr.payroll_employment as pe')
+              .select('pe.id')
+              .whereRef('pe.org_id', '=', 'e.org_id')
+              .whereRef('pe.employee_id', '=', 'e.id')
+              .where('pe.effective_from', '<=', todayIso)
+              .where(
+                parsed.kind === 'probation'
+                  ? eb('pe.probation_end_on', 'is not', null)
+                  : eb('pe.contract_type', '=', 'fixed_term'),
+              ),
+          ),
         );
-        if (convertedFuture) continue;
-        const dueCal = parseIsoCalendarDate(dueDate);
-        if (!dueCal) continue;
-        const daysLeft = diffCalendarDays(todayCal, dueCal);
-        out.push(
-          zHrFlowLifecycleCandidate.parse({
-            employeeId: emp.id,
-            employmentId: latest.id,
-            legalEntityId: emp.legal_entity_id,
-            effectiveFrom,
-            dueDate,
-            daysLeft,
-            daysLeftBucket: probationDaysLeftBucket(daysLeft),
-            contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
-            termMonths: latest.term_months,
-            fixedTermSequence: latest.fixed_term_sequence,
-            consecutiveFixedTermCount: 0,
-            latestProbationDecision: (latestReview?.decision as 'pass' | 'extend' | 'terminate' | undefined) ?? null,
-            art20CapReached: false,
-          }),
-        );
-      } else {
-        if (latest.contract_type !== 'fixed_term') continue;
-        const rawEnd = latest.contract_end_on ? iso(latest.contract_end_on) : null;
-        const dueDate =
-          rawEnd ??
-          (latest.term_months !== null
-            ? deriveFixedTermEndDateIso(effectiveFrom, latest.term_months)
-            : null);
-        if (!dueDate || dueDate > horizonEndIso) continue;
-        const renewedFuture = futureTerms.some((fut) => {
-          const futEnd = fut.contract_end_on ? iso(fut.contract_end_on) : null;
-          return (
-            fut.contract_type === 'indefinite' ||
-            futEnd !== rawEnd ||
-            iso(fut.effective_from) > dueDate
-          );
-        });
-        if (renewedFuture) continue;
-        const dueCal = parseIsoCalendarDate(dueDate);
-        if (!dueCal) continue;
-        const daysLeft = diffCalendarDays(todayCal, dueCal);
-        const art20 = analyzeContractRenewalHistory(
-          activeTerms.map((t) => ({
-            effectiveFrom: iso(t.effective_from),
-            contractType: t.contract_type as 'indefinite' | 'fixed_term' | 'none',
-            contractForm: (t.contract_form as 'written' | 'electronic' | 'oral' | null) ?? null,
-            termMonths: t.term_months,
-            contractEndOn: t.contract_end_on ? iso(t.contract_end_on) : null,
-            fixedTermSequence: t.fixed_term_sequence,
-            probationEndOn: t.probation_end_on ? iso(t.probation_end_on) : null,
-          })),
-        );
-        out.push(
-          zHrFlowLifecycleCandidate.parse({
-            employeeId: emp.id,
-            employmentId: latest.id,
-            legalEntityId: emp.legal_entity_id,
-            effectiveFrom,
-            dueDate,
-            daysLeft,
-            daysLeftBucket: contractDaysLeftBucket(daysLeft),
-            contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
-            termMonths: latest.term_months,
-            fixedTermSequence: latest.fixed_term_sequence ?? (art20.consecutiveFixedTermCount || 1),
-            consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
-            latestProbationDecision: null,
-            art20CapReached: art20.mustConvertToIndefinite,
-          }),
-        );
+      if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
+        empQuery = empQuery.where('e.legal_entity_id', '=', parsed.legalEntityId);
       }
+      if (lastEmployeeId !== null) {
+        empQuery = empQuery.where('e.id', '>', lastEmployeeId);
+      }
+      const employees = await empQuery.orderBy('e.id', 'asc').limit(batchSize).execute();
+      if (employees.length === 0) break;
+
+      const employeeIds = employees.map((e) => e.id);
+      const [employmentRows, reviewRows] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select([
+            'id',
+            'employee_id',
+            'effective_from',
+            'contract_type',
+            'contract_form',
+            'term_months',
+            'contract_end_on',
+            'fixed_term_sequence',
+            'probation_end_on',
+            'created_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', employeeIds)
+          .orderBy('effective_from', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.probation_review')
+          .distinctOn('employee_id')
+          .select([
+            'employee_id',
+            'decision',
+            'extended_until',
+            'probation_end_on',
+            'period_start',
+            'period_end',
+            'decided_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', employeeIds)
+          .orderBy('employee_id', 'asc')
+          .orderBy('decided_at', 'desc')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute(),
+      ]);
+
+      const rowsByEmp = new Map<string, typeof employmentRows>();
+      for (const row of employmentRows) {
+        const bucket = rowsByEmp.get(row.employee_id) ?? [];
+        bucket.push(row);
+        rowsByEmp.set(row.employee_id, bucket);
+      }
+      const reviewByEmp = new Map(reviewRows.map((r) => [r.employee_id, r]));
+
+      for (const emp of employees) {
+        const empTerms = rowsByEmp.get(emp.id) ?? [];
+        const activeTerms = empTerms.filter((t) => iso(t.effective_from) <= todayIso);
+        const futureTerms = empTerms.filter((t) => iso(t.effective_from) > todayIso);
+        const latest = activeTerms[activeTerms.length - 1];
+        if (!latest) continue;
+
+        const termsCreatedAsc = activeTerms.map((t) => ({
+          effectiveFrom: iso(t.effective_from),
+          probationEndOn: t.probation_end_on === null ? null : iso(t.probation_end_on),
+          createdAt: t.created_at instanceof Date ? t.created_at.toISOString() : String(t.created_at),
+        }));
+        const rawReview = reviewByEmp.get(emp.id);
+        const activeReview = isProbationReviewStillActive(rawReview, termsCreatedAsc)
+          ? rawReview
+          : undefined;
+
+        const effectiveFrom = iso(latest.effective_from);
+        if (parsed.kind === 'probation') {
+          if (latest.probation_end_on === null) continue;
+          if (activeReview && (activeReview.decision === 'pass' || activeReview.decision === 'terminate')) {
+            continue;
+          }
+          const dueDate =
+            activeReview?.decision === 'extend' && activeReview.extended_until
+              ? iso(activeReview.extended_until)
+              : iso(latest.probation_end_on);
+          if (dueDate > horizonEndIso) continue;
+          const convertedFuture = futureTerms.some(
+            (fut) => fut.probation_end_on === null && iso(fut.effective_from) > dueDate,
+          );
+          if (convertedFuture) continue;
+          const dueCal = parseIsoCalendarDate(dueDate);
+          if (!dueCal) continue;
+          const daysLeft = diffCalendarDays(todayCal, dueCal);
+          out.push(
+            zHrFlowLifecycleCandidate.parse({
+              employeeId: emp.id,
+              employmentId: latest.id,
+              legalEntityId: emp.legal_entity_id,
+              effectiveFrom,
+              dueDate,
+              daysLeft,
+              daysLeftBucket: probationDaysLeftBucket(daysLeft),
+              contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
+              termMonths: latest.term_months,
+              fixedTermSequence: latest.fixed_term_sequence,
+              consecutiveFixedTermCount: 0,
+              latestProbationDecision: (activeReview?.decision as 'pass' | 'extend' | 'terminate' | undefined) ?? null,
+              art20CapReached: false,
+            }),
+          );
+        } else {
+          if (latest.contract_type !== 'fixed_term') continue;
+          if (activeReview?.decision === 'terminate') continue;
+          const rawEnd = latest.contract_end_on ? iso(latest.contract_end_on) : null;
+          const dueDate =
+            rawEnd ??
+            (latest.term_months !== null
+              ? deriveFixedTermEndDateIso(effectiveFrom, latest.term_months)
+              : null);
+          if (!dueDate || dueDate > horizonEndIso) continue;
+          const renewedFuture = futureTerms.some((fut) => {
+            const futStart = iso(fut.effective_from);
+            if (fut.contract_type === 'indefinite' || futStart > dueDate) return true;
+            const futEnd = fut.contract_end_on
+              ? iso(fut.contract_end_on)
+              : fut.contract_type === 'fixed_term' && fut.term_months !== null
+                ? deriveFixedTermEndDateIso(futStart, fut.term_months)
+                : null;
+            return futEnd !== null && futEnd > dueDate;
+          });
+          if (renewedFuture) continue;
+          const dueCal = parseIsoCalendarDate(dueDate);
+          if (!dueCal) continue;
+          const daysLeft = diffCalendarDays(todayCal, dueCal);
+          const art20 = analyzeContractRenewalHistory(
+            activeTerms.map((t) => ({
+              effectiveFrom: iso(t.effective_from),
+              contractType: t.contract_type as 'indefinite' | 'fixed_term' | 'none',
+              contractForm: (t.contract_form as 'written' | 'electronic' | 'oral' | null) ?? null,
+              termMonths: t.term_months,
+              contractEndOn: t.contract_end_on ? iso(t.contract_end_on) : null,
+              fixedTermSequence: t.fixed_term_sequence,
+              probationEndOn: t.probation_end_on ? iso(t.probation_end_on) : null,
+            })),
+          );
+          out.push(
+            zHrFlowLifecycleCandidate.parse({
+              employeeId: emp.id,
+              employmentId: latest.id,
+              legalEntityId: emp.legal_entity_id,
+              effectiveFrom,
+              dueDate,
+              daysLeft,
+              daysLeftBucket: contractDaysLeftBucket(daysLeft),
+              contractType: latest.contract_type as 'indefinite' | 'fixed_term' | 'none',
+              termMonths: latest.term_months,
+              fixedTermSequence: latest.fixed_term_sequence ?? (art20.consecutiveFixedTermCount || 1),
+              consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+              latestProbationDecision: null,
+              art20CapReached: art20.mustConvertToIndefinite,
+            }),
+          );
+        }
+      }
+
+      if (employees.length < batchSize) break;
+      lastEmployeeId = employees[employees.length - 1]!.id;
     }
 
     out.sort((a, b) => {

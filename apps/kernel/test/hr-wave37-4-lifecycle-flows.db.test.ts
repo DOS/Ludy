@@ -745,5 +745,91 @@ suite('Wave 37-4 HR probation & contract expiry Ludy Flows (#13754)', () => {
     );
     expect(nullSweep2.candidates).toHaveLength(1);
     expect(nullSweep2.candidates[0]!.rawPayload.employeeId).toBe(contract1EmpId);
+
+    // Verify active 'terminate' probation review excludes fixed-term contract from both query and sweep,
+    // and NULL raw contract_end_on with a future term ending on the same derived date stays eligible.
+    let termRevEmpId = '';
+    let nullEndEmpId = '';
+    await admin(async (c) => {
+      termRevEmpId = await seedEmployee(c, {
+        orgId,
+        legalEntityId: entityA,
+        displayName: 'Terminated Probation Employee',
+        createdBy: owner,
+      });
+      await seedEmployment(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: termRevEmpId,
+        effectiveFrom: plusDays(-355),
+        contractType: 'fixed_term',
+        termMonths: 12,
+        contractEndOn: plusDays(10),
+        fixedTermSequence: 1,
+        probationEndOn: plusDays(-295),
+        createdBy: owner,
+      });
+      await c.query(
+        `INSERT INTO ludy_hr.probation_review (
+           org_id, legal_entity_id, employee_id, reviewer_user_id, probation_end_on,
+           period_start, period_end, decision, decided_at, created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $5, 'terminate', now(), $4)`,
+        [orgId, entityA, termRevEmpId, owner, plusDays(-295), plusDays(-355)],
+      );
+
+      // Fixed-term starting 364 days ago with termMonths = 12 -> derived dueDate = today + 0 (or -1 depending on month length).
+      // Use explicit 1-month window computed from DB make_interval so test is calendar-exact.
+      const { rows: [dates] } = await c.query<{ eff: string; derived_end: string }>(
+        `SELECT ($1::date - 20)::text AS eff, (($1::date - 20) + make_interval(months => 1) - make_interval(days => 1))::date::text AS derived_end`,
+        [todayIso],
+      );
+      nullEndEmpId = await seedEmployee(c, {
+        orgId,
+        legalEntityId: entityA,
+        displayName: 'Null Raw End Employee',
+        createdBy: owner,
+      });
+      await seedEmployment(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: nullEndEmpId,
+        effectiveFrom: dates!.eff,
+        contractType: 'fixed_term',
+        termMonths: 1,
+        contractEndOn: null,
+        fixedTermSequence: 1,
+        createdBy: owner,
+      });
+      await seedEmployment(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: nullEndEmpId,
+        effectiveFrom: plusDays(1),
+        contractType: 'fixed_term',
+        baseWage: '52000000',
+        termMonths: 1,
+        contractEndOn: dates!.derived_end,
+        fixedTermSequence: 1,
+        createdBy: owner,
+      });
+    });
+
+    const contractsAfter = await app.query<HrFlowLifecycleCandidate[]>(
+      'hr.flow.lifecycle_candidates',
+      { kind: 'contract', legalEntityId: entityA, horizonDays: 30, limit: 25 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(contractsAfter.map((c) => c.employeeId)).not.toContain(termRevEmpId);
+    expect(contractsAfter.map((c) => c.employeeId)).toContain(nullEndEmpId);
+
+    const sweepAfter = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: contractFlow.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    const sweptAfterIds = sweepAfter.candidates.map((c) => c.rawPayload.employeeId);
+    expect(sweptAfterIds).not.toContain(termRevEmpId);
+    expect(sweptAfterIds).toContain(nullEndEmpId);
   });
 });

@@ -15,7 +15,9 @@ CREATE OR REPLACE FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(
   p_horizon_days integer DEFAULT 60,
   p_limit integer DEFAULT 25,
   p_employee_id uuid DEFAULT NULL,
-  p_exclude_run_keys text[] DEFAULT NULL
+  p_exclude_run_keys text[] DEFAULT NULL,
+  p_after_due_date date DEFAULT NULL,
+  p_after_employee_id uuid DEFAULT NULL
 )
 RETURNS TABLE (
   employee_id uuid,
@@ -88,11 +90,34 @@ BEGIN
       SELECT DISTINCT ON (pr.employee_id)
         pr.employee_id,
         pr.decision,
-        pr.extended_until
+        pr.extended_until,
+        pr.probation_end_on,
+        pr.period_start,
+        pr.period_end,
+        pr.decided_at
       FROM ludy_hr.probation_review pr
       WHERE pr.org_id = v_org
         AND (p_employee_id IS NULL OR pr.employee_id = p_employee_id)
       ORDER BY pr.employee_id ASC, pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+    ),
+    active_rev AS (
+      SELECT
+        lr.employee_id,
+        lr.decision,
+        lr.extended_until
+      FROM latest_rev lr
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM ludy_hr.payroll_employment pe2
+        WHERE pe2.org_id = v_org
+          AND pe2.employee_id = lr.employee_id
+          AND pe2.effective_from <= p_as_of_date
+          AND pe2.probation_end_on IS NULL
+          AND (
+            pe2.effective_from > COALESCE(lr.extended_until, lr.probation_end_on, lr.period_end)
+            OR (lr.decided_at IS NOT NULL AND pe2.created_at > lr.decided_at AND pe2.effective_from > lr.period_start)
+          )
+      )
     ),
     eligible AS (
       SELECT
@@ -101,25 +126,25 @@ BEGIN
         e.legal_entity_id AS le_id,
         le.effective_from AS eff_from,
         CASE
-          WHEN lr.decision = 'extend' AND lr.extended_until IS NOT NULL THEN lr.extended_until
+          WHEN ar.decision = 'extend' AND ar.extended_until IS NOT NULL THEN ar.extended_until
           ELSE le.probation_end_on
         END AS target_due,
         le.contract_type AS c_type,
         le.term_months AS t_months,
         le.fixed_term_sequence AS f_seq,
-        lr.decision AS rev_decision
+        ar.decision AS rev_decision
       FROM ludy_hr.payroll_employee e
       JOIN latest_emp le
         ON le.employee_id = e.id
-      LEFT JOIN latest_rev lr
-        ON lr.employee_id = e.id
+      LEFT JOIN active_rev ar
+        ON ar.employee_id = e.id
       WHERE e.org_id = v_org
         AND e.status = 'active'
         AND e.erased_at IS NULL
         AND (p_legal_entity_id IS NULL OR e.legal_entity_id = p_legal_entity_id)
         AND (p_employee_id IS NULL OR e.id = p_employee_id)
         AND le.probation_end_on IS NOT NULL
-        AND (lr.decision IS NULL OR lr.decision NOT IN ('pass', 'terminate'))
+        AND (ar.decision IS NULL OR ar.decision NOT IN ('pass', 'terminate'))
     ),
     filtered AS (
       SELECT
@@ -134,6 +159,11 @@ BEGIN
         END AS bucket
       FROM eligible el
       WHERE (p_employee_id IS NOT NULL OR el.target_due <= (p_as_of_date + v_horizon))
+        AND (
+          p_after_due_date IS NULL
+          OR el.target_due > p_after_due_date
+          OR (el.target_due = p_after_due_date AND (p_after_employee_id IS NULL OR el.emp_id > p_after_employee_id))
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM ludy_hr.payroll_employment fut
@@ -190,6 +220,38 @@ BEGIN
         AND (p_employee_id IS NULL OR pe.employee_id = p_employee_id)
       ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
     ),
+    latest_rev AS (
+      SELECT DISTINCT ON (pr.employee_id)
+        pr.employee_id,
+        pr.decision,
+        pr.extended_until,
+        pr.probation_end_on,
+        pr.period_start,
+        pr.period_end,
+        pr.decided_at
+      FROM ludy_hr.probation_review pr
+      WHERE pr.org_id = v_org
+        AND (p_employee_id IS NULL OR pr.employee_id = p_employee_id)
+      ORDER BY pr.employee_id ASC, pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+    ),
+    active_rev AS (
+      SELECT
+        lr.employee_id,
+        lr.decision
+      FROM latest_rev lr
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM ludy_hr.payroll_employment pe2
+        WHERE pe2.org_id = v_org
+          AND pe2.employee_id = lr.employee_id
+          AND pe2.effective_from <= p_as_of_date
+          AND pe2.probation_end_on IS NULL
+          AND (
+            pe2.effective_from > COALESCE(lr.extended_until, lr.probation_end_on, lr.period_end)
+            OR (lr.decided_at IS NOT NULL AND pe2.created_at > lr.decided_at AND pe2.effective_from > lr.period_start)
+          )
+      )
+    ),
     eligible AS (
       SELECT
         e.id AS emp_id,
@@ -198,7 +260,6 @@ BEGIN
         le.effective_from AS eff_from,
         le.contract_type AS c_type,
         le.term_months AS t_months,
-        le.contract_end_on AS raw_end_on,
         COALESCE(
           le.contract_end_on,
           CASE
@@ -211,12 +272,15 @@ BEGIN
       FROM ludy_hr.payroll_employee e
       JOIN latest_emp le
         ON le.employee_id = e.id
+      LEFT JOIN active_rev ar
+        ON ar.employee_id = e.id
       WHERE e.org_id = v_org
         AND e.status = 'active'
         AND e.erased_at IS NULL
         AND (p_legal_entity_id IS NULL OR e.legal_entity_id = p_legal_entity_id)
         AND (p_employee_id IS NULL OR e.id = p_employee_id)
         AND le.contract_type = 'fixed_term'
+        AND (ar.decision IS NULL OR ar.decision <> 'terminate')
     ),
     filtered AS (
       SELECT
@@ -231,6 +295,11 @@ BEGIN
       FROM eligible el
       WHERE el.target_due IS NOT NULL
         AND (p_employee_id IS NOT NULL OR el.target_due <= (p_as_of_date + v_horizon))
+        AND (
+          p_after_due_date IS NULL
+          OR el.target_due > p_after_due_date
+          OR (el.target_due = p_after_due_date AND (p_after_employee_id IS NULL OR el.emp_id > p_after_employee_id))
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM ludy_hr.payroll_employment fut
@@ -239,8 +308,15 @@ BEGIN
             AND fut.effective_from > p_as_of_date
             AND (
               fut.contract_type = 'indefinite'
-              OR fut.contract_end_on IS DISTINCT FROM el.raw_end_on
               OR fut.effective_from > el.target_due
+              OR COALESCE(
+                fut.contract_end_on,
+                CASE
+                  WHEN fut.contract_type = 'fixed_term' AND fut.term_months IS NOT NULL
+                    THEN (fut.effective_from + pg_catalog.make_interval(months => fut.term_months) - pg_catalog.make_interval(days => 1))::date
+                  ELSE NULL::date
+                END
+              ) > el.target_due
             )
         )
     )
@@ -353,7 +429,7 @@ BEGIN
   END LOOP;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[])
+REVOKE ALL ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[], date, uuid)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -367,11 +443,11 @@ BEGIN
         OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[]) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[], date, uuid) FROM %I',
       v_role
     );
   END LOOP;
 END $$;
 
-GRANT EXECUTE ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[])
+GRANT EXECUTE ON FUNCTION ludy_hr.flow_lifecycle_candidates_snapshot(text, date, uuid, integer, integer, uuid, text[], date, uuid)
   TO ludy_worker;

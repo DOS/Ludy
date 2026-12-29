@@ -2942,7 +2942,7 @@ async function hydrateTriggerSnapshot(
     case 'hr.contract.expiring_soon': {
       const employeeId = ref.ids.employeeId ?? ref.recordId;
       if (!employeeId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const kind = eventType === 'hr.probation.ending_soon' ? 'probation' : 'contract';
+      const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
       const asOfDate = vietnamDateIso(new Date());
       // Strictly non-PII worker snapshot (zero names, salary, CCCD, BHXH, or bank accounts).
       const { rows } = await sql<HrLifecycleSnapshotRow>`
@@ -7503,70 +7503,112 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 2000`.execute(ctx.trx);
+          LIMIT 500`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const { rows: lifecycleRows } = await sql<HrLifecycleSnapshotRow>`
-          SELECT
-            employee_id,
-            employment_id,
-            legal_entity_id,
-            effective_from,
-            due_date,
-            days_left,
-            contract_type,
-            term_months,
-            fixed_term_sequence,
-            consecutive_fixed_term_count,
-            latest_probation_decision,
-            art20_cap_reached
-          FROM ludy_hr.flow_lifecycle_candidates_snapshot(
-            ${isProbation ? 'probation' : 'contract'}::text,
-            ${clock.date}::date,
-            ${flow.legal_entity_id}::uuid,
-            ${horizonDays}::integer,
-            ${effectiveLimit}::integer,
-            NULL::uuid,
-            ${excludeRunKeys.length > 0 ? sql.val(excludeRunKeys) : null}::text[]
-          )`.execute(ctx.trx);
-        for (const row of lifecycleRows) {
-          if (candidates.length >= effectiveLimit) break;
-          const dueDate = normalizeSqlDateIso(row.due_date);
-          const daysLeft = Number(row.days_left);
-          const bucket = isProbation
-            ? probationDaysLeftBucketOf(daysLeft)
-            : contractDaysLeftBucketOf(daysLeft);
-          const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: triggerEvent,
-            idempotencyKey,
-            rawPayload: isProbation
-              ? {
-                  employeeId: row.employee_id,
-                  employmentId: row.employment_id,
-                  legalEntityId: row.legal_entity_id,
-                  dueDate,
-                  daysLeft,
-                  daysLeftBucket: bucket,
-                }
-              : {
-                  employeeId: row.employee_id,
-                  employmentId: row.employment_id,
-                  legalEntityId: row.legal_entity_id,
-                  dueDate,
-                  daysLeft,
-                  daysLeftBucket: bucket,
-                  fixedTermSequence: row.fixed_term_sequence,
-                  consecutiveFixedTermCount: Number(row.consecutive_fixed_term_count),
-                  art20CapReached: row.art20_cap_reached === true,
-                },
+        const excludeSet = new Set(excludeRunKeys);
+        // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
+        // so large backlogs of overdue employees can never starve newer eligible candidates.
+        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const maxPages = 20;
+        let afterDueDate: string | null = null;
+        let afterEmployeeId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const { rows: lifecycleRows } = await sql<HrLifecycleSnapshotRow>`
+            SELECT
+              employee_id,
+              employment_id,
+              legal_entity_id,
+              effective_from,
+              due_date,
+              days_left,
+              contract_type,
+              term_months,
+              fixed_term_sequence,
+              consecutive_fixed_term_count,
+              latest_probation_decision,
+              art20_cap_reached
+            FROM ludy_hr.flow_lifecycle_candidates_snapshot(
+              ${isProbation ? 'probation' : 'contract'}::text,
+              ${clock.date}::date,
+              ${flow.legal_entity_id}::uuid,
+              ${horizonDays}::integer,
+              ${pageSize}::integer,
+              NULL::uuid,
+              ${excludeRunKeys.length > 0 ? sql.val(excludeRunKeys) : null}::text[],
+              ${afterDueDate}::date,
+              ${afterEmployeeId}::uuid
+            )`.execute(ctx.trx);
+          if (lifecycleRows.length === 0) break;
+
+          const pageEntries = lifecycleRows.map((row) => {
+            const dueDate = normalizeSqlDateIso(row.due_date);
+            const daysLeft = Number(row.days_left);
+            const bucket = isProbation
+              ? probationDaysLeftBucketOf(daysLeft)
+              : contractDaysLeftBucketOf(daysLeft);
+            const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
+            return { row, dueDate, daysLeft, bucket, idempotencyKey };
           });
+
+          const checkKeys = pageEntries
+            .map((e) => e.idempotencyKey)
+            .filter((k) => !excludeSet.has(k.slice(keyPrefix.length).toLowerCase()));
+          const existingOnPage = new Set<string>();
+          if (checkKeys.length > 0) {
+            const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+              SELECT r.idempotency_key
+              FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+            for (const f of foundRuns) existingOnPage.add(f.idempotency_key);
+          }
+
+          for (const entry of pageEntries) {
+            if (candidates.length >= effectiveLimit) break;
+            if (
+              excludeSet.has(entry.idempotencyKey.slice(keyPrefix.length).toLowerCase()) ||
+              existingOnPage.has(entry.idempotencyKey)
+            ) {
+              continue;
+            }
+            const { row, dueDate, daysLeft, bucket, idempotencyKey } = entry;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: triggerEvent,
+              idempotencyKey,
+              rawPayload: isProbation
+                ? {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                  }
+                : {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                    fixedTermSequence: row.fixed_term_sequence,
+                    consecutiveFixedTermCount: Number(row.consecutive_fixed_term_count),
+                    art20CapReached: row.art20_cap_reached === true,
+                  },
+            });
+          }
+
+          if (lifecycleRows.length < pageSize) break;
+          const last = lifecycleRows[lifecycleRows.length - 1]!;
+          afterDueDate = normalizeSqlDateIso(last.due_date);
+          afterEmployeeId = last.employee_id;
         }
         break;
       }
