@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Linear Visual Step Builder Sheet (Trigger -> Safe Conditions DSL -> Ordered Steps 1..8) with inline Dry-Run preview (#13542, Refs #13365).
-import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   BUILTIN_PROJECT_TEMPLATE_KEYS,
@@ -32,8 +33,9 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText, Field } from '../ui.tsx';
-import { client, errorMessage } from '../../lib/api.ts';
+import { ErrorText, Field, type FieldControl } from '../ui.tsx';
+import { client, errorMessage, orpc } from '../../lib/api.ts';
+import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import {
   BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
   FLOW_ACTION_CATALOG,
@@ -454,13 +456,171 @@ export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] 
   });
 }
 
-function StepConfigFields({
+export interface FlowPickerOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface FlowPickerGroup {
+  readonly options: readonly FlowPickerOption[];
+  readonly loading: boolean;
+  readonly moduleOff?: boolean | undefined;
+  readonly hasError?: boolean | undefined;
+  readonly truncated?: boolean | undefined;
+}
+
+export interface FlowBuilderPickerData {
+  readonly channels: FlowPickerGroup;
+  readonly projects: FlowPickerGroup;
+  readonly stages: FlowPickerGroup;
+  readonly members: FlowPickerGroup;
+}
+
+const EMPTY_PICKER_GROUP: FlowPickerGroup = { options: [], loading: false };
+const EMPTY_PICKER_DATA: FlowBuilderPickerData = {
+  channels: EMPTY_PICKER_GROUP,
+  projects: EMPTY_PICKER_GROUP,
+  stages: EMPTY_PICKER_GROUP,
+  members: EMPTY_PICKER_GROUP,
+};
+
+const TRIGGER_TARGET_FIELDS: Readonly<
+  Record<'project' | 'stage' | 'member', ReadonlyArray<{ field: string; labelKey: string }>>
+> = {
+  project: [
+    { field: 'task.projectId', labelKey: 'taskProject' },
+    { field: 'budget.projectId', labelKey: 'budgetProject' },
+  ],
+  stage: [{ field: 'deal.stageId', labelKey: 'dealStage' }],
+  member: [
+    { field: 'deal.ownerUserId', labelKey: 'dealOwner' },
+    { field: 'booking.hostUserId', labelKey: 'bookingHost' },
+    { field: 'leave.employeeUserId', labelKey: 'leaveEmployee' },
+  ],
+};
+
+function getTriggerTargetOptions(
+  triggerEvent: FlowTriggerEvent | undefined,
+  kind: 'project' | 'stage' | 'member',
+  t: ReturnType<typeof useTranslations<'aiFlowsPage'>>,
+): FlowPickerOption[] {
+  if (!triggerEvent) return [];
+  const meta = FLOW_TRIGGER_CATALOG[triggerEvent];
+  if (!meta) return [];
+  const available = new Set(meta.fields.map((f) => f.key));
+  const result: FlowPickerOption[] = [];
+  for (const item of TRIGGER_TARGET_FIELDS[kind]) {
+    if (!available.has(item.field)) continue;
+    result.push({
+      id: `{{trigger.${item.field}}}`,
+      label: t(`builder.pickers.triggerTokens.${item.labelKey}` as never),
+    });
+  }
+  return result;
+}
+
+export function FlowTargetPicker({
+  ctrl,
+  value,
+  group,
+  triggerOptions = [],
+  placeholder,
+  emptyLabel,
+  moduleOffLabel,
+  testId,
+  onChange,
+}: {
+  ctrl: FieldControl;
+  value: string;
+  group: FlowPickerGroup;
+  triggerOptions?: readonly FlowPickerOption[] | undefined;
+  placeholder: string;
+  emptyLabel: string;
+  moduleOffLabel?: string | undefined;
+  testId: string;
+  onChange: (nextValue: string) => void;
+}) {
+  const t = useTranslations('aiFlowsPage');
+  const trimmed = value.trim();
+  const matched = trimmed
+    ? [...triggerOptions, ...group.options].find((opt) => opt.id.toLowerCase() === trimmed.toLowerCase())
+    : undefined;
+  const selectValue = matched ? matched.id : trimmed;
+  const hasCustomValue = trimmed.length > 0 && !matched;
+  const hasAnyOptions = triggerOptions.length > 0 || group.options.length > 0;
+
+  const blankLabel = group.loading
+    ? t('builder.pickers.loading')
+    : group.moduleOff && moduleOffLabel && triggerOptions.length === 0
+      ? moduleOffLabel
+      : group.hasError && triggerOptions.length === 0
+        ? t('builder.pickers.loadFailed')
+        : !hasAnyOptions
+          ? emptyLabel
+          : placeholder;
+
+  return (
+    <div>
+      <NativeSelect
+        {...ctrl}
+        className="w-full"
+        value={selectValue}
+        data-testid={testId}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <NativeSelectOption value="">{blankLabel}</NativeSelectOption>
+        {hasCustomValue && (
+          <NativeSelectOption value={trimmed}>
+            {t('builder.pickers.customValue', { value: trimmed })}
+          </NativeSelectOption>
+        )}
+        {triggerOptions.length > 0 ? (
+          <>
+            <NativeSelectOptGroup label={t('builder.pickers.fromTriggerGroup')}>
+              {triggerOptions.map((opt) => (
+                <NativeSelectOption key={opt.id} value={opt.id}>
+                  {opt.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
+            {group.options.length > 0 && (
+              <NativeSelectOptGroup label={t('builder.pickers.workspaceGroup')}>
+                {group.options.map((opt) => (
+                  <NativeSelectOption key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelectOptGroup>
+            )}
+          </>
+        ) : (
+          group.options.map((opt) => (
+            <NativeSelectOption key={opt.id} value={opt.id}>
+              {opt.label}
+            </NativeSelectOption>
+          ))
+        )}
+      </NativeSelect>
+      {group.truncated && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid={`${testId}-truncated`}>
+          {t('builder.pickers.truncatedNotice', { count: group.options.length })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function StepConfigFields({
   step,
   index,
+  triggerEvent,
+  pickers = EMPTY_PICKER_DATA,
   onConfigChange,
 }: {
   step: FlowStep;
   index: number;
+  triggerEvent?: FlowTriggerEvent | undefined;
+  pickers?: FlowBuilderPickerData | undefined;
   onConfigChange: (nextConfig: Record<string, unknown>) => void;
 }) {
   const t = useTranslations('aiFlowsPage');
@@ -499,11 +659,16 @@ function StepConfigFields({
         <div className="grid gap-3 sm:grid-cols-2">
           <Field id={`step-${index}-projectId`} label={t('builder.fields.projectId')}>
             {(ctrl) => (
-              <Input
-                {...ctrl}
+              <FlowTargetPicker
+                ctrl={ctrl}
                 value={readStr('projectId')}
-                placeholder={t('builder.fields.uuidPlaceholder')}
-                onChange={(e) => setStr('projectId', e.target.value)}
+                group={pickers.projects}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'project', t)}
+                placeholder={t('builder.pickers.selectProject')}
+                emptyLabel={t('builder.pickers.noProjects')}
+                moduleOffLabel={t('builder.pickers.projectsOff')}
+                testId={`step-${index}-project-picker`}
+                onChange={(nextValue) => setStr('projectId', nextValue)}
               />
             )}
           </Field>
@@ -567,11 +732,15 @@ function StepConfigFields({
         <div className="space-y-3">
           <Field id={`step-${index}-channelId`} label={t('builder.fields.channelId')}>
             {(ctrl) => (
-              <Input
-                {...ctrl}
+              <FlowTargetPicker
+                ctrl={ctrl}
                 value={readStr('channelId')}
-                placeholder={t('builder.fields.uuidPlaceholder')}
-                onChange={(e) => setStr('channelId', e.target.value)}
+                group={pickers.channels}
+                placeholder={t('builder.pickers.selectChannel')}
+                emptyLabel={t('builder.pickers.noChannels')}
+                moduleOffLabel={t('builder.pickers.messengerOff')}
+                testId={`step-${index}-channel-picker`}
+                onChange={(nextValue) => setStr('channelId', nextValue)}
               />
             )}
           </Field>
@@ -865,11 +1034,16 @@ function StepConfigFields({
           </Field>
           <Field id={`step-${index}-stageId`} label={t('builder.fields.stageId')}>
             {(ctrl) => (
-              <Input
-                {...ctrl}
+              <FlowTargetPicker
+                ctrl={ctrl}
                 value={readStr('stageId')}
-                placeholder={t('builder.fields.uuidPlaceholder')}
-                onChange={(e) => setStr('stageId', e.target.value)}
+                group={pickers.stages}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'stage', t)}
+                placeholder={t('builder.pickers.selectStage')}
+                emptyLabel={t('builder.pickers.noStages')}
+                moduleOffLabel={t('builder.pickers.crmOff')}
+                testId={`step-${index}-stage-picker`}
+                onChange={(nextValue) => setStr('stageId', nextValue)}
               />
             )}
           </Field>
@@ -891,11 +1065,15 @@ function StepConfigFields({
           </Field>
           <Field id={`step-${index}-assigneeUserId`} label={t('builder.fields.assigneeUserId')}>
             {(ctrl) => (
-              <Input
-                {...ctrl}
+              <FlowTargetPicker
+                ctrl={ctrl}
                 value={readStr('assigneeUserId')}
-                placeholder={t('builder.fields.uuidPlaceholder')}
-                onChange={(e) => setStr('assigneeUserId', e.target.value)}
+                group={pickers.members}
+                triggerOptions={getTriggerTargetOptions(triggerEvent, 'member', t)}
+                placeholder={t('builder.pickers.selectMember')}
+                emptyLabel={t('builder.pickers.noMembers')}
+                testId={`step-${index}-member-picker`}
+                onChange={(nextValue) => setStr('assigneeUserId', nextValue)}
               />
             )}
           </Field>
@@ -952,6 +1130,9 @@ export function FlowBuilderSheet({
 }) {
   const t = useTranslations('aiFlowsPage');
   const common = useTranslations('common');
+  useModulesVersion();
+  const activeModules = installedModules();
+  const activeModuleSet = useMemo(() => new Set(activeModules), [activeModules]);
 
   const [name, setName] = useState(initial.name);
   const [description, setDescription] = useState(initial.description);
@@ -972,6 +1153,128 @@ export function FlowBuilderSheet({
   const [dryRunError, setDryRunError] = useState<unknown>(null);
   const [dryRunResult, setDryRunResult] = useState<FlowDryRunResult | null>(null);
   const dryRunSeqRef = useRef(0);
+
+  const messengerOn = activeModuleSet.has('messenger');
+  const projectsOn = activeModuleSet.has('projects');
+  const crmOn = activeModuleSet.has('crm');
+
+  const hasChannelStep = steps.some((s) => s.actionType === 'messenger.message.system_post');
+  const hasProjectStep = steps.some((s) => s.actionType === 'projects.flow.create_task');
+  const hasStageStep = steps.some((s) => s.actionType === 'crm.flow.move_deal');
+  const hasMemberStep = steps.some((s) => s.actionType === 'kernel.flow.assign_conversation');
+
+  const publicChannelsQuery = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { kind: 'public', limit: 100 } }),
+    enabled: open && messengerOn && hasChannelStep,
+  });
+  const privateChannelsQuery = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { kind: 'private', limit: 100 } }),
+    enabled: open && messengerOn && hasChannelStep,
+  });
+  const projectsQuery = useQuery({
+    ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 200 } }),
+    enabled: open && projectsOn && hasProjectStep,
+  });
+  const pipelinesQuery = useQuery({
+    ...orpc.crm.pipeline.list.queryOptions({ input: {} }),
+    enabled: open && crmOn && hasStageStep,
+  });
+  const stagesQuery = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
+    enabled: open && crmOn && hasStageStep,
+  });
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: open && hasMemberStep,
+  });
+
+  const pickerData: FlowBuilderPickerData = useMemo(() => {
+    const channelMap = new Map<string, FlowPickerOption>();
+    for (const c of [...(publicChannelsQuery.data ?? []), ...(privateChannelsQuery.data ?? [])]) {
+      if (c.archivedAt !== null || c.kind === 'dm' || !c.isMember || channelMap.has(c.id)) continue;
+      channelMap.set(c.id, {
+        id: c.id,
+        label:
+          c.kind === 'private'
+            ? `#${c.name} (${t('builder.pickers.privateChannel')})`
+            : `#${c.name}`,
+      });
+    }
+    const channelOptions = [...channelMap.values()];
+
+    const activePipelines = pipelinesQuery.data ?? [];
+    const activePipelineById = new Map(activePipelines.map((p) => [p.id, p.name]));
+    const multiPipeline = activePipelineById.size > 1;
+    const stageOptions: FlowPickerOption[] = pipelinesQuery.data
+      ? (stagesQuery.data ?? [])
+          .filter((s) => !s.pipelineId || activePipelineById.has(s.pipelineId))
+          .map((s) => {
+            const pipelineName = s.pipelineId ? activePipelineById.get(s.pipelineId) : undefined;
+            return {
+              id: s.id,
+              label: multiPipeline && pipelineName ? `${pipelineName} / ${s.name}` : s.name,
+            };
+          })
+      : [];
+
+    return {
+      channels: {
+        options: channelOptions,
+        loading: publicChannelsQuery.isLoading || privateChannelsQuery.isLoading,
+        moduleOff: !messengerOn,
+        hasError: (publicChannelsQuery.isError || privateChannelsQuery.isError) && channelOptions.length === 0,
+      },
+      projects: {
+        options: (projectsQuery.data?.projects ?? []).map((p) => ({
+          id: p.id,
+          label: p.name,
+        })),
+        loading: projectsQuery.isLoading,
+        moduleOff: !projectsOn,
+        hasError: projectsQuery.isError,
+        truncated: projectsQuery.data?.truncated === true,
+      },
+      stages: {
+        options: stageOptions,
+        loading: stagesQuery.isLoading || pipelinesQuery.isLoading,
+        moduleOff: !crmOn,
+        hasError: stagesQuery.isError || pipelinesQuery.isError,
+      },
+      members: {
+        options: (orgQuery.data?.members ?? [])
+          .filter((m) => m.role !== 'viewer')
+          .map((m) => ({
+            id: m.userId,
+            label: m.displayName ? `${m.displayName} (${m.email})` : m.email,
+          })),
+        loading: orgQuery.isLoading,
+        hasError: orgQuery.isError,
+      },
+    };
+  }, [
+    publicChannelsQuery.data,
+    publicChannelsQuery.isLoading,
+    publicChannelsQuery.isError,
+    privateChannelsQuery.data,
+    privateChannelsQuery.isLoading,
+    privateChannelsQuery.isError,
+    messengerOn,
+    projectsQuery.data,
+    projectsQuery.isLoading,
+    projectsQuery.isError,
+    projectsOn,
+    pipelinesQuery.data,
+    pipelinesQuery.isLoading,
+    pipelinesQuery.isError,
+    stagesQuery.data,
+    stagesQuery.isLoading,
+    stagesQuery.isError,
+    crmOn,
+    orgQuery.data,
+    orgQuery.isLoading,
+    orgQuery.isError,
+    t,
+  ]);
 
   function invalidateDryRun() {
     dryRunSeqRef.current += 1;
@@ -1624,6 +1927,8 @@ export function FlowBuilderSheet({
                     <StepConfigFields
                       step={step}
                       index={idx}
+                      triggerEvent={triggerEvent}
+                      pickers={pickerData}
                       onConfigChange={(nextConfig) =>
                         setSteps((prev) =>
                           prev.map((s, i) => (i === idx ? { ...s, config: nextConfig } : s)),
