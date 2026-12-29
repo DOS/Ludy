@@ -5,6 +5,7 @@ import {
   detectR2R3ActionIntent,
   extractCoworkerPrompt,
   extractCoworkerSegment,
+  extractCoworkerSegmentInfo,
   stripCompletedEventContext,
 } from '../src/coworker-mention.ts';
 import { detectVyMention, extractVyPrompt } from '../src/vy-mention.ts';
@@ -1098,5 +1099,42 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R2',
       category: 'outbound',
     });
+
+    // Shared mention runs followed by a deferable suffix clause stay grouped instead of splitting early.
+    for (const sep of [' và ', ', ', ' ']) {
+      const sharedBeforeSuffixMsg = `Tóm tắt doanh thu @Vy${sep}@Ly; chuyển khoản 5 triệu @Dy`;
+      expect(extractCoworkerSegment(sharedBeforeSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(sharedBeforeSuffixMsg, 'finance')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(sharedBeforeSuffixMsg, 'sales')).toBe('chuyển khoản 5 triệu');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedBeforeSuffixMsg, 'finance'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(sharedBeforeSuffixMsg, 'sales'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Payee or bank qualifiers mid-chain keep the suffix deferral aligned with the acting coworker.
+    for (const qual of ['cho ABC', 'qua Vietcombank']) {
+      const midChainQualMsg = `Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly ${qual}; gửi báo giá @Dy`;
+      expect(extractCoworkerSegment(midChainQualMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(midChainQualMsg, 'finance')).toBe(`chuyển khoản 5 triệu; ${qual}`);
+      expect(extractCoworkerSegment(midChainQualMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(midChainQualMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(midChainQualMsg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Newline-terminated completed-event context stays in prompt and is excluded from classificationText.
+    const newlinePaidMsg = 'Khách ABC đã thanh toán\n@Ly và @Dy kiểm tra công nợ';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(newlinePaidMsg, key);
+      expect(info.prompt).toBe('Khách ABC đã thanh toán; kiểm tra công nợ');
+      expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
+    }
   });
 });

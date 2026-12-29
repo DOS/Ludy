@@ -540,12 +540,20 @@ function isGreetingOrBareVerb(text: string): boolean {
 
 const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;
 
-function stripLeadingContinuation(rawBetween: string): { rest: string; leadMod: string } {
+function stripLeadingContinuation(
+  rawBetween: string,
+  allowQualifier = false,
+): { rest: string; leadMod: string } {
   const breakMatch = rawBetween.match(/[;\n,]|[.!?](?=\s|$)/);
   const breakIdx = breakMatch?.index ?? -1;
   if (breakIdx > 0) {
     const candidate = cleanSegmentText(rawBetween.slice(0, breakIdx));
-    if (candidate.length > 0 && (isContinuationTail(candidate) || isTrivialOrClosingRemark(candidate))) {
+    if (
+      candidate.length > 0 &&
+      (isContinuationTail(candidate) ||
+        isTrivialOrClosingRemark(candidate) ||
+        (allowQualifier && isKnownQualifierTail(candidate)))
+    ) {
       return { rest: rawBetween.slice(breakIdx), leadMod: candidate };
     }
   }
@@ -608,24 +616,29 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   return false;
 }
 
+export interface CoworkerSegmentInfo {
+  readonly prompt: string;
+  readonly classificationText: string;
+}
+
 /**
- * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
- * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
- * Adjacent mentions sharing one instruction ("@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá") are grouped together and
- * bounded at the next non-adjacent coworker mention instead of falling back to the full message.
+ * Extracts the prompt segment scoped specifically to `coworkerKey` along with a separate
+ * `classificationText` for R2/R3 intent gating (excluding completed-event context sentences
+ * without ever removing customer, amount, or event context from `prompt`).
  */
-export function extractCoworkerSegment(
+export function extractCoworkerSegmentInfo(
   body: string,
   coworkerKey: MessengerCoworkerKey,
   customNames?: CoworkerCustomNames,
   excludeNames?: ReadonlySet<string>,
-): string {
+): CoworkerSegmentInfo {
   const nfc = body.normalize('NFC');
   const stripped = stripMarkdownCode(nfc);
   const allSpans = scanCoworkerMentions(stripped, MESSENGER_COWORKER_KEYS, customNames, excludeNames);
   const distinctKeys = new Set(allSpans.map((s) => s.key));
   if (distinctKeys.size <= 1) {
-    return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
+    const prompt = extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
+    return { prompt, classificationText: prompt };
   }
 
   // Precompute connector-only adjacent run ends and trailing slices once in O(n) to avoid quadratic rescans.
@@ -636,21 +649,29 @@ export function extractCoworkerSegment(
     const gap = nfc.slice(allSpans[i]!.end, allSpans[i + 1]!.start);
     runEndFrom[i] = isConnectorOnlyGap(cleanSegmentText(gap)) ? runEndFrom[i + 1]! : i;
   }
-  const runTrailingFrom = (startIdx: number): string => {
-    const endIdx = runEndFrom[startIdx]!;
-    const after = allSpans[endIdx + 1];
-    return cleanSegmentText(nfc.slice(allSpans[endIdx]!.end, after ? after.start : nfc.length));
-  };
+
+  // Memoize suffix-chain deferability by (spanIdx, prevClauseIsAction) so the entire scan remains O(n).
+  const canDeferCache = new Map<number, boolean>();
 
   // Choose the split boundary across the whole run by strongest last separator tier:
   // tier 2: ';' or '\n', tier 1: ',', 'và', 'and', '&', '/', '+', '-', tier 0: plain space.
-  const chooseRunSplitIdx = (
+  function chooseRunSplitIdx(
     startIdx: number,
     endIdx: number,
     runLeadingIsAction: boolean,
-    tailText: string,
-  ): number => {
+    rawTail: string,
+  ): number {
     if (startIdx >= endIdx) return endIdx;
+    const { rest: tailRest } = stripLeadingContinuation(rawTail, runLeadingIsAction);
+    // Keep the run together when a deferable suffix clause belongs to the next coworker mention.
+    if (
+      /^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(tailRest) &&
+      endIdx + 1 < nSpans &&
+      canDeferSuffixChain(endIdx, runLeadingIsAction)
+    ) {
+      return endIdx;
+    }
+    const tailText = cleanSegmentText(rawTail);
     const tailIsTrivial = isTrivialOrClosingRemark(tailText.replace(/^[.!?\s]+/, ''));
     if (tailIsTrivial || isContinuationTail(tailText)) return endIdx;
     const tailHasRisk = detectR2R3ActionIntent(tailText) !== null;
@@ -683,27 +704,28 @@ export function extractCoworkerSegment(
       return lastAny;
     }
     return endIdx;
-  };
+  }
 
-  // Memoize suffix-chain deferability by span index so the entire scan remains O(n).
-  const canDeferCache = new Map<number, boolean>();
-  const canDeferSuffixChain = (fromEndIdx: number): boolean => {
-    const cached = canDeferCache.get(fromEndIdx);
+  function canDeferSuffixChain(fromEndIdx: number, fromIsAction: boolean): boolean {
+    const cacheKey = fromEndIdx * 2 + (fromIsAction ? 1 : 0);
+    const cached = canDeferCache.get(cacheKey);
     if (cached !== undefined) return cached;
 
     const visited: number[] = [];
     let curEnd = fromEndIdx;
+    let curIsAction = fromIsAction;
     let result = false;
     while (curEnd + 1 < nSpans) {
-      const prior = canDeferCache.get(curEnd);
+      const curKey = curEnd * 2 + (curIsAction ? 1 : 0);
+      const prior = canDeferCache.get(curKey);
       if (prior !== undefined) {
         result = prior;
         break;
       }
-      visited.push(curEnd);
+      visited.push(curKey);
 
       const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
-      const { rest: rawBetween } = stripLeadingContinuation(rawBetweenFull);
+      const { rest: rawBetween } = stripLeadingContinuation(rawBetweenFull, curIsAction);
       const cleanedBetween = cleanSegmentText(rawBetween).replace(/^[.!?,:\s]+/, '').trim();
       const startsWithHardBreak = /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawBetween);
       const startsWithComma = /^\s*,/.test(rawBetween);
@@ -721,8 +743,10 @@ export function extractCoworkerSegment(
         if (!isConnectorOnlyGap(cleanSegmentText(gap))) break;
         nextEnd += 1;
       }
+      const nextAfterMax = allSpans[nextEnd + 1];
+      const rawAfterMax = nfc.slice(allSpans[nextEnd]!.end, nextAfterMax ? nextAfterMax.start : nfc.length);
       if (betweenIsAction && nextEnd > curEnd + 1) {
-        nextEnd = chooseRunSplitIdx(curEnd + 1, nextEnd, true, runTrailingFrom(curEnd + 1));
+        nextEnd = chooseRunSplitIdx(curEnd + 1, nextEnd, true, rawAfterMax);
       }
       const nextAfter = allSpans[nextEnd + 1];
       // Do not defer across a clause break (",", ";", newline, ".!?") right before the next mention
@@ -741,13 +765,15 @@ export function extractCoworkerSegment(
       }
       if (!nextAfter) break;
       curEnd = nextEnd;
+      curIsAction = betweenIsAction;
     }
 
-    for (const idx of visited) canDeferCache.set(idx, result);
+    for (const key of visited) canDeferCache.set(key, result);
     return result;
-  };
+  }
 
   const segments: string[] = [];
+  const classificationSegments: string[] = [];
   let otherGroupClaimed = false;
   let sawBareGroup = false;
   let trivialLocalFallback: string | null = null;
@@ -779,10 +805,12 @@ export function extractCoworkerSegment(
       (leadingEndsSentence || (!leadingIsAction && groupStartIdx === 0 && /[:,]$/.test(rawLeading)));
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
-    const cachedRunTrailing = runTrailingFrom(groupStartIdx);
-    let groupEndIdx = runEndFrom[groupStartIdx]!;
+    const runEnd = runEndFrom[groupStartIdx]!;
+    const runAfter = allSpans[runEnd + 1];
+    const rawRunTrailing = nfc.slice(allSpans[runEnd]!.end, runAfter ? runAfter.start : nfc.length);
+    let groupEndIdx = runEnd;
     if (leadingIsNonGreeting && !leadingIsSharedContext && groupEndIdx > groupStartIdx) {
-      groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, cachedRunTrailing);
+      groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing);
     }
     for (let i = groupStartIdx + 1; i <= groupEndIdx; i += 1) {
       groupKeys.add(allSpans[i]!.key);
@@ -792,7 +820,9 @@ export function extractCoworkerSegment(
     const nextSpan = allSpans[groupEndIdx + 1];
     const rawTrailingFull = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
     const { rest: rawTrailing, leadMod } =
-      hasLeading && nextSpan ? stripLeadingContinuation(rawTrailingFull) : { rest: rawTrailingFull, leadMod: '' };
+      hasLeading && nextSpan
+        ? stripLeadingContinuation(rawTrailingFull, leadingIsAction)
+        : { rest: rawTrailingFull, leadMod: '' };
     let trailingText = cleanSegmentText(rawTrailing);
     let hasTrailing = !isTrivialTrailingText(trailingText);
     const effectiveLeading = leadMod.length > 0 ? `${leadingText}; ${leadMod}` : leadingText;
@@ -804,7 +834,7 @@ export function extractCoworkerSegment(
       (/^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
         ? leadingIsNonGreeting
         : leadingIsAction);
-    if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx)) {
+    if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx, leadingIsAction)) {
       deferredLeading = trailingText.replace(/^[.!?,:\s]+/, '').trim();
       trailingText = '';
       hasTrailing = false;
@@ -813,7 +843,7 @@ export function extractCoworkerSegment(
     if (groupKeys.has(coworkerKey)) {
       if (hasLeading && hasTrailing) {
         // Always retain context sentences in the model prompt so coworkers see the customer, amount, and event.
-        // Callers pass the segment through stripCompletedEventContext() solely for R2/R3 intent classification.
+        // Exclude completed-event context only from classificationSegments (for R2/R3 intent gating).
         const semiJoined = `${effectiveLeading}; ${trailingText}`;
         const spaceJoined = `${effectiveLeading} ${trailingText}`;
         const trailingNoPolite = stripDiacritics(
@@ -833,10 +863,18 @@ export function extractCoworkerSegment(
             ? spaceJoined
             : semiJoined;
         segments.push(chosen);
+        const omitForClassification =
+          leadingIsSharedContext &&
+          leadingEndsSentence &&
+          !leadingIsAction &&
+          isCompletedEventContext(effectiveLeading);
+        classificationSegments.push(omitForClassification ? trailingText : chosen);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
+        classificationSegments.push(effectiveLeading);
       } else if (hasTrailing) {
         segments.push(trailingText);
+        classificationSegments.push(trailingText);
       } else if (groupStartIdx > 0 || trailingText.length > 0) {
         sawBareGroup = true;
         if (trailingText.length > 0 && trivialLocalFallback === null) {
@@ -853,19 +891,41 @@ export function extractCoworkerSegment(
   if (segments.length > 0) {
     // Preserve clause boundaries between separate mention groups so a leading read-only clause
     // cannot mask a later R2/R3 imperative in detectR2R3ActionIntent().
-    return segments.join('; ').trim();
+    return {
+      prompt: segments.join('; ').trim(),
+      classificationText: classificationSegments.join('; ').trim(),
+    };
   }
 
   // Keep a bare coworker's own punctuation/particle tail (or @<name>) instead of inheriting another group's action.
   if (sawBareGroup && otherGroupClaimed) {
-    if (trivialLocalFallback !== null) return trivialLocalFallback;
+    if (trivialLocalFallback !== null) {
+      return { prompt: trivialLocalFallback, classificationText: trivialLocalFallback };
+    }
     const mentionLabel = customNames?.[coworkerKey]?.trim() || COWORKER_ROSTER[coworkerKey];
-    return `@${mentionLabel}`;
+    const bare = `@${mentionLabel}`;
+    return { prompt: bare, classificationText: bare };
   }
 
   // Fallback when no non-trivial clause matched any mention group for this coworker.
   const shared = removeSpansPreservingText(nfc, allSpans);
-  return shared.length > 0 ? shared : body.trim();
+  const fallback = shared.length > 0 ? shared : body.trim();
+  return { prompt: fallback, classificationText: fallback };
+}
+
+/**
+ * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
+ * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
+ * Adjacent mentions sharing one instruction ("@Vy @Ly tóm tắt doanh thu; @Dy gửi báo giá") are grouped together and
+ * bounded at the next non-adjacent coworker mention instead of falling back to the full message.
+ */
+export function extractCoworkerSegment(
+  body: string,
+  coworkerKey: MessengerCoworkerKey,
+  customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
+): string {
+  return extractCoworkerSegmentInfo(body, coworkerKey, customNames, excludeNames).prompt;
 }
 
 /**

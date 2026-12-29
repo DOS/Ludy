@@ -11,10 +11,12 @@ export {
   detectR2R3ActionIntent,
   extractCoworkerPrompt,
   extractCoworkerSegment,
+  extractCoworkerSegmentInfo,
   stripCompletedEventContext,
   stripMarkdownCode,
   type CoworkerActionIntent,
   type CoworkerCustomNames,
+  type CoworkerSegmentInfo,
 } from './coworker-mention.ts';
 export { detectVyMention, extractVyPrompt } from './vy-mention.ts';
 export {
