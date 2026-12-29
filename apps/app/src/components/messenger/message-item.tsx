@@ -174,14 +174,13 @@ function MessengerMarkdownBody({
           return (
             <blockquote
               key={key}
-              className="border-l-2 border-border pl-3 text-muted-foreground"
+              className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground"
             >
-              {block.lines.map((line, lineIdx) => (
-                <Fragment key={`${key}-q-${lineIdx}`}>
-                  {lineIdx > 0 ? <br /> : null}
-                  {renderInlineMarkdown(parseMessengerInlineNodes(line), mentionContext, `${key}-q-${lineIdx}`)}
-                </Fragment>
-              ))}
+              {renderInlineMarkdown(
+                parseMessengerInlineNodes(block.lines.join('\n')),
+                mentionContext,
+                `${key}-q`,
+              )}
             </blockquote>
           );
         }
@@ -204,8 +203,12 @@ function MessengerMarkdownBody({
               className="list-decimal space-y-0.5 pl-5"
             >
               {block.items.map((item, itemIdx) => (
-                <li key={`${key}-o-${itemIdx}`}>
-                  {renderInlineMarkdown(parseMessengerInlineNodes(item), mentionContext, `${key}-o-${itemIdx}`)}
+                <li key={`${key}-o-${itemIdx}`} value={item.value}>
+                  {renderInlineMarkdown(
+                    parseMessengerInlineNodes(item.text),
+                    mentionContext,
+                    `${key}-o-${itemIdx}`,
+                  )}
                 </li>
               ))}
             </ol>
@@ -213,12 +216,11 @@ function MessengerMarkdownBody({
         }
         return (
           <p key={key} className="whitespace-pre-wrap break-words">
-            {block.lines.map((line, lineIdx) => (
-              <Fragment key={`${key}-p-${lineIdx}`}>
-                {lineIdx > 0 ? <br /> : null}
-                {renderInlineMarkdown(parseMessengerInlineNodes(line), mentionContext, `${key}-p-${lineIdx}`)}
-              </Fragment>
-            ))}
+            {renderInlineMarkdown(
+              parseMessengerInlineNodes(block.lines.join('\n')),
+              mentionContext,
+              `${key}-p`,
+            )}
           </p>
         );
       })}

@@ -179,12 +179,48 @@ describe('messenger-markdown pure helpers (#13701)', () => {
     );
     expect(blocks.map((b) => b.kind)).toEqual(['paragraph', 'codeBlock', 'ul', 'ol', 'quote']);
 
+    // Preserves explicit ordered-list item numbers (including 0, gaps, and descending numbers).
+    const customOl = parseMessengerMarkdownBlocks('0. zero\n3. three\n2. two');
+    expect(customOl).toEqual([
+      {
+        kind: 'ol',
+        start: 0,
+        items: [
+          { value: 0, text: 'zero' },
+          { value: 3, text: 'three' },
+          { value: 2, text: 'two' },
+        ],
+      },
+    ]);
+
     const inline = parseMessengerInlineNodes('**bold** *em* ~~del~~ `code` [ok](https://ludy.vn) [bad](javascript:alert(1))');
     expect(inline.map((n) => n.kind)).toEqual([
       'bold', 'text', 'italic', 'text', 'strike', 'text', 'code', 'text', 'link', 'text',
     ]);
+
+    // Word-boundary guards keep ordinary business math/dimensions verbatim.
+    expect(parseMessengerInlineNodes('thùng 30*40*50')).toEqual([{ kind: 'text', text: 'thùng 30*40*50' }]);
+    expect(parseMessengerInlineNodes('2**3**4')).toEqual([{ kind: 'text', text: '2**3**4' }]);
+    expect(parseMessengerInlineNodes('foo~~bar~~baz')).toEqual([{ kind: 'text', text: 'foo~~bar~~baz' }]);
+
     const adversarial = '**a '.repeat(200) + '*b '.repeat(200) + '~~c '.repeat(200);
     expect(parseMessengerInlineNodes(adversarial).length).toBeGreaterThan(0);
+  });
+
+  it('wraps and unwraps multi-line selections line-by-line preserving list/quote prefixes', () => {
+    const boldMulti = applyMessengerFormat({ value: 'line1\nline2', start: 0, end: 11 }, 'bold');
+    expect(boldMulti.value).toBe('**line1**\n**line2**');
+    const parsedBold = parseMessengerMarkdownBlocks(boldMulti.value);
+    expect(parsedBold).toEqual([{ kind: 'paragraph', lines: ['**line1**', '**line2**'] }]);
+    expect(parseMessengerInlineNodes('**line1**\n**line2**').filter((n) => n.kind === 'bold')).toHaveLength(2);
+    expect(applyMessengerFormat(boldMulti, 'bold').value).toBe('line1\nline2');
+
+    const listBold = applyMessengerFormat({ value: '- item 1\n- item 2', start: 0, end: 17 }, 'bold');
+    expect(listBold.value).toBe('- **item 1**\n- **item 2**');
+    expect(applyMessengerFormat(listBold, 'bold').value).toBe('- item 1\n- item 2');
+
+    const quoteItalic = applyMessengerFormat({ value: '> a\n> b', start: 0, end: 7 }, 'italic');
+    expect(quoteItalic.value).toBe('> *a*\n> *b*');
   });
 });
 
@@ -265,6 +301,30 @@ describe('MessengerMessageItem safe Markdown rendering (#13701)', () => {
     expect(html).not.toContain('data-coworker-key="finance"');
     expect(html).toContain('href="https://ludy.vn/docs"');
     expect(html).toContain('rel="noopener noreferrer nofollow"');
+  });
+
+  it('keeps multi-line inline code un-mentioned and preserves dimensions and explicit list numbers', () => {
+    const body = 'Kích thước thùng 30*40*50 và 2**3**4\n`line1\n@Vy inside code`\n\n5. năm\n3. ba';
+    const html = renderSsr(
+      <MessengerMessageItem
+        slug="acme"
+        message={{ ...baseMessage, body, mentions: [] }}
+        gmName="Vy"
+        currentUserId={USER_ME}
+        memberNames={MEMBER_NAMES}
+        coworkers={SAMPLE_CANDIDATES.coworkers}
+        canApprove={true}
+        onToggleReaction={() => {}}
+      />,
+      'vi',
+    );
+    expect(html).toContain('30*40*50');
+    expect(html).toContain('2**3**4');
+    expect(html).not.toContain('<em');
+    expect(html).not.toContain('<strong');
+    expect(html).not.toContain('data-mention-kind="coworker"');
+    expect(html).toContain('value="5"');
+    expect(html).toContain('value="3"');
   });
 
   it('escapes raw HTML/XSS payloads and refuses unsafe javascript: / data: links', () => {

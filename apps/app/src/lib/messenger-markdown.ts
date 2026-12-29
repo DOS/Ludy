@@ -86,6 +86,54 @@ function guardMaxLength(original: MessengerTextEdit, next: MessengerTextEdit, ma
   return next.value.length <= maxLength ? next : original;
 }
 
+const INLINE_LINE_PREFIX_RE = /^(?: {0,3}>\s+| {0,3}(?:[-*]|\d+\.)\s+)/;
+
+function wrapSingleSegment(
+  segment: string,
+  marker: string,
+  kind: 'bold' | 'italic' | 'strike' | 'code',
+): string {
+  const leadLen = segment.match(/^\s*/)?.[0].length ?? 0;
+  const trailLen = segment.match(/\s*$/)?.[0].length ?? 0;
+  const coreEnd = segment.length - trailLen;
+  if (leadLen >= coreEnd) return segment;
+  const lead = segment.slice(0, leadLen);
+  const core = segment.slice(leadLen, coreEnd);
+  const trail = segment.slice(coreEnd);
+  const len = marker.length;
+
+  const isWrapped =
+    kind === 'italic'
+      ? core.length >= 2 &&
+        core.startsWith('*') &&
+        core.endsWith('*') &&
+        !(core.startsWith('**') && core.endsWith('**'))
+      : core.length >= len * 2 && core.startsWith(marker) && core.endsWith(marker);
+
+  return isWrapped
+    ? `${lead}${core.slice(len, -len)}${trail}`
+    : `${lead}${marker}${core}${marker}${trail}`;
+}
+
+function isLineSegmentWrapped(
+  segment: string,
+  marker: string,
+  kind: 'bold' | 'italic' | 'strike' | 'code',
+): boolean {
+  const core = segment.trim();
+  if (core.length === 0) return true;
+  const len = marker.length;
+  if (kind === 'italic') {
+    return (
+      core.length >= 2 &&
+      core.startsWith('*') &&
+      core.endsWith('*') &&
+      !(core.startsWith('**') && core.endsWith('**'))
+    );
+  }
+  return core.length >= len * 2 && core.startsWith(marker) && core.endsWith(marker);
+}
+
 function toggleInlineWrap(
   edit: MessengerTextEdit,
   marker: string,
@@ -98,6 +146,31 @@ function toggleInlineWrap(
   while (end > start && /\s/.test(value[end - 1] ?? '')) end -= 1;
   const selected = value.slice(start, end);
   const len = marker.length;
+
+  // Multi-line selection: wrap or unwrap each non-empty line independently (preserving list/quote prefixes)
+  // so inline markers never span across line breaks where block parsing would split them.
+  if (selected.includes('\n')) {
+    const rawLines = selected.split('\n');
+    const parts = rawLines.map((line) => {
+      const prefix = line.match(INLINE_LINE_PREFIX_RE)?.[0] ?? '';
+      return { prefix, rest: line.slice(prefix.length) };
+    });
+    const hasContent = parts.some((p) => p.rest.trim().length > 0);
+    if (!hasContent) return edit;
+    const allWrapped = parts.every((p) => isLineSegmentWrapped(p.rest, marker, kind));
+    const nextLines = parts.map(({ prefix, rest }) => {
+      if (rest.trim().length === 0) return `${prefix}${rest}`;
+      if (allWrapped) return `${prefix}${wrapSingleSegment(rest, marker, kind)}`;
+      if (isLineSegmentWrapped(rest, marker, kind)) return `${prefix}${rest}`;
+      return `${prefix}${wrapSingleSegment(rest, marker, kind)}`;
+    });
+    const nextBlock = nextLines.join('\n');
+    return {
+      value: `${value.slice(0, start)}${nextBlock}${value.slice(end)}`,
+      start,
+      end: start + nextBlock.length,
+    };
+  }
 
   if (kind === 'italic') {
     const before = countCharBefore(value, start, '*');
@@ -295,12 +368,17 @@ export function insertTextAtCaret(
 // O(N) XSS-safe Markdown AST parser for Messenger messages
 // ---------------------------------------------------------------------------
 
+export interface MessengerOrderedListItem {
+  readonly value: number;
+  readonly text: string;
+}
+
 export type MessengerMarkdownBlock =
   | { readonly kind: 'paragraph'; readonly lines: readonly string[] }
   | { readonly kind: 'codeBlock'; readonly code: string; readonly lang: string }
   | { readonly kind: 'quote'; readonly lines: readonly string[] }
   | { readonly kind: 'ul'; readonly items: readonly string[] }
-  | { readonly kind: 'ol'; readonly start: number; readonly items: readonly string[] };
+  | { readonly kind: 'ol'; readonly start: number; readonly items: readonly MessengerOrderedListItem[] };
 
 export type MessengerInlineNode =
   | { readonly kind: 'text'; readonly text: string }
@@ -311,6 +389,7 @@ export type MessengerInlineNode =
   | { readonly kind: 'link'; readonly label: string; readonly href: string };
 
 const SAFE_LINK_RE = /^https?:\/\/[^\s<>()[\]"']+$/i;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`~]*)$/;
 const QUOTE_LINE_RE = /^ {0,3}>\s?(.*)$/;
 const BULLET_LINE_RE = /^ {0,3}[-*]\s+(.+)$/;
@@ -349,7 +428,7 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
   let paragraphLines: string[] = [];
   let quoteLines: string[] = [];
   let ulItems: string[] = [];
-  let olItems: string[] = [];
+  let olItems: MessengerOrderedListItem[] = [];
   let olStart = 1;
 
   const flushParagraph = () => {
@@ -437,11 +516,12 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
       flushParagraph();
       flushQuote();
       flushUl();
+      const parsed = Number.parseInt(orderedMatch[1], 10);
+      const itemValue = Number.isFinite(parsed) && parsed >= 0 ? parsed : olItems.length + 1;
       if (olItems.length === 0) {
-        const parsed = Number.parseInt(orderedMatch[1], 10);
-        olStart = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+        olStart = itemValue;
       }
-      olItems.push(orderedMatch[2]);
+      olItems.push({ value: itemValue, text: orderedMatch[2] });
       idx += 1;
       continue;
     }
@@ -457,23 +537,42 @@ export function parseMessengerMarkdownBlocks(rawText: string): MessengerMarkdown
   return blocks;
 }
 
+function hasWordBoundaryBefore(text: string, index: number): boolean {
+  if (index <= 0) return true;
+  return !WORD_CHAR_RE.test(text[index - 1] ?? '');
+}
+
+function hasWordBoundaryAfter(text: string, endIndex: number): boolean {
+  if (endIndex >= text.length) return true;
+  return !WORD_CHAR_RE.test(text[endIndex] ?? '');
+}
+
+function skipInlineCodeSpan(text: string, start: number): number {
+  let tickLen = 1;
+  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1;
+  const needle = '`'.repeat(tickLen);
+  let close = text.indexOf(needle, start + tickLen);
+  while (close !== -1) {
+    const beforeTick = close > 0 && text[close - 1] === '`';
+    const afterTick = close + tickLen < text.length && text[close + tickLen] === '`';
+    if (!beforeTick && !afterTick) break;
+    close = text.indexOf(needle, close + tickLen);
+  }
+  return close !== -1 ? close + tickLen : start + tickLen;
+}
+
 function findInlineCloseDouble(text: string, start: number, ch: '*' | '~'): number {
   let i = start;
   while (i < text.length) {
     if (text[i] === '`') {
-      const closeCode = text.indexOf('`', i + 1);
-      if (closeCode !== -1) {
-        i = closeCode + 1;
-        continue;
-      }
-      i += 1;
+      i = skipInlineCodeSpan(text, i);
       continue;
     }
     if (text[i] === ch && text[i + 1] === ch) {
       let runEnd = i + 2;
       while (runEnd < text.length && text[runEnd] === ch) runEnd += 1;
       const closeAt = runEnd - 2;
-      if (closeAt > start && !isSpace(text[closeAt - 1])) {
+      if (closeAt > start && !isSpace(text[closeAt - 1]) && hasWordBoundaryAfter(text, runEnd)) {
         return closeAt;
       }
       i = runEnd;
@@ -488,19 +587,14 @@ function findInlineCloseItalic(text: string, start: number): number {
   let i = start;
   while (i < text.length) {
     if (text[i] === '`') {
-      const closeCode = text.indexOf('`', i + 1);
-      if (closeCode !== -1) {
-        i = closeCode + 1;
-        continue;
-      }
-      i += 1;
+      i = skipInlineCodeSpan(text, i);
       continue;
     }
     if (text[i] === '*' && text[i + 1] === '*') {
       i += 2;
       continue;
     }
-    if (text[i] === '*' && i > start && !isSpace(text[i - 1])) {
+    if (text[i] === '*' && i > start && !isSpace(text[i - 1]) && hasWordBoundaryAfter(text, i + 1)) {
       return i;
     }
     i += 1;
@@ -561,7 +655,12 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
     }
 
     if (ch === '~' && text[i + 1] === '~') {
-      if (!noMoreStrike && i + 2 < text.length && !isSpace(text[i + 2])) {
+      if (
+        !noMoreStrike &&
+        hasWordBoundaryBefore(text, i) &&
+        i + 2 < text.length &&
+        !isSpace(text[i + 2])
+      ) {
         const close = findInlineCloseDouble(text, i + 2, '~');
         if (close !== -1) {
           flushPlain(i);
@@ -583,7 +682,12 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
     }
 
     if (ch === '*' && text[i + 1] === '*') {
-      if (!noMoreBold && i + 2 < text.length && !isSpace(text[i + 2])) {
+      if (
+        !noMoreBold &&
+        hasWordBoundaryBefore(text, i) &&
+        i + 2 < text.length &&
+        !isSpace(text[i + 2])
+      ) {
         const close = findInlineCloseDouble(text, i + 2, '*');
         if (close !== -1) {
           flushPlain(i);
@@ -605,7 +709,12 @@ function parseInlineWithOptions(text: string, options: InlineParseOptions): Mess
     }
 
     if (ch === '*' && text[i + 1] !== '*') {
-      if (!noMoreItalic && i + 1 < text.length && !isSpace(text[i + 1])) {
+      if (
+        !noMoreItalic &&
+        hasWordBoundaryBefore(text, i) &&
+        i + 1 < text.length &&
+        !isSpace(text[i + 1])
+      ) {
         const close = findInlineCloseItalic(text, i + 1);
         if (close !== -1) {
           flushPlain(i);
