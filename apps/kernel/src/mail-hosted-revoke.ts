@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Durable worker-side Stalwart / MailboxProvisioningAdapter revocation for Ludy Mail Phase 2
 // (#13566, Refs #13355, ADR-0071):
-// 1. `domain_claim_release`: deletes every hosted mailbox principal and detaches cross-domain aliases
-//    for a failing hosted domain past its 7-day hold BEFORE completing `mail.hosted_domain.complete_claim_release`.
-// 2. `member_offboard`: rotates credentials on every hosted mailbox a departed member accessed, and
-//    suspends principals left with zero remaining members (never logging or storing rotated secrets).
-// 3. `org_offboard_suspend`: rotates credentials and suspends every hosted mailbox principal when an
-//    org enters offboarding so departing users cannot keep using issued passwords during the export window.
+// 1. `domain_claim_release`: locks deletion state (`mail.hosted_domain.begin_claim_release`), deletes every
+//    hosted mailbox principal and detaches cross-domain aliases for a failing hosted domain past its 7-day
+//    hold BEFORE completing `mail.hosted_domain.complete_claim_release`.
+// 2. `member_offboard`: re-checks `hosted_revoke_requested_at` immediately before each rotation so a delayed
+//    retry never overwrites an admin's password reset, rotates credentials on remotely managed mailboxes,
+//    acknowledges each mailbox individually via `mail.hosted_mailbox.ack_revoke`, and emits a distinct
+//    manual-rotation notice (keeping the marker) for operator-managed `external_imap` mailboxes.
+// 3. `org_offboard_suspend`: rotates credentials and suspends every remotely managed hosted mailbox principal
+//    when an org enters offboarding so departing users cannot keep using issued passwords during export.
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import type { MailHostedDomainCompleteClaimReleaseResult } from '@ludy/kernel-contract';
+import type {
+  MailHostedDomainBeginClaimReleaseResult,
+  MailHostedDomainCompleteClaimReleaseResult,
+} from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { ProvisioningError, type MailboxProvisioningAdapter } from '@ludy/mail';
 import { HOSTED_FAILING_HOLD_LIMIT_SECONDS } from '@ludy/mod-mail';
@@ -60,10 +66,12 @@ interface HostedRevokeTargetRow {
   domain_status: string;
   failing_since: Date | string | null;
   claim_release_started_at: Date | string | null;
+  claim_release_deleting_at: Date | string | null;
   provisioning_provider: string;
   email_address: string;
   status: string;
   hosted_aliases: string[];
+  hosted_revoke_requested_at: Date | string | null;
 }
 
 interface HostedExternalAliasRow {
@@ -74,6 +82,7 @@ interface HostedExternalAliasRow {
   domain_status: string;
   failing_since: Date | string | null;
   claim_release_started_at: Date | string | null;
+  claim_release_deleting_at: Date | string | null;
 }
 
 function assertAdapterAvailable(
@@ -110,8 +119,9 @@ async function listAllRevokeTargets(
   let afterId: string | null = null;
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
     const { rows } = await sql<HostedRevokeTargetRow>`
-      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since, claim_release_started_at,
-             provisioning_provider, email_address, status, hosted_aliases
+      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since,
+             claim_release_started_at, claim_release_deleting_at,
+             provisioning_provider, email_address, status, hosted_aliases, hosted_revoke_requested_at
       FROM ludy_mail.hosted_mailboxes_for_revoke(${orgId}::uuid, ${hostedDomainId}::uuid, ${mailboxIds}::uuid[], ${afterId}::uuid)
     `.execute(workerDb);
     all.push(...rows);
@@ -132,7 +142,7 @@ async function listAllExternalAliases(
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
     const { rows } = await sql<HostedExternalAliasRow>`
       SELECT mailbox_id, email_address, alias_address, provisioning_provider,
-             domain_status, failing_since, claim_release_started_at
+             domain_status, failing_since, claim_release_started_at, claim_release_deleting_at
       FROM ludy_mail.hosted_domain_external_aliases(
         ${orgId}::uuid,
         ${hostedDomainId}::uuid,
@@ -153,7 +163,8 @@ export async function runMailHostedRevokeJob(
   deps: MailHostedRevokeDeps,
   job: MailHostedRevokeJob,
 ): Promise<MailHostedRevokeOutcome> {
-  const nowMs = (deps.now ?? Date.now)();
+  const nowFn = deps.now ?? Date.now;
+  const nowMs = nowFn();
 
   if (job.kind === 'domain_claim_release') {
     const [targets, externalAliases] = await Promise.all([
@@ -188,6 +199,39 @@ export async function runMailHostedRevokeJob(
       ...externalAliases.map((a) => a.provisioning_provider),
     ];
     const adapter = assertAdapterAvailable(deps.provisioning, providers);
+
+    // Persist claim_release_deleting_at under the domain row lock BEFORE the first external delete/removeAlias
+    // call so DNS recovery cannot cancel the release mid-deletion (#13566).
+    let begin: MailHostedDomainBeginClaimReleaseResult;
+    try {
+      begin = await deps.runtime.execute<MailHostedDomainBeginClaimReleaseResult>(
+        'mail.hosted_domain.begin_claim_release',
+        { id: job.hostedDomainId },
+        { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+      );
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'HOSTED_DOMAIN_NOT_FOUND') {
+        return {
+          kind: job.kind,
+          deletedCount: 0,
+          detachedAliasCount: 0,
+          rotatedCount: 0,
+          suspendedCount: 0,
+          claimReleased: false,
+        };
+      }
+      throw error;
+    }
+    if (!begin.started) {
+      return {
+        kind: job.kind,
+        deletedCount: 0,
+        detachedAliasCount: 0,
+        rotatedCount: 0,
+        suspendedCount: 0,
+        claimReleased: false,
+      };
+    }
 
     let detachedAliasCount = 0;
     let deletedCount = 0;
@@ -269,7 +313,8 @@ export async function runMailHostedRevokeJob(
     }
 
     const targets = await listAllRevokeTargets(deps.workerDb, job.orgId, null, job.mailboxIds);
-    if (targets.length === 0) {
+    const pendingTargets = targets.filter((t) => t.hosted_revoke_requested_at !== null);
+    if (pendingTargets.length === 0) {
       return {
         kind: job.kind,
         deletedCount: 0,
@@ -282,54 +327,95 @@ export async function runMailHostedRevokeJob(
 
     const adapter = assertAdapterAvailable(
       deps.provisioning,
-      targets.map((t) => t.provisioning_provider),
+      pendingTargets.map((t) => t.provisioning_provider),
     );
     const suspendSet = new Set(job.suspendMailboxIds);
 
     let rotatedCount = 0;
     let suspendedCount = 0;
-    const rotatedAt = new Date(nowMs).toISOString();
-    const acknowledgedMailboxIds: string[] = [];
-    if (adapter) {
-      for (const target of targets) {
-        if (target.provisioning_provider !== adapter.provider) continue;
-        let ephemeral: string | null = generateEphemeralPassword();
+    const manualActionMailboxIds: string[] = [];
+
+    for (const target of pendingTargets) {
+      // Operator-managed external_imap servers have no remote admin API: never clear hosted_revoke_requested_at
+      // or claim automatic rotation; notify managers/admins to rotate credentials manually (#13566).
+      if (target.provisioning_provider === 'external_imap') {
+        manualActionMailboxIds.push(target.mailbox_id);
+        continue;
+      }
+      if (!adapter || target.provisioning_provider !== adapter.provider) continue;
+
+      // Re-check hosted_revoke_requested_at immediately before rotation so a delayed retry never overwrites
+      // a password an admin just reset via resetHostedMailboxPasswordRpc (#13566).
+      const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
+      const fresh = freshRows[0];
+      if (!fresh || fresh.hosted_revoke_requested_at === null) continue;
+
+      const requestedMs = new Date(fresh.hosted_revoke_requested_at).getTime();
+      const rotatedAt = new Date(Math.max(nowFn(), requestedMs)).toISOString();
+
+      let acknowledged = false;
+      let operatorManaged = false;
+      let ephemeral: string | null = generateEphemeralPassword();
+      try {
+        const res = await adapter.rotatePassword({
+          address: fresh.email_address,
+          newPassword: ephemeral,
+          reason: 'Member offboarded',
+        });
+        if (res.operatorManaged) {
+          operatorManaged = true;
+          manualActionMailboxIds.push(fresh.mailbox_id);
+        } else {
+          rotatedCount += 1;
+          acknowledged = true;
+        }
+      } catch (error) {
+        // Treat MAILBOX_NOT_FOUND as already-gone ONLY for Stalwart (never for in-memory adapters).
+        if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+          acknowledged = true;
+        } else {
+          throw error;
+        }
+      } finally {
+        ephemeral = null;
+      }
+
+      // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
+      if (!operatorManaged && suspendSet.has(fresh.mailbox_id) && fresh.status === 'suspended') {
         try {
-          await adapter.rotatePassword({
-            address: target.email_address,
-            newPassword: ephemeral,
+          const suspendRes = await adapter.suspendMailbox({
+            address: fresh.email_address,
             reason: 'Member offboarded',
           });
-          rotatedCount += 1;
-          acknowledgedMailboxIds.push(target.mailbox_id);
-        } catch (error) {
-          if (!isNotFoundProvisioningError(error)) throw error;
-          acknowledgedMailboxIds.push(target.mailbox_id);
-        } finally {
-          ephemeral = null;
-        }
-
-        // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
-        if (suspendSet.has(target.mailbox_id) && target.status === 'suspended') {
-          try {
-            await adapter.suspendMailbox({
-              address: target.email_address,
-              reason: 'Member offboarded',
-            });
+          if (!suspendRes.operatorManaged) {
             suspendedCount += 1;
-          } catch (error) {
-            if (!isNotFoundProvisioningError(error)) throw error;
           }
+        } catch (error) {
+          if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
         }
+      }
+
+      // Acknowledge each mailbox immediately after completion so a later mailbox failure never re-rotates it.
+      if (acknowledged) {
+        await deps.runtime.execute(
+          'mail.hosted_mailbox.ack_revoke',
+          {
+            mailboxIds: [fresh.mailbox_id],
+            rotatedAt,
+            notifyManagers: true,
+          },
+          { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+        );
       }
     }
 
-    if (acknowledgedMailboxIds.length > 0) {
+    if (manualActionMailboxIds.length > 0) {
       await deps.runtime.execute(
         'mail.hosted_mailbox.ack_revoke',
         {
-          mailboxIds: acknowledgedMailboxIds,
-          rotatedAt,
+          mailboxIds: [],
+          manualActionMailboxIds,
+          rotatedAt: new Date(nowFn()).toISOString(),
           notifyManagers: true,
         },
         { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
@@ -366,49 +452,61 @@ export async function runMailHostedRevokeJob(
 
   let rotatedCount = 0;
   let suspendedCount = 0;
-  const rotatedAt = new Date(nowMs).toISOString();
-  const acknowledgedMailboxIds: string[] = [];
-  if (adapter) {
-    for (const target of targets) {
-      if (target.provisioning_provider !== adapter.provider) continue;
-      let ephemeral: string | null = generateEphemeralPassword();
-      try {
-        await adapter.rotatePassword({
-          address: target.email_address,
-          newPassword: ephemeral,
-          reason: 'Organization offboarding',
-        });
-        rotatedCount += 1;
-        acknowledgedMailboxIds.push(target.mailbox_id);
-      } catch (error) {
-        if (!isNotFoundProvisioningError(error)) throw error;
-        acknowledgedMailboxIds.push(target.mailbox_id);
-      } finally {
-        ephemeral = null;
-      }
+  for (const target of targets) {
+    if (target.provisioning_provider === 'external_imap') continue;
+    if (!adapter || target.provisioning_provider !== adapter.provider) continue;
 
+    const rotatedAt = new Date(nowFn()).toISOString();
+    let acknowledged = false;
+    let operatorManaged = false;
+    let ephemeral: string | null = generateEphemeralPassword();
+    try {
+      const res = await adapter.rotatePassword({
+        address: target.email_address,
+        newPassword: ephemeral,
+        reason: 'Organization offboarding',
+      });
+      if (res.operatorManaged) {
+        operatorManaged = true;
+      } else {
+        rotatedCount += 1;
+        acknowledged = true;
+      }
+    } catch (error) {
+      if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
+        acknowledged = true;
+      } else {
+        throw error;
+      }
+    } finally {
+      ephemeral = null;
+    }
+
+    if (!operatorManaged) {
       try {
-        await adapter.suspendMailbox({
+        const suspendRes = await adapter.suspendMailbox({
           address: target.email_address,
           reason: 'Organization offboarding',
         });
-        suspendedCount += 1;
+        if (!suspendRes.operatorManaged) {
+          suspendedCount += 1;
+        }
       } catch (error) {
-        if (!isNotFoundProvisioningError(error)) throw error;
+        if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
       }
     }
-  }
 
-  if (acknowledgedMailboxIds.length > 0) {
-    await deps.runtime.execute(
-      'mail.hosted_mailbox.ack_revoke',
-      {
-        mailboxIds: acknowledgedMailboxIds,
-        rotatedAt,
-        notifyManagers: false,
-      },
-      { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
-    );
+    if (acknowledged && target.hosted_revoke_requested_at !== null) {
+      await deps.runtime.execute(
+        'mail.hosted_mailbox.ack_revoke',
+        {
+          mailboxIds: [target.mailbox_id],
+          rotatedAt,
+          notifyManagers: false,
+        },
+        { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+      );
+    }
   }
 
   return {

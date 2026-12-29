@@ -179,6 +179,18 @@ export const zMailHostedDomainRemoveResult = z.strictObject({
 });
 export type MailHostedDomainRemoveResult = z.infer<typeof zMailHostedDomainRemoveResult>;
 
+export const zMailHostedDomainBeginClaimReleaseInput = z.strictObject({
+  id: zId,
+});
+export type MailHostedDomainBeginClaimReleaseInput = z.infer<typeof zMailHostedDomainBeginClaimReleaseInput>;
+
+export const zMailHostedDomainBeginClaimReleaseResult = z.strictObject({
+  id: zId,
+  started: z.boolean(),
+  status: zMailHostedDomainStatus,
+});
+export type MailHostedDomainBeginClaimReleaseResult = z.infer<typeof zMailHostedDomainBeginClaimReleaseResult>;
+
 export const zMailHostedDomainCompleteClaimReleaseInput = z.strictObject({
   id: zId,
   revokedMailboxIds: z.array(zId).max(10_000),
@@ -399,11 +411,16 @@ export const zMailHostedMailboxResetPasswordResult = z.strictObject({
 });
 export type MailHostedMailboxResetPasswordResult = z.infer<typeof zMailHostedMailboxResetPasswordResult>;
 
-export const zMailHostedMailboxAckRevokeInput = z.strictObject({
-  mailboxIds: z.array(zId).min(1).max(10_000),
-  rotatedAt: z.iso.datetime(),
-  notifyManagers: z.boolean().default(false),
-});
+export const zMailHostedMailboxAckRevokeInput = z
+  .strictObject({
+    mailboxIds: z.array(zId).max(10_000).default([]),
+    manualActionMailboxIds: z.array(zId).max(10_000).default([]),
+    rotatedAt: z.iso.datetime(),
+    notifyManagers: z.boolean().default(false),
+  })
+  .refine((v) => v.mailboxIds.length > 0 || v.manualActionMailboxIds.length > 0, {
+    message: 'At least one mailbox id must be supplied',
+  });
 export type MailHostedMailboxAckRevokeInput = z.infer<typeof zMailHostedMailboxAckRevokeInput>;
 
 export const zMailHostedMailboxAckRevokeResult = z.strictObject({

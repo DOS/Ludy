@@ -516,6 +516,16 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
     return root;
   }
 
+  private extractPrincipalDisabledPermissions(payload: unknown): string[] {
+    const candidate = this.extractPrincipalRecord(payload);
+    if (!candidate) return [];
+    const rawPerms = candidate.disabledPermissions;
+    if (!Array.isArray(rawPerms)) return [];
+    return rawPerms
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim().toLowerCase());
+  }
+
   private extractPrincipalEmails(payload: unknown): string[] {
     const candidate = this.extractPrincipalRecord(payload);
     if (!candidate) return [];
@@ -871,6 +881,9 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
     const archiveFolderName = transferArchiveFolderName(parsed.sourceAddress);
 
+    const priorDisabled = new Set(this.extractPrincipalDisabledPermissions(sourceLookup.json));
+    const wasAlreadySuspended = STALWART_SUSPEND_PERMISSIONS.every((perm) => priorDisabled.has(perm.toLowerCase()));
+
     let sourceSuspended = false;
     if (suspendSource) {
       await this.suspendMailbox({ address: parsed.sourceAddress });
@@ -882,21 +895,21 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       // Detach the departing address from the suspended principal before binding it as a delivery alias on target.
       const sourceEmails = this.extractPrincipalEmails(sourceLookup.json);
       let detachedSource = false;
-      if (sourceEmails.includes(parsed.sourceAddress)) {
-        const detachRes = await this.request('PATCH', ['principal', parsed.sourceAddress], [
-          { action: 'removeItem', field: 'emails', value: parsed.sourceAddress },
-        ]);
-        if (detachRes.status < 200 || detachRes.status >= 300) {
-          throw new ProvisioningError(
-            'UNREACHABLE',
-            this.provider,
-            'Unexpected Stalwart response while detaching source address during transfer',
-            { httpStatus: detachRes.status },
-          );
-        }
-        detachedSource = true;
-      }
       try {
+        if (sourceEmails.includes(parsed.sourceAddress)) {
+          const detachRes = await this.request('PATCH', ['principal', parsed.sourceAddress], [
+            { action: 'removeItem', field: 'emails', value: parsed.sourceAddress },
+          ]);
+          if (detachRes.status < 200 || detachRes.status >= 300) {
+            throw new ProvisioningError(
+              'UNREACHABLE',
+              this.provider,
+              'Unexpected Stalwart response while detaching source address during transfer',
+              { httpStatus: detachRes.status },
+            );
+          }
+          detachedSource = true;
+        }
         await this.addAlias({
           mailboxAddress: parsed.targetAddress,
           aliasAddress: parsed.sourceAddress,
@@ -908,6 +921,13 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
           await this.request('PATCH', ['principal', parsed.sourceAddress], [
             { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
           ]).catch(() => undefined);
+        }
+        if (sourceSuspended && !wasAlreadySuspended) {
+          // Resume source if this call suspended it so DB (still active) and Stalwart stay aligned (#13566).
+          await this.resumeMailbox({
+            address: parsed.sourceAddress,
+            reason: 'Compensating failed mailbox transfer',
+          }).catch(() => undefined);
         }
         throw error;
       }

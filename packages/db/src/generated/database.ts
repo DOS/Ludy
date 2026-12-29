@@ -9804,6 +9804,7 @@ export interface MailHostedDomainTable {
   failing_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claim_release_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  claim_release_deleting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;

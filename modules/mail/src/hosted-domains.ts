@@ -8,6 +8,8 @@ import type { MemberRole } from '@ludy/db';
 import {
   plainLine,
   tableWrite,
+  zMailHostedDomainBeginClaimReleaseInput,
+  zMailHostedDomainBeginClaimReleaseResult,
   zMailHostedDomainCompleteClaimReleaseInput,
   zMailHostedDomainCompleteClaimReleaseResult,
   zMailHostedDomainListInput,
@@ -34,6 +36,7 @@ import {
   zMailHostedMailboxView,
   type MailFolderKind,
   type MailHostedDmarcPolicy,
+  type MailHostedDomainBeginClaimReleaseResult,
   type MailHostedDomainCompleteClaimReleaseResult,
   type MailHostedDomainListResult,
   type MailHostedDomainRemoveResult,
@@ -166,6 +169,7 @@ interface HostedDomainRow {
   failing_since: Date | string | null;
   unavailable_since: Date | string | null;
   claim_release_started_at: Date | string | null;
+  claim_release_deleting_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -536,12 +540,15 @@ export const mailHostedDomainRecordCheck = defineCommand({
     );
 
     // Resolver outages (input.unavailable) must never start a claim release or delete tenant mail;
-    // and if DNS conclusively verifies again before deletion completes, cancel the pending release (#13566).
+    // if DNS conclusively verifies again BEFORE deletion begins (claim_release_deleting_at IS NULL),
+    // cancel the pending release. Once deletion has started, always finish the release (#13566).
     const releaseAlreadyStarted = row.claim_release_started_at !== null;
-    const recoveredBeforeDelete = releaseAlreadyStarted && !input.unavailable && step.status === 'verified';
+    const deletionCommitted = row.claim_release_deleting_at !== null;
+    const recoveredBeforeDelete = releaseAlreadyStarted && !deletionCommitted && !input.unavailable && step.status === 'verified';
     const wantsReleaseHold =
-      !input.unavailable && !recoveredBeforeDelete && (releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending'));
-    let releaseQueued = releaseAlreadyStarted && !recoveredBeforeDelete && !input.unavailable;
+      deletionCommitted ||
+      (!input.unavailable && !recoveredBeforeDelete && (releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending')));
+    let releaseQueued = deletionCommitted || (releaseAlreadyStarted && !recoveredBeforeDelete && !input.unavailable);
     if (wantsReleaseHold && !releaseQueued) {
       // Hold the global domain claim until durable worker-side Stalwart revocation removes all principals
       // and cross-domain aliases under this domain (#13566).
@@ -657,9 +664,9 @@ export const mailHostedDomainRecordCheck = defineCommand({
       await ctx.emit(MAIL_HOSTED_DOMAIN_CLAIM_RELEASE_REQUESTED_EVENT, {
         hostedDomainId: row.id,
       });
-    } else if (effectiveStatus !== 'pending') {
-      // Self-healing sweep: re-queue any hosted mailboxes whose member-offboard rotation has stayed unacknowledged
-      // past STALE_HOSTED_REVOKE_SWEEP_MS (e.g. after a long Stalwart outage exhausted initial pg-boss retries, #13566).
+    } else if (effectiveStatus !== 'pending' && row.provisioning_provider !== 'external_imap') {
+      // Self-healing sweep: re-queue any remotely managed hosted mailboxes whose member-offboard rotation has
+      // stayed unacknowledged past STALE_HOSTED_REVOKE_SWEEP_MS (operator-managed external_imap stays marked until admin reset, #13566).
       const staleCutoff = new Date(ctx.now.getTime() - STALE_HOSTED_REVOKE_SWEEP_MS);
       const staleRevokes = await ctx.trx
         .selectFrom('ludy_mail.mailbox_account')
@@ -696,12 +703,76 @@ export const mailHostedDomainRecordCheck = defineCommand({
   },
 });
 
+export const mailHostedDomainBeginClaimRelease = defineCommand({
+  name: 'mail.hosted_domain.begin_claim_release',
+  input: zMailHostedDomainBeginClaimReleaseInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  runsWhenOff: 'Locking a hosted domain claim release before deleting upstream principals must succeed while Mail is off.',
+  writes: [tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', ['claim_release_deleting_at', 'updated_at'])],
+  handler: async (ctx, input): Promise<MailHostedDomainBeginClaimReleaseResult> => {
+    requireSystem(ctx);
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst()) as unknown as HostedDomainRow | undefined;
+
+    if (!row) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền hộp thư công ty');
+    }
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_mail.hosted_domain.claim:${row.domain}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const failingElapsedMs = row.failing_since ? Math.max(0, ctx.now.getTime() - new Date(row.failing_since).getTime()) : 0;
+    if (
+      row.status !== 'failing' ||
+      row.claim_release_started_at === null ||
+      failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+    ) {
+      ctx.audit({ hostedDomainId: row.id, domain: row.domain, started: false, status: row.status });
+      return zMailHostedDomainBeginClaimReleaseResult.parse({
+        id: row.id,
+        started: false,
+        status: row.status,
+      });
+    }
+
+    if (row.claim_release_deleting_at === null) {
+      await ctx.trx
+        .updateTable('ludy_mail.hosted_domain')
+        .set({
+          claim_release_deleting_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute()
+        .catch(mapHostedDbError);
+    }
+
+    ctx.audit({ hostedDomainId: row.id, domain: row.domain, started: true, status: row.status });
+    return zMailHostedDomainBeginClaimReleaseResult.parse({
+      id: row.id,
+      started: true,
+      status: row.status,
+    });
+  },
+});
+
 export const mailHostedDomainCompleteClaimRelease = defineCommand({
   name: 'mail.hosted_domain.complete_claim_release',
   input: zMailHostedDomainCompleteClaimReleaseInput,
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
+  runsWhenOff: 'Recording completed upstream hosted mailbox revocation and releasing the domain claim must succeed while Mail is off.',
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', [
       'status',
@@ -710,6 +781,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       'failing_since',
       'unavailable_since',
       'claim_release_started_at',
+      'claim_release_deleting_at',
       'next_check_at',
       'updated_at',
     ]),
@@ -745,6 +817,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
     if (
       row.status !== 'failing' ||
       row.claim_release_started_at === null ||
+      row.claim_release_deleting_at === null ||
       failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
     ) {
       ctx.audit({
@@ -864,6 +937,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
         failing_since: null,
         unavailable_since: null,
         claim_release_started_at: null,
+        claim_release_deleting_at: null,
         next_check_at: nextCheckAt,
         updated_at: ctx.now,
       })
@@ -1933,16 +2007,22 @@ export const mailHostedMailboxAckRevoke = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: 'system',
+  runsWhenOff: 'Recording completed upstream hosted mailbox credential rotation and notifying managers must succeed while Mail is off.',
   handler: async (ctx, input): Promise<MailHostedMailboxAckRevokeResult> => {
     requireSystem(ctx);
 
     const rotatedAt = new Date(input.rotatedAt);
-    const uniqueIds = [...new Set(input.mailboxIds)].sort();
+    const ackIds = [...new Set(input.mailboxIds)].sort();
+    const manualIds = [...new Set(input.manualActionMailboxIds)].sort();
+    const allIds = [...new Set([...ackIds, ...manualIds])].sort();
+    const ackSet = new Set(ackIds);
+    const manualSet = new Set(manualIds);
+
     const locked = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
       .select(['id', 'email_address', 'status', 'hosted_revoke_requested_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', uniqueIds)
+      .where('id', 'in', allIds)
       .where('scope', '=', 'shared')
       .where('hosted_domain_id', 'is not', null)
       .where('status', '<>', 'disconnected')
@@ -1952,7 +2032,11 @@ export const mailHostedMailboxAckRevoke = defineCommand({
 
     let acknowledgedCount = 0;
     for (const box of locked) {
-      if (box.hosted_revoke_requested_at !== null && new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime()) {
+      if (
+        ackSet.has(box.id) &&
+        box.hosted_revoke_requested_at !== null &&
+        new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime()
+      ) {
         await ctx.trx
           .updateTable('ludy_mail.mailbox_account')
           .set({
@@ -1968,8 +2052,10 @@ export const mailHostedMailboxAckRevoke = defineCommand({
 
     let notifiedCount = 0;
     if (input.notifyManagers) {
-      const activeBoxes = locked.filter((b) => b.status === 'active');
-      if (activeBoxes.length > 0) {
+      const notifyBoxes = locked.filter(
+        (b) => (ackSet.has(b.id) && b.status === 'active') || (manualSet.has(b.id) && b.status !== 'disconnected'),
+      );
+      if (notifyBoxes.length > 0) {
         const orgAdmins = await ctx.trx
           .selectFrom('ludy_kernel.tenant_member')
           .select(['user_id'])
@@ -1978,7 +2064,8 @@ export const mailHostedMailboxAckRevoke = defineCommand({
           .execute();
         const fallbackAdminIds = orgAdmins.map((a) => a.user_id);
 
-        for (const box of activeBoxes) {
+        for (const box of notifyBoxes) {
+          const isManual = manualSet.has(box.id) && !ackSet.has(box.id);
           const managerRows = await ctx.trx
             .selectFrom('ludy_mail.mailbox_member as mm')
             .innerJoin('ludy_kernel.tenant_member as tm', (join) =>
@@ -1992,7 +2079,8 @@ export const mailHostedMailboxAckRevoke = defineCommand({
           const recipients = [...new Set(managerRows.length > 0 ? managerRows.map((m) => m.user_id) : fallbackAdminIds)];
           if (recipients.length === 0) continue;
 
-          const dedupeKey = `${MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE}:${box.id}:${input.rotatedAt}`;
+          const mode = isManual ? 'manual_required' : 'rotated';
+          const dedupeKey = `${MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE}:${mode}:${box.id}:${input.rotatedAt}`;
           const inserted = await ctx.trx
             .insertInto('ludy_kernel.notification')
             .values(
@@ -2007,6 +2095,7 @@ export const mailHostedMailboxAckRevoke = defineCommand({
                 detail: JSON.stringify({
                   mailboxId: box.id,
                   emailAddress: box.email_address,
+                  mode,
                 }),
                 created_at: ctx.now,
               })),
@@ -2020,7 +2109,8 @@ export const mailHostedMailboxAckRevoke = defineCommand({
     }
 
     ctx.audit({
-      mailboxCount: uniqueIds.length,
+      mailboxCount: ackIds.length,
+      manualActionCount: manualIds.length,
       acknowledgedCount,
       notifiedCount,
     });
@@ -2035,6 +2125,7 @@ export const hostedDomainCommands = [
   mailHostedDomainRegister,
   mailHostedDomainVerify,
   mailHostedDomainRecordCheck,
+  mailHostedDomainBeginClaimRelease,
   mailHostedDomainCompleteClaimRelease,
   mailHostedDomainRemove,
   mailHostedMailboxCreate,

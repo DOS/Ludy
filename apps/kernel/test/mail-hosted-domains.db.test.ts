@@ -13,6 +13,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   ProvisioningError,
   StalwartMailboxProvisioningAdapter,
+  createExternalImapProvisioningAdapter,
   createSandboxProvisioningAdapter,
   type DnsMxAnswer,
   type DnsRecordReader,
@@ -634,6 +635,79 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     );
     expect(Number(leakedAudit[0]?.n ?? 0)).toBe(0);
 
+    // A delayed/retried member_offboard job after admin password reset must skip srcBox (never overwrite reset).
+    const delayedRetryOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      {
+        kind: 'member_offboard',
+        orgId: orgA,
+        userId: departingMember,
+        mailboxIds: [srcBox.id],
+        suspendMailboxIds: [],
+      },
+    );
+    expect(delayedRetryOutcome).toMatchObject({ rotatedCount: 0, suspendedCount: 0 });
+    expect(localProv.getMailbox(srcBox.emailAddress)?.passwordRotationCount).toBe(2);
+
+    // Operator-managed external_imap: member_offboard must NOT clear hosted_revoke_requested_at or claim automatic
+    // rotation; it keeps the marker and writes a distinct manual_required manager notice.
+    const extProv = createExternalImapProvisioningAdapter();
+    const extDomain = await registerHostedDomainRpc(
+      { ...localRpcDeps(), provisioning: extProv },
+      orgA,
+      asUser(ownerA),
+      { domain: 'ext-hardening.example.com' },
+    );
+    const extDkimRec = extDomain.records.find((r) => r.purpose === 'dkim')!;
+    localZone.mx.set(extDomain.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+    localZone.txt.set(extDomain.domain, ['v=spf1 include:_spf.ludy-hardening.vn ~all']);
+    localZone.txt.set(extDkimRec.name.toLowerCase(), [extDkimRec.value]);
+    localZone.txt.set(`_dmarc.${extDomain.domain}`, [`v=DMARC1; p=quarantine; rua=mailto:dmarc@${extDomain.domain}`]);
+    await forceDue(extDomain.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+
+    const extBox = await createHostedMailboxRpc(
+      { ...localRpcDeps(), provisioning: extProv },
+      orgA,
+      asUser(ownerA),
+      { hostedDomainId: extDomain.id, localPart: 'ops', displayName: 'Ext Ops', memberRole: 'manager' },
+    );
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: extBox.id, userId: adminNonMember, role: 'sender' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: extBox.id, userId: adminNonMember },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    // Simulate a separate worker process with an empty in-memory external_imap adapter AND Mail switched OFF.
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asMfa(ownerA), orgId: orgA });
+    const extOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: createExternalImapProvisioningAdapter() },
+      {
+        kind: 'member_offboard',
+        orgId: orgA,
+        userId: adminNonMember,
+        mailboxIds: [extBox.id],
+        suspendMailboxIds: [],
+      },
+    );
+    expect(extOutcome).toMatchObject({ rotatedCount: 0, suspendedCount: 0 });
+    const extMarkerAfter = await adminQuery<{ hosted_revoke_requested_at: Date | null }>(
+      'SELECT hosted_revoke_requested_at FROM ludy_mail.mailbox_account WHERE id = $1',
+      [extBox.id],
+    );
+    expect(extMarkerAfter[0]?.hosted_revoke_requested_at).not.toBeNull();
+    const extNotices = await adminQuery<{ user_id: string; detail: { mode?: string } }>(
+      `SELECT user_id, detail FROM ludy_kernel.notification
+       WHERE org_id = $1 AND kind = 'mail.hosted_mailbox_password_rotated' AND subject_id = $2`,
+      [orgA, extBox.id],
+    );
+    expect(extNotices).toEqual([{ user_id: ownerA, detail: expect.objectContaining({ mode: 'manual_required' }) }]);
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asMfa(ownerA), orgId: orgA });
+
     // Stalwart transfer commit-failure compensation: if DB commit fails after Stalwart transferMailbox,
     // rollbackTransfer removes the newly added alias from target, restores source's primary email, and resumes source.
     const stalwartPrincipals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
@@ -761,44 +835,21 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     localZone.unavailable = false;
     await forceDue(domain1.id);
 
-    // Conclusive DNS failure past 7 days starts the release hold.
+    // Conclusive DNS failure past 7 days starts the release hold (claim_release_deleting_at is still NULL).
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
-    const dom1StillFailing = await adminQuery<{ status: string; claim_release_started_at: Date | null }>(
-      'SELECT status, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
+    const dom1StillFailing = await adminQuery<{
+      status: string;
+      claim_release_started_at: Date | null;
+      claim_release_deleting_at: Date | null;
+    }>(
+      'SELECT status, claim_release_started_at, claim_release_deleting_at FROM ludy_mail.hosted_domain WHERE id = $1',
       [domain1.id],
     );
     expect(dom1StillFailing[0]?.status).toBe('failing');
     expect(dom1StillFailing[0]?.claim_release_started_at).not.toBeNull();
+    expect(dom1StillFailing[0]?.claim_release_deleting_at).toBeNull();
 
-    // A failing provisioning adapter must NOT release the domain claim.
-    const failingAdapter: MailboxProvisioningAdapter = {
-      provider: 'sandbox',
-      provisionDomain: (i) => localProv.provisionDomain(i),
-      createMailbox: (i) => localProv.createMailbox(i),
-      addAlias: (i) => localProv.addAlias(i),
-      removeAlias: (i) => localProv.removeAlias(i),
-      suspendMailbox: (i) => localProv.suspendMailbox(i),
-      resumeMailbox: (i) => localProv.resumeMailbox(i),
-      rotatePassword: (i) => localProv.rotatePassword(i),
-      transferMailbox: (i) => localProv.transferMailbox(i),
-      rollbackTransfer: (i) => localProv.rollbackTransfer(i),
-      deleteMailbox: async () => {
-        throw new ProvisioningError('UNREACHABLE', 'sandbox', 'Simulated Stalwart outage');
-      },
-    };
-    await expect(
-      runMailHostedRevokeJob(
-        { runtime: worker, workerDb, provisioning: failingAdapter },
-        { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
-      ),
-    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
-    const dom1AfterFail = await adminQuery<{ status: string }>(
-      'SELECT status FROM ludy_mail.hosted_domain WHERE id = $1',
-      [domain1.id],
-    );
-    expect(dom1AfterFail[0]?.status).toBe('failing');
-
-    // If DNS conclusively recovers while claim release is pending (before deletion succeeds),
+    // If DNS conclusively recovers BEFORE deletion begins (claim_release_deleting_at IS NULL),
     // the domain returns to 'verified', claim_release_started_at clears, and a stale revoke job aborts safely.
     localZone.mx.set(domain1.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
     await forceDue(domain1.id);
@@ -816,7 +867,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(abortedAfterRecovery).toMatchObject({ deletedCount: 0, detachedAliasCount: 0, claimReleased: false });
     expect(localProv.getMailbox(srcBox.emailAddress)).not.toBeNull();
 
-    // Now break DNS conclusively again, age past 7 days, and complete the real claim release.
+    // Break DNS conclusively again and age past 7 days to start a real deletion.
     localZone.mx.set(domain1.domain, []);
     await forceDue(domain1.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
@@ -842,7 +893,58 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     }
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
 
-    // Succeeding revocation deletes domain1 principals, detaches cross-domain alias from dstBox, and releases claim.
+    // Partial-delete failure: deletes the first mailbox then fails with UNREACHABLE on the second.
+    // Because begin_claim_release persisted claim_release_deleting_at before the first delete,
+    // a subsequent DNS recovery MUST be refused so the partial deletion always finishes cleanly.
+    let deleteAttempts = 0;
+    const partialFailAdapter: MailboxProvisioningAdapter = {
+      provider: 'sandbox',
+      provisionDomain: (i) => localProv.provisionDomain(i),
+      createMailbox: (i) => localProv.createMailbox(i),
+      addAlias: (i) => localProv.addAlias(i),
+      removeAlias: (i) => localProv.removeAlias(i),
+      suspendMailbox: (i) => localProv.suspendMailbox(i),
+      resumeMailbox: (i) => localProv.resumeMailbox(i),
+      rotatePassword: (i) => localProv.rotatePassword(i),
+      transferMailbox: (i) => localProv.transferMailbox(i),
+      rollbackTransfer: (i) => localProv.rollbackTransfer(i),
+      deleteMailbox: async (i) => {
+        deleteAttempts += 1;
+        if (deleteAttempts === 1) {
+          return localProv.deleteMailbox(i);
+        }
+        throw new ProvisioningError('UNREACHABLE', 'sandbox', 'Simulated partial Stalwart outage');
+      },
+    };
+    const failingAdapter: MailboxProvisioningAdapter = {
+      ...partialFailAdapter,
+      deleteMailbox: async () => {
+        throw new ProvisioningError('UNREACHABLE', 'sandbox', 'Simulated Stalwart outage');
+      },
+    };
+    await expect(
+      runMailHostedRevokeJob(
+        { runtime: worker, workerDb, provisioning: partialFailAdapter },
+        { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
+      ),
+    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
+
+    // DNS recovers mid-deletion -> record_check MUST refuse flip-back and keep status='failing' + claim_release_deleting_at.
+    localZone.mx.set(domain1.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+    await forceDue(domain1.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    const dom1AfterMidDeleteRecovery = await adminQuery<{
+      status: string;
+      claim_release_deleting_at: Date | null;
+    }>(
+      'SELECT status, claim_release_deleting_at FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1AfterMidDeleteRecovery[0]?.status).toBe('failing');
+    expect(dom1AfterMidDeleteRecovery[0]?.claim_release_deleting_at).not.toBeNull();
+
+    // Even if Mail is switched OFF for Org A while claim release is finishing, domain_claim_release succeeds (runsWhenOff).
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asMfa(ownerA), orgId: orgA });
     const releaseOutcome = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
       { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
@@ -879,8 +981,8 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     const listed1B = await listHostedDomainsRpc(localRpcDeps(), orgB, asUser(ownerB));
     expect(listed1B.domains.find((d) => d.id === domain1B.id)?.status).toBe('verified');
 
-    // Item 3c: org offboarding suspends & rotates remaining hosted mailboxes, and org purge durably deletes
-    // upstream principals (rolling back DB purge if upstream deletion fails).
+    // Item 3c: org offboarding suspends & rotates remaining remotely managed hosted mailboxes even while Mail is OFF
+    // (runsWhenOff), and skips operator-managed external_imap without claiming rotation.
     const offboardSuspend = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
       { kind: 'org_offboard_suspend', orgId: orgA },
@@ -888,6 +990,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(offboardSuspend).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
     expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('suspended');
     expect(localProv.getMailbox(dstBox.emailAddress)?.passwordRotationCount).toBe(1);
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asMfa(ownerA), orgId: orgA });
 
     // Prepare Org A for org_purge (offboarding + aged export >= 30 days).
     const DAY = 86_400_000;
@@ -928,7 +1031,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       'SELECT count(*)::text AS n FROM ludy_mail.hosted_domain WHERE org_id = $1',
       [orgA],
     );
-    expect(Number(domainsAfterRollback[0]?.n ?? 0)).toBe(2);
+    expect(Number(domainsAfterRollback[0]?.n ?? 0)).toBe(3);
 
     // Now run org_purge with working adapter -> deletes upstream principal and commits purge cleanly.
     const workingPurgeRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({

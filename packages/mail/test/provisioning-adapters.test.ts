@@ -621,4 +621,63 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
     expect(principals.get('mgr@example.com')?.emails).toContain('an@example.com');
     expect(calls.length).toBeGreaterThan(4);
   });
+
+  it('Stalwart transferMailbox resumes source and restores source email if addAlias fails upstream', async () => {
+    const principals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
+      ['an@example.com', { emails: ['an@example.com'], disabledPermissions: [] }],
+      ['mgr@example.com', { emails: ['mgr@example.com'], disabledPermissions: [] }],
+    ]);
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      const addr = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+      const principal = principals.get(addr);
+      if (!principal) return jsonResponse(404, { error: 'notFound' });
+      if (method === 'GET') {
+        return jsonResponse(200, {
+          data: { name: addr, emails: [...principal.emails], disabledPermissions: [...principal.disabledPermissions] },
+        });
+      }
+      if (method === 'PATCH' && addr === 'mgr@example.com') {
+        // Simulate upstream failure when attaching alias to target.
+        return jsonResponse(500, { error: 'internalError' });
+      }
+      if (method === 'PATCH' && Array.isArray(body)) {
+        for (const op of body as Array<{ action: string; field: string; value: string }>) {
+          if (op.field === 'emails' && op.action === 'removeItem') {
+            principal.emails = principal.emails.filter((e) => e !== op.value);
+          } else if (op.field === 'emails' && op.action === 'addItem') {
+            if (!principal.emails.includes(op.value)) principal.emails.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'addItem') {
+            if (!principal.disabledPermissions.includes(op.value)) principal.disabledPermissions.push(op.value);
+          } else if (op.field === 'disabledPermissions' && op.action === 'removeItem') {
+            principal.disabledPermissions = principal.disabledPermissions.filter((p) => p !== op.value);
+          }
+        }
+        return jsonResponse(200, { ok: true });
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-upstream-fail-test' },
+      fetch: fetchMock,
+    });
+
+    await expect(
+      stalwart.transferMailbox({
+        sourceAddress: 'an@example.com',
+        targetAddress: 'mgr@example.com',
+        mode: 'alias_and_suspend',
+        suspendSource: true,
+        addSourceAsAlias: true,
+      }),
+    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
+
+    // Source must remain routable and unsuspended after upstream failure.
+    expect(principals.get('an@example.com')?.emails).toEqual(['an@example.com']);
+    expect(principals.get('an@example.com')?.disabledPermissions).toEqual([]);
+  });
 });

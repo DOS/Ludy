@@ -58,6 +58,7 @@ export const mailManifest = defineModule({
         'failing_since',
         'unavailable_since',
         'claim_release_started_at',
+        'claim_release_deleting_at',
         'next_check_at',
         'created_by',
         'created_at',

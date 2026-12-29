@@ -308,9 +308,14 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t(`text.email_domain_failing_${reason}`, { domain });
       }
       case 'mail.hosted_mailbox_password_rotated':
-        return t('text.mail_hosted_mailbox_password_rotated', {
-          email: n.detail.emailAddress ?? '',
-        });
+        return t(
+          n.detail.mode === 'manual_required'
+            ? 'text.mail_hosted_mailbox_password_manual_required'
+            : 'text.mail_hosted_mailbox_password_rotated',
+          {
+            email: n.detail.emailAddress ?? '',
+          },
+        );
       case 'sign.approval_requested':
         return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
       case 'sign.approval_approved':

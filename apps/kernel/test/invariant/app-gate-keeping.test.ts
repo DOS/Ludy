@@ -21,6 +21,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   const RECORDS = [
     'email.hook.record',
     'finance.einvoice.notice_mail_settle',
+    'mail.hosted_domain.complete_claim_release',
+    'mail.hosted_mailbox.ack_revoke',
     'mail.message.record_send',
     'meetings.hook.record',
     'messenger.hook.record',
@@ -77,6 +79,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'hr.chat.reseal',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
+      'mail.hosted_domain.begin_claim_release',
       'mail.mailbox.disconnect',
       'mail.mailbox.finish_disconnect',
       'mail.mailbox.revoke_for_member',
