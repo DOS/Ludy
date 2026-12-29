@@ -494,10 +494,12 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
     const storageSession: Record<string, unknown> = {};
     const runtimeListeners: Array<(msg: unknown, sender: unknown, respond: (res?: unknown) => void) => boolean | undefined> = [];
     const storageListeners: Array<(changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void> = [];
+    const tabUpdatedListeners: Array<(tabId: number, changeInfo: { url?: string; title?: string; status?: string }, tab: { id?: number; url?: string; active?: boolean }) => void> = [];
     const tabRemovedListeners: Array<(tabId: number) => void> = [];
     const executeScript = vi.fn(async () => [{ result: true }]);
     const openPopup = vi.fn(async () => undefined);
     const sendTabMessage = vi.fn(async () => undefined);
+    let currentTabUrl = MEET_URL;
 
     vi.stubGlobal('navigator', { language: 'en-US' });
     vi.stubGlobal('chrome', {
@@ -509,10 +511,10 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
       },
       scripting: { executeScript },
       tabs: {
-        query: async () => [{ id: 42, url: MEET_URL, active: true }],
-        get: async (tabId: number) => ({ id: tabId, url: MEET_URL, active: true }),
+        query: async () => [{ id: 42, url: currentTabUrl, active: true }],
+        get: async (tabId: number) => ({ id: tabId, url: currentTabUrl, active: true }),
         sendMessage: sendTabMessage,
-        onUpdated: { addListener: () => undefined },
+        onUpdated: { addListener: (cb: (tabId: number, changeInfo: { url?: string; title?: string; status?: string }, tab: { id?: number; url?: string; active?: boolean }) => void) => tabUpdatedListeners.push(cb) },
         onActivated: { addListener: () => undefined },
         onRemoved: { addListener: (cb: (tabId: number) => void) => tabRemovedListeners.push(cb) },
       },
@@ -567,6 +569,21 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
     expect(storageLocal[RECORDING_KEY]).toBeUndefined();
     const injectedConfig = (executeScript.mock.calls[0]?.[0] as { args?: [unknown] } | undefined)?.args?.[0];
     expect(JSON.stringify(injectedConfig)).not.toContain('crx_secret');
+
+    // Title-only update while already prompted does not re-inject executeScript.
+    for (const cb of tabUpdatedListeners) cb(42, { title: 'Updated title' }, { id: 42, url: currentTabUrl, active: true });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(executeScript).toHaveBeenCalledTimes(1);
+
+    // Navigating to a second call followed immediately by a title update still triggers a fresh full mount.
+    currentTabUrl = 'https://teams.microsoft.com/v2/?meetingjoin=true&call=second';
+    for (const cb of tabUpdatedListeners) {
+      cb(42, { url: currentTabUrl }, { id: 42, url: currentTabUrl, active: true });
+      cb(42, { title: 'Teams call' }, { id: 42, url: currentTabUrl, active: true });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(executeScript).toHaveBeenCalledTimes(2);
+    currentTabUrl = MEET_URL;
 
     const callMsg = (msg: unknown, sender: unknown) =>
       new Promise<unknown>((resolve) => {
