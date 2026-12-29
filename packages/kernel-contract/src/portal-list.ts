@@ -300,6 +300,46 @@ export const zPortalThreeWayReconciliation = z.object({
 });
 export type PortalThreeWayReconciliation = z.infer<typeof zPortalThreeWayReconciliation>;
 
+// Ly's metered, strictly zero-PII 3-way reconciliation discrepancy brief (Wave 36-2, #13684).
+// Carries bucket counts and severities only: zero party names, MSTs, emails, invoice numbers, or monetary amounts.
+export const PORTAL_THREE_WAY_BRIEF_SEVERITIES = ['clean', 'info', 'warning', 'critical'] as const;
+export type PortalThreeWayBriefSeverity = (typeof PORTAL_THREE_WAY_BRIEF_SEVERITIES)[number];
+
+export const PORTAL_THREE_WAY_BRIEF_BUCKETS = [
+  'missing_in_books',
+  'missing_in_cqt',
+  'amount_mismatch',
+  'unpaid_or_unmatched_bank',
+  'unmatched_bank_lines',
+] as const;
+export type PortalThreeWayBriefBucket = (typeof PORTAL_THREE_WAY_BRIEF_BUCKETS)[number];
+
+export const zPortalThreeWayBriefInput = z.strictObject({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  direction: z.enum(PORTAL_LIST_DIRECTIONS).optional(),
+  graceDays: z.number().int().min(0).max(90).optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type PortalThreeWayBriefInput = z.infer<typeof zPortalThreeWayBriefInput>;
+
+export const zPortalThreeWayBriefBucketItem = z.object({
+  bucket: z.enum(PORTAL_THREE_WAY_BRIEF_BUCKETS),
+  count: z.number().int().nonnegative(),
+  severity: z.enum(PORTAL_THREE_WAY_BRIEF_SEVERITIES),
+});
+export type PortalThreeWayBriefBucketItem = z.infer<typeof zPortalThreeWayBriefBucketItem>;
+
+export const zPortalThreeWayBriefOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'quiet']),
+  severity: z.enum(PORTAL_THREE_WAY_BRIEF_SEVERITIES),
+  summary: z.string(),
+  buckets: z.array(zPortalThreeWayBriefBucketItem),
+  fallback: z.boolean(),
+  tainted: z.boolean(),
+});
+export type PortalThreeWayBriefOut = z.infer<typeof zPortalThreeWayBriefOut>;
+
 // Asking the client company for its missing purchase invoices by email (issue #669). The mail goes to the org's contact
 // email (Settings); reminderDay is the day of the month (1 to 28) of the monthly reminder, null when it is off.
 export const MISSING_INVOICE_REMINDER_DAY_MAX = 28;
