@@ -23,6 +23,11 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
+import {
+  QuotePdfPreviewDialog,
+  quotePdfFilename,
+  type QuotePdfPreviewTarget,
+} from '../components/quote-pdf-preview.tsx';
 import { QuotePresetsDialog } from '../components/quote-presets-dialog.tsx';
 import { quoteLabel } from '../components/quote-send.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
@@ -165,16 +170,21 @@ function statusVariant(status: QuoteStatus, expired: boolean): 'outline' | 'warn
   return 'secondary';
 }
 
-export async function downloadQuotePdf(quote: Pick<QuoteSummary, 'id' | 'number'>, isGlobal = false): Promise<void> {
-  const response = await apiFetch(`/api/crm/quotes/${encodeURIComponent(quote.id)}/pdf`);
+export async function downloadQuotePdf(
+  quote: Pick<QuoteSummary, 'id' | 'number'>,
+  isGlobal = false,
+  orgSlug?: string,
+): Promise<void> {
+  const response = await apiFetch(
+    `/api/crm/quotes/${encodeURIComponent(quote.id)}/pdf`,
+    orgSlug !== undefined ? { orgSlug } : {},
+  );
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
     link.href = url;
-    const prefix = isGlobal ? 'quote' : 'bao-gia';
-    const fallbackName = isGlobal ? 'draft' : 'nhap';
-    link.download = `${prefix}-${(quote.number ?? fallbackName).replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
+    link.download = quotePdfFilename(quote, isGlobal);
     link.click();
   } finally {
     URL.revokeObjectURL(url);
@@ -193,10 +203,12 @@ export function QuotesPage() {
   const [search, setSearch] = useState(() => urlQuery);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [previewQuote, setPreviewQuote] = useState<QuotePdfPreviewTarget | null>(null);
 
   useEffect(() => {
     setStatusFilter(urlStatus);
     setSearch(urlQuery);
+    setPreviewQuote(null);
   }, [slug, urlStatus, urlQuery]);
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -233,7 +245,7 @@ export function QuotesPage() {
     mutationFn: async (quote: Pick<QuoteSummary, 'id' | 'number'>) => {
       setDownloadingId(quote.id);
       try {
-        await downloadQuotePdf(quote, isGlobalOrg);
+        await downloadQuotePdf(quote, isGlobalOrg, slug);
       } finally {
         setDownloadingId((current) => (current === quote.id ? null : current));
       }
@@ -509,6 +521,17 @@ export function QuotesPage() {
                         size="sm"
                         variant="outline"
                         className={PHONE_TARGET}
+                        aria-label={t('workspace.previewPdfOf', { label })}
+                        onClick={() => setPreviewQuote({ id: quote.id, number: quote.number, label })}
+                        data-testid="quote-workspace-preview-btn"
+                      >
+                        {t('row.previewPdf')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={PHONE_TARGET}
                         loading={isDownloading}
                         disabled={pdfMutation.isPending}
                         aria-label={t('workspace.downloadPdfOf', { label })}
@@ -541,6 +564,16 @@ export function QuotesPage() {
           )}
         </>
       )}
+
+      <QuotePdfPreviewDialog
+        open={previewQuote !== null}
+        quote={previewQuote}
+        orgSlug={slug}
+        isGlobal={isGlobalOrg}
+        onOpenChange={(open) => {
+          if (!open) setPreviewQuote(null);
+        }}
+      />
 
       {canEdit && (
         <QuotePresetsDialog

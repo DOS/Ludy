@@ -7,7 +7,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tans
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEAL_BULK_MAX, DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
+import { DEAL_BULK_MAX, DEAL_LOST_REASON_MAX, DEAL_PAGE_SIZE, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -38,8 +38,9 @@ import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
 import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { normalizeCrmViewId, readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
+import { DEAL_CSV_FILTERED_MAX, buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { dealTopTabOf, isDealOverdue, isEmptyBoard, normalizeDealView, readDealTarget, readDealView, showAllClosed, withDealView, type DealOverviewView, type DealTopTab, type DealView } from '../lib/deal-board.ts';
@@ -211,6 +212,8 @@ const wideScreen = (): boolean => {
 
 export function DealsPage() {
   const t = useTranslations('deals');
+  const tCf = useTranslations('crmCustomFields');
+  const common = useTranslations('common');
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
   const baseCurrency = org.data?.baseCurrency ?? 'VND';
@@ -221,6 +224,12 @@ export function DealsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [stagesOpen, setStagesOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<unknown>(null);
+  const exportRunIdRef = useRef(0);
+  const exportNoticeRef = useRef<HTMLDivElement>(null);
+  const shouldFocusExportNoticeRef = useRef(false);
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View; view?: string } | undefined;
@@ -359,10 +368,27 @@ export function DealsPage() {
     setSort(null);
     setPickedPipelineId(null);
     setSelectedIds(new Set());
+    exportRunIdRef.current += 1;
+    shouldFocusExportNoticeRef.current = false;
+    setExportingCsv(false);
+    setExportNotice(null);
+    setExportError(null);
     setViewSelection({ key: scopeKey, id: readInitialView() });
     // Re-initialize view selection when switching org.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, slug, routeViewId]);
+  useEffect(
+    () => () => {
+      exportRunIdRef.current += 1;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (shouldFocusExportNoticeRef.current && exportNotice !== null) {
+      shouldFocusExportNoticeRef.current = false;
+      exportNoticeRef.current?.focus();
+    }
+  }, [exportNotice]);
   const prevRouteViewRef = useRef(routeViewId);
   useEffect(() => {
     if (prevRouteViewRef.current === routeViewId) return;
@@ -521,6 +547,137 @@ export function DealsPage() {
   const head = [selectAllHeader, t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
   const bulkStageList = needsAllStagesForBulk ? (allStages.data ?? stageList) : stageList;
+  const exportDisabled =
+    exportingCsv ||
+    (view === 'list' && (deals.isPending || rows.length === 0)) ||
+    (view === 'board' && (!pipelineReady || stages.isPending || noDeals));
+  const handleExportFilteredCsv = async () => {
+    if (exportingCsv || exportDisabled) return;
+    const runId = exportRunIdRef.current + 1;
+    exportRunIdRef.current = runId;
+    const orgClient = clientForOrg(slug);
+    const exportPipelineId = view === 'board' ? boardPipelineId : listOrAnalyticsPipelineId;
+    const exportScope = exportPipelineId ? { pipelineId: exportPipelineId } : {};
+    const exportFilters = applied;
+    const exportSort = sort;
+    const exportViewed = exportFilters.all.length > 0 || exportSort !== null;
+    const exportStages = stageList;
+    const exportMembers = members;
+    const shouldFetchCustomFields = !dealCustomFieldsQuery.isSuccess || dealCustomFields.length > 0;
+    setExportingCsv(true);
+    setExportNotice(null);
+    setExportError(null);
+    try {
+      const collected: Deal[] = [];
+      let cursor: DealCursor | undefined;
+      let truncated = false;
+      for (;;) {
+        const page = await orgClient.crm.deals.list({
+          ...exportScope,
+          limit: DEAL_PAGE_SIZE,
+          ...(exportViewed
+            ? {
+                filters: exportFilters,
+                ...(exportSort ? { sort: exportSort } : {}),
+                ...(cursor ? { after: { id: cursor.id, value: cursor.value ?? null } } : {}),
+              }
+            : cursor
+              ? { cursor }
+              : {}),
+        });
+        if (exportRunIdRef.current !== runId) return;
+        for (const item of page.items) {
+          if (collected.length >= DEAL_CSV_FILTERED_MAX) {
+            truncated = true;
+            break;
+          }
+          collected.push(item);
+        }
+        if (truncated || !page.next || page.items.length === 0) break;
+        cursor = page.next;
+      }
+      if (exportRunIdRef.current !== runId) return;
+      if (collected.length === 0) {
+        shouldFocusExportNoticeRef.current = true;
+        setExportNotice(t('exportCsvEmpty'));
+        return;
+      }
+      let customFieldsExport:
+        | {
+            definitions: Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['definitions'];
+            byEntityId: Record<string, Record<string, string | boolean | null>>;
+            yesLabel: string;
+            noLabel: string;
+          }
+        | undefined;
+      if (shouldFetchCustomFields) {
+        const mergedValues: Record<string, Record<string, string | boolean | null>> = {};
+        let definitions: Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['definitions'] = [];
+        for (let i = 0; i < collected.length; i += 200) {
+          const batchIds = collected.slice(i, i + 200).map((d) => d.id);
+          const batch = await orgClient.crm.crmCustomFields.valuesBatch({
+            entityType: 'deal',
+            entityIds: batchIds,
+          });
+          if (exportRunIdRef.current !== runId) return;
+          if (i === 0 && Array.isArray(batch?.definitions)) definitions = batch.definitions;
+          if (definitions.length === 0) break;
+          if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
+            Object.assign(mergedValues, batch.byEntityId);
+          }
+        }
+        if (definitions.length > 0) {
+          customFieldsExport = {
+            definitions,
+            byEntityId: mergedValues,
+            yesLabel: tCf('detail.yes'),
+            noLabel: tCf('detail.no'),
+          };
+        }
+      }
+      const csv = buildDealsCsv(
+        collected,
+        exportStages,
+        exportMembers,
+        {
+          headers: {
+            title: t('bulk.csvHeaders.title'),
+            party: t('bulk.csvHeaders.party'),
+            stage: t('bulk.csvHeaders.stage'),
+            status: t('bulk.csvHeaders.status'),
+            amount: t('bulk.csvHeaders.amount'),
+            currency: t('bulk.csvHeaders.currency'),
+            expectedClose: t('bulk.csvHeaders.expectedClose'),
+            owner: t('bulk.csvHeaders.owner'),
+            lostReason: t('bulk.csvHeaders.lostReason'),
+            closedAt: t('bulk.csvHeaders.closedAt'),
+            createdAt: t('bulk.csvHeaders.createdAt'),
+          },
+          statusLabels: {
+            open: t('bulk.csvStatus.open'),
+            won: t('bulk.csvStatus.won'),
+            lost: t('bulk.csvStatus.lost'),
+          },
+        },
+        customFieldsExport,
+      );
+      downloadDealsCsv(dealsCsvFilename(slug), csv);
+      shouldFocusExportNoticeRef.current = true;
+      setExportNotice(
+        truncated
+          ? t('exportedFilteredCsvTruncated', { count: collected.length, limit: DEAL_CSV_FILTERED_MAX })
+          : t('exportedFilteredCsv', { count: collected.length }),
+      );
+    } catch (error) {
+      if (exportRunIdRef.current === runId) {
+        setExportError(error);
+      }
+    } finally {
+      if (exportRunIdRef.current === runId) {
+        setExportingCsv(false);
+      }
+    }
+  };
 
   return (
     <div
@@ -609,6 +766,20 @@ export function DealsPage() {
               {t('editStages')}
             </Button>
           )}
+          {!noDeals && (view === 'board' || view === 'list') && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="deals-export-filtered-csv-btn"
+              className={`shrink-0 ${PHONE_TARGET}`}
+              loading={exportingCsv}
+              disabled={exportDisabled}
+              onClick={() => void handleExportFilteredCsv()}
+            >
+              {exportingCsv ? t('exportingCsv') : t('exportFilteredCsv')}
+            </Button>
+          )}
           {canEdit && !noDeals && (view === 'board' || view === 'list') && (
             <Button
               variant="outline"
@@ -659,6 +830,33 @@ export function DealsPage() {
         />
       ) : (
         <>
+          {exportNotice !== null && (
+            <div
+              ref={exportNoticeRef}
+              tabIndex={-1}
+              role="status"
+              aria-live="polite"
+              data-testid="deals-export-notice"
+              className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground outline-none"
+            >
+              <span>{exportNotice}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                aria-label={t('dismissExportNotice')}
+                onClick={() => setExportNotice(null)}
+              >
+                {common('close')}
+              </Button>
+            </div>
+          )}
+          {exportError !== null && (
+            <div className="mb-2.5" data-testid="deals-export-error">
+              <ErrorText>{errorMessage(exportError)}</ErrorText>
+            </div>
+          )}
           <DyStaleDealsBanner
             canEdit={canEdit}
             canManage={canManage}
@@ -705,6 +903,7 @@ export function DealsPage() {
           {view === 'board' ? (
             <DealBoard
               enabled={pipelineReady}
+              orgSlug={slug}
               pipelineId={boardPipelineId}
               members={members}
               canEdit={canEdit}
