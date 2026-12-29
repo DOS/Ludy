@@ -260,6 +260,24 @@ describe('MeetingsPage (#4477)', () => {
     expect(errHtml).toContain('role="alert"');
     expect(errHtml).toContain('Cannot load meetings');
   });
+
+  it('clears desktop VyFloatingDock on .meetings-page-root and keeps sample meeting title >= 44px on mobile', () => {
+    client.current.clear();
+    client.current.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+    client.current.setQueryData(['meetings', 'list', { limit: 200 }], []);
+    client.current.setQueryData(['meetings', 'sample', 'status'], { dismissed: false });
+    const html = renderPage('vi');
+
+    const rootTag = /<div\b[^>]*data-testid="meetings-workspace"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(rootTag).toContain('meetings-page-root');
+    expect(rootTag).toContain('pb-6');
+    expect(rootTag).toContain('md:pb-24');
+
+    const sampleTitleLink = /<a\b[^>]*href="\/acme\/meetings\/sample"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(sampleTitleLink).toContain('inline-flex');
+    expect(sampleTitleLink).toContain('items-center');
+    expect(sampleTitleLink).toContain('max-md:min-h-11');
+  });
 });
 
 describe('MeetingsPage lazy today.facts gate (#6546)', () => {

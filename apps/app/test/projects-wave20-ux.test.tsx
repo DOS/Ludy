@@ -27,6 +27,7 @@ import type {
   ProjectSeat,
   ProjectTaskCard,
 } from '@ludy/kernel-contract';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { DEFAULT_PROJECT_DISPLAY_PREFS } from '../src/lib/project-display-prefs.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -644,6 +645,30 @@ describe('Wave 20 Slice 2: Decluttered Projects Workspace (#9019)', () => {
     const ssrHtml = renderToStaticMarkup(wrap('vi', <ProjectsPage />));
     expect(ssrHtml).toContain('data-testid="projects-settings-popover-trigger"');
     expect(ssrHtml).not.toContain('data-testid="projects-goals-toggle"');
+    const settingsBtn = /<button\b[^>]*data-testid="projects-settings-popover-trigger"[^>]*>/.exec(ssrHtml)?.[0] ?? '';
+    expect(settingsBtn).toContain('max-md:min-w-11');
+    expect(settingsBtn).toContain('max-md:min-h-11');
+    expect(viMessages.projects.viewSwitcher.retainers).toBe('Vận hành định kỳ');
+    const collectLeafStrings = (node: unknown, out: string[] = []): string[] => {
+      if (typeof node === 'string') {
+        out.push(node);
+      } else if (node && typeof node === 'object') {
+        for (const value of Object.values(node)) {
+          collectLeafStrings(value, out);
+        }
+      }
+      return out;
+    };
+    for (const section of [
+      viMessages.projects,
+      viMessages.projectRetainerOps,
+      viMessages.projectCashInflows,
+      viMessages.finance.cashForecast.projectInflows,
+    ]) {
+      for (const copy of collectLeafStrings(section)) {
+        expect(copy).not.toMatch(/retainer/i);
+      }
+    }
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');

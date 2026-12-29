@@ -872,7 +872,7 @@ export function BookingsPage() {
             onClearAll={() => setFilter(EMPTY_BOOKING_FILTER)}
             clearLabel={t('filters.clear')}
             search={
-              <div className="min-w-44 flex-1 sm:max-w-xs">
+              <div className="w-full basis-full sm:w-auto sm:basis-auto sm:min-w-56 sm:flex-1 sm:max-w-xs">
                 <Input
                   id="booking-search"
                   type="search"
@@ -886,13 +886,13 @@ export function BookingsPage() {
               </div>
             }
             filters={
-              <div className="flex max-w-full flex-wrap items-center gap-2">
+              <div className="flex w-full max-w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1">
                 <Tabs value={period} onValueChange={(value) => handlePeriodChange(value as Period)}>
                   <TabsList>
-                    <TabsTrigger value="upcoming" className={PHONE_TARGET}>
+                    <TabsTrigger value="upcoming" className={cn(PHONE_TARGET, 'max-md:min-w-11')}>
                       {t('upcoming')}
                     </TabsTrigger>
-                    <TabsTrigger value="past" className={PHONE_TARGET}>
+                    <TabsTrigger value="past" className={cn(PHONE_TARGET, 'max-md:min-w-11')}>
                       {t('past')}
                     </TabsTrigger>
                   </TabsList>
@@ -900,10 +900,10 @@ export function BookingsPage() {
                 {manager && (
                   <Tabs value={scope} onValueChange={(value) => setScope(value as Scope)}>
                     <TabsList>
-                      <TabsTrigger value="mine" className={PHONE_TARGET}>
+                      <TabsTrigger value="mine" className={cn(PHONE_TARGET, 'max-md:min-w-11')}>
                         {t('mine')}
                       </TabsTrigger>
-                      <TabsTrigger value="org" className={PHONE_TARGET}>
+                      <TabsTrigger value="org" className={cn(PHONE_TARGET, 'max-md:min-w-11')}>
                         {t('org')}
                       </TabsTrigger>
                     </TabsList>
@@ -913,7 +913,7 @@ export function BookingsPage() {
                   <PopoverTrigger
                     data-testid="booking-filter-button"
                     aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
-                    render={<Button type="button" variant="outline" size="sm" className={cn('shrink-0', PHONE_TARGET)} />}
+                    render={<Button type="button" variant="outline" size="sm" className={cn('shrink-0 max-md:min-w-11', PHONE_TARGET)} />}
                   >
                     <ProjectIcon name="filters" className="size-3.5 shrink-0" />
                     {t('filters.button')}
@@ -1023,9 +1023,14 @@ export function BookingsPage() {
                     )}
                   </PopoverContent>
                 </Popover>
+                <p
+                  className="w-full basis-full pt-1 text-xs text-muted-foreground sm:ml-auto sm:w-auto sm:basis-auto sm:pt-0"
+                  data-testid="booking-timezone-note"
+                >
+                  {t('zone', { zone })}
+                </p>
               </div>
             }
-            actions={<p className="text-xs text-muted-foreground">{t('zone', { zone })}</p>}
           />
 
           {org.error || bookings.error ? (
