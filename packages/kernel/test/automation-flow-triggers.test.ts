@@ -187,3 +187,66 @@ describe('Wave 37-1 finance budget alert & recurring expense triggers (#13751)',
     expect(recurringTpl!.hasAiStep).toBe(false);
   });
 });
+
+describe('normalizeTriggerEvent HR lifecycle triggers (#13754)', () => {
+  const EMP_ID = '00000000-0000-4000-8000-000000000101';
+  const TERM_ID = '00000000-0000-4000-8000-000000000102';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000103';
+
+  it('normalizes hr.probation.ending_soon with non-PII IDs and bucket scalars only', () => {
+    const res = normalizeTriggerEvent('hr.probation.ending_soon', {
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+      dueDate: '2026-12-31',
+      daysLeft: 12,
+      daysLeftBucket: 'd14',
+      displayName: 'Should Be Ignored',
+      baseWage: '50000000',
+    });
+    expect(res.recordId).toBe(EMP_ID);
+    expect(res.ids).toEqual({
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+    });
+    expect(res.scalars).toEqual({
+      daysLeft: 12,
+      daysLeftBucket: 'd14',
+      dueDate: '2026-12-31',
+      latestDecision: null,
+    });
+    expect(JSON.stringify(res)).not.toContain('Should Be Ignored');
+    expect(JSON.stringify(res)).not.toContain('50000000');
+  });
+
+  it('normalizes hr.contract.expiring_soon including Art. 20(2) sequence and cap flag', () => {
+    const res = normalizeTriggerEvent('hr.contract.expiring_soon', {
+      employee_id: EMP_ID,
+      employment_id: TERM_ID,
+      legal_entity_id: ENTITY_ID,
+      due_date: '2027-01-20',
+      days_left: 25,
+      days_left_bucket: 'd30',
+      fixed_term_sequence: 2,
+      consecutive_fixed_term_count: 2,
+      art20_cap_reached: true,
+    });
+    expect(res.recordId).toBe(EMP_ID);
+    expect(res.ids).toEqual({
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+    });
+    expect(res.scalars).toEqual({
+      daysLeft: 25,
+      daysLeftBucket: 'd30',
+      dueDate: '2027-01-20',
+      contractType: null,
+      termMonths: null,
+      fixedTermSequence: 2,
+      consecutiveFixedTermCount: 2,
+      art20CapReached: true,
+    });
+  });
+});

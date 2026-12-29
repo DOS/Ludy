@@ -264,6 +264,36 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payroll.legalEntityId': { kind: 'string' },
     },
   },
+  'hr.probation.ending_soon': {
+    module: 'hr',
+    confidential: false,
+    fields: {
+      'probation.employeeId': { kind: 'string' },
+      'probation.employmentId': { kind: 'string' },
+      'probation.legalEntityId': { kind: 'string' },
+      'probation.dueDate': { kind: 'string' },
+      'probation.daysLeft': { kind: 'number' },
+      'probation.daysLeftBucket': { kind: 'string' },
+      'probation.latestDecision': { kind: 'string' },
+    },
+  },
+  'hr.contract.expiring_soon': {
+    module: 'hr',
+    confidential: false,
+    fields: {
+      'contract.employeeId': { kind: 'string' },
+      'contract.employmentId': { kind: 'string' },
+      'contract.legalEntityId': { kind: 'string' },
+      'contract.contractType': { kind: 'string' },
+      'contract.termMonths': { kind: 'number' },
+      'contract.dueDate': { kind: 'string' },
+      'contract.daysLeft': { kind: 'number' },
+      'contract.daysLeftBucket': { kind: 'string' },
+      'contract.fixedTermSequence': { kind: 'number' },
+      'contract.consecutiveFixedTermCount': { kind: 'number' },
+      'contract.art20CapReached': { kind: 'boolean' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -531,6 +561,53 @@ export function normalizeTriggerEvent(
       const runId = readUuid(rawPayload, 'runId', 'run_id');
       const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
       return { eventType, recordId: runId, ids: { runId, legalEntityId }, scalars: {} };
+    }
+    case 'hr.probation.ending_soon': {
+      const employeeId = readUuid(rawPayload, 'employeeId', 'employee_id');
+      const employmentId = readUuid(rawPayload, 'employmentId', 'employment_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const daysLeft = readNum(rawPayload, 'daysLeft', 'days_left');
+      const daysLeftBucket = readStr(rawPayload, 'daysLeftBucket', 'days_left_bucket');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const latestDecision = readStr(rawPayload, 'latestDecision', 'latest_decision');
+      return {
+        eventType,
+        recordId: employeeId,
+        ids: { employeeId, employmentId, legalEntityId },
+        scalars: { daysLeft, daysLeftBucket, dueDate, latestDecision },
+      };
+    }
+    case 'hr.contract.expiring_soon': {
+      const employeeId = readUuid(rawPayload, 'employeeId', 'employee_id');
+      const employmentId = readUuid(rawPayload, 'employmentId', 'employment_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const daysLeft = readNum(rawPayload, 'daysLeft', 'days_left');
+      const daysLeftBucket = readStr(rawPayload, 'daysLeftBucket', 'days_left_bucket');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const contractType = readStr(rawPayload, 'contractType', 'contract_type');
+      const termMonths = readNum(rawPayload, 'termMonths', 'term_months');
+      const fixedTermSequence = readNum(rawPayload, 'fixedTermSequence', 'fixed_term_sequence');
+      const consecutiveFixedTermCount = readNum(
+        rawPayload,
+        'consecutiveFixedTermCount',
+        'consecutive_fixed_term_count',
+      );
+      const art20CapReached = readBool(rawPayload, 'art20CapReached', 'art20_cap_reached');
+      return {
+        eventType,
+        recordId: employeeId,
+        ids: { employeeId, employmentId, legalEntityId },
+        scalars: {
+          daysLeft,
+          daysLeftBucket,
+          dueDate,
+          contractType,
+          termMonths,
+          fixedTermSequence,
+          consecutiveFixedTermCount,
+          art20CapReached,
+        },
+      };
     }
     case 'kernel.conversation.inbound_recorded': {
       const conversationId = readUuid(rawPayload, 'conversationId', 'conversation_id');
