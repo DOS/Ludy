@@ -333,7 +333,12 @@ export const journeyCreateFromTemplate = defineCommand({
     if (emp.erased_at !== null) throw employeeErased();
     const todayIso = vietnamDay(ctx.now);
     const anchorDate =
-      input.anchorDate ?? (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
+      input.anchorDate ??
+      (input.journeyKind === 'exit'
+        ? emp.ended_on !== null
+          ? iso(emp.ended_on)
+          : null
+        : await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
 
     const templates = HR_JOURNEY_CLOSED_CATALOG.filter((entry) => entry.journeyKind === input.journeyKind);
     const existingRows = await ctx.trx
@@ -342,11 +347,13 @@ export const journeyCreateFromTemplate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', emp.id)
       .where('journey_kind', '=', input.journeyKind)
-      .where('template_key', 'is not', null)
       .execute();
     const existingKeys = new Set(existingRows.map((r) => r.template_key).filter((k): k is string => k !== null));
 
     const toInsert = templates.filter((entry) => !existingKeys.has(entry.templateKey));
+    if (toInsert.length > 0 && existingRows.length + toInsert.length > JOURNEY_READ_LIMIT) {
+      throw journeyLimitReached();
+    }
     let insertedCount = 0;
     if (toInsert.length > 0) {
       const inserted = await ctx.trx
@@ -364,7 +371,7 @@ export const journeyCreateFromTemplate = defineCommand({
             description: input.language === 'en' ? entry.descriptionEn : entry.descriptionVi,
             owner_role: entry.ownerRole,
             assigned_user_id: null,
-            due_on: addIsoDays(anchorDate, entry.offsetDays),
+            due_on: anchorDate === null ? null : addIsoDays(anchorDate, entry.offsetDays),
             status: 'pending',
             is_sensitive: entry.isSensitive,
             sort_order: entry.sortOrder,
