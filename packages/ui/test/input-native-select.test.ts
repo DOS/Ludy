@@ -30,8 +30,8 @@ describe('Input and NativeSelect mobile touch parity', () => {
       expect(selectTag, size).toContain('data-[size=sm]:h-7');
       expect(selectTag, size).toContain('appearance-none');
       expect(selectTag, size).toContain('[-webkit-appearance:none]');
-      expect(selectTag, size).toContain('[&::picker-icon]:hidden');
-      expect(selectTag, size).toContain('[&::-ms-expand]:hidden');
+      expect(selectTag, size).toContain('[&amp;::picker-icon]:hidden');
+      expect(selectTag, size).toContain('[&amp;::-ms-expand]:hidden');
       expect(selectTag, size).toContain('whitespace-nowrap');
       expect(selectTag, size).toContain('overflow-hidden');
       expect(selectTag, size).toContain('text-ellipsis');
