@@ -133,7 +133,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   const sendCode = (send.error as { code?: string } | null)?.code;
 
   return (
-    <Card className="block space-y-3 border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/60 dark:bg-amber-950/20" data-testid="meeting-external-guest-approval">
+    <Card className="block space-y-3 border-warning/40 bg-warning/10 p-4" data-testid="meeting-external-guest-approval">
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>
@@ -143,7 +143,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
       </div>
 
       {sentCount !== null && externalGuests.length === 0 ? (
-        <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-400" data-testid="external-guest-sent-status">
+        <p role="status" className="text-xs font-medium text-success" data-testid="external-guest-sent-status">
           {t('sentStatus', { count: sentCount })}
         </p>
       ) : (
@@ -234,7 +234,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
           )}
 
           {staleRefreshed && (
-            <p role="status" className="text-xs font-medium text-amber-800 dark:text-amber-300" data-testid="external-guest-stale-notice">
+            <p role="status" className="text-xs font-medium text-warning" data-testid="external-guest-stale-notice">
               {t('staleRefreshed')}
             </p>
           )}

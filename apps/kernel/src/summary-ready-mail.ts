@@ -305,8 +305,12 @@ export const summaryReadyMailTemplate: MailTemplate = {
     const mail = zSummaryReadyMail.parse(input.payload);
     const url = `${input.publicUrl.replace(/\/+$/, '')}${mail.path}`;
 
-    // v2 sealed rich render when runId + recipientUserId + sealed queryBriefing are present.
-    if (mail.runId && mail.recipientUserId && input.queryBriefing) {
+    // v2 sealed rich render whenever runId or recipientUserId is present: fail closed if incomplete or if
+    // sealed queryBriefing is unavailable (never fall open to renderLinkOnly for v2 payloads).
+    if (mail.runId !== undefined || mail.recipientUserId !== undefined) {
+      if (!mail.runId || !mail.recipientUserId || !input.queryBriefing) {
+        return null;
+      }
       const pathMatch = MEETING_PATH_ID_RE.exec(mail.path);
       const meetingId = (typeof input.sourceId === 'string' && input.sourceId !== '' ? input.sourceId : pathMatch?.[1] ?? '').trim().toLowerCase();
       if (meetingId === '') return null;
@@ -337,7 +341,7 @@ export const summaryReadyMailTemplate: MailTemplate = {
       });
     }
 
-    // v1 link-only payload (or render without queryBriefing): preserves backwards compatibility with zero meeting text.
+    // Pure v1 link-only payload (runId === undefined && recipientUserId === undefined): preserves legacy compatibility with zero meeting text.
     return renderLinkOnly(input.subject, mail.lang, mail.org, input.brand, url);
   },
 };

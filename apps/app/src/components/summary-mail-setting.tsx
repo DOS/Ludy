@@ -61,7 +61,7 @@ export function SummaryMailSetting({ muted: mutedProp }: { muted?: boolean }) {
         {t('label')}
       </label>
       <p className="text-xs text-muted-foreground">{t('externalNote')}</p>
-      {muted && <p className="text-xs text-amber-700 dark:text-amber-400">{t('mutedNote')}</p>}
+      {muted && <p className="text-xs text-warning">{t('mutedNote')}</p>}
       {!mailOn && <p className="text-xs text-muted-foreground">{t('mailOff')}</p>}
       {(setting.error || set.error) && <ErrorText>{errorMessage(setting.error ?? set.error)}</ErrorText>}
     </Card>

@@ -59,10 +59,10 @@ describe('the summary ready mail (#3730, #13619)', () => {
 
   it('renders rich structured Summary, Decisions, Action Items, 44px CTA, and escaped HTML via sealed queryBriefing in both languages', async () => {
     for (const lang of ['vi', 'en'] as const) {
-      const queryBriefing = vi.fn(async <T>(name: string, arg: unknown): Promise<T> => {
+      const spy = vi.fn(async (name: string, arg: unknown): Promise<SummaryReadyMailContent> => {
         expect(name).toBe(SUMMARY_READY_MAIL_CONTENT_COMMAND);
         expect(arg).toEqual({ meetingId: ID, runId: RUN_ID });
-        const content: SummaryReadyMailContent = {
+        return {
           available: true,
           meetingTitle: 'Họp <script>alert(1)</script> Q4',
           language: lang,
@@ -71,15 +71,15 @@ describe('the summary ready mail (#3730, #13619)', () => {
           decisions: ['Chốt giá gói chuẩn', 'Giữ lịch bàn giao thứ Sáu'],
           actionItems: [{ title: 'Gửi hợp đồng cho khách <B>', who: 'Minh', when: 'Thứ Sáu' }],
         };
-        return content as T;
       });
       const out = await summaryReadyMailTemplate.render(
         input(
           { lang, org: 'Công ty Acme', path: `/acme/meetings/${ID}`, runId: RUN_ID, recipientUserId: USER_ID },
           'Fixed Subject',
-          { queryBriefing },
+          { queryBriefing: <T>(name: string, arg: unknown) => spy(name, arg) as Promise<T> },
         ),
       );
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(out).not.toBeNull();
       expect(out?.subject).toBe('Fixed Subject');
       expect(out?.html).toContain('Họp &lt;script&gt;alert(1)&lt;/script&gt; Q4');
@@ -96,29 +96,27 @@ describe('the summary ready mail (#3730, #13619)', () => {
   });
 
   it('keeps oversized previews under 96 KB (Gmail clip-safe) while preserving CTA and footer', async () => {
-    const queryBriefing = vi.fn(async <T>(): Promise<T> => {
-      const content: SummaryReadyMailContent = {
-        available: true,
-        meetingTitle: 'Long Meeting',
-        language: 'vi',
-        isRecorder: false,
-        summary: 'Đoạn tóm tắt dài với ký tự tiếng Việt. '.repeat(200),
-        decisions: Array.from({ length: 30 }, (_, i) => `Quyết định số ${i + 1}: ${'chi tiết '.repeat(50)}`),
-        actionItems: Array.from({ length: 50 }, (_, i) => ({
-          title: `Công việc số ${i + 1}: ${'mô tả '.repeat(45)}`,
-          who: 'Nguyễn Văn A',
-          when: 'Thứ Sáu tuần này',
-        })),
-      };
-      return content as T;
-    });
+    const spy = vi.fn(async (): Promise<SummaryReadyMailContent> => ({
+      available: true,
+      meetingTitle: 'Long Meeting',
+      language: 'vi',
+      isRecorder: false,
+      summary: 'Đoạn tóm tắt dài với ký tự tiếng Việt. '.repeat(200),
+      decisions: Array.from({ length: 30 }, (_, i) => `Quyết định số ${i + 1}: ${'chi tiết '.repeat(50)}`),
+      actionItems: Array.from({ length: 50 }, (_, i) => ({
+        title: `Công việc số ${i + 1}: ${'mô tả '.repeat(45)}`,
+        who: 'Nguyễn Văn A',
+        when: 'Thứ Sáu tuần này',
+      })),
+    }));
     const out = await summaryReadyMailTemplate.render(
       input(
         { lang: 'vi', org: 'Acme', path: `/acme/meetings/${ID}`, runId: RUN_ID, recipientUserId: USER_ID },
         'Fixed Subject',
-        { queryBriefing },
+        { queryBriefing: <T>() => spy() as Promise<T> },
       ),
     );
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(out).not.toBeNull();
     expect(Buffer.byteLength(out?.html ?? '', 'utf8')).toBeLessThanOrEqual(96 * 1024);
     expect(out?.html).toContain(`https://ludy.test/acme/meetings/${ID}`);
@@ -152,6 +150,19 @@ describe('the summary ready mail (#3730, #13619)', () => {
       }),
     );
     expect(denied).toBeNull();
+
+    // v2 or partial v2 payload without sealed queryBriefing fails closed (never falls open to link-only).
+    expect(await summaryReadyMailTemplate.render(input(payload, 'Fixed Subject'))).toBeNull();
+    expect(
+      await summaryReadyMailTemplate.render(
+        input({ lang: 'vi', org: 'Acme', path: `/acme/meetings/${ID}`, runId: RUN_ID }, 'Fixed Subject'),
+      ),
+    ).toBeNull();
+    expect(
+      await summaryReadyMailTemplate.render(
+        input({ lang: 'vi', org: 'Acme', path: `/acme/meetings/${ID}`, recipientUserId: USER_ID }, 'Fixed Subject'),
+      ),
+    ).toBeNull();
   });
 
   it('extractSummaryMailPreview parses both general and sectioned summary JSON bodies safely', () => {

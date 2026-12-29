@@ -365,6 +365,7 @@ export const summaryReadyNotice = defineCommand({
                   WHERE mm.org_id = ${ctx.orgId}::uuid
                     AND mm.source = ${SUMMARY_READY_MAIL_SOURCE}
                     AND mm.source_id = ${readyMeetingId}::uuid
+                    AND mm.status IN ('queued', 'sending', 'sent', 'delivered', 'ambiguous')
                     AND mm.payload ->> 'recipientUserId' = m.user_id::text
                )`.execute(ctx.trx);
           const toMailIds = toMailRows.map((r) => r.user_id.trim().toLowerCase()).filter((id) => id !== '');

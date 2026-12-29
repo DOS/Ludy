@@ -38,8 +38,6 @@ CREATE TABLE IF NOT EXISTS ludy_meetings.summary_mail_preview (
 
 CREATE INDEX IF NOT EXISTS summary_mail_preview_expires_idx
   ON ludy_meetings.summary_mail_preview (expires_at);
-CREATE INDEX IF NOT EXISTS summary_mail_preview_meeting_idx
-  ON ludy_meetings.summary_mail_preview (org_id, meeting_id);
 CREATE INDEX IF NOT EXISTS summary_mail_preview_recorder_idx
   ON ludy_meetings.summary_mail_preview (org_id, recorder_user_id);
 
@@ -444,6 +442,7 @@ BEGIN
      OR EXISTS (
        SELECT 1 FROM pg_catalog.jsonb_array_elements(p_action_items) e(v)
        WHERE pg_catalog.jsonb_typeof(e.v) <> 'object'
+          OR (e.v - ARRAY['title', 'who', 'when']) <> '{}'::jsonb
           OR pg_catalog.jsonb_typeof(e.v -> 'title') IS DISTINCT FROM 'string'
           OR pg_catalog.char_length(e.v ->> 'title') > 300
           OR (e.v ? 'who' AND (pg_catalog.jsonb_typeof(e.v -> 'who') <> 'string' OR pg_catalog.char_length(e.v ->> 'who') > 200))
@@ -515,7 +514,7 @@ BEGIN
       FROM ludy_kernel.audit_event ev
      WHERE ev.org_id = p_org_id
        AND ev.target_type = 'meetings.meeting'
-       AND ev.target_id = p_meeting_id::text
+       AND ev.target_id = p_meeting_id
        AND ev.command = 'meetings.transcript.redact'
        AND ev.outcome = 'ok'
        AND ev.occurred_at >= v_run_started_at
@@ -749,7 +748,7 @@ RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, 
 DECLARE
   v_deleted integer;
 BEGIN
-  IF (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing' THEN
+  IF ludy_kernel.ctx_actor_type() = 'agent' OR (ludy_kernel.ctx_verified() ->> 'kind') IS NOT NULL THEN
     RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
@@ -788,7 +787,7 @@ CREATE OR REPLACE FUNCTION ludy_meetings.summary_mail_internal_opt_in(
   p_recorder_user_id uuid
 ) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing' THEN
+  IF ludy_kernel.ctx_actor_type() = 'agent' OR (ludy_kernel.ctx_verified() ->> 'kind') IS NOT NULL THEN
     RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
@@ -835,7 +834,7 @@ CREATE OR REPLACE FUNCTION ludy_meetings.meeting_internal_attendees(
 DECLARE
   v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
 BEGIN
-  IF (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing' THEN
+  IF ludy_kernel.ctx_actor_type() = 'agent' OR (ludy_kernel.ctx_verified() ->> 'kind') IS NOT NULL THEN
     RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')

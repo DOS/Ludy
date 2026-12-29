@@ -18,6 +18,7 @@ import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runMeetingSummary, runNotesEnhance, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { NOTIFY_COMMANDS } from '../src/worker.ts';
 import { summaryReadyMailTemplate } from '../src/summary-ready-mail.ts';
+import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -197,8 +198,21 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     expect(sent[0]?.payload?.runId).toBe(out.runId);
     expect(sent[0]?.payload?.recipientUserId).toBe(users.recorder);
     expect(String(sent[0]?.payload?.path)).toMatch(new RegExp(`^/[a-z0-9-]+/meetings/${meetingId}$`));
-    // No word of the draft and no title is in the notice, the stored mail (subject included) or the rendered one.
-    const rendered = await summaryReadyMailTemplate.render({ messageId: randomUUID(), subject: sent[0]?.subject ?? null, payload: sent[0]?.payload ?? {}, publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
+    // No word of the draft and no title is in the notice, the stored mail (subject included), or a legacy v1 link-only render;
+    // v2 payload without sealed queryBriefing fails closed (null).
+    expect(
+      await summaryReadyMailTemplate.render({
+        messageId: randomUUID(),
+        subject: sent[0]?.subject ?? null,
+        payload: sent[0]?.payload ?? {},
+        publicUrl: 'https://ludy.test',
+        inboundAddress: null,
+        brand: 'Ludy',
+        execute: async () => undefined as never,
+      }),
+    ).toBeNull();
+    const v1Payload = { lang: sent[0]?.payload?.lang, org: sent[0]?.payload?.org, path: sent[0]?.payload?.path };
+    const rendered = await summaryReadyMailTemplate.render({ messageId: randomUUID(), subject: sent[0]?.subject ?? null, payload: v1Payload, publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
     expect(rendered?.text).toMatch(new RegExp(`https://ludy\\.test/[a-z0-9-]+/meetings/${meetingId}`));
     expect(rendered?.text).toContain(`/meetings/${meetingId}`);
     for (const copy of [JSON.stringify(await notices(meetingId)), JSON.stringify(sent), JSON.stringify(rendered)]) {
@@ -460,18 +474,49 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     }
   });
 
-  it('refuses to resurrect summary_mail_preview after concurrent redaction or PDPL erasure (#13619)', async () => {
+  it('refuses to resurrect summary_mail_preview after concurrent redaction or PDPL erasure and rejects extra action_item keys (#13619)', async () => {
     const meetingId = await seedMeeting('recorder');
     const out = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
     expect(out.state).toBe('ready');
+
+    // Extra unexpected JSONB keys on action_items must be rejected with SUMMARY_PREVIEW_INVALID (22023).
+    const extraKeyErr = await sqlAdmin(
+      `SELECT ludy_meetings.summary_mail_preview_upsert($1, $2, $3, $4, 'vi', false, 'ok', '[]'::jsonb, $5::jsonb, now() + interval '1 hour')`,
+      [orgId, meetingId, out.runId, users.recorder, JSON.stringify([{ title: 'Ok', extra: 'hidden-pii' }])],
+    ).then(
+      () => null,
+      (err: unknown) => (err as { code?: string; message?: string }),
+    );
+    expect(extraKeyErr?.code).toBe('42501'); // admin has no tenant ctx; verify via app user ctx below.
+
+    const userExtraKeyErr = await (async () => {
+      const c = await pools[0]!.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgId, contextToken(users.recorder as string, orgId)]);
+        await c.query(
+          `SELECT ludy_meetings.summary_mail_preview_upsert($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'vi', false, 'ok', '[]'::jsonb, $5::jsonb, pg_catalog.now() + interval '1 hour')`,
+          [orgId, meetingId, out.runId, users.recorder, JSON.stringify([{ title: 'Ok', extra: 'hidden-pii' }])],
+        );
+        await c.query('ROLLBACK');
+        return null;
+      } catch (err: unknown) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        return err as { code?: string; message?: string };
+      } finally {
+        c.release();
+      }
+    })();
+    expect(userExtraKeyErr?.code).toBe('22023');
+    expect(userExtraKeyErr?.message).toContain('SUMMARY_PREVIEW_INVALID');
 
     // Clear existing preview, then simulate an ok meetings.transcript.redact audit row at/after ai_run.started_at
     // and verify summary_mail_preview_upsert returns false and stores zero preview rows.
     await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, target_type, target_id, outcome, detail, occurred_at)
-       VALUES ($1, 'user', $2, 'meetings.transcript.redact', 'meetings.meeting', $3, 'ok', '{}'::jsonb, now() + interval '1 second')`,
-      [orgId, users.recorder, meetingId],
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, target_type, target_id, outcome, input_sha256, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.transcript.redact', $3, 'meetings.meeting', $4, 'ok', $5, '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.recorder, randomUUID(), meetingId, '0'.repeat(64)],
     );
     await exec('recorder', 'meetings.summary.ready', {
       meetingId,
@@ -492,9 +537,9 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     expect(out2.state).toBe('ready');
     await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId2]);
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, outcome, detail, occurred_at)
-       VALUES ($1, 'user', $2, 'kernel.personal_data.erase', 'ok', '{}'::jsonb, now() + interval '1 second')`,
-      [orgId, users.owner],
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail, occurred_at)
+       VALUES ($1, 'user', $2, 'kernel.personal_data.erase', $3, 'ok', $4, '{}'::jsonb, now() + interval '1 second')`,
+      [orgId, users.owner, randomUUID(), '0'.repeat(64)],
     );
     await exec('recorder', 'meetings.summary.ready', {
       meetingId: meetingId2,
