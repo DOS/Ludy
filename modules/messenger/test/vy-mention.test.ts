@@ -1102,5 +1102,38 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     );
     expect(detectR2R3ActionIntent(extractCoworkerSegment(readVerbSplitObjectMsg, 'gm'))).toBeNull();
     expect(detectR2R3ActionIntent(extractCoworkerSegment(readVerbSplitObjectMsg, 'finance'))).toBeNull();
+
+    // Two-approver condition and read-verb verification step stay attached to the payment.
+    const twoApproverCondMsg = '@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi @Vy duyệt và @Dy xác nhận';
+    expect(extractCoworkerSegment(twoApproverCondMsg, 'finance')).toContain(
+      'nhưng chỉ sau khi @Vy duyệt và @Dy xác nhận',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(twoApproverCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(twoApproverCondMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(twoApproverCondMsg, 'sales'))).toBeNull();
+
+    const readStepCondMsg = '@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi @Vy kiểm tra số dư';
+    expect(extractCoworkerSegment(readStepCondMsg, 'finance')).toContain(
+      'nhưng chỉ sau khi @Vy kiểm tra số dư',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readStepCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(readStepCondMsg, 'gm'))).toBeNull();
+
+    // Message starting with a conditional clause defers the condition to the action-owning coworker.
+    const leadingCondMsg = 'Nếu @Vy duyệt thì @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(leadingCondMsg, 'finance')).toBe(
+      'Nếu @Vy duyệt thì; chuyển khoản 5 triệu',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingCondMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingCondMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });

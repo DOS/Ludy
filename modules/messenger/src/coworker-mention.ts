@@ -323,6 +323,7 @@ const ENDS_WITH_REFERENCE_RE =
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
 const RAW_CONDITIONAL_NEU_RE = /^nêu\b/iu;
+const COND_MARKER_RE = /(?<!\p{L})(?:thì|thi|then)(?!\p{L})|,/iu;
 
 function isConditionalPrefix(text: string): boolean {
   const trimmed = text.trim();
@@ -766,49 +767,70 @@ export function extractCoworkerSegment(
         if (commaIndices.length >= 1) thanksCommaIdx = commaIndices[commaIndices.length - 1]!;
       }
 
-      const condAfterMarker = gLeading.split(/\b(?:thì|thi|then)\b|,/i).slice(1).join(' ').trim();
+      const condParts = gLeading.split(COND_MARKER_RE);
+      const hasCompletedCondMarker = condParts.length > 1;
+      const condAfterMarker = condParts.slice(1).join(' ').trim();
       const hasCondOwnedAction =
         detectR2R3ActionIntent(gLeading) !== null ||
         (condAfterMarker.length > 0 && isTrailingSplitAction(condAfterMarker));
-      if (
-        gStart === 0 &&
-        gHasUnclaimedLeading &&
-        lastActiveKeys.size > 0 &&
-        isConditionalPrefix(gLeading) &&
-        !hasCondOwnedAction &&
-        !isIndependentActionClause(gTrailing)
-      ) {
+      if (gStart === 0 && gHasUnclaimedLeading && isConditionalPrefix(gLeading) && !hasCondOwnedAction) {
         if (gNext) {
-          // A later coworker group in this same conditional clause owns its action (e.g.
-          // "@Dy tóm tắt hội thoại\nnếu @Vy duyệt thì @Ly chuyển khoản 5 triệu"): defer the condition
-          // prefix to that later group without bleeding into the previously active coworker.
-          deferredTrailing = cleanSegmentText(nfc.slice(clause.start, gNext.start));
+          // Check if a later group after a completed condition marker (e.g. "thì"/"then"/',') owns an independent action.
+          let targetStart = gEnd + 1;
+          let foundDeferredAction = false;
+          while (targetStart < clauseSpans.length) {
+            let targetEnd = targetStart;
+            while (targetEnd + 1 < clauseSpans.length) {
+              const gap = nfc.slice(clauseSpans[targetEnd]!.end, clauseSpans[targetEnd + 1]!.start);
+              if (isConnectorOnlySegment(cleanSegmentText(gap))) {
+                targetEnd += 1;
+                continue;
+              }
+              break;
+            }
+            const tLast = clauseSpans[targetEnd]!;
+            const tAfter = clauseSpans[targetEnd + 1];
+            const tTrailing = cleanSegmentText(nfc.slice(tLast.end, tAfter ? tAfter.start : clause.end));
+            const prefixBeforeTarget = nfc.slice(clause.start, clauseSpans[targetStart]!.start);
+            if (COND_MARKER_RE.test(prefixBeforeTarget) && isIndependentActionClause(tTrailing)) {
+              foundDeferredAction = true;
+              break;
+            }
+            targetStart = targetEnd + 1;
+          }
+          if (foundDeferredAction) {
+            // Defer the condition prefix to the action-owning group (even when lastActiveKeys is empty,
+            // e.g. "Nếu @Vy duyệt thì @Ly chuyển khoản 5 triệu").
+            const targetFirst = clauseSpans[targetStart]!;
+            deferredTrailing = cleanSegmentText(nfc.slice(clause.start, targetFirst.start));
+            resolvePendingMentionsOnClaim(null);
+            for (const sp of clauseSpans.slice(0, targetStart)) {
+              if (!droppedBareMentions.has(sp.key)) {
+                droppedBareMentions.set(sp.key, '');
+              }
+            }
+            lastLeadingOnlyText = null;
+            prevHasTrailing = false;
+            gStart = targetStart;
+            continue;
+          }
+        }
+        if (lastActiveKeys.size > 0 && !(hasCompletedCondMarker && isIndependentActionClause(gTrailing))) {
+          // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
+          // (including two-approver conditions like "...\nnhưng chỉ sau khi @Vy duyệt và @Dy xác nhận" and read
+          // verification steps like "...\nnhưng chỉ sau khi @Vy kiểm tra số dư").
+          const wholeClause = cleanSegmentText(nfc.slice(clause.start, clause.end));
+          addFor(lastActiveKeys, wholeClause);
           resolvePendingMentionsOnClaim(null);
-          for (const k of groupKeys) {
-            if (!droppedBareMentions.has(k)) {
-              droppedBareMentions.set(k, gTrailing);
+          for (const sp of clauseSpans) {
+            if (!droppedBareMentions.has(sp.key)) {
+              droppedBareMentions.set(sp.key, '');
             }
           }
           lastLeadingOnlyText = null;
-          prevHasTrailing = gHasTrailing;
-          gStart = gEnd + 1;
-          continue;
+          prevHasTrailing = false;
+          break;
         }
-        // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
-        // (e.g. "@Ly chuyển khoản 5 triệu cho ABC\nnhưng chỉ sau khi @Vy duyệt", "; sau khi có xác nhận của @Vy",
-        // or "\nnếu @Vy đồng ý").
-        const wholeClause = cleanSegmentText(nfc.slice(clause.start, clause.end));
-        addFor(lastActiveKeys, wholeClause);
-        resolvePendingMentionsOnClaim(null);
-        for (const k of groupKeys) {
-          if (!droppedBareMentions.has(k)) {
-            droppedBareMentions.set(k, gTrailing);
-          }
-        }
-        lastLeadingOnlyText = null;
-        prevHasTrailing = gHasTrailing;
-        gStart = gEnd + 1;
-        continue;
       }
 
       if (splitIdx > 0) {
