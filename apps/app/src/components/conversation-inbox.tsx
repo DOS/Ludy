@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead, type SavedReplyView } from '@ludy/kernel-contract';
+import { CONVERSATION_ATTACHMENTS_MAX, CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead, type SavedReplyView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -31,7 +31,9 @@ import {
   markConversationFullRefresh,
   nextConversationExpiryMs,
 } from '../lib/conversation-detail-incremental.ts';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, deleteConversationOutboundAttachment, errorMessage, orpc, queryClient, uploadConversationOutboundAttachment } from '../lib/api.ts';
+import { formatFileSize } from '../lib/format.ts';
+import { extractClipboardMediaFiles, validateOutboundFileForChannel } from '../lib/conversation-outbound-media.ts';
 import { getConfig } from '../lib/auth.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
@@ -45,6 +47,7 @@ import { ConversationAvatar, customerInitials } from './conversation-avatar.tsx'
 import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, insertMentionToken, type MentionRange } from '../lib/conversation-note-mentions.ts';
 import { filterSlashReplies, findActiveSlashReplyQuery, insertSlashReplyToken, isSlashImeEvent, resolveSlashPopoverEscape, type SlashReplyRange } from '../lib/conversation-slash-replies.ts';
 import { MessageAttachment } from './conversation-attachments.tsx';
+import { OutboundAttachButton, OutboundAttachmentChips, type OutboundAttachmentDraft } from './conversation-outbound-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, useSavedRepliesQuery, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
@@ -3428,21 +3431,32 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown') && (
                 <span className="text-muted-foreground">{isKnownSendError(m.sendErrorCode) ? t(`sendError.${m.sendErrorCode}`) : t(m.sendState === 'unknown' ? 'sendErrorUnknownGeneric' : 'sendErrorGeneric')}</span>
               )}
-              {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (
-                <>
-                  {/* An unclear send that nothing can be read back for (an email, WhatsApp) is never sent again by a button: a person looks and marks it sent. */}
-                  {!(m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind)) && (
-                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
-                      {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
-                    </Button>
-                  )}
-                  {m.sendState === 'unknown' && (
-                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
-                      {t('wasSent')}
-                    </Button>
-                  )}
-                </>
-              )}
+              {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (() => {
+                const isPartialMedia = typeof m.sendErrorCode === 'string' && m.sendErrorCode.endsWith('_PARTIAL_MEDIA');
+                const isLostWithMedia =
+                  m.sendState === 'unknown' &&
+                  (m.sendErrorCode === 'WORKER_LOST' || m.sendErrorCode === 'ADAPTER_ERROR') &&
+                  Boolean(m.attachments && m.attachments.length > 0);
+                const hideRetry =
+                  isPartialMedia ||
+                  isLostWithMedia ||
+                  (m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind));
+                return (
+                  <>
+                    {/* An unclear send that nothing can be read back for (email, WhatsApp, or partial multi-part media) is never sent again by a button. */}
+                    {!hideRetry && (
+                      <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
+                        {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
+                      </Button>
+                    )}
+                    {(m.sendState === 'unknown' || isPartialMedia) && (
+                      <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
+                        {t('wasSent')}
+                      </Button>
+                    )}
+                  </>
+                );
+              })()}
               {m.hideUncertain ? (
                 <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
               ) : m.hidden && m.autoHiddenReason === 'vn_phone' ? (
@@ -3580,6 +3594,16 @@ export function ReplyBox({
   const [slashRange, setSlashRange] = useState<SlashReplyRange | null>(null);
   const [slashHighlight, setSlashHighlight] = useState(0);
   const [slashTooLong, setSlashTooLong] = useState(false);
+  const [outboundItems, setOutboundItems] = useState<OutboundAttachmentDraft[]>([]);
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
+  const outboundItemsRef = useRef<OutboundAttachmentDraft[]>([]);
+  outboundItemsRef.current = outboundItems;
+  const activeConversationIdRef = useRef(id);
+  activeConversationIdRef.current = id;
+  const outboundSeqRef = useRef(0);
+  const removedOutboundIdsRef = useRef<Set<string>>(new Set());
+  const inFlightOutboundServerIdsRef = useRef<Set<string>>(new Set());
+  const unmountedRef = useRef(false);
   const [movedNote, setMovedNote] = useState(false);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
@@ -3610,7 +3634,14 @@ export function ReplyBox({
     (slashCandidates.length > 0 || savedRepliesQuery.isLoading || savedRepliesQuery.isError || savedRepliesQuery.available);
   const slashHasOptions = slashOpen && slashCandidates.length > 0;
   const memberNames = useMemo(() => new Map(members.map((m) => [m.userId, m.displayName ?? m.email])), [members]);
+  const prevConvIdRef = useRef(id);
   useEffect(() => {
+    const prevId = prevConvIdRef.current;
+    prevConvIdRef.current = id;
+    if (prevId !== id) {
+      setOutboundItems([]);
+      setMediaNotice(null);
+    }
     setMentionedUserIds([]);
     setMentionRange(null);
     setMentionHighlight(0);
@@ -3822,21 +3853,107 @@ export function ReplyBox({
       el.setSelectionRange?.(inserted.nextCursor, inserted.nextCursor);
     });
   };
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      for (const item of outboundItemsRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        if (item.serverId && !inFlightOutboundServerIdsRef.current.has(item.serverId)) {
+          void deleteConversationOutboundAttachment(id, item.serverId).catch(() => undefined);
+        }
+      }
+    };
+  }, [id]);
+  const handlePickOutboundFiles = (files: File[]) => {
+    const channelName = detail.conversation.channel.displayName;
+    const provider = detail.conversation.channel.provider;
+    let count = outboundItemsRef.current.filter((item) => item.status !== 'error').length;
+    setMediaNotice(null);
+    for (const file of files) {
+      const check = validateOutboundFileForChannel({ file, provider, kind, existingCount: count });
+      if (!check.ok) {
+        if (check.reason === 'unsupported_channel') {
+          setMediaNotice(t(kind === 'comment_thread' ? 'outboundMedia.unsupportedComment' : kind === 'lead' ? 'outboundMedia.unsupportedLead' : 'outboundMedia.unsupportedChannel'));
+        } else if (check.reason === 'too_many') {
+          setMediaNotice(t('outboundMedia.rejectTooMany', { max: String(CONVERSATION_ATTACHMENTS_MAX) }));
+        } else if (check.reason === 'unsupported_type') {
+          setMediaNotice(t('outboundMedia.rejectUnsupportedType', { channel: channelName }));
+        } else {
+          setMediaNotice(t('outboundMedia.rejectTooLarge', { max: formatFileSize(check.maxBytes ?? 0, locale), channel: channelName }));
+        }
+        continue;
+      }
+      count += 1;
+      const localId = `out-${++outboundSeqRef.current}`;
+      const previewUrl = check.mediaKind === 'image' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+      const targetConvId = id;
+      const draft: OutboundAttachmentDraft = {
+        localId,
+        fileName: file.name || `${check.mediaKind}`,
+        sizeBytes: file.size,
+        mediaKind: check.mediaKind,
+        previewUrl,
+        status: 'uploading',
+      };
+      setOutboundItems((prev) => [...prev, draft]);
+      void uploadConversationOutboundAttachment(targetConvId, file)
+        .then((uploaded) => {
+          if (unmountedRef.current || activeConversationIdRef.current !== targetConvId || removedOutboundIdsRef.current.has(localId)) {
+            removedOutboundIdsRef.current.delete(localId);
+            void deleteConversationOutboundAttachment(targetConvId, uploaded.id).catch(() => undefined);
+            return;
+          }
+          setOutboundItems((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, status: 'ready', serverId: uploaded.id, fileName: uploaded.fileName ?? item.fileName } : item,
+            ),
+          );
+        })
+        .catch((err) => {
+          if (unmountedRef.current || activeConversationIdRef.current !== targetConvId || removedOutboundIdsRef.current.has(localId)) {
+            removedOutboundIdsRef.current.delete(localId);
+            return;
+          }
+          setOutboundItems((prev) =>
+            prev.map((item) => (item.localId === localId ? { ...item, status: 'error', errorText: errorMessage(err) } : item)),
+          );
+        });
+    }
+  };
+  const handleRemoveOutboundItem = (localId: string) => {
+    const target = outboundItemsRef.current.find((item) => item.localId === localId);
+    if (!target) return;
+    removedOutboundIdsRef.current.add(localId);
+    if (target.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    if (target.serverId) void deleteConversationOutboundAttachment(id, target.serverId).catch(() => undefined);
+    setOutboundItems((prev) => prev.filter((item) => item.localId !== localId));
+  };
+  const readyAttachmentIds = outboundItems.filter((item) => item.status === 'ready' && item.serverId).map((item) => item.serverId as string);
+  const hasUploadingAttachments = outboundItems.some((item) => item.status === 'uploading');
+  const hasErrorAttachments = outboundItems.some((item) => item.status === 'error');
   const send = useMutation({
     mutationFn: () => {
       const timing = takeTiming();
+      for (const attId of readyAttachmentIds) inFlightOutboundServerIdsRef.current.add(attId);
       return client.conversations.reply({
         conversationId: id,
         body: text.trim(),
+        ...(readyAttachmentIds.length > 0 ? { attachmentIds: readyAttachmentIds } : {}),
         lastSeenSeq: seen,
         ...from,
         activeMs: timing.activeMs,
         elapsedMs: timing.elapsedMs,
       });
     },
-    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch(), sentIds: [...readyAttachmentIds] }),
     onSuccess: (done, _vars, context) => {
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      for (const item of outboundItemsRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      setOutboundItems([]);
+      setMediaNotice(null);
       setText('');
       setFrom({});
       setSlashRange(null);
@@ -3848,6 +3965,9 @@ export function ReplyBox({
       refresh();
     },
     onError: async (error, _vars, context) => {
+      if (context?.sentIds) {
+        for (const attId of context.sentIds) inFlightOutboundServerIdsRef.current.delete(attId);
+      }
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       // A newer message exists: show it, and let the sender press Send again once they have read it.
       if (codeOf(error) === 'CONVERSATION_MOVED') {
@@ -3861,6 +3981,12 @@ export function ReplyBox({
       }
     },
   });
+  const canSendReply =
+    detail.reply.allowed &&
+    !send.isPending &&
+    !hasUploadingAttachments &&
+    !hasErrorAttachments &&
+    (text.trim() !== '' || readyAttachmentIds.length > 0);
   const addNote = useMutation({
     mutationFn: () =>
       client.conversations.note({
@@ -3901,7 +4027,7 @@ export function ReplyBox({
       if (noteText.trim() && !addNote.isPending) addNote.mutate();
       return;
     }
-    if (detail.reply.allowed && text.trim() && !send.isPending) send.mutate();
+    if (canSendReply) send.mutate();
   };
   const showCount = activeMode === 'reply' ? shouldShowReplyCount(text.length, replyMax) : shouldShowReplyCount(noteText.length, CONVERSATION_NOTE_MAX);
   const activeMax = activeMode === 'reply' ? replyMax : CONVERSATION_NOTE_MAX;
@@ -4335,7 +4461,7 @@ export function ReplyBox({
                     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSlashImeEvent(e, slashComposingRef.current)) {
                       e.preventDefault();
                       if (slashOpen && (slashHasOptions || savedRepliesQuery.isLoading)) return;
-                      if (text.trim() && !send.isPending) send.mutate();
+                      if (canSendReply) send.mutate();
                     }
                   }}
                   onChange={(e) => {
@@ -4358,6 +4484,16 @@ export function ReplyBox({
                   }}
                   onClick={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
                   onSelect={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onPaste={(e) => {
+                    if (send.isPending) return;
+                    // Spreadsheets/rich editors put both plain text and a rendered PNG on the clipboard: keep default text paste.
+                    if (e.clipboardData?.getData('text/plain')) return;
+                    const pasted = extractClipboardMediaFiles(e.clipboardData);
+                    if (pasted.length === 0) return;
+                    e.preventDefault();
+                    timerRef.current?.markActivity(Date.now());
+                    handlePickOutboundFiles(pasted);
+                  }}
                   onKeyUp={(e) => {
                     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
                       return;
@@ -4369,8 +4505,12 @@ export function ReplyBox({
               </>
             )}
           </div>
-          {(insertTooLong || slashTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
+          {activeMode === 'reply' && outboundItems.length > 0 && (
+            <OutboundAttachmentChips items={outboundItems} disabled={send.isPending} onRemove={handleRemoveOutboundItem} />
+          )}
+          {(mediaNotice || insertTooLong || slashTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
             <div className="space-y-1 px-3 pb-1">
+              {mediaNotice && <ErrorText>{mediaNotice}</ErrorText>}
               {insertTooLong && <ErrorText>{t('quoteTooLong', { max: String(replyMax) })}</ErrorText>}
               {slashTooLong && <ErrorText>{t('slashReply.tooLong', { max: String(replyMax) })}</ErrorText>}
               {movedNote && <p role="status" className="text-xs text-muted-foreground">{t('movedAfterSend')}</p>}
@@ -4381,6 +4521,14 @@ export function ReplyBox({
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
+              {!masked && activeMode === 'reply' && detail.reply.allowed && (
+                <OutboundAttachButton
+                  provider={detail.conversation.channel.provider}
+                  kind={kind}
+                  disabled={send.isPending || hasUploadingAttachments || outboundItems.filter((item) => item.status !== 'error').length >= CONVERSATION_ATTACHMENTS_MAX}
+                  onFilesPicked={handlePickOutboundFiles}
+                />
+              )}
               {!masked && activeMode === 'reply' && detail.reply.allowed && installedModules()?.includes('crm') && (
                 <ConversationHelpInsert
                   onInsert={(snippet) => {
@@ -4439,7 +4587,7 @@ export function ReplyBox({
                 size="sm"
                 className={cn('h-8 rounded-lg px-3 text-xs', TOUCH_BUTTON)}
                 loading={send.isPending}
-                disabled={text.trim() === ''}
+                disabled={!canSendReply}
                 data-testid="conversation-send"
               >
                 {t(detail.conversation.kind === 'email' ? 'sendEmail' : detail.conversation.kind === 'direct' ? 'sendPrivate' : 'sendPublic')}

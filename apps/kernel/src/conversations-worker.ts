@@ -30,6 +30,7 @@ import {
   type ConversationAdapter,
   type ConversationLeadResult,
   type ConversationNotice,
+  type OutboundConversationAttachment,
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
@@ -70,7 +71,7 @@ import type { ConversationAwayReplyEnqueue, ConversationCommentAutoCandidate, Co
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
-import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
+import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, sniffConversationAttachment, type FetchConversationImageOptions } from './conversation-media.ts';
 import type { CrmSelfServiceOrderFinalizeResult } from '@ludy/mod-crm';
 import { WAKE_CURRENCIES, wakeEvent } from './mcp-wake-body.ts';
 import { opsAlert } from './ops-alert.ts';
@@ -2313,6 +2314,15 @@ export async function sweepConversationBlobs(deps: { workerDb: Db; store: BlobSt
   const now = (deps.now ?? Date.now)();
   if (!deps.force && now - lastBlobSweep < BLOB_SWEEP_MS) return 0;
   lastBlobSweep = now;
+  try {
+    await sql`SELECT ludy_kernel.conversation_outbound_staging_sweep(100::int)`.execute(deps.workerDb);
+  } catch (error) {
+    const pgCode = (error as { code?: string } | null)?.code;
+    // Ignore only undefined_function during rolling upgrades before migration applies.
+    if (pgCode !== '42883') {
+      console.error('[conversations-worker] staging sweep failed', pgCode ?? (error instanceof Error ? error.name : 'error'));
+    }
+  }
   let deleted = 0;
   for (let pass = 0; pass < 10; pass++) {
     const { rows } = await sql<{ blob_key: string }>`SELECT blob_key FROM ludy_kernel.conversation_blob_claim(${BLOB_SWEEP_BATCH}::int)`.execute(deps.workerDb);
@@ -2350,6 +2360,8 @@ export interface SendDeps {
   runtime: Runtime;
   broker: CredentialBroker;
   adapter: (provider: string) => ConversationAdapter | undefined;
+  // Blob store used to read verified outbound reply attachments before sending (#13812).
+  store?: BlobStore;
   // Optional overrides for customer avatar CDN fetches in profile sync tests (#11991).
   avatarFetch?: FetchAvatarDeps['fetch'];
   avatarEgress?: FetchAvatarDeps['egress'];
@@ -2412,6 +2424,28 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
     await record({ kind: 'rejected', error: 'bad_request', code: 'NO_ADAPTER' });
     return 'no_adapter';
   }
+  let outboundAttachments: OutboundConversationAttachment[] | undefined;
+  if (work.attachments && work.attachments.length > 0) {
+    if (!deps.store) {
+      await record({ kind: 'rejected', error: 'bad_request', code: 'ATTACHMENT_STORE_MISSING' });
+      return 'attachment_store_missing';
+    }
+    try {
+      const loaded: OutboundConversationAttachment[] = [];
+      for (const att of work.attachments) {
+        const bytes = await readVerified(deps.store, { key: att.storageKey, generation: att.generation, sha256: att.sha256 }, att.sizeBytes);
+        if (sniffConversationAttachment(bytes, att.mediaKind) !== att.contentType) {
+          await record({ kind: 'rejected', error: 'bad_request', code: 'ATTACHMENT_TYPE_MISMATCH' });
+          return 'attachment_type_mismatch';
+        }
+        loaded.push({ kind: att.mediaKind, contentType: att.contentType, fileName: att.fileName, bytes });
+      }
+      outboundAttachments = loaded;
+    } catch {
+      await record({ kind: 'rejected', error: 'transient', code: 'ATTACHMENT_READ_FAILED' });
+      return 'attachment_read_failed';
+    }
+  }
   // A throw out of an adapter says nothing of whether the platform got the message: unclear, a person settles it.
   let answer;
   try {
@@ -2424,6 +2458,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
       contactId: work.contactId,
       lastInboundAt: work.lastInboundAt ?? null,
       text: work.text,
+      ...(outboundAttachments ? { attachments: outboundAttachments } : {}),
       callKey: work.callKey,
       ...(work.isAutoReply ? { isAutoReply: true } : {}),
       ...(work.shareInfoCard ? { shareInfoCard: work.shareInfoCard } : {}),
@@ -2433,10 +2468,19 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
   }
   await record(
     answer.kind === 'accepted'
-      ? { kind: 'accepted', externalId: answer.externalId, ...(answer.recipientId ? { recipientId: answer.recipientId } : {}) }
+      ? {
+          kind: 'accepted',
+          externalId: answer.externalId,
+          ...(answer.externalIds ? { externalIds: [...answer.externalIds] } : {}),
+          ...(answer.recipientId ? { recipientId: answer.recipientId } : {}),
+        }
       : answer.kind === 'rejected'
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
-        : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
+        : {
+            kind: 'unknown',
+            ...(answer.code ? { code: answer.code } : {}),
+            ...(answer.externalIds ? { externalIds: [...answer.externalIds] } : {}),
+          },
   );
   if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   return answer.kind;

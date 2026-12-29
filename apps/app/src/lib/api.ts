@@ -270,6 +270,50 @@ export async function fetchConversationImage(
   return (await apiFetch(`/api/conversations/attachments/${encodeURIComponent(attachmentId)}${query}`)).blob();
 }
 
+// Staged outbound Inbox reply attachment upload/delete (#13812): strictly validated server-side
+// by magic bytes, per-channel media capability/size caps, and member conversation write access.
+export async function uploadConversationOutboundAttachment(
+  conversationId: string,
+  file: File,
+): Promise<{
+  id: string;
+  mediaKind: 'image' | 'file' | 'video';
+  contentType: string;
+  fileName: string | null;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+}> {
+  const form = new FormData();
+  form.append('file', file, file.name || 'attachment');
+  const response = await retryWhileBusy(() =>
+    apiFetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments`,
+      { method: 'POST', body: form },
+    ),
+  );
+  return (await response.json()) as {
+    id: string;
+    mediaKind: 'image' | 'file' | 'video';
+    contentType: string;
+    fileName: string | null;
+    sizeBytes: number;
+    width: number | null;
+    height: number | null;
+  };
+}
+
+export async function deleteConversationOutboundAttachment(
+  conversationId: string,
+  attachmentId: string,
+): Promise<{ deleted: boolean }> {
+  const response = await apiFetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments/${encodeURIComponent(attachmentId)}`,
+    { method: 'DELETE' },
+  );
+  return (await response.json()) as { deleted: boolean };
+}
+
 export async function uploadNoteAttachment(
   noteId: string,
   file: File,

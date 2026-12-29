@@ -111,18 +111,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
   // #13453 (Social external REST API v1, graduated from Step 0 #13462): all 8 ludy_social.api_key_* edge definers graduated to CHECKED below.
-  // #13812 (Step 0): public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll; Step 1 graduates to CHECKED.
-  {
-    fn: 'ludy_kernel.web_chat_attachment_get(text,text,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'web-chat-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13812 (Step 0: public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll)',
-    expires: '2027-07-31',
-  },
+  // #13812 (graduated from Step 0 #13839): ludy_kernel.web_chat_attachment_get(text,text,uuid) graduated to CHECKED above.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -221,23 +210,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
   ],
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
-  // #13812 (Step 0b): sealed-context outbound reply attachment staging/attach helpers executable by ludy_tenant (inherited by ludy_app);
-  // Step 1 graduates these to EXEMPT.
-  [
-    'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and ludy_kernel.conversation_access(kind, channel_connection_id, true)); promotes only the caller own unexpired unclaimed staging rows for the same org/conversation/channel into immutable conversation_attachment and appends one id per UPDATE while keeping raw writes on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_attachment_attach before Step 1 PR)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), advisory-locked per-user-conversation pending cap <= 20, storage_key prefix match, and strict MIME/size checks); inserts a staged outbound attachment row while keeping raw INSERT on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_insert before Step 1 PR)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), uploaded_by = ctx_user_id, and claimed_message_id IS NULL); deletes an unclaimed staged outbound attachment row (triggering blob doom) while keeping raw DELETE on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_delete before Step 1 PR)', expires: '2027-07-31' },
-  ],
+  // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -485,6 +458,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_kernel.web_chat_message_enqueue(text,text,text,text,text,text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.web_chat_messages_poll(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.web_chat_session_mark_read(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  // #13812 (graduated from Step 0 #13839): capability-gated outbound attachment lookup for web_chat widget.
+  { fn: 'ludy_kernel.web_chat_attachment_get(text,text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -681,6 +656,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.conversation_identity_hash(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_inbound_enqueue(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_inbound_enqueue_seen(text,bytea,text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and conversation_access(..., true); promotes caller own unexpired unclaimed staging rows, #13812)'],
+  ['ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, conversation_access(..., true), and uploaded_by = ctx_user_id, #13812)'],
+  ['ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, conversation_access(..., true), storage_key prefix match, and advisory-locked pending cap <= 20, #13812)'],
   ['ludy_kernel.create_or_replay_org(uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_drop(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],

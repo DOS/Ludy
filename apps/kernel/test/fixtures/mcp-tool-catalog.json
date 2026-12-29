@@ -2291,6 +2291,7 @@
       },
       "inputProperties": [
         "activeMs",
+        "attachmentIds",
         "body",
         "citedItemIds",
         "conversationId",
@@ -2304,7 +2305,7 @@
         "conversationId",
         "lastSeenSeq"
       ],
-      "inputSchemaSha256": "ed462b25d6c572906ab35896de300b1f3040f43875d51fa45229cb9c2577ea46",
+      "inputSchemaSha256": "d23326d04a39e5fd88dfd872c8a5074e7dffa073d55d7d9568214f4dfaf6cb71",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {

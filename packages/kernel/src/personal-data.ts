@@ -823,6 +823,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'The Message-IDs a mail answers (#2439), kept only to join a reply to its thread: opaque ids made by mail programs, not addresses or text. They go with the message when the contact is erased, the retention purge runs or the org is offboarded',
   },
+  'ludy_kernel.conversation_message.external_message_ids': {
+    kind: 'other',
+    handling: 'erase',
+    reason:
+      'Platform message IDs produced by a multi-part outbound reply (#13812), kept for echo deduplication and partial delivery failure tracking; deleted with the message on contact erasure, retention purge, or org offboarding',
+  },
   'ludy_kernel.conversation_attachment.file_name': {
     kind: 'free_text',
     handling: 'erase',
@@ -834,6 +840,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason:
       'Dy tainted voice-note transcript or document summary derived from a customer attachment in Hộp thư (#9833), which may repeat personal data; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
+  },
+  'ludy_kernel.conversation_outbound_staging.file_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason:
+      'Member-uploaded outbound attachment filename staged in Hộp thư (#13812), which may name a person; deleted (and unclaimed blobs queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
   },
   'ludy_kernel.inbound_drop.address_id': { kind: 'other', handling: 'not_personal', reason: 'The id of an inbound address row' },
   // The org itself.

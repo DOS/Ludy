@@ -404,8 +404,15 @@ export class WhatsAppConversations implements ConversationAdapter {
     if (!secret) return { kind: 'rejected', error: 'token_expired', code: 'NO_WHATSAPP_TOKEN' };
     if (!PHONE_NUMBER_ID.test(input.externalAccountId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_PHONE_NUMBER_ID' };
     if (input.kind !== 'direct') return { kind: 'rejected', error: 'bad_request', code: 'WA_NOT_DIRECT' };
-    if (input.text.trim().length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
+    const attachments = input.attachments ?? [];
+    const hasText = input.text.trim().length > 0;
+    if (!hasText && attachments.length === 0) return { kind: 'rejected', error: 'bad_request', code: 'EMPTY' };
     if (input.text.length > WHATSAPP_TEXT_MAX) return { kind: 'rejected', error: 'bad_request', code: 'WA_TEXT_LENGTH' };
+    for (const att of attachments) {
+      if (att.kind === 'video' && att.bytes.byteLength > 16 * 1024 * 1024) {
+        return { kind: 'rejected', error: 'bad_request', code: 'WA_VIDEO_TOO_LARGE' };
+      }
+    }
     // A phone number is sent to by `to`; a customer known only by a BSUID by `recipient`, and `to` is left out [S: Meta's "Send message requests"].
     const byPhone = SENDABLE_ID.test(input.threadId);
     if (!byPhone && !BSUID.test(input.threadId)) return { kind: 'rejected', error: 'bad_request', code: 'WA_BAD_RECIPIENT' };
@@ -413,17 +420,79 @@ export class WhatsAppConversations implements ConversationAdapter {
     // what Meta refuses (131047) and the business must never be billed for.
     const inboundMs = typeof input.lastInboundAt === 'string' ? Date.parse(input.lastInboundAt) : NaN;
     if (!Number.isFinite(inboundMs) || Date.now() - inboundMs > WINDOW_MS) return { kind: 'rejected', error: 'bad_request', code: 'WA_WINDOW_CLOSED' };
-    try {
-      const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
-        token: secret.accessToken,
-        json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...(byPhone ? { to: input.threadId } : { recipient: input.threadId }), type: 'text', text: { preview_url: false, body: input.text } },
-      });
-      const id = answer.messages?.[0]?.id;
-      if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
-      return { kind: 'accepted', externalId: id };
-    } catch (error) {
-      return sendError(error);
+    const recipientField = byPhone ? { to: input.threadId } : { recipient: input.threadId };
+    if (attachments.length === 0) {
+      try {
+        const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
+          token: secret.accessToken,
+          json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: 'text', text: { preview_url: false, body: input.text } },
+        });
+        const id = answer.messages?.[0]?.id;
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+        return { kind: 'accepted', externalId: id };
+      } catch (error) {
+        return sendError(error);
+      }
     }
+    const externalIds: string[] = [];
+    const textAsCaption = hasText && input.text.length <= 1024;
+    if (hasText && !textAsCaption) {
+      try {
+        const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
+          token: secret.accessToken,
+          json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: 'text', text: { preview_url: false, body: input.text } },
+        });
+        const id = answer.messages?.[0]?.id;
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' };
+        externalIds.push(id);
+      } catch (error) {
+        return sendError(error);
+      }
+    }
+    for (let i = 0; i < attachments.length; i++) {
+      const att = attachments[i]!;
+      const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
+      const form = new FormData();
+      form.append('messaging_product', 'whatsapp');
+      form.append('type', att.contentType);
+      form.append('file', new Blob([att.bytes as Uint8Array<ArrayBuffer>], { type: att.contentType }), safeName);
+      let mediaId: string | null = null;
+      try {
+        const uploaded = await this.graph.call<{ id?: unknown }>('POST', `${input.externalAccountId}/media`, {
+          token: secret.accessToken,
+          multipart: form,
+          timeoutMs: 60_000,
+        });
+        mediaId = typeof uploaded.id === 'string' && uploaded.id ? uploaded.id : null;
+      } catch (error) {
+        if (externalIds.length > 0) return { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds };
+        const mapped = sendError(error);
+        return mapped.kind === 'unknown' ? { kind: 'rejected', error: 'transient', code: 'WA_MEDIA_UPLOAD_FAILED' } : mapped;
+      }
+      if (!mediaId) {
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };
+      }
+      const waType = att.kind === 'file' ? 'document' : att.kind;
+      const caption = i === 0 && textAsCaption ? input.text : undefined;
+      const mediaPayload: Record<string, unknown> = {
+        id: mediaId,
+        ...(caption ? { caption } : {}),
+        ...(waType === 'document' && att.fileName ? { filename: safeName } : {}),
+      };
+      try {
+        const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
+          token: secret.accessToken,
+          json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: waType, [waType]: mediaPayload },
+        });
+        const id = answer.messages?.[0]?.id;
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: externalIds.length > 0 ? 'WA_PARTIAL_MEDIA' : 'WA_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
+        externalIds.push(id);
+      } catch (error) {
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : sendError(error);
+      }
+    }
+    if (externalIds.length === 0) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: externalIds[0]!, ...(externalIds.length > 1 ? { externalIds } : {}) };
   }
 
   // Sends ONE pre-approved WhatsApp Business template message (#9795) through the allowlisted Meta Graph host.

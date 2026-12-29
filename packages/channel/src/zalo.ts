@@ -617,19 +617,102 @@ export class ZaloConversations implements ConversationAdapter {
         return conversationError(error);
       }
     }
-    if (input.text.length === 0 || input.text.length > ZALO_REPLY_MAX) return { kind: 'rejected', error: 'bad_request', code: 'ZALO_TEXT_LENGTH' };
-    try {
-      const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
-        base: API_V3,
-        json: { recipient: { user_id: input.contactId }, message: { text: input.text } },
-        timeoutMs: 15_000,
-      });
-      // Zalo took it but did not say what it is called: it went out, but the echo cannot be matched to it by id.
-      const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
-      return id ? { kind: 'accepted', externalId: id } : { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
-    } catch (error) {
-      return conversationError(error);
+    const attachments = input.attachments ?? [];
+    const hasText = input.text.length > 0;
+    if ((!hasText && attachments.length === 0) || input.text.length > ZALO_REPLY_MAX) {
+      return { kind: 'rejected', error: 'bad_request', code: 'ZALO_TEXT_LENGTH' };
     }
+    for (const att of attachments) {
+      if (att.kind === 'video') return { kind: 'rejected', error: 'bad_request', code: 'ZALO_VIDEO_NOT_SUPPORTED' };
+      if (att.kind === 'image' && att.bytes.byteLength > 1024 * 1024) {
+        return { kind: 'rejected', error: 'bad_request', code: 'ZALO_IMAGE_TOO_LARGE' };
+      }
+      if (att.kind === 'file' && att.bytes.byteLength > 5 * 1024 * 1024) {
+        return { kind: 'rejected', error: 'bad_request', code: 'ZALO_FILE_TOO_LARGE' };
+      }
+    }
+    const externalIds: string[] = [];
+    if (hasText) {
+      try {
+        const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
+          base: API_V3,
+          json: { recipient: { user_id: input.contactId }, message: { text: input.text } },
+          timeoutMs: 15_000,
+        });
+        // Zalo took it but did not say what it is called: it went out, but the echo cannot be matched to it by id.
+        const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
+        if (!id) return { kind: 'unknown', code: attachments.length > 0 ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID' };
+        externalIds.push(id);
+      } catch (error) {
+        return conversationError(error);
+      }
+    }
+    for (const att of attachments) {
+      const safeName = Array.from((att.fileName ?? `${att.kind}`).slice(0, 120), (ch) => { const c = ch.charCodeAt(0); return c < 0x20 || c === 0x7f || ch === '"' || ch === '/' || ch === '\\' ? '_' : ch; }).join('') || att.kind;
+      const form = new FormData();
+      form.append('file', new Blob([att.bytes as Uint8Array<ArrayBuffer>], { type: att.contentType }), safeName);
+      let messageAttachment: Record<string, unknown>;
+      if (att.kind === 'image') {
+        let attachmentId: string | null = null;
+        try {
+          const uploaded = await this.client.api<{ attachment_id?: unknown } | null>('POST', 'oa/upload/image', s.accessToken, {
+            base: API,
+            multipart: form,
+            timeoutMs: 30_000,
+          });
+          attachmentId = typeof uploaded?.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
+        } catch (error) {
+          if (externalIds.length > 0) return { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds };
+          const mapped = conversationError(error);
+          return mapped.kind === 'unknown' ? { kind: 'rejected', error: 'transient', code: 'ZALO_MEDIA_UPLOAD_FAILED' } : mapped;
+        }
+        if (!attachmentId) {
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+        }
+        messageAttachment = {
+          type: 'template',
+          payload: {
+            template_type: 'media',
+            elements: [{ media_type: 'image', attachment_id: attachmentId }],
+          },
+        };
+      } else {
+        let fileToken: string | null = null;
+        try {
+          const uploaded = await this.client.api<{ token?: unknown } | null>('POST', 'oa/upload/file', s.accessToken, {
+            base: API,
+            multipart: form,
+            timeoutMs: 30_000,
+          });
+          fileToken = typeof uploaded?.token === 'string' && uploaded.token ? uploaded.token : null;
+        } catch (error) {
+          if (externalIds.length > 0) return { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds };
+          const mapped = conversationError(error);
+          return mapped.kind === 'unknown' ? { kind: 'rejected', error: 'transient', code: 'ZALO_MEDIA_UPLOAD_FAILED' } : mapped;
+        }
+        if (!fileToken) {
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+        }
+        messageAttachment = {
+          type: 'file',
+          payload: { token: fileToken },
+        };
+      }
+      try {
+        const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
+          base: API_V3,
+          json: { recipient: { user_id: input.contactId }, message: { attachment: messageAttachment } },
+          timeoutMs: 15_000,
+        });
+        const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
+        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
+        externalIds.push(id);
+      } catch (error) {
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : conversationError(error);
+      }
+    }
+    if (externalIds.length === 0) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
+    return { kind: 'accepted', externalId: externalIds[0]!, ...(externalIds.length > 1 ? { externalIds } : {}) };
   }
 
   // The name and optional CDN avatar URL Zalo gives a customer (#2329, #11991): GET oa/user/detail with the user id in `data` [S, U].

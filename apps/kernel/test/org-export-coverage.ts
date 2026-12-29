@@ -11,6 +11,7 @@ export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel'
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   // Credentials, tokens and keys: secrets, or useless outside this deployment.
+  'ludy_kernel.conversation_outbound_staging': 'transient 24-hour pre-send outbound reply staging rows (#13812); sent attachments are promoted and exported via ludy_kernel.conversation_attachment',
   'ludy_kernel.credential': 'sealed channel connection tokens: a credential (the connection row is exported without them)',
   'ludy_kernel.calendar_credential': 'sealed calendar tokens: a credential',
   'ludy_kernel.meeting_platform_credential': 'sealed meeting platform tokens: a credential',

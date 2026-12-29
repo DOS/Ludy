@@ -179,6 +179,7 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       'ludy_kernel.web_chat_message_enqueue(text,text,text,text,text,text,text)',
       'ludy_kernel.web_chat_messages_poll(text,text,bigint)',
       'ludy_kernel.web_chat_session_mark_read(text,text,bigint)',
+      'ludy_kernel.web_chat_attachment_get(text,text,uuid)',
     ];
     const eraseDefiner = 'ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[])';
 
@@ -634,6 +635,42 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
     } finally {
       appClient.release();
     }
+
+    // #13812: web_chat_attachment_get binds attachments strictly to the active visitor session + conversation.
+    const webChatAttId = randomUUID();
+    const webChatOutMsgId = randomUUID();
+    await withAdmin(async (c) => {
+      const convRow = await c.query<{ channel_connection_id: string }>(
+        `SELECT channel_connection_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, ingested.conversationId],
+      );
+      const chId = convRow.rows[0]!.channel_connection_id;
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, send_state, tainted)
+         VALUES ($1, $2, $3, $4, 'direct', 99, 'out', now(), 'member', 'outbound file', 'sent', false)`,
+        [orgA.orgId, webChatOutMsgId, ingested.conversationId, chId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_attachment (org_id, id, message_id, channel_connection_id, kind, state, media_kind, file_name, storage_key, generation, sha256, content_type, size_bytes, stored_at)
+         VALUES ($1, $2, $3, $4, 'direct', 'stored', 'image', 'quote.png', $5, $6, $7, 'image/png', 128, now())`,
+        [orgA.orgId, webChatAttId, webChatOutMsgId, chId, `conversation/${orgA.orgId}/${'a'.repeat(64)}`, `content:${'c'.repeat(64)}`, 'c'.repeat(64)],
+      );
+    });
+    const tokAHash = sha256Hex(sA.token);
+    const tokBHash = sha256Hex(sB.token);
+    const wrongTokHash = sha256Hex('0'.repeat(43));
+    const appAttRes = await appPool.query<{ own: unknown; other_session: unknown; wrong_widget: unknown; wrong_tok: unknown }>(
+      `SELECT
+         ludy_kernel.web_chat_attachment_get($1, $2, $5::uuid) AS own,
+         ludy_kernel.web_chat_attachment_get($3, $4, $5::uuid) AS other_session,
+         ludy_kernel.web_chat_attachment_get($3, $2, $5::uuid) AS wrong_widget,
+         ludy_kernel.web_chat_attachment_get($1, $6, $5::uuid) AS wrong_tok`,
+      [wA.widgetKey, tokAHash, wB.widgetKey, tokBHash, webChatAttId, wrongTokHash],
+    );
+    expect(appAttRes.rows[0]?.own).toMatchObject({ id: webChatAttId, mediaKind: 'image', contentType: 'image/png', fileName: 'quote.png', sizeBytes: 128 });
+    expect(appAttRes.rows[0]?.other_session).toBeNull();
+    expect(appAttRes.rows[0]?.wrong_widget).toBeNull();
+    expect(appAttRes.rows[0]?.wrong_tok).toBeNull();
 
     // Verify org_purge removes Org A's web_chat_widget and web_chat_session while leaving Org B intact.
     await withAdmin(async (c) => {
