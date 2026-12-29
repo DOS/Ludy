@@ -379,7 +379,7 @@ export function deterministicVyLyDispatchPlanFallback(
     readTools: [],
     rationale: isEn
       ? 'No supported draft-only Ly dispatch action matched this request.'
-      : 'Yêu cầu chưa khớp với 3 tác vụ nháp hỗ trợ giữa Vy và Ly.',
+      : 'Yêu cầu chưa khớp với 5 tác vụ nháp hỗ trợ giữa Vy và Ly.',
   };
 }
 
@@ -878,8 +878,15 @@ export async function orchestrateVyToLyDispatch(
     }
   }
 
+  const result = await deps.runtime.execute<VyLyAgentDispatchResult>(
+    VY_LY_AGENT_DISPATCH_COMMAND,
+    dispatchInput,
+    input.idempotencyKey,
+  );
+
   // Reuse existing metered finance.cash_forecast_explain / finance.tax_risk_explanation_draft ports
-  // strictly when Ly is active, the 4-level finance kill switch is off, and AI is enabled.
+  // strictly when Ly is active, the 4-level finance kill switch is off, AI is enabled, AND execute
+  // prepared a new draft (skipping re-invocations on idempotent replays or empty results).
   let cashRiskNote: string | null | undefined;
   let taxRiskExplanationNote: string | null | undefined;
   const sanitizeOptionalNote = (raw: string | null): string | null => {
@@ -890,7 +897,7 @@ export async function orchestrateVyToLyDispatch(
       .trim();
     return cleaned.length > 0 ? cleaned : null;
   };
-  if (!killSwitched && deps.config) {
+  if (!killSwitched && deps.config && result.status === 'prepared') {
     if (
       deps.explainCashForecast &&
       (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')
@@ -911,12 +918,6 @@ export async function orchestrateVyToLyDispatch(
     }
   }
   const hasAiNote = Boolean(cashRiskNote) || Boolean(taxRiskExplanationNote);
-
-  const result = await deps.runtime.execute<VyLyAgentDispatchResult>(
-    VY_LY_AGENT_DISPATCH_COMMAND,
-    dispatchInput,
-    input.idempotencyKey,
-  );
 
   return {
     status: result.status,

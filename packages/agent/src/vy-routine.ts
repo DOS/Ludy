@@ -119,6 +119,16 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
       allowed.add(String(value));
       allowed.add(new Intl.NumberFormat('vi-VN').format(value));
       allowed.add(new Intl.NumberFormat('en-US').format(value));
+    } else if (typeof value === 'string' && value.length > 0) {
+      // Allow grounded numeric tokens from string metadata/amounts (e.g. low-point amount/date, close month).
+      addFromString(value);
+      if (/^-?\d+(?:\.\d+)?$/.test(value)) {
+        const numeric = Number(value);
+        if (Number.isFinite(numeric)) {
+          allowed.add(new Intl.NumberFormat('vi-VN').format(numeric));
+          allowed.add(new Intl.NumberFormat('en-US').format(numeric));
+        }
+      }
     }
   }
   for (const step of input.steps) {

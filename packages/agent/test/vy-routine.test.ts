@@ -525,4 +525,28 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_cash_risk');
     expect(parsed.coworkerPlan.map((s) => s.domainRead)).toContain('finance_month_close_status');
   });
+
+  it('allows grounded string amounts and dates in validateVyRoutineSummary', () => {
+    const input = {
+      routineName: 'Rà soát dòng tiền thứ Hai',
+      starterKind: 'custom',
+      instruction: 'Cảnh báo điểm thấp nhất và trạng thái chốt sổ',
+      scheduledOn: '2026-12-28',
+      deterministicCounts: {
+        cash_risk_low_point_amount: '2000000',
+        cash_risk_low_point_date: '2026-12-30',
+        month_close_month: '2026-11',
+      },
+      steps: [],
+    };
+    expect(
+      validateVyRoutineSummary(
+        'Tháng 2026-11 cần rà soát; điểm thấp nhất 2000000 vào ngày 2026-12-30.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Điểm thấp nhất 9999999 vào ngày 2026-12-30.', input),
+    ).toBeNull();
+  });
 });

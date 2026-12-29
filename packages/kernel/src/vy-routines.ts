@@ -2738,17 +2738,17 @@ async function executeRoutineDomainReadSql(
             )
             ${finEntitySql('jl')}
           GROUP BY jl.legal_entity_id, jl.account_code`.execute(trx),
-        sql<{ ap_count: string; ap_amount: string; earliest_due_date: string | null }>`
+        sql<{ ap_count: string; ap_amount: string; foreign_ap_count: string; earliest_due_date: string | null }>`
           SELECT
-            pg_catalog.count(*)::text AS ap_count,
-            COALESCE(pg_catalog.sum(sp.amount), 0)::text AS ap_amount,
+            pg_catalog.count(*) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency})::text AS ap_count,
+            COALESCE(pg_catalog.sum(sp.amount) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}), 0)::text AS ap_amount,
+            pg_catalog.count(*) FILTER (WHERE pg_catalog.upper(pg_catalog.btrim(sp.currency)) <> ${baseCurrency})::text AS foreign_ap_count,
             pg_catalog.to_char(pg_catalog.min(d.due_date), 'YYYY-MM-DD') AS earliest_due_date
           FROM ludy_finance.supplier_payment sp
           LEFT JOIN ludy_finance.purchase_document d
             ON d.org_id = sp.org_id AND d.id = sp.purchase_document_id
           WHERE sp.org_id = ${orgId}::uuid
             AND sp.status = 'approved'
-            AND pg_catalog.upper(pg_catalog.btrim(sp.currency)) = ${baseCurrency}
             ${finEntitySql('sp')}`.execute(trx),
         sql<{ neg_days: string }>`
           WITH daily AS (
@@ -2794,9 +2794,10 @@ async function executeRoutineDomainReadSql(
         bookedCash = bookedCash.plus(net);
       }
       const approvedApCount = Number(apRowsRes.rows[0]?.ap_count ?? 0);
+      const foreignApCount = Number(apRowsRes.rows[0]?.foreign_ap_count ?? 0);
       const approvedApAmount = new Decimal(apRowsRes.rows[0]?.ap_amount ?? '0');
       const lowPointAmount = bookedCash.minus(approvedApAmount);
-      const lowPointDate = approvedApCount > 0 ? (apRowsRes.rows[0]?.earliest_due_date ?? today) : today;
+      const lowPointDate = approvedApCount > 0 || foreignApCount > 0 ? (apRowsRes.rows[0]?.earliest_due_date ?? today) : today;
       const negativeCashDays = Number(negCashRes.rows[0]?.neg_days ?? 0);
       const unbookedBankLines = Number(bankRes.rows[0]?.unbooked ?? 0);
       const pendingProposals = pendingFin.pendingProposals;
@@ -2804,11 +2805,12 @@ async function executeRoutineDomainReadSql(
       const cashRiskBand: 'low_risk' | 'needs_review' | 'high_risk' =
         lowPointAmount.isNegative() || negativeCashDays > 0
           ? 'high_risk'
-          : unbookedBankLines > 0 || approvedApCount > 0
+          : unbookedBankLines > 0 || approvedApCount > 0 || foreignApCount > 0
             ? 'needs_review'
             : 'low_risk';
 
-      const recordsReadCount = negativeCashDays + unbookedBankLines + approvedApCount + pendingProposals;
+      const recordsReadCount = negativeCashDays + unbookedBankLines + approvedApCount + foreignApCount + pendingProposals;
+      const foreignApNote = foreignApCount > 0 ? `, ${foreignApCount} khoản chi ngoại tệ` : '';
       return {
         recordsReadCount,
         counts: {
@@ -2818,13 +2820,14 @@ async function executeRoutineDomainReadSql(
           cash_risk_negative_cash_days: negativeCashDays,
           cash_risk_unbooked_bank_lines: unbookedBankLines,
           cash_risk_approved_ap_count: approvedApCount,
+          cash_risk_foreign_ap_count: foreignApCount,
           cash_risk_booked_cash_amount: bookedCash.toFixed(),
           cash_risk_approved_ap_amount: approvedApAmount.toFixed(),
           cash_risk_low_point_amount: lowPointAmount.toFixed(),
           cash_risk_low_point_date: lowPointDate,
           cash_risk_pending_proposals: pendingProposals,
         },
-        summary: `Rủi ro dòng tiền (${cashRiskBand}): ${negativeCashDays} ngày quỹ âm, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${approvedApCount} khoản chi chờ giải ngân`,
+        summary: `Rủi ro dòng tiền (${cashRiskBand}): điểm thấp nhất ${lowPointAmount.toFixed()} ${baseCurrency} (${lowPointDate}), ${negativeCashDays} ngày quỹ âm, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${approvedApCount} khoản chi chờ giải ngân${foreignApNote}`,
         privateRead: false,
       };
     }
@@ -2839,26 +2842,33 @@ async function executeRoutineDomainReadSql(
       }
       const { rows: periodRows } = await sql<{
         target_month: string;
+        month_num: number;
         month_from: string;
         month_next: string;
         month_last: string;
         quarter_period: string;
+        vat_filing_period: string | null;
       }>`
         WITH prev_m AS (
           SELECT (pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '1 month')::date AS d
         )
         SELECT
           pg_catalog.to_char(d, 'YYYY-MM') AS target_month,
+          pg_catalog.date_part('month', d)::int AS month_num,
           pg_catalog.to_char(d, 'YYYY-MM-DD') AS month_from,
           pg_catalog.to_char((d + interval '1 month')::date, 'YYYY-MM-DD') AS month_next,
           pg_catalog.to_char((d + interval '1 month' - interval '1 day')::date, 'YYYY-MM-DD') AS month_last,
-          pg_catalog.to_char(d, 'YYYY') || '-Q' || pg_catalog.extract(QUARTER FROM d)::int::text AS quarter_period
+          pg_catalog.to_char(d, 'YYYY') || '-Q' || pg_catalog.date_part('quarter', d)::int::text AS quarter_period,
+          (SELECT t.vat_filing_period FROM ludy_kernel.tenant t WHERE t.org_id = ${orgId}::uuid) AS vat_filing_period
         FROM prev_m`.execute(trx);
       const targetMonth = periodRows[0]?.target_month ?? new Date().toISOString().slice(0, 7);
+      const targetMonthNum = Number(periodRows[0]?.month_num ?? Number(targetMonth.slice(5, 7)));
       const monthFrom = periodRows[0]?.month_from ?? `${targetMonth}-01`;
       const monthNext = periodRows[0]?.month_next ?? `${targetMonth}-01`;
       const monthLast = periodRows[0]?.month_last ?? monthFrom;
       const quarterPeriod = periodRows[0]?.quarter_period ?? `${targetMonth.slice(0, 4)}-Q1`;
+      const vatFilingPeriod = periodRows[0]?.vat_filing_period ?? null;
+      const vatApplicable = vatFilingPeriod !== 'quarter' || targetMonthNum % 3 === 0;
 
       if (hasEmptyEntityScope) {
         return {
@@ -2991,7 +3001,7 @@ async function executeRoutineDomainReadSql(
       const stockClosed = stockRes.rows[0]?.has_closed === true;
       const entityCount = Number(lockRes.rows[0]?.entity_count ?? 0);
       const filedCount = Number(vatRes.rows[0]?.filed_count ?? 0);
-      const vatFiled = entityCount > 0 && filedCount === entityCount;
+      const vatFiled: boolean | null = vatApplicable ? entityCount > 0 && filedCount === entityCount : null;
       const lockedCount = Number(lockRes.rows[0]?.locked_count ?? 0);
       const periodLocked = entityCount > 0 && lockedCount === entityCount;
 
@@ -2999,13 +3009,13 @@ async function executeRoutineDomainReadSql(
         (pendingProposals > 0 ? 1 : 0) +
         (unbookedBankLines > 0 ? 1 : 0) +
         (stockNeedsClose ? 1 : 0) +
-        (!vatFiled ? 1 : 0) +
+        (vatFiled === false ? 1 : 0) +
         (!periodLocked ? 1 : 0);
 
       const closeBand: 'low_risk' | 'needs_review' | 'high_risk' =
         openItems === 0 ? 'low_risk' : openItems <= 2 ? 'needs_review' : 'high_risk';
 
-      const recordsReadCount = pendingProposals + unbookedBankLines + (stockNeedsClose ? 1 : 0) + (!vatFiled ? 1 : 0) + (!periodLocked ? 1 : 0);
+      const recordsReadCount = pendingProposals + unbookedBankLines + (stockNeedsClose ? 1 : 0) + (vatFiled === false ? 1 : 0) + (!periodLocked ? 1 : 0);
       return {
         recordsReadCount,
         counts: {
