@@ -1175,7 +1175,28 @@ export function AppRail({
   const appsHubHref = appsHubTo.replace('$slug', encodedSlug);
   const appsHubSelected = activePinnedTo === null && currentAppId === 'ai';
   const appsHubLabel = t('apps.ai');
-  const appsHubBadge = aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false };
+  const hiddenWorkspaceApps = useMemo(
+    () => workspaceApps.filter((a) => hiddenSet.has(a.id) && a.id !== transientActiveApp?.id),
+    [workspaceApps, hiddenSet, transientActiveApp],
+  );
+  const appsHubBadge = useMemo(() => {
+    const base = aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false };
+    let showDot = base.showDot;
+    let numericTotal = typeof base.badgeCount === 'number' ? base.badgeCount : 0;
+    let nonNumericBadge: string | null = typeof base.badgeCount === 'string' ? base.badgeCount : null;
+    for (const hiddenApp of hiddenWorkspaceApps) {
+      const summary = resolveWorkplaceAppBadge(hiddenApp, badges, appDots);
+      if (summary.showDot) showDot = true;
+      if (typeof summary.badgeCount === 'number') {
+        numericTotal += summary.badgeCount;
+      } else if (typeof summary.badgeCount === 'string' && !nonNumericBadge) {
+        nonNumericBadge = summary.badgeCount;
+      }
+    }
+    const badgeCount: number | string | null =
+      nonNumericBadge !== null ? nonNumericBadge : numericTotal > 0 ? numericTotal : null;
+    return { badgeCount, showDot };
+  }, [aiApp, hiddenWorkspaceApps, badges, appDots]);
   const appsHubAriaLabel = appsHubBadge.badgeCount
     ? `${appsHubLabel} (${appsHubBadge.badgeCount})`
     : appsHubBadge.showDot

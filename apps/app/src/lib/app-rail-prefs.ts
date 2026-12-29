@@ -10,6 +10,21 @@ export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
 export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
 export const APP_RAIL_V2_MIGRATED_STORAGE_PREFIX = 'ludy-app-rail-v2-migrated:';
 export const APP_RAIL_B1_PRESET_STORAGE_PREFIX = 'ludy-app-rail-b1-preset:';
+
+/**
+ * Rollout cutoff timestamp (UTC) for Model B1 (#13691). Server `navPrefs` rows updated strictly
+ * before this cutoff belong to pre-B1 users and skip default suite hiding non-destructively.
+ * New post-rollout users who pin a sub-app, log out, and sign back in still receive B1 defaults.
+ */
+export const B1_PRESET_SERVER_CUTOFF_ISO = '2026-12-29T12:30:00Z';
+
+export function hasPreB1ServerNavPrefs(updatedAt: string | null | undefined): boolean {
+  if (!updatedAt) return false;
+  const updatedMs = Date.parse(updatedAt);
+  const cutoffMs = Date.parse(B1_PRESET_SERVER_CUTOFF_ISO);
+  if (!Number.isFinite(updatedMs)) return true;
+  return updatedMs < cutoffMs;
+}
 const LEGACY_TEAMWORK_APP_ID = 'teamwork';
 const APP_RAIL_PINS_PREFIX_FOR_MIGRATION = 'ludy-app-rail-pins-v1:';
 

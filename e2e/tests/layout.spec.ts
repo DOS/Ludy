@@ -14,7 +14,7 @@ test.use({ viewport: { width: 1280, height: 600 } });
 
 // The e-invoice the Inbox specs upload, and its parties (synthetic tax codes, checksum-invalid on purpose, #157).
 
-import { unfoldMore } from '../lib/layout-helpers.ts';
+import { collectAllAppEntryPaths, unfoldMore } from '../lib/layout-helpers.ts';
 
 test('the top bar and sidebar stay fixed without vertical icon shift, and each app has its own short menu', async ({ page }) => {
   const violations = await collectCspViolations(page);
@@ -107,16 +107,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const menuScrolls = () => desktopSidebar.locator('.overflow-y-auto').evaluate((el) => el.scrollHeight > el.clientHeight);
   expect(await menuScrolls()).toBe(false);
 
-  // Every screen of every app, each opened from a fresh document so the listener sees its first render.
+  // Every screen of every app (including unpinned Business Suites in Apps & AI Hub), each opened from a fresh document so the listener sees its first render.
+  const originUrl = new URL(page.url()).origin;
+  const entryPaths = await collectAllAppEntryPaths(page);
   const links = new Set<string>();
-
-  
-  await expect(appRail).toBeVisible();
-  const appCount = await appRail.getByRole('link').count();
-  expect(appCount).toBeGreaterThan(1);
-  for (let i = 0; i < appCount; i++) {
-    const link = appRail.getByRole('link').nth(i);
-    await link.click();
+  for (const entryPath of entryPaths) {
+    await page.goto(`${originUrl}${entryPath}`);
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
     const isRailOnlyRoute =
@@ -127,7 +123,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       urlPath.endsWith('/mail') ||
       urlPath.endsWith('/calendar') ||
       urlPath.endsWith('/meetings') ||
-      urlPath.endsWith('/notes');
+      urlPath.endsWith('/notes') ||
+      urlPath.endsWith('/analytics');
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);

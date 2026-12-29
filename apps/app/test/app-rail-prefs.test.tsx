@@ -11,6 +11,7 @@ import {
   APP_RAIL_ORDER_STORAGE_PREFIX,
   APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
+  B1_PRESET_SERVER_CUTOFF_ISO,
   BUSINESS_SUITE_APP_IDS,
   DEFAULT_COLLABORATION_APP_IDS,
   appRailB1PresetStorageKey,
@@ -21,6 +22,7 @@ import {
   clampAppRailExpandedWidth,
   computeDefaultHiddenSuites,
   ensureAppRailB1Preset,
+  hasPreB1ServerNavPrefs,
   isSoloOrgPreset,
   mergeVisibleAppRailOrder,
   migrateAppRailPrefsV2,
@@ -467,6 +469,29 @@ describe('app-rail-prefs', () => {
     expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(true);
     resetAppRailB1Preset();
     expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(false);
+  });
+
+  it('distinguishes pre-B1 server navPrefs from post-B1 pin-logout-login users (#13691)', () => {
+    expect(hasPreB1ServerNavPrefs(null)).toBe(false);
+    expect(hasPreB1ServerNavPrefs(undefined)).toBe(false);
+    expect(hasPreB1ServerNavPrefs('2026-12-20T00:00:00Z')).toBe(true);
+    expect(hasPreB1ServerNavPrefs(B1_PRESET_SERVER_CUTOFF_ISO)).toBe(false);
+    expect(hasPreB1ServerNavPrefs('2026-12-30T08:00:00Z')).toBe(false);
+    // Unparseable timestamp fails closed as existing user.
+    expect(hasPreB1ServerNavPrefs('not-a-timestamp')).toBe(true);
+
+    // Simulate post-B1 user who pinned a sub-app, logged out (localStorage cleared), and logged back in.
+    const teamModules = ['kernel', 'messenger', 'mail', 'projects', 'notes', 'finance', 'crm', 'social', 'hr', 'sign', 'analytics'];
+    const preB1HasPins = hasPreB1ServerNavPrefs('2026-12-15T00:00:00Z');
+    const postB1HasPins = hasPreB1ServerNavPrefs('2026-12-30T08:00:00Z');
+    expect(
+      ensureAppRailB1Preset('pre-b1-org', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: preB1HasPins }),
+    ).toBe(false);
+    expect(readAppRailHidden('pre-b1-org')).toEqual([]);
+    expect(
+      ensureAppRailB1Preset('post-b1-org', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: postB1HasPins }),
+    ).toBe(true);
+    expect(readAppRailHidden('post-b1-org')).toEqual(['crm', 'marketing', 'hr', 'sign', 'analytics']);
   });
 
   it('builds org-scoped hidden-app storage keys safely and fails closed on empty/null orgKey (#13302)', () => {

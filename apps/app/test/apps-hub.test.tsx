@@ -306,6 +306,20 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(raceHtml).not.toContain('data-testid="apps-hub-org-toggle-');
     expect(raceHtml).not.toContain('data-testid="apps-hub-setup-');
     expect(raceHtml).not.toContain('data-testid="apps-hub-card-hr"');
+
+    // While org.get is still pending (member in me.orgs but org.data missing), Reset stays hidden so
+    // clicking it can never wipe Model B1 defaults via a resetAppHidden() fallback (#13691).
+    state.qc.removeQueries({ queryKey: ['org', 'get'] });
+    const pendingHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+            <AppsPage />
+          </AppRailPinProvider>
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(pendingHtml).not.toContain('data-testid="apps-hub-reset-rail"');
   });
 
   it('supports Vietnamese diacritic-insensitive search, category filtering, pin toggle, and org-module confirm off', async () => {

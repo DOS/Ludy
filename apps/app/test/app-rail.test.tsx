@@ -1412,6 +1412,77 @@ describe('AppRail', () => {
     expect(html).not.toContain('data-testid="rail-apps-hub-divider"');
   });
 
+  it('aggregates hidden suite badges and dots onto Apps & AI Hub without double-counting the transient active app (#13691)', async () => {
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>([
+      ['ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'marketing'])],
+    ]);
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const appsWithSuites: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'marketing' as AppId,
+        home: '/$slug/social' as NavItem['to'],
+        groups: [{ id: 'marketing' as AppGroupId, items: [{ to: '/$slug/social', label: 'social' as any, module: 'social' } as NavItem] }],
+      },
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    // Both Finance (count 4) and Marketing (count 2 + dot) are hidden -> Hub shows total 6.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={null}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (6)');
+
+    // When Finance is open in the transient active slot, only hidden Marketing (2) aggregates onto the Hub anchor.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={'finance' as AppId}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (2)');
+    expect(body.querySelector('[data-testid="rail-app-transient-link-finance"]')?.getAttribute('aria-label')).toBe(
+      'apps.finance (4, workplace.transientSlotLabel)',
+    );
+  });
+
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
     mockCollapsed = false;
     mockPathname = '/acme/tasks';

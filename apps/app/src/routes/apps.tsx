@@ -180,7 +180,7 @@ export function AppsPage() {
     [activeWorkspaceApps],
   );
 
-  const { hiddenSet, toggle: toggleAppHidden, reset: resetAppHidden } = useAppRailHidden(verifiedRailOrgKey);
+  const { hiddenSet, toggle: toggleAppHidden } = useAppRailHidden(verifiedRailOrgKey);
   const pinnedWorkspaceApps = useMemo(
     () => activeWorkspaceApps.filter((a) => !hiddenSet.has(a.id)),
     [activeWorkspaceApps, hiddenSet],
@@ -190,23 +190,20 @@ export function AppsPage() {
     hasCustomOrder,
     reset: resetAppOrder,
   } = useAppRailOrder(verifiedRailOrgKey, pinnedWorkspaceApps, activeWorkspaceApps);
-  const hasVisibleHiddenApps = useMemo(
-    () => activeWorkspaceApps.some((a) => hiddenSet.has(a.id)),
-    [activeWorkspaceApps, hiddenSet],
-  );
+  const presetReady = orgMatchesSlug && roleHere !== undefined;
   const defaultHiddenIds = useMemo(
     () =>
-      orgMatchesSlug && roleHere !== undefined
+      presetReady
         ? computeDefaultHiddenSuites({ role: roleHere, installedModules: activeModules })
         : [],
-    [orgMatchesSlug, roleHere, activeModules],
+    [presetReady, roleHere, activeModules],
   );
   const hasCustomHidden = useMemo(() => {
-    if (!orgMatchesSlug || roleHere === undefined) return hasVisibleHiddenApps;
+    if (!presetReady) return false;
     const defaultSet = new Set(defaultHiddenIds);
     return activeWorkspaceApps.some((a) => hiddenSet.has(a.id) !== defaultSet.has(a.id));
-  }, [orgMatchesSlug, roleHere, defaultHiddenIds, activeWorkspaceApps, hiddenSet, hasVisibleHiddenApps]);
-  const hasCustomPrefs = hasCustomOrder || hasCustomHidden;
+  }, [presetReady, defaultHiddenIds, activeWorkspaceApps, hiddenSet]);
+  const hasCustomPrefs = presetReady && (hasCustomOrder || hasCustomHidden);
 
   const { unpinItem } = useAppRailPinControl();
 
@@ -254,13 +251,9 @@ export function AppsPage() {
   };
 
   const handleResetRail = () => {
-    if (!canCustomizeRail) return;
+    if (!canCustomizeRail || !presetReady) return;
     resetAppOrder();
-    if (orgMatchesSlug && roleHere !== undefined) {
-      resetAppRailToPreset(verifiedRailOrgKey, { role: roleHere, installedModules: activeModules });
-    } else {
-      resetAppHidden();
-    }
+    resetAppRailToPreset(verifiedRailOrgKey, { role: roleHere, installedModules: activeModules });
     setAnnouncement(tNav('appOrderMenu.resetAllAnnouncement'));
   };
 
