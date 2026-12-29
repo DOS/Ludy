@@ -5,6 +5,7 @@
 // to look different from that, with an outline or a shadow when it had none of its own. Its own user, created
 // confirmed without the sign-up form, so it draws nothing from the sign-up budget.
 import { expect, test, type Page } from '@playwright/test';
+import { appScreens } from '../lib/layout-helpers.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -56,23 +57,7 @@ test('every control the keyboard reaches on every sidebar screen shows a focus r
   test.setTimeout(600_000);
   await signInNewUser(page, newEmail('focus-ring'));
   await createOrg(page, 'Công ty Vòng tiêu điểm');
-  const topBar = page.getByRole('banner');
-  const sidebar = page.getByRole('complementary');
-  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
-  const links = new Set<string>();
-  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
-  const appCount = await appRail.getByRole('link').count();
-  for (let i = 0; i < appCount; i++) {
-    await appRail.getByRole('link').nth(i).click();
-    await page.waitForLoadState('networkidle');
-    for (const container of [topBar, sidebar]) {
-      const paths = await container
-        .getByRole('link')
-        .evaluateAll((anchors) => anchors.filter((a) => (a as HTMLAnchorElement).origin === location.origin).map((a) => (a as HTMLAnchorElement).pathname));
-      for (const path of paths) links.add(path);
-    }
-  }
-  expect(links.size).toBeGreaterThan(5);
+  const links = new Set<string>(await appScreens(page));
 
   const problems = new Set<string>();
   for (const theme of ['light', 'dark'] as const) {

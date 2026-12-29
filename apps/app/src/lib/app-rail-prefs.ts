@@ -9,8 +9,38 @@ export const APP_RAIL_WIDTH_STORAGE_KEY = 'ludy-app-rail-width';
 export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
 export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
 export const APP_RAIL_V2_MIGRATED_STORAGE_PREFIX = 'ludy-app-rail-v2-migrated:';
+export const APP_RAIL_B1_PRESET_STORAGE_PREFIX = 'ludy-app-rail-b1-preset:';
 const LEGACY_TEAMWORK_APP_ID = 'teamwork';
 const APP_RAIL_PINS_PREFIX_FOR_MIGRATION = 'ludy-app-rail-pins-v1:';
+
+export const DEFAULT_COLLABORATION_APP_IDS: readonly AppId[] = Object.freeze([
+  'messenger',
+  'mail',
+  'calendar',
+  'meetings',
+  'work',
+  'notes',
+]);
+
+export const BUSINESS_SUITE_APP_IDS: readonly AppId[] = Object.freeze([
+  'finance',
+  'crm',
+  'marketing',
+  'hr',
+  'sign',
+  'analytics',
+]);
+
+const SOLO_EXCLUDED_MODULE_IDS = ['social', 'crm', 'ads', 'email', 'hr', 'sign'] as const;
+
+export interface AppRailPresetContext {
+  /** Active org member role when verified (`owner`, `admin`, `member`, `viewer`). */
+  readonly role?: string | undefined;
+  /** Currently enabled module IDs for the active org (used to detect `solo` preset). */
+  readonly installedModules?: readonly string[] | undefined;
+  /** Optional suite app IDs to consider; defaults to all BUSINESS_SUITE_APP_IDS so later-enabled suites stay in Hub. */
+  readonly installedSuiteIds?: readonly AppId[] | undefined;
+}
 
 export const PROMOTED_COLLABORATION_APP_IDS: readonly AppId[] = Object.freeze([
   'mail',
@@ -302,6 +332,259 @@ export function appRailV2MigratedStorageKey(orgKey: string | null | undefined): 
 }
 
 const v2MigratedMemoryKeys = new Set<string>();
+const b1PresetMemoryKeys = new Set<string>();
+
+export function appRailB1PresetStorageKey(orgKey: string | null | undefined): string | null {
+  const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
+  if (!trimmed) return null;
+  return `${APP_RAIL_B1_PRESET_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+/**
+ * Infers the `solo` org kind from enabled modules (ADR-0053): `finance` on while all team
+ * suites (`social`, `crm`, `ads`, `email`, `hr`, `sign`) are off.
+ */
+export function isSoloOrgPreset(installedModules?: readonly string[] | undefined): boolean {
+  if (!installedModules || installedModules.length === 0) return false;
+  if (!installedModules.includes('finance')) return false;
+  return SOLO_EXCLUDED_MODULE_IDS.every((modId) => !installedModules.includes(modId));
+}
+
+/**
+ * Computes the Model B1 default hidden Business Suite IDs for a fresh org/user (#13691).
+ * Daily collaboration apps and `ai` are never hidden. `solo` orgs and `team` `owner`/`admin`
+ * members auto-pin `finance`; `member` and `viewer` roles start with the lean 7-icon daily rail.
+ */
+export function computeDefaultHiddenSuites(context: AppRailPresetContext = {}): AppId[] {
+  const suiteSet = new Set<AppId>(BUSINESS_SUITE_APP_IDS);
+  const candidates: AppId[] = context.installedSuiteIds
+    ? context.installedSuiteIds.filter((id) => suiteSet.has(id))
+    : [...BUSINESS_SUITE_APP_IDS];
+  const autoPinFinance =
+    isSoloOrgPreset(context.installedModules) ||
+    context.role === 'owner' ||
+    context.role === 'admin';
+  const pinned = new Set<AppId>(autoPinFinance ? ['finance'] : []);
+  const seen = new Set<AppId>();
+  const hidden: AppId[] = [];
+  for (const id of candidates) {
+    if (seen.has(id) || pinned.has(id)) continue;
+    seen.add(id);
+    hidden.push(id);
+  }
+  return hidden;
+}
+
+function hasAnyStoredLegacyPinsForOrg(store: AppRailOrderStorageLike, encodedOrgKey: string): boolean {
+  const suffix = `:${encodedOrgKey}`;
+  if (typeof store.length !== 'number' || typeof store.key !== 'function') return false;
+  for (let i = 0; i < store.length; i += 1) {
+    try {
+      const candidate = store.key(i);
+      if (
+        typeof candidate === 'string' &&
+        candidate.startsWith(APP_RAIL_PINS_PREFIX_FOR_MIGRATION) &&
+        candidate.endsWith(suffix)
+      ) {
+        const raw = store.getItem(candidate);
+        if (!raw) continue;
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const items = (parsed as Record<string, unknown>)['items'];
+          if (Array.isArray(items) && items.length > 0) return true;
+        }
+      }
+    } catch {
+      // Ignore individual storage or parse errors.
+    }
+  }
+  return false;
+}
+
+/**
+ * Seeds Model B1 default hidden Business Suites once per org per device for genuinely fresh
+ * users/orgs (including Slice 1 fresh users who only have the v2 migration marker).
+ * Existing users with any saved `order`, `hidden`, or legacy/server pins are never modified.
+ */
+export function ensureAppRailB1Preset(
+  orgKey: string | null | undefined,
+  context: AppRailPresetContext,
+  options?: {
+    storage?: AppRailOrderStorageLike | null;
+    hasLegacyPins?: boolean | undefined;
+    notify?: boolean | undefined;
+  },
+): boolean {
+  const presetKey = appRailB1PresetStorageKey(orgKey);
+  const orderKey = appRailOrderStorageKey(orgKey);
+  const hiddenKey = appRailHiddenStorageKey(orgKey);
+  if (!presetKey || !orderKey || !hiddenKey) return false;
+  const useBrowserStore = options?.storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : (options.storage ?? null);
+  if (!store) return false;
+  if (useBrowserStore && b1PresetMemoryKeys.has(presetKey)) return false;
+  try {
+    if (store.getItem(presetKey) === '1') {
+      if (useBrowserStore) b1PresetMemoryKeys.add(presetKey);
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  let hasExistingOrder = false;
+  let hasExistingHidden = false;
+  try {
+    hasExistingOrder = store.getItem(orderKey) !== null;
+    hasExistingHidden = store.getItem(hiddenKey) !== null;
+  } catch {
+    return false;
+  }
+  const encodedOrg = encodeURIComponent(orgKey!.trim());
+  const hasExistingPins =
+    options?.hasLegacyPins !== undefined
+      ? options.hasLegacyPins
+      : hasAnyStoredLegacyPinsForOrg(store, encodedOrg);
+
+  const shouldSkipSeeding = hasExistingOrder || hasExistingHidden || hasExistingPins;
+  let appliedPreset = false;
+  let hiddenWriteFailed = false;
+  if (!shouldSkipSeeding) {
+    const defaultHidden = computeDefaultHiddenSuites(context);
+    try {
+      if (defaultHidden.length > 0) {
+        const serialized = JSON.stringify(defaultHidden);
+        store.setItem(hiddenKey, serialized);
+        if (useBrowserStore) {
+          hiddenSnapshotCache.set(hiddenKey, { raw: serialized, ids: Object.freeze(defaultHidden) });
+          memoryHiddenByKey.set(hiddenKey, Object.freeze(defaultHidden));
+          hiddenWriteFailedKeys.delete(hiddenKey);
+        }
+        appliedPreset = true;
+      }
+    } catch {
+      hiddenWriteFailed = true;
+      if (useBrowserStore && defaultHidden.length > 0) {
+        hiddenWriteFailedKeys.add(hiddenKey);
+        memoryHiddenByKey.set(hiddenKey, Object.freeze(defaultHidden));
+        appliedPreset = true;
+      }
+    }
+  }
+
+  if (useBrowserStore) b1PresetMemoryKeys.add(presetKey);
+  if (!hiddenWriteFailed) {
+    try {
+      store.setItem(presetKey, '1');
+    } catch {
+      // Keep marker in memory for this session if storage writes are blocked.
+    }
+  }
+
+  if (useBrowserStore && options?.notify && appliedPreset) {
+    notifyHiddenKeyListeners(hiddenKey);
+  }
+  return appliedPreset;
+}
+
+/**
+ * Restores an org's AppRail hidden suites to the Model B1 default preset and marks the preset
+ * applied so reloading preserves the reset state (#13691).
+ */
+export function resetAppRailToPreset(
+  orgKey: string | null | undefined,
+  context: AppRailPresetContext,
+  options?: {
+    storage?: AppRailOrderStorageLike | null;
+    notify?: boolean | undefined;
+  },
+): readonly AppId[] {
+  const presetKey = appRailB1PresetStorageKey(orgKey);
+  const hiddenKey = appRailHiddenStorageKey(orgKey);
+  if (!presetKey || !hiddenKey) return EMPTY_APP_ORDER;
+  const useBrowserStore = options?.storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : (options.storage ?? null);
+  const defaultHidden = Object.freeze(computeDefaultHiddenSuites(context));
+  if (useBrowserStore) {
+    b1PresetMemoryKeys.add(presetKey);
+    if (defaultHidden.length === 0) {
+      memoryHiddenByKey.delete(hiddenKey);
+      hiddenSnapshotCache.delete(hiddenKey);
+    } else {
+      memoryHiddenByKey.set(hiddenKey, defaultHidden);
+    }
+  }
+  if (store) {
+    try {
+      if (defaultHidden.length === 0) {
+        store.removeItem(hiddenKey);
+        if (useBrowserStore) hiddenSnapshotCache.delete(hiddenKey);
+      } else {
+        const serialized = JSON.stringify(defaultHidden);
+        store.setItem(hiddenKey, serialized);
+        if (useBrowserStore) hiddenSnapshotCache.set(hiddenKey, { raw: serialized, ids: defaultHidden });
+      }
+      store.setItem(presetKey, '1');
+      if (useBrowserStore) hiddenWriteFailedKeys.delete(hiddenKey);
+    } catch {
+      if (useBrowserStore) hiddenWriteFailedKeys.add(hiddenKey);
+    }
+  }
+  if (useBrowserStore && options?.notify !== false) {
+    notifyHiddenKeyListeners(hiddenKey);
+  }
+  return defaultHidden;
+}
+
+/**
+ * Clears Model B1 preset marker(s) for one organization when `orgKey` is passed, or across
+ * every organization when omitted (used during logout and user-switch cache cleanup).
+ */
+export function resetAppRailB1Preset(
+  orgKey?: string | null,
+  storage?: AppRailOrderStorageLike | null,
+): void {
+  const useBrowserStore = storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
+
+  if (orgKey !== undefined) {
+    const key = appRailB1PresetStorageKey(orgKey);
+    if (!key) return;
+    if (useBrowserStore) b1PresetMemoryKeys.delete(key);
+    if (store) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore blocked storage during cleanup.
+      }
+    }
+    return;
+  }
+
+  const keysToRemove = new Set<string>(useBrowserStore ? b1PresetMemoryKeys : []);
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (typeof candidate === 'string' && candidate.startsWith(APP_RAIL_B1_PRESET_STORAGE_PREFIX)) {
+          keysToRemove.add(candidate);
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failures.
+    }
+  }
+  if (useBrowserStore) b1PresetMemoryKeys.clear();
+  if (store) {
+    for (const candidate of keysToRemove) {
+      try {
+        store.removeItem(candidate);
+      } catch {
+        // Ignore individual removal errors during cleanup.
+      }
+    }
+  }
+}
 
 function readRawStringArray(store: AppRailOrderStorageLike, key: string): string[] | null {
   try {
@@ -479,7 +762,13 @@ export function migrateAppRailPrefsV2(
     }
   }
 
-  if (!waitingForOrgScopedPins) {
+  // Persist the v2 marker only on explicit migration calls (with legacyPinnedPaths) or when a
+  // legacy value was actually migrated, so passive read-path calls during logout navigation
+  // never rewrite ludy-app-rail-v2-migrated:* right after clearShellChromeCache() wipes it.
+  const shouldPersistMarker =
+    !waitingForOrgScopedPins &&
+    (migratedOrder || migratedHidden || options?.legacyPinnedPaths !== undefined);
+  if (shouldPersistMarker) {
     if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
     try {
       store.setItem(markerKey, '1');
@@ -1038,6 +1327,7 @@ export function resetAppRailHidden(
     }
   }
   resetAppRailV2Migrated(undefined, storage);
+  resetAppRailB1Preset(undefined, storage);
   if (useBrowserStore) {
     memoryHiddenByKey.clear();
     hiddenWriteFailedKeys.clear();
@@ -1064,11 +1354,16 @@ function attachHiddenStorageSync(): void {
       hiddenWriteFailedKeys.clear();
       hiddenSnapshotCache.clear();
       v2MigratedMemoryKeys.clear();
+      b1PresetMemoryKeys.clear();
       notifyAllHiddenListeners();
       return;
     }
     if (event.key.startsWith(APP_RAIL_V2_MIGRATED_STORAGE_PREFIX)) {
       v2MigratedMemoryKeys.delete(event.key);
+      return;
+    }
+    if (event.key.startsWith(APP_RAIL_B1_PRESET_STORAGE_PREFIX)) {
+      b1PresetMemoryKeys.delete(event.key);
       return;
     }
     if (!event.key.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) return;

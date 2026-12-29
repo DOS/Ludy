@@ -13,6 +13,7 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { bootApp } from '../src/lib/app-boot.ts';
 import {
+  APP_RAIL_B1_PRESET_STORAGE_PREFIX,
   APP_RAIL_COLLAPSED_STORAGE_KEY,
   APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
@@ -147,6 +148,7 @@ describe('non-PII shell chrome cache (#11741)', () => {
     store.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'work']));
     store.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`, JSON.stringify(['hr', 'analytics']));
     store.setItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`, '1');
+    store.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`, '1');
     store.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
 
     // Same user reloading keeps preferences intact, without storing raw org IDs.
@@ -170,6 +172,7 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(store.getItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`)).toBeNull();
+    expect(store.getItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY)).toBeNull();
     expect(store.getItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY)).toBeNull();
@@ -197,6 +200,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     browserStore.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}beta`, JSON.stringify(['crm']));
     browserStore.setItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`, '1');
     browserStore.setItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}beta`, '1');
+    browserStore.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`, '1');
+    browserStore.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}beta`, '1');
     browserStore.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
     browserStore.setItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY, '0');
     browserStore.setItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY, '0');

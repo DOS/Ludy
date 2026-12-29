@@ -45,7 +45,7 @@ import {
   resolvePinnedNavItems,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
-import { migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
+import { ensureAppRailB1Preset, migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
 import { AppRailPinProvider } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -508,12 +508,19 @@ export function OrgLayout() {
       },
     });
   }
+  const preSyncLocalPinsRef = useRef<Map<string, boolean>>(new Map());
   useEffect(() => {
     pinSyncRef.current?.setActiveScope(pinScopeKey);
-  }, [pinScopeKey]);
+    if (pinScope && pinScopeKey && !preSyncLocalPinsRef.current.has(pinScopeKey)) {
+      preSyncLocalPinsRef.current.set(pinScopeKey, readAppRailPins(pinScope).length > 0);
+    }
+  }, [pinScope, pinScopeKey]);
   useEffect(() => {
-    if (!verifiedRailOrgKey || !pinScope) return;
+    if (!verifiedRailOrgKey || !pinScope || !pinScopeKey) return;
     if (getCurrentOrg() !== slug) return;
+    if (!preSyncLocalPinsRef.current.has(pinScopeKey)) {
+      preSyncLocalPinsRef.current.set(pinScopeKey, readAppRailPins(pinScope).length > 0);
+    }
     const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
     const hasLiveNavPrefs =
       navPrefsQuery.isSuccess &&
@@ -521,13 +528,35 @@ export function OrgLayout() {
       (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
     if (!hasLiveNavPrefs) return;
     // Run BEFORE onServerData so local pins not yet cleared by server reconciliation are preserved.
-    const legacyPaths = [...new Set([...readAppRailPins(pinScope), ...navPrefsQuery.data.pinnedPaths])];
+    const localPins = readAppRailPins(pinScope);
+    const legacyPaths = [...new Set([...localPins, ...navPrefsQuery.data.pinnedPaths])];
     migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
+    if (orgMatchesSlug && roleHere !== undefined && orgApps.isSuccess && !orgApps.isPlaceholderData) {
+      // Use the pre-hydration local-pin snapshot so query arrival order (navPrefs before org.apps)
+      // never flips a fresh org into "existing user" after onServerData copies server pins locally.
+      // Server rows with updatedAt !== null are always treated as existing non-destructively on
+      // every deployment (SaaS and self-hosted); persisting preset version server-side is a follow-up.
+      const hadLocalPinsBeforeSync = preSyncLocalPinsRef.current.get(pinScopeKey) ?? false;
+      const hasExistingPinPrefs = hadLocalPinsBeforeSync || navPrefsQuery.data.updatedAt !== null;
+      ensureAppRailB1Preset(
+        verifiedRailOrgKey,
+        {
+          role: roleHere,
+          installedModules: effectiveModules(getConfig().modules, orgApps.data.apps),
+        },
+        { hasLegacyPins: hasExistingPinPrefs, notify: true },
+      );
+    }
   }, [
     activeQueryClient,
     verifiedRailOrgKey,
     pinScope,
     slug,
+    orgMatchesSlug,
+    roleHere,
+    orgApps.isSuccess,
+    orgApps.isPlaceholderData,
+    orgApps.data,
     navPrefsQuery.isSuccess,
     navPrefsQuery.isPlaceholderData,
     navPrefsQuery.data,

@@ -1175,7 +1175,46 @@ export function AppRail({
   const appsHubHref = appsHubTo.replace('$slug', encodedSlug);
   const appsHubSelected = activePinnedTo === null && currentAppId === 'ai';
   const appsHubLabel = t('apps.ai');
-  const appsHubBadge = aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false };
+  const hiddenWorkspaceApps = useMemo(
+    () => workspaceApps.filter((a) => hiddenSet.has(a.id) && a.id !== transientActiveApp?.id),
+    [workspaceApps, hiddenSet, transientActiveApp],
+  );
+  const appsHubBadge = useMemo(() => {
+    const parseBadgeValue = (value: number | string | null) => {
+      if (typeof value === 'number') {
+        return { count: Number.isFinite(value) && value > 0 ? value : 0, overflow: false, other: null as string | null };
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (/^\d+\+$/.test(trimmed)) return { count: 0, overflow: true, other: null as string | null };
+        if (/^\d+$/.test(trimmed)) return { count: Number(trimmed), overflow: false, other: null as string | null };
+        if (trimmed.length > 0) return { count: 0, overflow: false, other: trimmed };
+      }
+      return { count: 0, overflow: false, other: null as string | null };
+    };
+    const summaries = [
+      aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false },
+      ...hiddenWorkspaceApps.map((hiddenApp) => resolveWorkplaceAppBadge(hiddenApp, badges, appDots)),
+    ];
+    let showDot = false;
+    let numericTotal = 0;
+    let hasOverflow = false;
+    let otherStringBadge: string | null = null;
+    for (const summary of summaries) {
+      if (summary.showDot) showDot = true;
+      const parsed = parseBadgeValue(summary.badgeCount);
+      numericTotal += parsed.count;
+      if (parsed.overflow) hasOverflow = true;
+      if (parsed.other && !otherStringBadge) otherStringBadge = parsed.other;
+    }
+    const badgeCount: number | string | null =
+      hasOverflow || numericTotal > 99
+        ? '99+'
+        : numericTotal > 0
+          ? numericTotal
+          : otherStringBadge;
+    return { badgeCount, showDot };
+  }, [aiApp, hiddenWorkspaceApps, badges, appDots]);
   const appsHubAriaLabel = appsHubBadge.badgeCount
     ? `${appsHubLabel} (${appsHubBadge.badgeCount})`
     : appsHubBadge.showDot
@@ -1424,6 +1463,17 @@ export function AppRail({
               void navigate({ to, params: { slug } });
             }}
             onPinToRail={(id) => handleToggleHiddenApp(id, true)}
+          />
+        )}
+
+        {apps.length > 0 && (orderedApps.length > 0 || transientActiveApp !== null) && (
+          <div
+            aria-hidden="true"
+            data-testid="rail-apps-hub-divider"
+            className={cn(
+              'shrink-0 border-t border-sidebar-border/70',
+              isDrawer ? 'my-0.5 w-6' : 'mx-2 my-1',
+            )}
           />
         )}
 

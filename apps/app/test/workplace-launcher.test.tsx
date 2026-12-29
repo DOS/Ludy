@@ -200,7 +200,6 @@ describe('WorkplaceLauncher (#13302)', () => {
     const onToggleHidden = vi.fn();
     const onResetDefaults = vi.fn();
     const onLaunchApp = vi.fn();
-    const onToggleSubAppPin = vi.fn();
     const onOpenManageOrgApps = vi.fn();
 
     await act(async () => {
@@ -217,8 +216,6 @@ describe('WorkplaceLauncher (#13302)', () => {
             hasCustomPrefs={true}
             canCustomizeRail={true}
             canManageOrgApps={true}
-            pinnedPaths={new Set(['/$slug/calendar'])}
-            onToggleSubAppPin={onToggleSubAppPin}
             onToggleHidden={onToggleHidden}
             onResetDefaults={onResetDefaults}
             onLaunchApp={onLaunchApp}
@@ -278,7 +275,6 @@ describe('WorkplaceLauncher (#13302)', () => {
     expect(body.querySelector('[data-testid="workplace-quick-pin-calendar"]')).toBeNull();
     expect(body.querySelector('[data-testid="workplace-app-card-calendar"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="workplace-pin-toggle-calendar"]')).not.toBeNull();
-    expect(onToggleSubAppPin).not.toHaveBeenCalled();
 
     // Reset default button appears when hasCustomPrefs is true and triggers onResetDefaults.
     const resetBtn = body.querySelector('[data-testid="workplace-reset-default"]')!;

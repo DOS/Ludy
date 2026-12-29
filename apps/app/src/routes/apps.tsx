@@ -26,7 +26,12 @@ import {
 } from '../components/workplace-launcher.tsx';
 import { aiConnectionsVisible } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
+import {
+  computeDefaultHiddenSuites,
+  resetAppRailToPreset,
+  useAppRailHidden,
+  useAppRailOrder,
+} from '../lib/app-rail-prefs.ts';
 import { promotedPinPathsForApp } from '../lib/app-rail-pins.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { APPS, installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
@@ -86,13 +91,13 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
       return activeModules.includes('meetings')
         ? { to: '/$slug/settings/security', hash: 'meeting-platforms' }
         : { to: '/$slug/settings/apps' };
-    case 'calendar':
     case 'mail':
     case 'work':
     case 'notes':
     case 'messenger':
     case 'analytics':
       return { to: '/$slug/settings/apps' };
+    case 'calendar':
     case 'ai':
       return null;
   }
@@ -175,7 +180,7 @@ export function AppsPage() {
     [activeWorkspaceApps],
   );
 
-  const { hiddenSet, toggle: toggleAppHidden, reset: resetAppHidden } = useAppRailHidden(verifiedRailOrgKey);
+  const { hiddenSet, toggle: toggleAppHidden } = useAppRailHidden(verifiedRailOrgKey);
   const pinnedWorkspaceApps = useMemo(
     () => activeWorkspaceApps.filter((a) => !hiddenSet.has(a.id)),
     [activeWorkspaceApps, hiddenSet],
@@ -185,17 +190,22 @@ export function AppsPage() {
     hasCustomOrder,
     reset: resetAppOrder,
   } = useAppRailOrder(verifiedRailOrgKey, pinnedWorkspaceApps, activeWorkspaceApps);
-  const hasVisibleHiddenApps = useMemo(
-    () => activeWorkspaceApps.some((a) => hiddenSet.has(a.id)),
-    [activeWorkspaceApps, hiddenSet],
+  const presetReady = orgMatchesSlug && roleHere !== undefined;
+  const defaultHiddenIds = useMemo(
+    () =>
+      presetReady
+        ? computeDefaultHiddenSuites({ role: roleHere, installedModules: activeModules })
+        : [],
+    [presetReady, roleHere, activeModules],
   );
-  const hasCustomPrefs = hasCustomOrder || hasVisibleHiddenApps;
+  const hasCustomHidden = useMemo(() => {
+    if (!presetReady) return false;
+    const defaultSet = new Set(defaultHiddenIds);
+    return activeWorkspaceApps.some((a) => hiddenSet.has(a.id) !== defaultSet.has(a.id));
+  }, [presetReady, defaultHiddenIds, activeWorkspaceApps, hiddenSet]);
+  const hasCustomPrefs = presetReady && (hasCustomOrder || hasCustomHidden);
 
-  const { pinnedPaths, togglePin, unpinItem } = useAppRailPinControl();
-  const hasCalendarShortcut = false;
-  const calendarPinned = Boolean(pinnedPaths.has('/$slug/calendar'));
-  const hasMailShortcut = false;
-  const mailPinned = Boolean(pinnedPaths.has('/$slug/mail'));
+  const { unpinItem } = useAppRailPinControl();
 
   const deploymentRows = useMemo<readonly OrgAppRow[]>(
     () => (orgAppsQuery.data?.apps ?? []).filter((row) => row.deployment),
@@ -241,9 +251,9 @@ export function AppsPage() {
   };
 
   const handleResetRail = () => {
-    if (!canCustomizeRail) return;
+    if (!canCustomizeRail || !presetReady) return;
     resetAppOrder();
-    resetAppHidden();
+    resetAppRailToPreset(verifiedRailOrgKey, { role: roleHere, installedModules: activeModules });
     setAnnouncement(tNav('appOrderMenu.resetAllAnnouncement'));
   };
 
@@ -386,46 +396,6 @@ export function AppsPage() {
                 {t('pinnedCount', { count: String(orderedPinnedApps.length) })}
               </Badge>
             </div>
-            {(hasMailShortcut || hasCalendarShortcut) && togglePin && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {hasMailShortcut && (
-                  <button
-                    type="button"
-                    data-testid="apps-hub-quick-pin-mail"
-                    aria-pressed={mailPinned}
-                    onClick={() => togglePin('/$slug/mail')}
-                    className={cn(
-                      'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
-                      mailPinned
-                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                    )}
-                  >
-                    <NavIcon name="mail" className="size-3.5" />
-                    <span>{t('mailShortcutLabel')}</span>
-                    <ProjectIcon name={mailPinned ? 'pin' : 'pinOff'} className="size-3" />
-                  </button>
-                )}
-                {hasCalendarShortcut && (
-                  <button
-                    type="button"
-                    data-testid="apps-hub-quick-pin-calendar"
-                    aria-pressed={calendarPinned}
-                    onClick={() => togglePin('/$slug/calendar')}
-                    className={cn(
-                      'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
-                      calendarPinned
-                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                    )}
-                  >
-                    <NavIcon name="calendar" className="size-3.5" />
-                    <span>{t('calendarShortcutLabel')}</span>
-                    <ProjectIcon name={calendarPinned ? 'pin' : 'pinOff'} className="size-3" />
-                  </button>
-                )}
-              </div>
-            )}
           </div>
 
           {orderedPinnedApps.length === 0 ? (

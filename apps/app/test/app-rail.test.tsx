@@ -1381,10 +1381,155 @@ describe('AppRail', () => {
       />,
     );
     expect(html.match(/data-testid="rail-app-link-ai"/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="rail-apps-hub-divider"');
+    expect(html.indexOf('rail-apps-hub-divider')).toBeLessThan(html.indexOf('rail-app-link-ai'));
     expect(html).not.toContain('data-testid="rail-workplace-trigger"');
     expect(html).not.toContain('data-app-id="ai"');
     expect(html).toContain('href="/acme/apps"');
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-ai"[^>]*aria-current="page"/);
+  });
+
+  it('omits the Apps & AI divider when no workspace apps render above it (#13691)', () => {
+    const onlyAi: InstalledApp[] = [
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={onlyAi}
+        currentAppId={'ai' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html).toContain('data-testid="rail-app-link-ai"');
+    expect(html).not.toContain('data-testid="rail-apps-hub-divider"');
+  });
+
+  it('aggregates hidden suite badges and dots onto Apps & AI Hub without double-counting the transient active app (#13691)', async () => {
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>([
+      ['ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'marketing'])],
+    ]);
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const appsWithSuites: InstalledApp[] = [
+      {
+        id: 'work' as AppId,
+        home: '/$slug/tasks' as NavItem['to'],
+        groups: [{ id: 'work' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem] }],
+      },
+      {
+        id: 'finance' as AppId,
+        home: '/$slug/accounting' as NavItem['to'],
+        groups: [{ id: 'finance' as AppGroupId, items: [{ to: '/$slug/inbox', label: 'documents' as any, module: 'finance' } as NavItem] }],
+      },
+      {
+        id: 'marketing' as AppId,
+        home: '/$slug/social' as NavItem['to'],
+        groups: [{ id: 'marketing' as AppGroupId, items: [{ to: '/$slug/social', label: 'social' as any, module: 'social' } as NavItem] }],
+      },
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    // Both Finance (count 4) and Marketing (count 2 + dot) are hidden -> Hub shows total 6.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={null}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (6)');
+
+    // When Finance is open in the transient active slot, only hidden Marketing (2) aggregates onto the Hub anchor.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={'finance' as AppId}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (2)');
+    expect(body.querySelector('[data-testid="rail-app-transient-link-finance"]')?.getAttribute('aria-label')).toBe(
+      'apps.finance (4, workplace.transientSlotLabel)',
+    );
+
+    // Mixed string + numeric badges sum properly (Messenger '5' + Finance 4 -> 9) and preserve '99+' overflow.
+    const appsWithMessenger: InstalledApp[] = [
+      ...appsWithSuites,
+      {
+        id: 'messenger' as AppId,
+        home: '/$slug/messenger' as NavItem['to'],
+        groups: [{ id: 'messenger' as AppGroupId, items: [{ to: '/$slug/messenger', label: 'messenger' as any, module: 'messenger' } as NavItem] }],
+      },
+    ];
+    await act(async () => {
+      store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'messenger']));
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '5' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (9)');
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '99+' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (99+)');
   });
 
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
