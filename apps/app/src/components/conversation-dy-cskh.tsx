@@ -4,18 +4,23 @@
 //    with a compact rationale/tags popover (Owner Decision A2: internal write only; zero outbound sends).
 // 2. DyHelpReplyCard: org-scoped Help Center RAG cited reply draft above the Inbox reply composer with
 //    1-tap add-to-reply (human explicitly clicks Send) + deterministic AI-off quick-add links.
+// 3. HotLeadBadge: the hot buying leads marked on the rows of the conversation list (#13721).
 // Strict coworker boundary (DESIGN.md 1.1): zero "Hỏi Dy" chatbot buttons or separate chat drawers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  ConversationDetail,
-  ConversationSummary,
-  DyConversationTriage,
-  DyHelpCitation,
-  DyHelpReplyDraftResult,
-  DyTriageIntent,
-  DyTriageTier,
+import {
+  DY_HOT_LEADS_BATCH_MAX,
+  DY_HOT_LEAD_INTENTS,
+  type ConversationDetail,
+  type ConversationIntent,
+  type ConversationSummary,
+  type DyConversationTriage,
+  type DyHelpCitation,
+  type DyHelpReplyDraftResult,
+  type DyHotLead,
+  type DyTriageIntent,
+  type DyTriageTier,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -90,6 +95,104 @@ export function formatDyHelpReplyInsert(args: {
   return `${body}\n\n${heading}\n${lines.join('\n')}`;
 }
 
+export const HOT_LEADS_KEY = [['crm', 'dyCskh', 'hotLeads']] as const;
+/** Rows of a list that are read for hot leads: four pages, in at most four calls. */
+export const HOT_LEAD_ROWS_MAX = 200;
+const HOT_LEADS_STALE_MS = 60_000;
+const NO_HOT_LEADS: ReadonlyMap<string, DyHotLead> = new Map();
+
+/** The rows that can be a lead to chase: with a message, not resolved, and not labelled by a person as something else. */
+export function hotLeadCandidates(items: readonly ConversationSummary[]): ConversationSummary[] {
+  return items
+    .filter((c) => c.lastSeq > 0 && c.status !== 'resolved' && (c.intent == null || c.intent === 'order_or_price'))
+    .slice(0, HOT_LEAD_ROWS_MAX);
+}
+
+/**
+ * The hot buying leads among the rows of a conversation list (#13721), read together and again only when a row gets a new
+ * message. No model call and no write. If the read fails the list simply has no marks.
+ */
+export function useHotLeads(items: readonly ConversationSummary[], enabled: boolean): ReadonlyMap<string, DyHotLead> {
+  const orgSlug = activeOrg();
+  const dyClient = (client as { crm?: { dyCskh?: Partial<typeof client.crm.dyCskh> } }).crm?.dyCskh;
+  const read = dyClient?.hotLeads;
+  const candidates = hotLeadCandidates(items);
+  const rowsKey = candidates.map((c) => `${c.id}:${c.lastSeq}`).join(',');
+  const result = useQuery({
+    queryKey: [...HOT_LEADS_KEY, orgSlug, rowsKey],
+    queryFn: async () => {
+      if (!read) return [];
+      const ids = candidates.map((c) => c.id);
+      const batches: string[][] = [];
+      for (let i = 0; i < ids.length; i += DY_HOT_LEADS_BATCH_MAX) batches.push(ids.slice(i, i + DY_HOT_LEADS_BATCH_MAX));
+      const answers = await Promise.all(batches.map((conversationIds) => read({ conversationIds })));
+      return answers.flatMap((answer) => answer.leads);
+    },
+    enabled:
+      enabled &&
+      typeof read === 'function' &&
+      candidates.length > 0 &&
+      Boolean(orgSlug) &&
+      Boolean(installedModules()?.includes('crm')),
+    // The marks stay while the list is read again for a new message in the same org.
+    placeholderData: (previous: DyHotLead[] | undefined, previousQuery) =>
+      previousQuery?.queryKey[1] === orgSlug ? previous : undefined,
+    // `conversation_stream_hint_update()` does not currently emit hints for `dy_triage`-only updates,
+    // so keep a short staleTime and refresh on focus / visible interval alongside stream invalidation.
+    staleTime: HOT_LEADS_STALE_MS,
+    refetchInterval: enabled ? HOT_LEADS_STALE_MS : false,
+    retry: false,
+    refetchOnWindowFocus: enabled,
+  });
+  const leads: unknown = result.data;
+  if (!Array.isArray(leads) || leads.length === 0) return NO_HOT_LEADS;
+  const shown = new Set(candidates.map((c) => c.id));
+  return new Map((leads as DyHotLead[]).filter((lead) => shown.has(lead.conversationId)).map((lead) => [lead.conversationId, lead]));
+}
+
+/** The leads of a list after one thread got a new score: that thread's mark is set or dropped, the rest stay. */
+export function withTriagedLead(leads: DyHotLead[] | undefined, conversationId: string, triage: DyConversationTriage): DyHotLead[] | undefined {
+  if (!leads) return leads;
+  const others = leads.filter((lead) => lead.conversationId !== conversationId);
+  const intent = DY_HOT_LEAD_INTENTS.find((candidate) => candidate === triage.intent);
+  return triage.tier === 'hot' && intent ? [...others, { conversationId, intent, score: triage.score }] : others;
+}
+
+// The score the open thread shows is shown in the list at once (a teammate may have saved it since), without reading the whole list again.
+const showTriageInList = (
+  orgSlug: string | null | undefined,
+  orgEpoch: number | undefined,
+  conversationId: string,
+  triage: DyConversationTriage,
+): void => {
+  if (!orgSlug || !isSameOrgEpoch(orgSlug, orgEpoch)) return;
+  queryClient.setQueriesData<DyHotLead[]>(
+    { queryKey: [...HOT_LEADS_KEY, orgSlug] },
+    (leads) => withTriagedLead(leads, conversationId, triage),
+  );
+};
+
+/**
+ * Whether a row shows the mark beside the AI coworker's suggested intent: a suggestion that read the words as a complaint,
+ * an invoice request or spam knows more than the signal rules, so the row then shows the suggestion alone.
+ */
+export const hotLeadFits = (suggested: ConversationIntent | null): boolean =>
+  suggested === null || suggested === 'order_or_price' || suggested === 'question';
+
+/** The mark of a hot lead on a row of the list: the same colour as the score in the thread's header. */
+export function HotLeadBadge({ lead }: { lead: DyHotLead }) {
+  const t = useTranslations('conversations.dyCskh.triage');
+  return (
+    <Badge variant="brand" className="shrink-0" data-testid="conversation-hot-lead">
+      {t('hotLead')}
+      <span className="sr-only">
+        {': '}
+        {t(`intent.${lead.intent}`)}, {lead.score}/100
+      </span>
+    </Badge>
+  );
+}
+
 export function DyTriageBadge({
   conversation,
   canWrite,
@@ -112,10 +215,13 @@ export function DyTriageBadge({
     queryFn: async () => {
       if (!dyClient) return null;
       if (canWrite) {
+        const expectedOrg = orgSlug;
+        const expectedEpoch = activeOrgEpoch();
         const res = await dyClient.triageConversation({
           conversationId: conversation.id,
           locale: uiLocale,
         });
+        showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
         return res.triage;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
@@ -143,6 +249,7 @@ export function DyTriageBadge({
         ['crm', 'dyCskh', 'triage', orgSlug, conversation.id, conversation.lastSeq, uiLocale],
         res.triage,
       );
+      showTriageInList(context?.org ?? orgSlug, context?.orgEpoch, conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
     },
   });

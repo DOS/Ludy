@@ -63,5 +63,6 @@ Every capability in this epic follows a strict two-tier autonomy boundary:
 ### 4.4 Inbox UI Integration (`apps/app`)
 
 - **Header (`DyTriageBadge`):** Displays Dy's intent label and lead fit score pill (`0-100` + Hot/Warm/Cold) with a popover showing rationale, internal tags, and an optional refresh action.
+- **Conversation list (`HotLeadBadge`, #13721):** Marks the hot buying leads (tier `hot`, intent `sales_lead` or `pricing_quote`) without opening the thread. One bounded read (`crm.dyCskh.hotLeads`, up to 50 threads per call) uses Dy's saved triage while no newer customer message arrived, else the signal rules on read: no model call, no write, the same with AI off. Resolved threads and threads a person labelled as something else get no mark.
 - **Reply Composer (`DyHelpReplyCard`):** Positioned above the reply textarea using `ProposalSurface` and `CoworkerAttribution` (`coworker="sales"`). Shows Dy's cited reply draft with clickable Help Center citation links and a 1-tap **"Chèn vào ô trả lời"** button (populates textarea; human explicitly clicks Send). When AI is off, displays matched Help Center articles as 1-click quick-insert chips.
 - Designed with semantic UI tokens for Light/Dark mode, responsive `1440px` desktop and `375px` mobile layouts, >= 44px touch targets, and full Vietnamese/English i18n parity.

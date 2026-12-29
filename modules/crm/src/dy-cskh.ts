@@ -14,6 +14,7 @@ import {
   zDyConversationTriageGetInput,
   zDyConversationTriageSaveInput,
   zDyHelpReplyDraftInput,
+  zDyHotLeadsInput,
   zDyConversationTriageInput,
   type DyConversationTriage,
   type DyConversationTriageGetResult,
@@ -107,6 +108,16 @@ function requireStaffOrSystem(
 ): void {
   if (ctx.actor.type === 'system') return;
   requireHumanAppUser(ctx);
+}
+
+export interface DyHotLeadsSourceItem {
+  readonly conversationId: string;
+  readonly channelProvider: string;
+  readonly conversationKind: string;
+  readonly hasLinkedParty: boolean;
+  /** Dy's saved triage, only while no newer customer message arrived; then `inboundMessages` is empty. */
+  readonly savedTriage: DyConversationTriage | null;
+  readonly inboundMessages: readonly string[];
 }
 
 /** Accent-folds Vietnamese/Latin text into lowercase ASCII tokens for deterministic retrieval. */
@@ -514,6 +525,80 @@ export const dyCskhTriageGet = defineQuery({
   },
 });
 
+/**
+ * The Inbox list's source for hot leads (#13721): one bounded read for up to DY_HOT_LEADS_BATCH_MAX threads. Row security
+ * and `conversation_access` leave out every thread the caller may not read. Resolved threads and threads a person labelled
+ * as something other than a purchase are no lead to chase, so they are left out too. The newest messages of each thread
+ * come from its (org_id, conversation_id, seq) index.
+ */
+export const dyCskhHotLeadsSource = defineQuery({
+  name: 'crm.dy_cskh.hot_leads_source',
+  input: zDyHotLeadsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<readonly DyHotLeadsSourceItem[]> => {
+    requireHumanAppUser(ctx);
+    const ids = [...new Set(input.conversationIds)];
+    const { rows } = await sql<{
+      id: string;
+      kind: string;
+      has_party: boolean;
+      dy_triage: unknown;
+      provider: string | null;
+      last_inbound_seq: number;
+      bodies: string[];
+    }>`
+      SELECT
+        c.id,
+        c.kind,
+        c.party_id IS NOT NULL AS has_party,
+        c.dy_triage,
+        cc.provider,
+        inbound.last_inbound_seq,
+        inbound.bodies
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection cc
+        ON cc.org_id = c.org_id
+       AND cc.id = c.channel_connection_id
+      CROSS JOIN LATERAL (
+        SELECT
+          pg_catalog.max(newest.seq)::integer AS last_inbound_seq,
+          pg_catalog.array_agg(newest.body ORDER BY newest.seq) AS bodies
+        FROM (
+          SELECT m.seq, pg_catalog.left(m.body, 600) AS body
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = c.org_id
+            AND m.conversation_id = c.id
+            AND m.direction = 'in'
+            AND m.platform_removed_at IS NULL
+            AND m.hidden_at IS NULL
+            AND pg_catalog.btrim(m.body) <> ''
+          ORDER BY m.seq DESC
+          LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
+        ) newest
+      ) inbound
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.id = ANY(${ids}::uuid[])
+        AND c.status <> 'resolved'
+        AND (c.intent IS NULL OR c.intent = 'order_or_price')
+        AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
+        AND inbound.last_inbound_seq IS NOT NULL
+    `.execute(ctx.trx);
+
+    return rows.map((row) => {
+      const stored = parseStoredTriage(row.dy_triage);
+      const savedTriage = stored !== null && stored.lastSeq >= row.last_inbound_seq ? stored : null;
+      return {
+        conversationId: row.id,
+        channelProvider: row.provider ?? 'unknown',
+        conversationKind: row.kind,
+        hasLinkedParty: row.has_party,
+        savedTriage,
+        inboundMessages: savedTriage ? [] : row.bodies,
+      };
+    });
+  },
+});
+
 // ---- Commands ----
 
 export const dyCskhTriageSave = defineCommand({
@@ -577,4 +662,9 @@ export const dyCskhTriageSave = defineCommand({
 });
 
 export const dyCskhCommands = [dyCskhTriageSave] as const;
-export const dyCskhQueries = [dyCskhHelpRagSource, dyCskhTriageSource, dyCskhTriageGet] as const;
+export const dyCskhQueries = [
+  dyCskhHelpRagSource,
+  dyCskhTriageSource,
+  dyCskhTriageGet,
+  dyCskhHotLeadsSource,
+] as const;
