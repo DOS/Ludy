@@ -192,6 +192,9 @@ export function MessengerPage() {
   const highlightedMessageId = highlightState.messageId;
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handledJumpKeyRef = useRef<string | null>(null);
+  const handledThreadJumpKeyRef = useRef<string | null>(null);
+  const lastMarkedRef = useRef<string | null>(null);
+  const prevActiveChannelIdRef = useRef<string | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const didInitialScrollChannelRef = useRef<string | null>(null);
@@ -259,6 +262,7 @@ export function MessengerPage() {
         highlightTimerRef.current = null;
       }
       handledJumpKeyRef.current = null;
+      handledThreadJumpKeyRef.current = null;
       setJumpTarget(null);
       setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
       setHasNewMessagesBelow(false);
@@ -628,22 +632,62 @@ export function MessengerPage() {
     }),
   );
 
+  // Reset reading-ergonomics state when the active channel changes.
+  // MUST run BEFORE auto-fetch, root-jump, and thread-jump effects so cached channels never lose highlights!
+  useEffect(() => {
+    const nextId = activeChannel?.id ?? null;
+    if (prevActiveChannelIdRef.current !== nextId) {
+      prevActiveChannelIdRef.current = nextId;
+      didInitialScrollChannelRef.current = null;
+      lastSeenNewestMessageIdRef.current = null;
+      isNearBottomRef.current = true;
+      lastMarkedRef.current = null;
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      handledJumpKeyRef.current = null;
+      handledThreadJumpKeyRef.current = null;
+      setHasNewMessagesBelow(false);
+      setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
+      setJumpTarget(null);
+      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, firstUnreadMessageId: null });
+    }
+  }, [activeChannel?.id]);
+
+  // Keep jumpTarget alive until router commits matching search.message so clicking hit #2 never flashes back to hit #1.
+  useEffect(() => {
+    if (jumpTarget && search.message === jumpTarget.messageId) {
+      setJumpTarget(null);
+    }
+  }, [jumpTarget, search.message]);
+
   // Auto-load older pages (bounded to 10 pages) when a root message jump target sits beyond the initial 50 messages.
   const activeJumpMessageId = jumpTarget?.messageId ?? (!search.thread ? search.message : undefined);
   const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
   useEffect(() => {
     if (!activeJumpMessageId || search.thread || !activeChannel) return;
-    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage || !messagesQuery.hasNextPage) return;
+    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage) return;
     if (messages.some((m) => m.id === activeJumpMessageId)) return;
     const fetchKey = `${activeChannel.id}:${activeJumpMessageId}`;
+    const jumpKey = `${activeChannel.id}:${activeJumpMessageId}`;
+    if (handledJumpKeyRef.current === jumpKey) return;
     if (autoFetchTargetRef.current.key !== fetchKey) {
       autoFetchTargetRef.current = { key: fetchKey, pages: 0 };
     }
-    if (autoFetchTargetRef.current.pages >= 10) return;
+    if (!messagesQuery.hasNextPage || autoFetchTargetRef.current.pages >= 10) {
+      handledJumpKeyRef.current = jumpKey;
+      if (jumpTarget?.messageId === activeJumpMessageId) {
+        setJumpTarget(null);
+      }
+      toast(t('search.messageTooOld'), 'error');
+      return;
+    }
     autoFetchTargetRef.current.pages += 1;
     void messagesQuery.fetchNextPage();
   }, [
     activeJumpMessageId,
+    jumpTarget,
     search.thread,
     activeChannel,
     messages,
@@ -651,7 +695,18 @@ export function MessengerPage() {
     messagesQuery.isFetchingNextPage,
     messagesQuery.hasNextPage,
     messagesQuery.fetchNextPage,
+    t,
   ]);
+
+  // Trigger thread-reply highlight for URL deep links (?thread=...&message=...) such as Cmd+K hits and copied permalinks.
+  useEffect(() => {
+    if (!activeChannel || !search.thread || !search.message) return;
+    if (!/^[a-zA-Z0-9_-]+$/.test(search.message)) return;
+    const threadJumpKey = `${activeChannel.id}:${search.thread}:${search.message}`;
+    if (handledThreadJumpKeyRef.current === threadJumpKey) return;
+    handledThreadJumpKeyRef.current = threadJumpKey;
+    triggerHighlight(search.message, { deferClear: true });
+  }, [activeChannel, search.thread, search.message, triggerHighlight]);
 
   // Scroll deep-linked ?message=<id> or in-channel search jump target into view once rendered (exactly once per jump key).
   useEffect(() => {
@@ -670,11 +725,8 @@ export function MessengerPage() {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
       triggerHighlight(activeJumpMessageId);
-      if (jumpTarget?.messageId === activeJumpMessageId) {
-        setJumpTarget(null);
-      }
     }
-  }, [activeJumpMessageId, jumpTarget, activeChannel, messages, triggerHighlight]);
+  }, [activeJumpMessageId, activeChannel, messages, triggerHighlight]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -769,29 +821,6 @@ export function MessengerPage() {
     }
   }, []);
 
-  // Reset reading-ergonomics state when the active channel changes.
-  const lastMarkedRef = useRef<string | null>(null);
-  const prevActiveChannelIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    const nextId = activeChannel?.id ?? null;
-    if (prevActiveChannelIdRef.current !== nextId) {
-      prevActiveChannelIdRef.current = nextId;
-      didInitialScrollChannelRef.current = null;
-      lastSeenNewestMessageIdRef.current = null;
-      isNearBottomRef.current = true;
-      lastMarkedRef.current = null;
-      if (highlightTimerRef.current) {
-        clearTimeout(highlightTimerRef.current);
-        highlightTimerRef.current = null;
-      }
-      handledJumpKeyRef.current = null;
-      setHasNewMessagesBelow(false);
-      setHighlightState((prev) => ({ messageId: null, seq: prev.seq }));
-      setJumpTarget(null);
-      setUnreadSnapshot({ channelId: null, captured: false, unreadCount: 0, firstUnreadMessageId: null });
-    }
-  }, [activeChannel?.id]);
-
   // Snapshot unread boundary BEFORE readMark clears activeChannel.unreadCount to 0.
   // When reopening a cached channel with unread messages, wait for the background refetch to finish first.
   useEffect(() => {
@@ -802,6 +831,7 @@ export function MessengerPage() {
       messages,
       activeChannel.unreadCount,
       currentUserId,
+      activeChannel.lastReadAt,
     );
     setUnreadSnapshot({
       channelId: activeChannel.id,
@@ -1041,6 +1071,7 @@ export function MessengerPage() {
       setRightPanelMode(null);
       setActiveThreadId(hit.parentMessageId);
       setMobilePane('thread');
+      handledThreadJumpKeyRef.current = `${hit.channelId}:${hit.parentMessageId}:${hit.messageId}`;
       triggerHighlight(hit.messageId, { deferClear: true });
       prevSearchThreadRef.current = hit.parentMessageId;
       prevSearchMessageRef.current = hit.messageId;

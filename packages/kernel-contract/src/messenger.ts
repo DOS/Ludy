@@ -286,6 +286,7 @@ export const zMessengerChannelView = z.object({
   memberRole: zMessengerChannelMemberRole.nullable(),
   unreadCount: z.number().int().nonnegative(),
   unreadMentionCount: z.number().int().nonnegative().optional(),
+  lastReadAt: z.string().nullable().optional(),
 });
 export type MessengerChannelView = z.infer<typeof zMessengerChannelView>;
 

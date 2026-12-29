@@ -87,6 +87,7 @@ function toChannelView(
   membership: { role: MessengerChannelMemberRole } | undefined,
   unreadCount: number,
   unreadMentionCount = 0,
+  lastReadAt: string | null | undefined = undefined,
 ): MessengerChannelView {
   return {
     id: row.id,
@@ -107,6 +108,7 @@ function toChannelView(
     memberRole: membership ? membership.role : null,
     unreadCount,
     unreadMentionCount,
+    ...(lastReadAt !== undefined ? { lastReadAt } : {}),
   };
 }
 
@@ -168,7 +170,7 @@ export const messengerChannelList = defineQuery({
     if (rows.length === 0) return [];
     const channelIds = rows.map((r) => r.id);
 
-    const [memberships, unreadRows] = await Promise.all([
+    const [memberships, unreadRows, cursors] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_messenger.channel_member')
         .select(['channel_id', 'role'])
@@ -203,6 +205,13 @@ export const messengerChannelList = defineQuery({
         )
         .groupBy('m.channel_id')
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_messenger.read_cursor')
+        .select(['channel_id', 'last_read_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', userId)
+        .where('channel_id', 'in', channelIds)
+        .execute(),
     ]);
 
     const memberByChannel = new Map<string, { role: MessengerChannelMemberRole }>();
@@ -215,6 +224,10 @@ export const messengerChannelList = defineQuery({
       unreadByChannel.set(u.channel_id, u.unread_count);
       unreadMentionByChannel.set(u.channel_id, u.unread_mention_count);
     }
+    const lastReadByChannel = new Map<string, string>();
+    for (const c of cursors) {
+      lastReadByChannel.set(c.channel_id, c.last_read_at.toISOString());
+    }
 
     return rows.map((row) =>
       toChannelView(
@@ -222,6 +235,7 @@ export const messengerChannelList = defineQuery({
         memberByChannel.get(row.id),
         unreadByChannel.get(row.id) ?? 0,
         unreadMentionByChannel.get(row.id) ?? 0,
+        lastReadByChannel.get(row.id) ?? null,
       ),
     );
   },
@@ -287,6 +301,7 @@ export const messengerChannelGet = defineQuery({
       membership ? { role: membership.role } : undefined,
       unread?.n ?? 0,
       unread?.mentions_n ?? 0,
+      cursor ? cursor.last_read_at.toISOString() : null,
     );
   },
 });

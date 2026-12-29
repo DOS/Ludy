@@ -26,7 +26,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import type { Role } from '../../lib/members.ts';
 import {
@@ -413,7 +413,45 @@ function ChannelSettingsPanelBody({
         setConfirmArchive(false);
         if (vars.archived) {
           queryClient.removeQueries({ queryKey: memberListQueryKey });
-          toast(t('channelArchived'), 'success');
+          const originOrg = ctx?.originOrg;
+          const originEpoch = ctx?.originEpoch;
+          toast(t('channelArchived'), 'success', {
+            action: {
+              label: t('undoArchive'),
+              run: () => {
+                if (
+                  originOrg !== undefined &&
+                  originEpoch !== undefined &&
+                  (captureCurrentOrg() !== originOrg || getCacheEpoch(queryClient) !== originEpoch)
+                ) {
+                  return;
+                }
+                void client.messenger
+                  .channelArchive({ channelId: vars.channelId, archived: false })
+                  .then(async () => {
+                    if (
+                      originOrg !== undefined &&
+                      originEpoch !== undefined &&
+                      (captureCurrentOrg() !== originOrg || getCacheEpoch(queryClient) !== originEpoch)
+                    ) {
+                      return;
+                    }
+                    toast(t('channelUnarchived'), 'success');
+                    await invalidateChannelQueries();
+                  })
+                  .catch((err) => {
+                    if (
+                      originOrg !== undefined &&
+                      originEpoch !== undefined &&
+                      (captureCurrentOrg() !== originOrg || getCacheEpoch(queryClient) !== originEpoch)
+                    ) {
+                      return;
+                    }
+                    toast(errorMessage(err), 'error');
+                  });
+              },
+            },
+          });
           if (onChannelArchived) {
             onChannelArchived(vars.channelId);
           } else {

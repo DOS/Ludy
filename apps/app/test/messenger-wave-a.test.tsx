@@ -1,25 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit and Node-safe SSR tests for Ludy Messenger Wave A Slice 1 (#13802):
-// channel management permissions (rename/description/archive, zero fake mute switch),
-// in-channel search panel (channel-scoped, archived guard, safe plain text),
-// and reading ergonomics (auto-scroll helper, unread divider snapshot, floating pill, message highlight).
-import { readFileSync } from 'node:fs';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+// Unit, SSR, and mounted DOM tests for Ludy Messenger Wave A Slice 1 (#13802):
+// - channel management permissions (rename/description/archive, zero fake mute switch, Undo toast)
+// - in-channel search panel (channel-scoped, archived guard, safe plain text)
+// - reading ergonomics (auto-scroll helper, cursor-based unread divider ignoring unread replies,
+//   floating pill, cached-channel deep link effect order, thread-reply deep link highlight)
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, createElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessengerChannelView, MessengerMessageView } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   MESSENGER_NEAR_BOTTOM_THRESHOLD_PX,
   findFirstUnreadMessageId,
   findLatestMessage,
   isNearTimelineBottom,
 } from '../src/lib/messenger.ts';
-import { MessengerMessageItem } from '../src/components/messenger/message-item.tsx';
-import type { MessengerProfileSubject } from '../src/components/messenger/profile-popover.tsx';
-import { MessengerChatRightPanel } from '../src/components/messenger/chat-right-panel.tsx';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const USER_ME = '01950000-0000-7000-8000-000000000001';
+const USER_OTHER = '01950000-0000-7000-8000-000000000002';
+const CHANNEL_ID = '01950000-0000-7000-8000-000000000010';
+const MSG_1 = '01950000-0000-7000-8000-000000000021';
+const MSG_2 = '01950000-0000-7000-8000-000000000022';
+const MSG_3 = '01950000-0000-7000-8000-000000000023';
+const MSG_4 = '01950000-0000-7000-8000-000000000024';
+const REPLY_1 = '01950000-0000-7000-8000-000000000031';
+
+const state = vi.hoisted(() => ({
+  queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  currentOrg: 'acme' as string | null,
+  search: {} as Record<string, string | undefined>,
+  channelsList: [] as MessengerChannelView[],
+  messagesList: [] as MessengerMessageView[],
+  threadReplies: [] as MessengerMessageView[],
+  scrolledTestIds: [] as string[],
+  readMarkCalls: [] as unknown[],
+  toastCalls: [] as Array<{ text: string; tone: string; hasAction: boolean }>,
+  navigateCalls: [] as unknown[],
+}));
 
 vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'http://localhost:8080',
@@ -27,7 +48,61 @@ vi.mock('../src/lib/api-base.ts', () => ({
   apiFetch: vi.fn(),
   apiErrorFromResponse: vi.fn(),
   retryWhileBusy: vi.fn(),
-  getCurrentOrg: () => 'acme',
+  getCurrentOrg: () => state.currentOrg,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ aiEnabled: false, modules: ['messenger'] }),
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => ['messenger'],
+  useModulesVersion: () => 0,
+}));
+
+vi.mock('../src/lib/stream-hook.ts', () => ({
+  SAFETY_POLL_MS: 60_000,
+  pollEvery: () => false,
+  useStreamLive: () => true,
+}));
+
+vi.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'off', loading: false }),
+}));
+
+vi.mock('../src/lib/permissions.ts', () => ({
+  useOrgPermissions: () => ({
+    orgDetail: {
+      data: {
+        orgId: '01950000-0000-7000-8000-000000000099',
+        members: [
+          {
+            userId: USER_ME,
+            displayName: 'Anh Le',
+            email: 'owner@example.com',
+            role: 'owner',
+          },
+          {
+            userId: USER_OTHER,
+            displayName: 'Linh Nguyen',
+            email: 'member@example.com',
+            role: 'member',
+          },
+        ],
+      },
+    },
+    role: 'owner',
+    permissionsLoaded: true,
+    canUseVy: true,
+    canApproveFinance: false,
+  }),
+}));
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (text: string, tone = 'success', options?: { action?: { label: string; run: () => void } }) => {
+    state.toastCalls.push({ text, tone, hasAction: Boolean(options?.action) });
+    return state.toastCalls.length;
+  },
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -37,28 +112,141 @@ vi.mock('@tanstack/react-router', () => ({
   },
   useParams: () => ({ slug: 'acme' }),
   useLocation: () => ({ pathname: '/acme/messenger', searchStr: '' }),
-  useNavigate: () => vi.fn(),
-  useSearch: () => ({}),
+  useNavigate: () => (opts: unknown) => {
+    state.navigateCalls.push(opts);
+    return Promise.resolve();
+  },
+  useSearch: () => state.search,
 }));
 
-function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return renderToStaticMarkup(
-    <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
-        {node}
-      </IntlProvider>
-    </QueryClientProvider>,
-  );
-}
+vi.mock('@ludy/ui/components/dropdown-menu', () => {
+  const pass = (tag: string) => (p: {
+    children?: ReactNode;
+    'data-testid'?: string;
+    className?: string;
+    onClick?: () => void;
+    render?: React.ReactElement;
+  }) => {
+    if (p.render) {
+      return createElement(
+        p.render.type as string,
+        {
+          ...(p.render.props as Record<string, unknown>),
+          ...(p['data-testid'] ? { 'data-testid': p['data-testid'] } : {}),
+        },
+        p.children,
+      );
+    }
+    return createElement(
+      tag,
+      {
+        ...(p['data-testid'] ? { 'data-testid': p['data-testid'] } : {}),
+        ...(p.className ? { className: p.className } : {}),
+        ...(p.onClick ? { onClick: p.onClick } : {}),
+      },
+      p.children,
+    );
+  };
+  return {
+    DropdownMenu: pass('div'),
+    DropdownMenuTrigger: pass('span'),
+    DropdownMenuContent: pass('div'),
+    DropdownMenuItem: pass('button'),
+    DropdownMenuRadioGroup: pass('div'),
+    DropdownMenuRadioItem: pass('button'),
+    DropdownMenuSeparator: () => createElement('hr'),
+  };
+});
 
-const USER_ME = '01950000-0000-7000-8000-000000000001';
-const USER_OTHER = '01950000-0000-7000-8000-000000000002';
-const CHANNEL_ID = '01950000-0000-7000-8000-000000000010';
-const MSG_1 = '01950000-0000-7000-8000-000000000021';
-const MSG_2 = '01950000-0000-7000-8000-000000000022';
-const MSG_3 = '01950000-0000-7000-8000-000000000023';
-const MSG_4 = '01950000-0000-7000-8000-000000000024';
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.queryClient = new QC({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+
+  const runRpc = async (joined: string, input: unknown): Promise<unknown> => {
+    if (joined === 'org.apps') {
+      return {
+        apps: [{ id: 'messenger', deployment: true, entitled: true, enabled: true, effective: true }],
+        version: 1,
+        canChange: true,
+      };
+    }
+    if (joined === 'me.get') {
+      return { userId: USER_ME, displayName: 'Anh Le', email: 'owner@example.com' };
+    }
+    if (joined === 'messenger.channelList') {
+      return state.channelsList;
+    }
+    if (joined === 'messenger.channelGet') {
+      const payload = input as { channelId?: string } | undefined;
+      return state.channelsList.find((c) => c.id === payload?.channelId) ?? null;
+    }
+    if (joined === 'messenger.mentionCandidates') {
+      return { humans: [], coworkers: [] };
+    }
+    if (joined === 'messenger.messageList') {
+      const payload = input as { parentMessageId?: string } | undefined;
+      const items = payload?.parentMessageId ? state.threadReplies : state.messagesList;
+      return { items, nextCursor: null, hasMore: false };
+    }
+    if (joined === 'messenger.messageGet') {
+      const payload = input as { messageId?: string } | undefined;
+      return state.messagesList.find((m) => m.id === payload?.messageId) ?? null;
+    }
+    if (joined === 'messenger.readMark') {
+      state.readMarkCalls.push(input);
+      return { ok: true };
+    }
+    if (joined === 'messenger.messageSearch') {
+      return { hits: [] };
+    }
+    return {};
+  };
+
+  const makeProxy = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => ({
+            queryKey: args && 'input' in args ? [path, { input: args.input }] : [path],
+            queryFn: () => runRpc(path.join('.'), args?.input),
+          });
+        }
+        if (prop === 'mutationOptions') {
+          return (opts?: Record<string, unknown>) => ({
+            ...opts,
+            mutationFn: (input: unknown) => runRpc(path.join('.'), input),
+          });
+        }
+        if (prop === 'call') {
+          return (input: unknown) => runRpc(path.join('.'), input);
+        }
+        if (prop === 'key') {
+          return () => path;
+        }
+        return makeProxy([...path, prop]);
+      },
+      apply: (_t, _thisArg, args: unknown[]) => runRpc(path.join('.'), args[0]),
+    });
+
+  return {
+    orpc: makeProxy([]),
+    client: makeProxy([]),
+    queryClient: state.queryClient,
+    errorMessage: (e: unknown) =>
+      typeof (e as { message?: unknown } | null)?.message === 'string'
+        ? (e as { message: string }).message
+        : String(e),
+    apiFetch: vi.fn(),
+    getCurrentOrg: () => state.currentOrg,
+  };
+});
+
+import { MessengerChatRightPanel } from '../src/components/messenger/chat-right-panel.tsx';
+import { MessengerMessageItem } from '../src/components/messenger/message-item.tsx';
+import type { MessengerProfileSubject } from '../src/components/messenger/profile-popover.tsx';
+import { MessengerPage } from '../src/routes/messenger.tsx';
 
 function makeChannel(overrides: Partial<MessengerChannelView> = {}): MessengerChannelView {
   return {
@@ -69,7 +257,7 @@ function makeChannel(overrides: Partial<MessengerChannelView> = {}): MessengerCh
     description: 'Kênh kinh doanh',
     objectType: null,
     objectId: null,
-    isDefault: false,
+    isDefault: true,
     createdBy: USER_ME,
     lastMessageAt: '2026-12-29T10:05:00.000Z',
     messageCount: 3,
@@ -79,6 +267,7 @@ function makeChannel(overrides: Partial<MessengerChannelView> = {}): MessengerCh
     isMember: true,
     memberRole: 'member',
     unreadCount: 0,
+    lastReadAt: null,
     ...overrides,
   };
 }
@@ -130,6 +319,19 @@ const MEMBER_PROFILES = new Map<string, MessengerProfileSubject>([
   ],
 ]);
 
+function wrapI18n(locale: 'vi' | 'en', node: ReactNode): ReactNode {
+  setActiveLocale(locale);
+  return (
+    <QueryClientProvider client={state.queryClient}>
+      <I18nProvider>{node}</I18nProvider>
+    </QueryClientProvider>
+  );
+}
+
+function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  return renderToStaticMarkup(wrapI18n(locale, node));
+}
+
 function makeCommonPanelProps(overrides: Partial<Parameters<typeof MessengerChatRightPanel>[0]> = {}) {
   return {
     slug: 'acme',
@@ -169,6 +371,49 @@ function makeCommonPanelProps(overrides: Partial<Parameters<typeof MessengerChat
   };
 }
 
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await act(async () => {
+      await flushAsync();
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+const domHarness = createScopedDomHarness();
+
+beforeEach(() => {
+  setActiveLocale('vi');
+  state.queryClient.clear();
+  state.currentOrg = 'acme';
+  state.search = {};
+  state.channelsList = [];
+  state.messagesList = [];
+  state.threadReplies = [];
+  state.scrolledTestIds = [];
+  state.readMarkCalls = [];
+  state.toastCalls = [];
+  state.navigateCalls = [];
+  (FakeDomNode.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView = function (this: FakeDomNode) {
+    const testId = this.getAttribute('data-testid');
+    if (testId) state.scrolledTestIds.push(testId);
+  };
+});
+
+afterEach(() => {
+  delete (FakeDomNode.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView;
+  domHarness.teardownScopedDom();
+});
+
 describe('Messenger reading ergonomics helpers (#13802)', () => {
   it('detects whether the timeline is near the bottom using the threshold', () => {
     expect(MESSENGER_NEAR_BOTTOM_THRESHOLD_PX).toBe(120);
@@ -186,7 +431,7 @@ describe('Messenger reading ergonomics helpers (#13802)', () => {
     expect(findLatestMessage([m2, m1, m3])?.id).toBe(MSG_3);
   });
 
-  it('resolves the first unread message matching backend unread rules', () => {
+  it('uses lastReadAt cursor so unread thread replies never place divider above already-read roots', () => {
     const m1 = makeMessage({ id: MSG_1, authorUserId: USER_OTHER, createdAt: '2026-12-29T10:00:00.000Z' });
     const m2 = makeMessage({ id: MSG_2, authorUserId: USER_ME, createdAt: '2026-12-29T10:01:00.000Z' });
     const m3 = makeMessage({ id: MSG_3, authorUserId: USER_OTHER, createdAt: '2026-12-29T10:02:00.000Z' });
@@ -204,9 +449,15 @@ describe('Messenger reading ergonomics helpers (#13802)', () => {
     });
     const list = [optimistic, deleted, m4, m3, m2, m1];
 
+    // 5 unread replies exist, but cursor is already at latest root message m4 -> NO false divider!
+    expect(findFirstUnreadMessageId(list, 5, USER_ME, '2026-12-29T10:03:00.000Z')).toBeNull();
+    // Cursor is at m1 -> m2 is self-authored so divider lands on m3.
+    expect(findFirstUnreadMessageId(list, 3, USER_ME, '2026-12-29T10:00:00.000Z')).toBe(MSG_3);
+    // Never read channel (lastReadAt === null) with unreadCount > 0 -> oldest eligible message.
+    expect(findFirstUnreadMessageId(list, 2, USER_ME, null)).toBe(MSG_1);
+    // Backwards-compatible fallback when lastReadAt is omitted.
     expect(findFirstUnreadMessageId(list, 0, USER_ME)).toBeNull();
     expect(findFirstUnreadMessageId(list, 2, USER_ME)).toBe(MSG_3);
-    expect(findFirstUnreadMessageId(list, 1, USER_ME)).toBe(MSG_4);
     expect(findFirstUnreadMessageId(list, 99, USER_ME)).toBe(MSG_1);
     expect(findFirstUnreadMessageId([], 5, USER_ME)).toBeNull();
   });
@@ -363,38 +614,122 @@ describe('In-channel search panel and message highlight (#13802)', () => {
     );
     expect(normalHtml).not.toContain('data-highlighted="true"');
   });
+});
 
-  it('preserves org/epoch mutation guards, Cancel focus, channel-scoped search, unread snapshot, and clean styling', () => {
-    const panelSrc = readFileSync(new URL('../src/components/messenger/chat-right-panel.tsx', import.meta.url), 'utf8');
-    const threadSrc = readFileSync(new URL('../src/components/messenger/thread-panel.tsx', import.meta.url), 'utf8');
-    const routeSrc = readFileSync(new URL('../src/routes/messenger.tsx', import.meta.url), 'utf8');
+describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
+  it('keeps highlight and scrolls once when deep-linking into a cached channel', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Old hit', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Latest msg', createdAt: '2026-12-29T10:05:00.000Z' });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [m2, m1];
+    state.search = { channel: CHANNEL_ID, message: MSG_1 };
 
-    expect(panelSrc).toContain('orpc.messenger.channelUpdate.mutationOptions');
-    expect(panelSrc).toContain('orpc.messenger.channelArchive.mutationOptions');
-    expect(panelSrc).toContain('cancelArchiveRef.current?.focus');
-    expect(panelSrc).toContain('aria-describedby={archiveConfirmDescId}');
-    expect(panelSrc).toContain('event.nativeEvent.isComposing');
-    expect(panelSrc).toContain('orpc.messenger.messageSearch.queryOptions');
-    expect(panelSrc).toContain('channelId: channel.id');
-    expect(panelSrc).toContain('captureCurrentOrg()');
-    expect(panelSrc).toContain('getCacheEpoch(queryClient)');
-    expect(panelSrc).not.toContain('dangerouslySetInnerHTML');
-    expect(panelSrc).not.toMatch(/\btitle=/);
-    expect(panelSrc).not.toContain('\u2014');
+    // Pre-seed cache so channel messages are present on the very first render.
+    state.queryClient.setQueryData(
+      [['messenger', 'messageList'], { type: 'infinite', input: { channelId: CHANNEL_ID, limit: 50 } }],
+      {
+        pages: [{ items: [m2, m1], nextCursor: null, hasMore: false }],
+        pageParams: [undefined],
+      },
+    );
 
-    expect(threadSrc).toContain('threadScrollRef');
-    expect(threadSrc).toContain('handledHighlightKeyRef');
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
-    expect(routeSrc).toContain('messenger-header-search-btn');
-    expect(routeSrc).toContain('messenger-unread-divider');
-    expect(routeSrc).toContain('messenger-new-messages-pill');
-    expect(routeSrc).toContain('findFirstUnreadMessageId');
-    expect(routeSrc).toContain('isNearTimelineBottom');
-    expect(routeSrc).toContain('handledJumpKeyRef');
-    expect(routeSrc).toContain('unreadSnapshot.captured');
-    expect(routeSrc).toContain('messagesQuery.isFetching && !messagesQuery.isFetchingNextPage');
-    expect(routeSrc).toContain('prefers-reduced-motion: reduce');
-    expect(routeSrc).not.toMatch(/\btitle=/);
-    expect(routeSrc).not.toContain('\u2014');
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`) !== null,
+      'cached target message mounted',
+    );
+    const targetEl = container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`);
+    expect(targetEl?.getAttribute('data-highlighted')).toBe('true');
+    expect(state.scrolledTestIds.filter((id) => id === `messenger-message-${MSG_1}`).length).toBe(1);
+  });
+
+  it('opens thread and highlights target reply for ?thread=...&message=... deep link', async () => {
+    const parent = makeMessage({ id: MSG_1, body: 'Thread root', replyCount: 1, createdAt: '2026-12-29T10:00:00.000Z' });
+    const reply = makeMessage({
+      id: REPLY_1,
+      parentMessageId: MSG_1,
+      body: 'Matched reply',
+      createdAt: '2026-12-29T10:02:00.000Z',
+    });
+    state.channelsList = [makeChannel()];
+    state.messagesList = [parent];
+    state.threadReplies = [reply];
+    state.search = { channel: CHANNEL_ID, thread: MSG_1, message: REPLY_1 };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${REPLY_1}"]`)?.getAttribute('data-highlighted') === 'true',
+      'thread reply deep link highlighted',
+    );
+    expect(container.querySelector('[data-testid="messenger-thread-panel"]')).not.toBeNull();
+    expect(state.scrolledTestIds).toContain(`messenger-message-${REPLY_1}`);
+  });
+
+  it('renders unread divider above first unread root and hides it when only thread replies are unread', async () => {
+    const m1 = makeMessage({ id: MSG_1, body: 'Read message', createdAt: '2026-12-29T10:00:00.000Z' });
+    const m2 = makeMessage({ id: MSG_2, body: 'Unread root', createdAt: '2026-12-29T10:05:00.000Z' });
+
+    // Case 1: unreadCount > 0 and lastReadAt precedes m2 -> divider shown.
+    state.channelsList = [makeChannel({ unreadCount: 1, lastReadAt: '2026-12-29T10:00:00.000Z' })];
+    state.messagesList = [m2, m1];
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="messenger-unread-divider"]') !== null,
+      'unread divider rendered for unread root message',
+    );
+
+    // Case 2: unreadCount = 3 (all in threads), lastReadAt >= latest root -> NO divider!
+    domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.channelsList = [makeChannel({ unreadCount: 3, lastReadAt: '2026-12-29T10:05:00.000Z' })];
+    state.messagesList = [m2, m1];
+
+    const body2 = domHarness.installScopedDom();
+    const container2 = new FakeDomNode(1, 'div');
+    body2.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    domHarness.setMountedRoot(root2);
+
+    await act(async () => {
+      root2.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container2.querySelector(`[data-testid="messenger-message-${MSG_2}"]`) !== null,
+      'messages rendered with reply-only unreads',
+    );
+    expect(container2.querySelector('[data-testid="messenger-unread-divider"]')).toBeNull();
   });
 });

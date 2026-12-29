@@ -624,14 +624,21 @@ export function findLatestMessage(
 }
 
 /**
- * Resolves the ID of the first unread message for the "Unread messages" divider,
+ * Resolves the ID of the first unread root message for the "Unread messages" divider,
  * matching backend unread accounting (non-deleted messages not authored by currentUserId).
- * If unreadCount exceeds the loaded window, returns the oldest eligible loaded message.
+ *
+ * When `lastReadAt` is provided (from `read_cursor.last_read_at`), compares root message
+ * timestamps against the cursor directly so unread thread replies never place the divider
+ * above already-read root messages.
+ *
+ * When `lastReadAt` is omitted (backwards compatibility), falls back to counting backward
+ * from `unreadCount` within the loaded window.
  */
 export function findFirstUnreadMessageId(
   messages: readonly MessengerMessageView[],
   unreadCount: number,
   currentUserId: string | undefined,
+  lastReadAt?: string | null | undefined,
 ): string | null {
   if (!Number.isFinite(unreadCount) || unreadCount <= 0 || messages.length === 0) {
     return null;
@@ -648,6 +655,18 @@ export function findFirstUnreadMessageId(
     })
     .toSorted(compareMessagesChronological);
   if (eligible.length === 0) return null;
+
+  if (lastReadAt !== undefined) {
+    if (lastReadAt === null) {
+      return eligible[0]?.id ?? null;
+    }
+    const cursorMs = Date.parse(lastReadAt);
+    if (!Number.isNaN(cursorMs)) {
+      const firstUnread = eligible.find((m) => Date.parse(m.createdAt) > cursorMs);
+      return firstUnread?.id ?? null;
+    }
+  }
+
   const idx = Math.max(0, eligible.length - Math.floor(unreadCount));
   return eligible[idx]?.id ?? null;
 }
