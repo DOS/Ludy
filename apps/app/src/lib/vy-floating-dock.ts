@@ -122,15 +122,31 @@ export function getVyDockSuggestions(input: {
       }
       break;
     }
-    case 'teamwork': {
+    case 'work': {
       if (moduleSet.has('projects') || moduleSet.has('notes')) {
         add('teamworkPriorities');
       }
       if (moduleSet.has('projects')) {
         add('teamworkBlockers');
       }
-      if (moduleSet.has('meetings') || moduleSet.has('notes')) {
+      break;
+    }
+    case 'notes': {
+      if (moduleSet.has('notes')) {
         add('teamworkNotes');
+      }
+      break;
+    }
+    case 'meetings': {
+      if (moduleSet.has('meetings')) {
+        add('teamworkNotes');
+      }
+      break;
+    }
+    case 'calendar':
+    case 'mail': {
+      if (moduleSet.has('projects') || moduleSet.has('notes')) {
+        add('teamworkPriorities');
       }
       break;
     }

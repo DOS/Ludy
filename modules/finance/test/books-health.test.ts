@@ -282,4 +282,55 @@ describe('computeBooksHealth (Books Health 2.0)', () => {
     expect(countMonthCloseReadiness(items, { isGlobal: true, isMonthOver: false })).toBe(0); // clean mid-month Global reaches 100
     expect(countMonthCloseReadiness(items, { isGlobal: true, isMonthOver: true })).toBe(1); // lock only
   });
+
+  it('returns no_data band with score 0 and zero recoverable points when hasData is false', () => {
+    const vn = computeBooksHealth(
+      {
+        hasData: false,
+        unmatchedBankLines: 0,
+        missingPurchaseInvoices: 0,
+        pendingProposals: 0,
+        taxRiskBlockers: 0,
+        monthCloseReadiness: 2,
+      },
+      { localizationPack: 'vn', bookCurrency: 'VND', locale: 'vi' },
+    );
+    expect(vn.hasData).toBe(false);
+    expect(vn.band).toBe('no_data');
+    expect(vn.score).toBe(0);
+    expect(vn.priorityHint.kind).toBe('deterministic');
+    expect(vn.priorityHint.topKey).toBeNull();
+    expect(vn.priorityHint.hintCode).toBe('no_data');
+    expect(vn.priorityHint.text).toBe('Chưa có dữ liệu kế toán.');
+    expect(vn.items.every((item) => item.count === 0 && item.recoverablePoints === 0)).toBe(true);
+
+    const global = computeBooksHealth(
+      {
+        hasData: false,
+        unmatchedBankLines: 0,
+        missingPurchaseInvoices: 0,
+        pendingProposals: 0,
+        taxRiskBlockers: 0,
+        monthCloseReadiness: 1,
+      },
+      { localizationPack: 'global', bookCurrency: 'USD', locale: 'en' },
+    );
+    expect(global.hasData).toBe(false);
+    expect(global.band).toBe('no_data');
+    expect(global.score).toBe(0);
+    expect(global.priorityHint.hintCode).toBe('no_data');
+    expect(global.priorityHint.text).toBe('No accounting data yet.');
+
+    // Omitting hasData keeps backward-compatible default of true.
+    const defaultActive = computeBooksHealth({
+      unmatchedBankLines: 0,
+      missingPurchaseInvoices: 0,
+      pendingProposals: 0,
+      taxRiskBlockers: 0,
+      monthCloseReadiness: 0,
+    });
+    expect(defaultActive.hasData).toBe(true);
+    expect(defaultActive.band).toBe('healthy');
+    expect(defaultActive.score).toBe(100);
+  });
 });

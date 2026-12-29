@@ -293,7 +293,7 @@ describe('Flat subsidebars, dynamic 6-row caps, and bottom-pinned app settings (
           <ShellNav
             slug="acme"
             apps={ALL_APPS}
-            app="teamwork"
+            app="work"
             badges={{}}
             orgs={[{ orgId: 'o1', slug: 'acme', name: 'Acme' }]}
             email="owner@example.com"
@@ -308,29 +308,26 @@ describe('Flat subsidebars, dynamic 6-row caps, and bottom-pinned app settings (
     );
   }
 
-  it('keeps Teamwork dynamic trees collapsed when inactive and caps object lists at 6 + Xem tất cả when active', () => {
+  it('keeps Work dynamic trees collapsed when inactive and caps object lists at 6 + Xem tất cả when active', () => {
     const eightProjects = Array.from({ length: 8 }, (_, idx) => ({ id: `p-${idx + 1}`, name: `Dự án ${idx + 1}` }));
     const eightLists = Array.from({ length: 8 }, (_, idx) => ({ id: `l-${idx + 1}`, name: `Danh sách ${idx + 1}`, color: 'blue', openCount: 1 }));
-    const eightNotebooks = Array.from({ length: 8 }, (_, idx) => ({ id: `nb-${idx + 1}`, name: `Sổ tay ${idx + 1}`, stackName: null, noteCount: 2 }));
 
-    // On /meetings, dynamic trees for my-work, notes, and projects stay collapsed by default.
+    // On /meetings (standalone app), Work dynamic trees do not render in ShellNav.
     const meetingsHtml = renderShell('/acme/meetings', {
+      app: 'meetings',
       sidebarProjects: eightProjects,
       sidebarMyWork: { inboxCount: 2, lists: eightLists },
-      sidebarNotes: { allCount: 5, notebooks: eightNotebooks },
     });
     expect(meetingsHtml).not.toContain('data-testid="sidebar-my-work-list"');
     expect(meetingsHtml).not.toContain('data-testid="sidebar-notes-list"');
     expect(meetingsHtml).not.toContain('data-testid="sidebar-projects-list"');
-    expect(meetingsHtml).toContain('data-testid="sidebar-teamwork-settings-footer"');
-    expect(meetingsHtml).toContain('data-app-settings="teamwork"');
-    expect(meetingsHtml).toContain('href="/acme/settings/security#meeting-platforms"');
 
     // On /projects, projects tree auto-expands, renders 6 rows, and adds Xem tất cả.
     const projectsHtml = renderShell('/acme/projects', { sidebarProjects: eightProjects });
     expect(projectsHtml).toContain('data-testid="sidebar-project-item-p-6"');
     expect(projectsHtml).not.toContain('data-testid="sidebar-project-item-p-7"');
     expect(projectsHtml).toContain('data-testid="sidebar-projects-view-all"');
+    expect(projectsHtml).toContain('data-testid="sidebar-work-settings-footer"');
 
     // On /my-work, personal lists cap at 6 + Xem tất cả.
     const myWorkHtml = renderShell('/acme/my-work', { sidebarMyWork: { inboxCount: 1, lists: eightLists } });
@@ -338,11 +335,9 @@ describe('Flat subsidebars, dynamic 6-row caps, and bottom-pinned app settings (
     expect(myWorkHtml).not.toContain('data-testid="sidebar-my-work-list-l-7"');
     expect(myWorkHtml).toContain('data-testid="sidebar-my-work-view-all"');
 
-    // On /notes, notebooks cap at 6 + Xem tất cả.
-    const notesHtml = renderShell('/acme/notes', { sidebarNotes: { allCount: 10, notebooks: eightNotebooks } });
-    expect(notesHtml).toContain('data-testid="sidebar-notes-notebook-nb-6"');
-    expect(notesHtml).not.toContain('data-testid="sidebar-notes-notebook-nb-7"');
-    expect(notesHtml).toContain('data-testid="sidebar-notes-view-all"');
+    // On /notes (standalone app), ShellNav returns null on desktop (Notes owns its own sidebar).
+    const notesHtml = renderShell('/acme/notes', { app: 'notes' });
+    expect(notesHtml).toBe('');
   });
 
   it('caps eSign folders at 6 + Xem tất cả and hides folders section when empty', () => {
@@ -401,13 +396,13 @@ describe('Flat subsidebars, dynamic 6-row caps, and bottom-pinned app settings (
     });
     expect(financeMember).not.toContain('data-app-settings="finance"');
 
-    const teamworkMember = renderShell('/acme/meetings', {
-      app: 'teamwork',
+    const workMember = renderShell('/acme/tasks', {
+      app: 'work',
       apps: memberApps,
       settingsItems: allSettings,
       manager: false,
     });
-    expect(teamworkMember).not.toContain('data-app-settings="teamwork"');
+    expect(workMember).not.toContain('data-app-settings="teamwork"');
 
     const marketingMember = renderShell('/acme/social', {
       app: 'marketing',

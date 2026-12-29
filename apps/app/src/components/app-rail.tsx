@@ -74,6 +74,7 @@ export interface AppRailProps {
   onTogglePin?: ((to: NavItem['to']) => void) | undefined;
   onUnpinItem?: ((to: NavItem['to']) => void) | undefined;
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
+  onAppUnpinned?: ((appId: AppId) => void) | undefined;
   canUseVy: boolean;
   canManageOrgApps?: boolean | undefined;
   gmName: string;
@@ -736,6 +737,7 @@ export function AppRail({
   onTogglePin: _onTogglePin,
   onUnpinItem,
   onReorderPin,
+  onAppUnpinned,
   canUseVy: _canUseVy,
   canManageOrgApps: _canManageOrgApps = false,
   gmName,
@@ -1032,6 +1034,7 @@ export function AppRail({
     if (!canCustomizeRail) return;
     const wasHidden = hiddenSet.has(appId);
     toggleAppHidden(appId);
+    if (!wasHidden) onAppUnpinned?.(appId);
     setAnnouncement(
       t(wasHidden ? 'appOrderMenu.pinnedAnnouncement' : 'appOrderMenu.unpinnedAnnouncement', {
         name: t(`apps.${appId}`),

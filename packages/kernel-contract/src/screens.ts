@@ -21,9 +21,9 @@ const KERNEL_SCREENS = {
   { path: 'intake', app: 'finance' },
     // In-app notifications of the kernel and finance (#671), with the unread count: the bell of the shell, not an app (#3225).
     { path: 'notifications' },
-    // The team's tasks (ADR-0029) and unified calendar (#13243) are in Cộng tác; the AI agents are in Ludy AI, with the AI use and the connections of other AI tools (#3225).
+    // The team's tasks (ADR-0029) are in Work and unified calendar (#13243) is standalone (#13691); the AI agents are in Ludy AI, with the AI use and the connections of other AI tools (#3225).
     { path: 'tasks' },
-    { path: 'tasks/$id', app: 'teamwork' },
+    { path: 'tasks/$id', app: 'work' },
     { path: 'calendar' },
     // Unified Apps & AI Hub (#13388): full-page app catalog, AI coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
     { path: 'apps' },
@@ -58,8 +58,8 @@ const KERNEL_SCREENS = {
   nav: [
     { app: null, rail: 'top', path: 'overview', label: 'overview' },
     { app: null, rail: 'bell', path: 'notifications', label: 'alerts' },
-    { app: 'teamwork', group: 'work', path: 'tasks', label: 'tasks' },
-    { app: 'teamwork', group: 'work', path: 'calendar', label: 'calendar' },
+    { app: 'work', group: 'work', path: 'tasks', label: 'tasks' },
+    { app: 'calendar', group: 'calendar', path: 'calendar', label: 'calendar' },
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'apps', label: 'appsHub' },
@@ -243,10 +243,9 @@ const CRM_SCREENS = {
   ],
 } as const satisfies ModuleScreens;
 
-// Members' notes (#1671, notes plan §3.10): the notes screen (?note= opens one), in Cộng tác beside the team's tasks (#3225).
-// My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
+// Members' notes (#1671, notes plan §3.10): standalone Notes app (#13691); My work (#1673) is unified in Work beside the team's tasks (lean nav F4, #4794).
 const NOTES_SCREENS = {
-  routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
+  routes: [{ path: 'notes' }, { path: 'my-work', app: 'work', find: 'myWork' }],
   // Public read-only shared org note links (#8344, Wave 17A Slice 2, ADR-0062) and multi-page wiki links (#10692, Wave 34D Slice 2): no account.
   outside: [
     { path: '/-/note', public: true },
@@ -254,7 +253,7 @@ const NOTES_SCREENS = {
     { path: '/-/wiki', public: true },
     { path: '/-/wiki/$token', public: true },
   ],
-  nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
+  nav: [{ app: 'notes', group: 'notes', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
 
 // Ads (#2217, ads plan docs/plan/ads.md section 2 "Where Ads sits in the app"): an item of the Marketing group of the Social app on the rail,
@@ -296,10 +295,10 @@ export const MEETINGS_SCREENS = {
   routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/reel' }, { path: 'meetings/knowledge' }, { path: 'meetings/insights' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.
   outside: [{ path: '/-/minutes', public: true }],
-  nav: [{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }],
+  nav: [{ app: 'meetings', group: 'meetings', path: 'meetings', label: 'meetings' }],
 } as const satisfies ModuleScreens;
 
-// Projects and a task board on kernel tasks (issue #2591, ADR-0048, projects plan P2): in Cộng tác beside Tasks, Notes and My work (#3225).
+// Projects and a task board on kernel tasks (issue #2591, ADR-0048, projects plan P2): in Work beside Tasks and My work (#13691).
 export const PROJECTS_SCREENS = {
   routes: [{ path: 'projects' }, { path: 'projects/$id' }],
   outside: [
@@ -310,7 +309,7 @@ export const PROJECTS_SCREENS = {
     { path: '/-/intake/$token', public: true },
     { path: '/-/work-order', public: true },
   ],
-  nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
+  nav: [{ app: 'work', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
 
 // eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820, #4797): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
@@ -344,11 +343,11 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
-// Ludy Mail Slice 3b (#13558, Refs #13355): 3-pane business webmail in Teamwork + OAuth callback.
+// Ludy Mail Slice 3b (#13558, Refs #13355; standalone app in #13691): 3-pane business webmail + OAuth callback.
 const MAIL_SCREENS = {
   routes: [{ path: 'mail' }],
   outside: [{ path: '/mail/oauth/$provider/callback' }],
-  nav: [{ app: 'teamwork', group: 'work', path: 'mail', label: 'mail' }],
+  nav: [{ app: 'mail', group: 'mail', path: 'mail', label: 'mail' }],
 } as const satisfies ModuleScreens;
 
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.

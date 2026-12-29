@@ -388,6 +388,7 @@ export const periodReviewSummary = defineQuery({
       canWriteQueries: standing.canWriteQueries,
       canSignOff: standing.canSignOff,
       booksHealth: {
+        ...(booksHealth.hasData !== undefined ? { hasData: booksHealth.hasData } : {}),
         score: booksHealth.score,
         band: booksHealth.band,
         priorityHintText: booksHealth.priorityHint.text,

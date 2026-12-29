@@ -32,6 +32,10 @@ import {
   zChannelConnection,
   zClientOverviews,
   zCountryCode,
+  zFacebookHubConnectInput,
+  zFacebookHubConnectResult,
+  zFacebookHubPagesInput,
+  zFacebookHubPagesResult,
   zId,
   zInvite,
   zInviteCreated,
@@ -549,6 +553,9 @@ export const coreContractParts = {
       .input(z.object({ provider: zOAuthProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
       .output(zOAuthFinishResult),
     oauthSelect: oc.input(zOAuthSelectInput).output(zOAuthSelectResult),
+    // 1-click Facebook Page discovery & reconnect via an existing org-owned OAuth Hub grant (#13678).
+    facebookHubPages: oc.input(zFacebookHubPagesInput).output(zFacebookHubPagesResult),
+    facebookHubConnect: oc.input(zFacebookHubConnectInput).output(zFacebookHubConnectResult),
   },
   // Pillar 3 External MCP Connectors client for org workspaces (#11758).
   externalMcp: {

@@ -673,8 +673,10 @@ async function computeCfoFlashDraft(
     receivables,
     payables,
     taxPayable: hasAnyEntries ? snapshot.totalTaxPayable : null,
-    crossAuditRiskBand: hasAnyEntries ? snapshot.risk.riskBand : null,
-    hardBlockers: hasAnyEntries ? snapshot.risk.hardBlockers : null,
+    crossAuditRiskBand:
+      hasAnyEntries && snapshot.risk.riskBand !== 'no_data' ? snapshot.risk.riskBand : null,
+    hardBlockers:
+      hasAnyEntries && snapshot.risk.riskBand !== 'no_data' ? snapshot.risk.hardBlockers : null,
   });
 }
 

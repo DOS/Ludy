@@ -32,7 +32,7 @@ export interface WorkplaceCategoryDefinition {
 }
 
 export const WORKPLACE_CATEGORIES: readonly WorkplaceCategoryDefinition[] = [
-  { id: 'collaboration', appIds: ['messenger', 'teamwork'] },
+  { id: 'collaboration', appIds: ['messenger', 'mail', 'calendar', 'meetings', 'work', 'notes'] },
   { id: 'growth', appIds: ['crm', 'marketing'] },
   { id: 'operations', appIds: ['finance', 'hr', 'sign'] },
   { id: 'intelligence', appIds: ['ai', 'analytics'] },
@@ -40,7 +40,11 @@ export const WORKPLACE_CATEGORIES: readonly WorkplaceCategoryDefinition[] = [
 
 export const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
   messenger: 'collaboration',
-  teamwork: 'collaboration',
+  mail: 'collaboration',
+  calendar: 'collaboration',
+  meetings: 'collaboration',
+  work: 'collaboration',
+  notes: 'collaboration',
   crm: 'growth',
   marketing: 'growth',
   finance: 'operations',
@@ -52,7 +56,11 @@ export const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
 
 export const WORKPLACE_SEARCH_KEYWORDS: Record<AppId, string> = {
   messenger: 'tin nhan chat kenh dm thao luan messenger channels messages',
-  teamwork: 'cong tac viec lich du an ghi chu cuoc hop mail thu dien tu hop thu tasks calendar projects notes meetings email',
+  mail: 'mail email thu dien tu hop thu webmail inbox smtp imap',
+  calendar: 'lich calendar lich hop lich hen agenda schedule thoi khoa bieu',
+  meetings: 'cuoc hop meeting bien ban ghi am ai minutes recording video',
+  work: 'cong viec viec cua toi viec nhom du an task tasks my work projects board',
+  notes: 'ghi chu tai lieu wiki so tay notes docs notebook',
   crm: 'kinh doanh khach hang hop thu lien he co hoi lich hen bao gia don ban sales inbox contacts deals bookings quotes orders',
   marketing: 'bai dang quang cao email bao cao chien dich social posts ads campaigns reports',
   finance: 'tai chinh ke toan chung tu hoa don ban hang mua hang ngan hang thue vat so sach ton kho accounting invoices bank tax ledger stock',
@@ -165,25 +173,9 @@ export function WorkplaceLauncher({
     }
   };
 
-  const hasCalendarItem = useMemo(
-    () =>
-      apps.some(
-        (app) =>
-          app.id === 'teamwork' &&
-          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/calendar')),
-      ),
-    [apps],
-  );
+  const hasCalendarItem = false;
   const calendarPinned = Boolean(pinnedPaths?.has('/$slug/calendar'));
-  const hasMailItem = useMemo(
-    () =>
-      apps.some(
-        (app) =>
-          app.id === 'teamwork' &&
-          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/mail')),
-      ),
-    [apps],
-  );
+  const hasMailItem = false;
   const mailPinned = Boolean(pinnedPaths?.has('/$slug/mail'));
 
   const filteredGroups = useMemo<FilteredCategoryGroup[]>(() => {

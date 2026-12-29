@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   type BankAccountBalanceCheck,
+  type BooksHealthBand,
   type BooksHealthHintCode,
   type BooksHealthItemKey,
   type FinanceBooksHealthResult,
@@ -23,6 +24,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { financeMonthClose } from './month-close.ts';
 import { databaseToday } from './period-lock.ts';
 import {
+  hasEntityAccountingActivity,
   readSharedOpenStaffAdvances,
   readSharedPeriodReads,
   readSharedUnbookedBankLines,
@@ -76,6 +78,7 @@ export const GLOBAL_BOOKS_HEALTH_RUBRIC: readonly BooksHealthRubricEntry[] = [
 ];
 
 export interface BooksHealthSignals {
+  hasData?: boolean | undefined;
   unmatchedBankLines: number;
   missingPurchaseInvoices: number;
   pendingProposals: number;
@@ -161,6 +164,10 @@ const PRIORITY_HINT_TEXT: Record<BooksHealthHintCode, { en: string; vi: string }
     en: 'All indicators are healthy.',
     vi: 'Mọi chỉ số đều tốt.',
   },
+  no_data: {
+    en: 'No accounting data yet.',
+    vi: 'Chưa có dữ liệu kế toán.',
+  },
   missing_purchase_invoices: {
     en: 'Prioritize adding missing purchase invoices.',
     vi: 'Cần ưu tiên bổ sung hóa đơn đầu vào.',
@@ -230,6 +237,37 @@ export function computeBooksHealth(
   const bookCurrency = options.bookCurrency ?? (localizationPack === 'global' ? 'USD' : 'VND');
   const locale: 'en' | 'vi' = options.locale ?? (localizationPack === 'global' ? 'en' : 'vi');
   const rubric = localizationPack === 'global' ? GLOBAL_BOOKS_HEALTH_RUBRIC : VN_BOOKS_HEALTH_RUBRIC;
+  const hasData = signals.hasData !== false;
+
+  if (!hasData) {
+    return {
+      month: '',
+      legalEntityId: '',
+      purchasePeriod: null,
+      localizationPack,
+      bookCurrency,
+      hasData: false,
+      score: 0,
+      band: 'no_data',
+      items: rubric.map((entry) => ({
+        key: entry.key,
+        count: 0,
+        amountVnd: null,
+        severity: 'ok' as const,
+        weightDeducted: 0,
+        maxWeight: entry.maxWeight,
+        recoverablePoints: 0,
+      })),
+      priorityHint: {
+        kind: 'deterministic',
+        text: priorityHintText('no_data', locale),
+        topKey: null,
+        hintCode: 'no_data',
+      },
+      receivedPendingReview: 0,
+      overdueCount: 0,
+    };
+  }
 
   let totalDeducted = new Decimal(0);
   const items: FinanceBooksHealthResult['items'] = [];
@@ -251,7 +289,7 @@ export function computeBooksHealth(
 
   const scoreDecimal = Decimal.max(new Decimal(0), Decimal.min(new Decimal(100), new Decimal(100).minus(totalDeducted)));
   const score = scoreDecimal.toNumber();
-  const band: 'healthy' | 'attention' | 'critical' =
+  const band: BooksHealthBand =
     scoreDecimal.lt(60) ? 'critical' : scoreDecimal.lt(85) ? 'attention' : 'healthy';
 
   let topKey: BooksHealthItemKey | null = null;
@@ -272,6 +310,7 @@ export function computeBooksHealth(
     purchasePeriod: null,
     localizationPack,
     bookCurrency,
+    hasData: true,
     score,
     band,
     items,
@@ -338,15 +377,47 @@ export const financeBooksHealthSummary = defineQuery({
       ? await readGlobalSharedPeriodReads(ctx, legalEntityId, currentMonth)
       : await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
 
-    // Tax risk blockers (Vietnam pack only; skipped on Global orgs; excludes bank/cash drift codes already scored separately).
-    const taxRiskBlockers = isGlobal
-      ? 0
-      : countTaxRiskBlockers(
-          (await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared)).findings,
-        );
-
-    // Month-close checklist reuses shared period reads with zero duplicate bank/cash/portal queries.
-    const monthClose = await financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared);
+    // Run independent reads in parallel: VN tax risk blockers, month-close checklist, doc requests, and activity EXISTS check (Global only; VN reuses audit.hasData).
+    const today = vietnamToday();
+    let auditHasData: boolean | undefined;
+    const [taxRiskBlockers, monthClose, docReqResult, globalHasDbActivity] = await Promise.all([
+      isGlobal
+        ? Promise.resolve(0)
+        : financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared).then((audit) => {
+            auditHasData = audit.hasData;
+            return countTaxRiskBlockers(audit.findings);
+          }),
+      financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared),
+      sql<{ received_pending_review: string; overdue_count: string }>`
+        SELECT
+          COALESCE((
+            SELECT pg_catalog.count(*)
+            FROM ludy_finance.document_request_item i
+            JOIN ludy_finance.document_request r
+              ON r.org_id = i.org_id AND r.id = i.request_id
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.legal_entity_id = ${legalEntityId}::uuid
+              AND r.status IN ('draft', 'sent', 'partially_received')
+              AND i.status IN ('pending', 'received')
+              AND (pg_catalog.cardinality(i.received_file_ids) > 0 OR pg_catalog.cardinality(r.general_file_ids) > 0)
+          ), 0)::text AS received_pending_review,
+          COALESCE((
+            SELECT pg_catalog.count(*)
+            FROM ludy_finance.document_request r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.legal_entity_id = ${legalEntityId}::uuid
+              AND r.status IN ('draft', 'sent', 'partially_received')
+              AND r.due_date < ${today}::date
+          ), 0)::text AS overdue_count
+      `.execute(ctx.trx),
+      isGlobal
+        ? hasEntityAccountingActivity(ctx, legalEntityId, shared.bounds, {
+            includePortalLists: false,
+            portalPeriodFilter: undefined,
+          })
+        : Promise.resolve(false),
+    ]);
+    const hasDbActivity = isGlobal ? globalHasDbActivity : (auditHasData ?? false);
 
     let pendingProposals = 0;
     let unmatchedBankLines = 0;
@@ -372,35 +443,23 @@ export const financeBooksHealthSummary = defineQuery({
       ? purchaseSummary.missing + purchaseSummary.amountMismatch
       : 0;
 
-    // Active missing-document request counts (Wave 6A-1; Refs #10430): strictly scoped by org_id + legal_entity_id.
-    const today = vietnamToday();
-    const { rows: docReqRows } = await sql<{ received_pending_review: string; overdue_count: string }>`
-      SELECT
-        COALESCE((
-          SELECT pg_catalog.count(*)
-          FROM ludy_finance.document_request_item i
-          JOIN ludy_finance.document_request r
-            ON r.org_id = i.org_id AND r.id = i.request_id
-          WHERE r.org_id = ${ctx.orgId}::uuid
-            AND r.legal_entity_id = ${legalEntityId}::uuid
-            AND r.status IN ('draft', 'sent', 'partially_received')
-            AND i.status IN ('pending', 'received')
-            AND (pg_catalog.cardinality(i.received_file_ids) > 0 OR pg_catalog.cardinality(r.general_file_ids) > 0)
-        ), 0)::text AS received_pending_review,
-        COALESCE((
-          SELECT pg_catalog.count(*)
-          FROM ludy_finance.document_request r
-          WHERE r.org_id = ${ctx.orgId}::uuid
-            AND r.legal_entity_id = ${legalEntityId}::uuid
-            AND r.status IN ('draft', 'sent', 'partially_received')
-            AND r.due_date < ${today}::date
-        ), 0)::text AS overdue_count
-    `.execute(ctx.trx);
-    const receivedPendingReview = Number.parseInt(docReqRows[0]?.received_pending_review ?? '0', 10) || 0;
-    const overdueCount = Number.parseInt(docReqRows[0]?.overdue_count ?? '0', 10) || 0;
+    const receivedPendingReview = Number.parseInt(docReqResult.rows[0]?.received_pending_review ?? '0', 10) || 0;
+    const overdueCount = Number.parseInt(docReqResult.rows[0]?.overdue_count ?? '0', 10) || 0;
+
+    const hasSignalActivity =
+      unmatchedBankLines > 0 ||
+      missingPurchaseInvoices > 0 ||
+      pendingProposals > 0 ||
+      taxRiskBlockers > 0 ||
+      bankBalanceBreaks > 0 ||
+      negativeCashDayCount > 0 ||
+      receivedPendingReview > 0 ||
+      overdueCount > 0;
+    const hasData = hasDbActivity || hasSignalActivity;
 
     const result = computeBooksHealth(
       {
+        hasData,
         unmatchedBankLines,
         missingPurchaseInvoices,
         pendingProposals,

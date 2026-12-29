@@ -223,5 +223,18 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     );
     expect(html).toContain('data-testid="vy-drawer-finance-prompts"');
     expect(html).toContain('data-testid="vy-finance-prompt-apAr"');
+    expect(html).toContain('id="vy-drawer-tabpanel-feed"');
+    expect(html).toContain('flex min-h-0 flex-1 flex-col overflow-y-auto');
+  });
+
+  it('does not flash finance quick prompts above the skeleton during initial load with AI enabled', () => {
+    apiState.pathname = '/acme/finance';
+    const html = render(
+      'vi',
+      <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />,
+    );
+    expect(html).toContain('data-testid="coworker-chat-loading"');
+    expect(html).not.toContain('data-testid="vy-drawer-finance-prompts"');
+    expect(html).toContain('flex min-h-0 flex-1 flex-col overflow-y-auto');
   });
 });

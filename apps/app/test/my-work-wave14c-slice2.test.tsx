@@ -263,7 +263,7 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
       <ShellNav
         slug="demo"
         apps={apps}
-        app="teamwork"
+        app="work"
         badges={{}}
         notesEnabled={true}
         sidebarMyWork={{

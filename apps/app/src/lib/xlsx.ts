@@ -467,6 +467,19 @@ export async function readFirstSheet(file: Uint8Array, options: ReadOptions = {}
   return sheetRows(sheet, strings ? sharedStrings(strings) : [], paddedStyles(styles));
 }
 
+/** Returns true when xl/workbook.xml sets the Mac Excel 1904 date system (<workbookPr date1904="1"|"true"/>). */
+export async function isXlsxDate1904(file: Uint8Array): Promise<boolean> {
+  if (file.byteLength > MAX_XLSX_BYTES) return false;
+  const entries = zipEntries(file);
+  const entry = entries.get('xl/workbook.xml');
+  if (!entry) return false;
+  const xml = await readEntry(file, entry);
+  const pr = startTags(unprefix(xml), 'workbookPr').next();
+  if (pr.done) return false;
+  const flag = (attributes(pr.value).get('date1904') ?? '').trim().toLowerCase();
+  return flag === '1' || flag === 'true';
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Writer
 

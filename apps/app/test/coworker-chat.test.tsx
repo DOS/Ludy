@@ -1380,11 +1380,14 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
   it('routes Finance contextual quick-prompt chips in VyDrawerBody into Vy composer and deterministic prompt card (#8434)', async () => {
     apiState.pathname = '/acme/finance';
+    let resolveCoworkers!: (res: Response) => void;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
       if (url.endsWith('/coworkers')) {
-        return new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 });
+        return new Promise<Response>((resolve) => {
+          resolveCoworkers = resolve;
+        });
       }
       if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
         return new Response(JSON.stringify({ threads: [] }), { status: 200 });
@@ -1422,7 +1425,21 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       );
     });
 
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-loading')), 'loading skeleton visible before coworkers resolves');
+    // No Finance chip flash above the skeleton while coworkersQuery is in flight, and feed scrolls when !chatIsReady.
+    expect(findByTestId(container, 'vy-drawer-finance-prompts')).toBeUndefined();
+    const loadingTabPanel = findAll(container, (n) => n.attrs.get('id') === 'vy-drawer-tabpanel-feed')[0]!;
+    expect(loadingTabPanel.className).toContain('overflow-y-auto');
+    expect(loadingTabPanel.className).not.toContain('overflow-hidden');
+
+    await act(async () => {
+      resolveCoworkers(new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 }));
+    });
+
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'Vy composer ready on Finance screen');
+    const readyTabPanel = findAll(container, (n) => n.attrs.get('id') === 'vy-drawer-tabpanel-feed')[0]!;
+    expect(readyTabPanel.className).toContain('overflow-hidden');
+    expect(readyTabPanel.className).not.toContain('overflow-y-auto');
     expect(findByTestId(container, 'vy-drawer-finance-prompts')).toBeDefined();
     expect(findByTestId(container, 'coworker-chat-switcher')).toBeUndefined();
     expect(findByTestId(container, 'coworker-chat-new-thread')).toBeUndefined();

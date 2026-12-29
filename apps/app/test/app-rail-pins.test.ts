@@ -191,7 +191,7 @@ describe('app-rail-pins', () => {
 
   it('filters pinned items against apps_off, role visibility, and isGlobalPack without losing saved prefs', () => {
     const scope = { orgId: 'org-1', userId: 'user-1' };
-    toggleAppRailPin(scope, '/$slug/tasks');
+    toggleAppRailPin(scope, '/$slug/projects');
     toggleAppRailPin(scope, '/$slug/deals');
     toggleAppRailPin(scope, '/$slug/hr/employees');
     toggleAppRailPin(scope, '/$slug/vat');
@@ -201,7 +201,7 @@ describe('app-rail-pins', () => {
       (n) => !isShellItemHidden(n, { manager: true, hrMember: true, showAiConnections: true, isGlobalPack: false }),
     );
     expect(resolvePinnedNavItems(readAppRailPins(scope), fullManagerNav).map((i) => i.to)).toEqual([
-      '/$slug/tasks',
+      '/$slug/projects',
       '/$slug/deals',
       '/$slug/hr/employees',
       '/$slug/vat',
@@ -213,11 +213,51 @@ describe('app-rail-pins', () => {
       (n) => !isShellItemHidden(n, { manager: false, hrMember: true, showAiConnections: false, isGlobalPack: true }),
     );
     expect(resolvePinnedNavItems(readAppRailPins(scope), restrictedMemberNav).map((i) => i.to)).toEqual([
-      '/$slug/tasks',
+      '/$slug/projects',
     ]);
 
     // Saved preferences remain intact when modules/permissions return.
-    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals', '/$slug/hr/employees', '/$slug/vat']);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/projects', '/$slug/deals', '/$slug/hr/employees', '/$slug/vat']);
+  });
+
+  it('unconditionally suppresses promoted standalone app pins from resolvePinnedNavItems and strips them on outgoing sync writes (#13691)', async () => {
+    const allModules = Object.keys(MODULE_SCREENS);
+    const fullManagerNav = installedItems(allModules, ALL_NAV).filter(
+      (n) => !isShellItemHidden(n, { manager: true, hrMember: true, showAiConnections: true, isGlobalPack: false }),
+    );
+    const legacyMixed: NavItem['to'][] = [
+      '/$slug/mail',
+      '/$slug/calendar',
+      '/$slug/meetings',
+      '/$slug/tasks',
+      '/$slug/notes',
+      '/$slug/deals',
+      '/$slug/sales-invoices',
+      '/$slug/projects',
+    ];
+    expect(resolvePinnedNavItems(legacyMixed, fullManagerNav).map((i) => i.to)).toEqual([
+      '/$slug/deals',
+      '/$slug/sales-invoices',
+      '/$slug/projects',
+    ]);
+
+    const sent: string[][] = [];
+    const scope = { orgId: 'org-dedup', userId: 'user-1' };
+    const controller = createAppRailPinSyncController({
+      saveToServer: async (_slug, paths) => {
+        sent.push(paths);
+        return { pinnedPaths: paths, updatedAt: '2026-12-29T00:00:00.000Z' };
+      },
+    });
+    controller.setActiveScope('user-1:org-dedup');
+    controller.onServerData(scope, 'user-1:org-dedup', 'org-dedup', {
+      pinnedPaths: ['/$slug/mail', '/$slug/deals', '/$slug/future-screen'],
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    });
+    // Unpinning legacy mail cleans it from Postgres while preserving Business Suite pins and genuine unknownServerPaths.
+    controller.applyEdit(scope, 'user-1:org-dedup', 'org-dedup', { type: 'unpin', to: '/$slug/mail' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(sent).toEqual([['/$slug/deals', '/$slug/future-screen']]);
   });
 
   it('syncs changes across tabs via window storage events', () => {
@@ -324,15 +364,15 @@ describe('app-rail-pins', () => {
 
     // 1. Pre-hydration toggle on a new device queues idempotent 'pin' intent so replaying on server data that already has it never inverts.
     controller.setActiveScope('user-1:org-a');
-    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/tasks' });
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/sales-invoices' });
     controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/deals' });
     expect(sentPayloads).toEqual([]);
     controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
-      pinnedPaths: ['/$slug/tasks', '/$slug/future-screen'],
+      pinnedPaths: ['/$slug/sales-invoices', '/$slug/future-screen'],
       updatedAt: '2026-12-23T00:00:00.000Z',
     });
-    expect(readAppRailPins(scopeA)).toEqual(['/$slug/tasks', '/$slug/deals']);
-    expect(sentPayloads).toEqual([{ slug: 'org-a', paths: ['/$slug/tasks', '/$slug/deals', '/$slug/future-screen'] }]);
+    expect(readAppRailPins(scopeA)).toEqual(['/$slug/sales-invoices', '/$slug/deals']);
+    expect(sentPayloads).toEqual([{ slug: 'org-a', paths: ['/$slug/sales-invoices', '/$slug/deals', '/$slug/future-screen'] }]);
 
     // 2. Rapid edits while save is in flight coalesce into one pending save.
     controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/inbox' });
@@ -358,26 +398,26 @@ describe('app-rail-pins', () => {
     // 4. Returning to A flushes the stranded pending payload cleanly with org-a's slug.
     controller.setActiveScope('user-1:org-a');
     controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
-      pinnedPaths: ['/$slug/tasks', '/$slug/deals'],
+      pinnedPaths: ['/$slug/sales-invoices', '/$slug/deals'],
       updatedAt: '2026-12-23T00:00:01.000Z',
     });
     expect(sentPayloads).toHaveLength(2);
     expect(sentPayloads[1]).toEqual({
       slug: 'org-a',
-      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
+      paths: ['/$slug/sales-invoices', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
     });
 
     // 5. Failed save marks scope dirty in localStorage (preserving unknown server paths) and retries on next onServerData.
     deferreds.shift()!.reject(new Error('503 Service Unavailable'));
     await flush();
     controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
-      pinnedPaths: ['/$slug/tasks'],
+      pinnedPaths: ['/$slug/sales-invoices'],
       updatedAt: '2026-12-23T00:00:01.000Z',
     });
     expect(sentPayloads).toHaveLength(3);
     expect(sentPayloads[2]).toEqual({
       slug: 'org-a',
-      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
+      paths: ['/$slug/sales-invoices', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
     });
     deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[2]!.paths, updatedAt: '2026-12-23T00:00:03.000Z' });
     await flush();
@@ -395,8 +435,8 @@ describe('app-rail-pins', () => {
     const sent: string[][] = [];
 
     // Seed persisted dirty payload from a prior failed/mid-flight save before reload.
-    mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/tasks', '/$slug/deals'] }));
-    mockStorage.setItem(`${key}:dirty`, JSON.stringify(['/$slug/tasks', '/$slug/deals']));
+    mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/sales-invoices', '/$slug/deals'] }));
+    mockStorage.setItem(`${key}:dirty`, JSON.stringify(['/$slug/sales-invoices', '/$slug/deals']));
 
     const controller = createAppRailPinSyncController({
       saveToServer: (_slug, paths) => {
@@ -411,26 +451,26 @@ describe('app-rail-pins', () => {
     // Pre-hydration reorder on top of dirty reload must apply ONCE, not replay again after retry succeeds.
     controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'reorder', to: '/$slug/deals', direction: 'up' });
     controller.onServerData(scope, 'user-9:org-c', 'org-c', {
-      pinnedPaths: ['/$slug/tasks'],
+      pinnedPaths: ['/$slug/sales-invoices'],
       updatedAt: '2026-12-23T00:00:00.000Z',
     });
-    expect(sent).toEqual([['/$slug/deals', '/$slug/tasks']]);
+    expect(sent).toEqual([['/$slug/deals', '/$slug/sales-invoices']]);
 
-    deferreds.shift()!.resolve({ pinnedPaths: ['/$slug/deals', '/$slug/tasks'], updatedAt: '2026-12-23T00:00:02.000Z' });
+    deferreds.shift()!.resolve({ pinnedPaths: ['/$slug/deals', '/$slug/sales-invoices'], updatedAt: '2026-12-23T00:00:02.000Z' });
     await flush();
 
     // Subsequent onServerData with the saved result must NOT replay the old reorder again.
     controller.onServerData(scope, 'user-9:org-c', 'org-c', {
-      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      pinnedPaths: ['/$slug/deals', '/$slug/sales-invoices'],
       updatedAt: '2026-12-23T00:00:02.000Z',
     });
     expect(sent).toHaveLength(1);
-    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/sales-invoices']);
 
     // Reload mid-save: unsaved edit is already persisted in :dirty before request resolves, so a new controller retries it.
     controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'toggle', to: '/$slug/inbox' });
     expect(sent).toHaveLength(2);
-    expect(mockStorage.getItem(`${key}:dirty`)).toBe(JSON.stringify(['/$slug/deals', '/$slug/tasks', '/$slug/inbox']));
+    expect(mockStorage.getItem(`${key}:dirty`)).toBe(JSON.stringify(['/$slug/deals', '/$slug/sales-invoices', '/$slug/inbox']));
 
     // Sign out (clearAppRailPins) while save is in flight — late rejection must NOT write :dirty or wipe server on next sign-in.
     clearAppRailPins();
@@ -440,11 +480,11 @@ describe('app-rail-pins', () => {
 
     // On next sign-in, server data hydrates cleanly without pushing [].
     controller.onServerData(scope, 'user-9:org-c', 'org-c', {
-      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      pinnedPaths: ['/$slug/deals', '/$slug/sales-invoices'],
       updatedAt: '2026-12-23T00:00:02.000Z',
     });
     expect(sent).toHaveLength(2);
-    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/sales-invoices']);
   });
 
   it('persists pre-hydration queuedOps across reload and replays once on hydration (#12196)', async () => {
@@ -471,11 +511,11 @@ describe('app-rail-pins', () => {
     });
     reloadedController.setActiveScope('user-10:org-d');
     reloadedController.onServerData(scope, 'user-10:org-d', 'org-d', {
-      pinnedPaths: ['/$slug/tasks'],
+      pinnedPaths: ['/$slug/sales-invoices'],
       updatedAt: '2026-12-23T00:00:01.000Z',
     });
-    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals']);
-    expect(sent).toEqual([['/$slug/tasks', '/$slug/deals']]);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/sales-invoices', '/$slug/deals']);
+    expect(sent).toEqual([['/$slug/sales-invoices', '/$slug/deals']]);
     expect(mockStorage.getItem(`${key}:ops`)).toBeNull();
   });
 });

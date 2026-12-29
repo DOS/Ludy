@@ -99,14 +99,14 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #
     expect(settingsHtml).toContain('Thành viên và quyền');
     expect(settingsHtml).toContain('Dữ liệu và xóa tổ chức');
 
-    loc.pathname = '/acme/meetings';
-    const teamworkHtml = renderToStaticMarkup(
+    loc.pathname = '/acme/tasks';
+    const workHtml = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
         <IntlProvider locale="vi" messages={catalog('vi')}>
           <ShellNav
             slug="acme"
             apps={allApps}
-            app="teamwork"
+            app="work"
             settingsItems={SETTINGS_ITEMS}
             visibleNav={ALL_NAV}
             badges={{}}
@@ -119,12 +119,13 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(teamworkHtml).toContain('Cuộc họp');
-    expect(teamworkHtml).toContain('Tùy chỉnh điều hướng');
+    expect(workHtml).toContain('Việc');
+    expect(workHtml).toContain('Dự án');
+    expect(workHtml).toContain('Tùy chỉnh điều hướng');
     // Desktop nav rows use 36px height (md:min-h-9) while keeping 44px mobile targets (min-h-11) and crisp active pill (#12674).
-    expect(teamworkHtml).toContain('md:min-h-9');
-    expect(teamworkHtml).toContain('min-h-11');
-    expect(teamworkHtml).toContain('bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground');
+    expect(workHtml).toContain('md:min-h-9');
+    expect(workHtml).toContain('min-h-11');
+    expect(workHtml).toContain('bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground');
   });
 
   it('applies single-column min-w-0 grid constraints and text wrapping on /{org}/settings', () => {

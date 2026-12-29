@@ -21,20 +21,20 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await expect(socialSwitch).toBeChecked();
   await expect(financeSwitch).toBeChecked();
 
-  // Separated app blocks, aligned left text edge, and vertically aligned right-column switches (#4508).
-  const teamworkGroupBox = await page.getByTestId('org-app-group-teamwork').boundingBox();
+  // Separated app blocks, aligned left text edge, and vertically aligned right-column switches (#4508, #13691).
+  const notesRowBox = await page.getByTestId('org-app-notes').boundingBox();
   const financeRowBox = await page.getByTestId('org-app-finance').boundingBox();
   const financeLabelBox = await page.getByTestId('org-app-finance').locator(':scope > span').boundingBox();
   const socialLabelBox = await social.locator(':scope > span').boundingBox();
   const financeSwitchBox = await financeSwitch.boundingBox();
   const socialSwitchBox = await socialSwitch.boundingBox();
-  expect(teamworkGroupBox).not.toBeNull();
+  expect(notesRowBox).not.toBeNull();
   expect(financeRowBox).not.toBeNull();
   expect(financeLabelBox).not.toBeNull();
   expect(socialLabelBox).not.toBeNull();
   expect(financeSwitchBox).not.toBeNull();
   expect(socialSwitchBox).not.toBeNull();
-  expect(financeRowBox!.y).toBeGreaterThan(teamworkGroupBox!.y + teamworkGroupBox!.height);
+  expect(financeRowBox!.y).toBeGreaterThan(notesRowBox!.y + notesRowBox!.height);
   expect(Math.abs(financeLabelBox!.x - socialLabelBox!.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(financeSwitchBox!.x - socialSwitchBox!.x)).toBeLessThanOrEqual(1);
 

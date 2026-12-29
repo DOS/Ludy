@@ -109,7 +109,7 @@ function renderEngageNav({
   pathname?: string;
   searchStr?: string;
   locale?: 'vi' | 'en';
-  app?: 'crm' | 'marketing' | 'teamwork';
+  app?: 'crm' | 'marketing' | 'work';
   sidebarEngage?: { newCount?: number; pendingCount?: number };
 } = {}): string {
   state.pathname = pathname;
@@ -339,8 +339,8 @@ describe('CRM and Marketing flat 1-level subsidebars and bottom-pinned app setti
     expect(enMktHtml).toContain('>Email Marketing</span>');
     expect(enMktHtml).toContain('>Marketing settings</span>');
 
-    const teamworkHtml = renderEngageNav({ pathname: '/acme/tasks', app: 'teamwork' });
-    expect(teamworkHtml).not.toContain('sidebar-marketing-settings-trigger');
-    expect(teamworkHtml).not.toContain('data-app-settings="crm"');
+    const workHtml = renderEngageNav({ pathname: '/acme/tasks', app: 'work' });
+    expect(workHtml).not.toContain('sidebar-marketing-settings-trigger');
+    expect(workHtml).not.toContain('data-app-settings="crm"');
   });
 });

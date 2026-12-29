@@ -1098,12 +1098,21 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
 
       // Primitive & CSS class verification on ConversationThread.
-      expect(container.querySelector('.ludy-thread-header-row')).not.toBeNull();
+      const headerRow = container.querySelector('.ludy-thread-header-row')!;
+      expect(headerRow).not.toBeNull();
+      const headerTokens = headerRow.className.split(/\s+/);
+      expect(headerTokens).toContain('min-h-12');
+      expect(headerTokens).toContain('xl:h-12');
+      expect(headerTokens).toContain('xl:flex-nowrap');
+      expect(headerTokens).toContain('border-b');
+      expect(headerTokens).toContain('border-border/70');
       const threadActions = container.querySelector('.ludy-thread-actions')!;
       expect(threadActions).not.toBeNull();
       const actionTokens = threadActions.className.split(/\s+/);
       expect(actionTokens).toContain('flex-wrap');
       expect(actionTokens).toContain('gap-2');
+      expect(actionTokens).toContain('xl:shrink-0');
+      expect(actionTokens).toContain('xl:flex-nowrap');
       // Mobile header overlap guard (#13670): NativeSelect wrappers must not clamp height to h-7 on <md
       // while the inner <select> expands to max-md:min-h-11 (44px), or the next wrapped row overlaps.
       const intentSelect = container.querySelector('select[data-testid="intent-select"]')!;

@@ -9,6 +9,7 @@ import {
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailV2Migrated,
   resetAppRailWidth,
 } from './app-rail-prefs.ts';
 import { clearLastActiveVyThreadIds } from './coworker-chat-cache.ts';
@@ -210,6 +211,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     resetAppRailWidth();
     resetAppRailOrder();
     resetAppRailHidden();
+    resetAppRailV2Migrated();
     resetVyDockMinimized();
     resetVyWorkspaceChrome();
     clearLastActiveVyThreadIds();
@@ -226,6 +228,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
       store?.removeItem(VY_PINNED_THREADS_STORAGE_KEY);
       resetAppRailOrder(undefined, store);
       resetAppRailHidden(undefined, store);
+      resetAppRailV2Migrated(undefined, store);
     } catch {
       // Ignore blocked storage.
     }

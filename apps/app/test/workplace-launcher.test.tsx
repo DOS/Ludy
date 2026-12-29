@@ -274,14 +274,11 @@ describe('WorkplaceLauncher (#13302)', () => {
     expect(onToggleHidden).toHaveBeenCalledWith('finance');
     expect(onLaunchApp).not.toHaveBeenCalled();
 
-    // Calendar 1-click pin chip works and reflects pinned state.
-    const calendarChip = body.querySelector('[data-testid="workplace-quick-pin-calendar"]')!;
-    expect(calendarChip).not.toBeNull();
-    expect(calendarChip.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => {
-      calendarChip.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-    });
-    expect(onToggleSubAppPin).toHaveBeenCalledWith('/$slug/calendar');
+    // Standalone collaboration apps render their own cards and pin toggles (no duplicate calendar quick-pin chip).
+    expect(body.querySelector('[data-testid="workplace-quick-pin-calendar"]')).toBeNull();
+    expect(body.querySelector('[data-testid="workplace-app-card-calendar"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="workplace-pin-toggle-calendar"]')).not.toBeNull();
+    expect(onToggleSubAppPin).not.toHaveBeenCalled();
 
     // Reset default button appears when hasCustomPrefs is true and triggers onResetDefaults.
     const resetBtn = body.querySelector('[data-testid="workplace-reset-default"]')!;
@@ -448,7 +445,7 @@ describe('WorkplaceLauncher (#13302)', () => {
             mode="sheet"
             slug="acme"
             apps={ALL_APPS}
-            currentAppId="teamwork"
+            currentAppId="work"
             badges={{}}
             appDots={{}}
             hiddenSet={new Set<AppId>(['analytics'])}
@@ -492,7 +489,7 @@ describe('WorkplaceLauncher (#13302)', () => {
     expect(sheet.textContent).toContain('Manage organization apps');
 
     // Active app card uses aria-current="true" (never duplicating aria-current="page" on AppRail).
-    const activeLaunch = body.querySelector('[data-testid="workplace-app-launch-teamwork"]');
+    const activeLaunch = body.querySelector('[data-testid="workplace-app-launch-work"]');
     expect(activeLaunch?.getAttribute('aria-current')).toBe('true');
     expect(activeLaunch?.getAttribute('data-active')).toBe('true');
 
@@ -505,7 +502,7 @@ describe('WorkplaceLauncher (#13302)', () => {
             mode="sheet"
             slug="acme"
             apps={ALL_APPS}
-            currentAppId="teamwork"
+            currentAppId="work"
             badges={{}}
             appDots={{}}
             hiddenSet={new Set<AppId>(['analytics'])}
@@ -538,7 +535,7 @@ describe('WorkplaceLauncher (#13302)', () => {
             mode="sheet"
             slug="other-org"
             apps={ALL_APPS}
-            currentAppId="teamwork"
+            currentAppId="work"
             badges={{}}
             appDots={{}}
             hiddenSet={new Set<AppId>()}

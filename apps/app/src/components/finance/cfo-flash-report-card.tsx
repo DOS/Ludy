@@ -123,7 +123,9 @@ export function CfoFlashReportCardContent({
         ? t('risk.needs_review')
         : riskBand === 'high_risk'
           ? t('risk.high_risk')
-          : missingLabel;
+          : riskBand === 'no_data'
+            ? t('risk.no_data')
+            : missingLabel;
 
   const copyBtnLabel =
     copyStatus === 'copied'

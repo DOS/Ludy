@@ -27,7 +27,9 @@ test('the Kế toán app opens on Tổng quan, with no cards for a new org and t
     for (const card of ['cash', 'profit', 'receivables', 'payables']) await expect(page.getByTestId(`overview-card-${card}`)).toHaveCount(0);
     await expect(page.getByText('Chưa có số liệu để hiển thị')).toBeVisible();
     await expect(page.getByRole('link', { name: 'Tải hóa đơn lên' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Nhập sao kê ngân hàng' })).toBeVisible();
+    await expect(page.getByRole('tabpanel', { name: 'Tổng quan' }).getByRole('link', { name: 'Nhập sao kê ngân hàng' })).toBeVisible();
+    await expect(page.getByTestId('books-health-empty-state')).toBeVisible();
+    await expect(page.getByTestId('books-health-cta-bank')).toBeVisible();
     await expect(page.getByTestId('overview-explanation')).toHaveCount(0);
   });
 

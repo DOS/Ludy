@@ -7,11 +7,13 @@ import type { NavItem } from './apps.ts';
 export interface AppRailPinContextValue {
   readonly pinnedPaths: ReadonlySet<string>;
   readonly togglePin: ((to: NavItem['to']) => void) | undefined;
+  readonly unpinItem?: ((to: NavItem['to']) => void) | undefined;
 }
 
 const DEFAULT_VALUE: AppRailPinContextValue = {
   pinnedPaths: new Set<string>(),
   togglePin: undefined,
+  unpinItem: undefined,
 };
 
 const AppRailPinContext = createContext<AppRailPinContextValue>(DEFAULT_VALUE);

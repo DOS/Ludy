@@ -114,7 +114,28 @@ export function isAuditDecree441Truncated(audit: TaxRiskAuditOut | undefined): b
 export function buildDeterministicMonthEndActions(
   audit: TaxRiskAuditOut | undefined,
   filingStatus: TaxFilingLifecycleState | null,
+  options?: { isGlobalOrg?: boolean | undefined },
 ): DeterministicFallbackAction[] {
+  if (audit && (audit.hasData === false || audit.riskBand === 'no_data')) {
+    const onboarding: DeterministicFallbackAction[] = [
+      {
+        actionKey: 'bank_cash_arap',
+        severity: null,
+        hardBlocker: false,
+        findingCount: 0,
+      },
+    ];
+    if (!options?.isGlobalOrg) {
+      onboarding.push({
+        actionKey: 'invoices_vat',
+        severity: null,
+        hardBlocker: false,
+        findingCount: 0,
+      });
+    }
+    return onboarding;
+  }
+
   const actions: DeterministicFallbackAction[] = [];
 
   if (audit) {

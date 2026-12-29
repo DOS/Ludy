@@ -386,6 +386,8 @@ export type MailThreadGetInput = z.infer<typeof zMailThreadGetInput>;
 export const zMailThreadDetailView = z.strictObject({
   thread: zMailThreadSummaryView,
   messages: z.array(zMailMessageView),
+  /** Folder memberships from ludy_mail.thread_folder so deep-linked reader actions reflect the real folder (#13694). */
+  folderIds: z.array(zId).optional(),
 });
 export type MailThreadDetailView = z.infer<typeof zMailThreadDetailView>;
 

@@ -894,6 +894,59 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       />,
     );
     expect(shown()).toEqual([]);
+
+    // Deep-link without ?folder= defaults list to inbox, yet reader actions follow the real thread_folder (#13694).
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-inbox"
+        activeThreadDetail={{ ...SAMPLE_THREAD_DETAIL, folderIds: ['f-archive', 'f-sent'] }}
+      />,
+    );
+    expect(shown()).toEqual(['restore', 'unread', 'spam', 'trash']);
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-inbox"
+        activeThreadDetail={{ ...SAMPLE_THREAD_DETAIL, folderIds: ['f-trash'] }}
+      />,
+    );
+    expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
+
+    // Restoring a parked draft alongside a mailbox switch opens the composer on mobile instead of leaving the list visible (#13694).
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedMailboxId="mb-sales"
+        selectedFolderId="f-inbox"
+        initialMobilePane="list"
+      />,
+    );
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedMailboxId="mb-personal"
+        selectedFolderId="f-inbox"
+        initialMobilePane="list"
+        composerDraft={{
+          draftId: 'draft-restored',
+          threadId: null,
+          mode: 'new',
+          to: ['client@example.test'],
+          cc: [],
+          bcc: [],
+          subject: 'Restored',
+          bodyText: 'Unsaved text',
+          attachments: [],
+          signatureId: null,
+          draftVersion: 1,
+          draftContentHash: 'h1',
+          visibility: 'author_only',
+        }}
+        restoredDraftNonce={7}
+      />,
+    );
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('compose');
   });
 
   it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {

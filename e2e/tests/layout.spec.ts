@@ -42,7 +42,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   await expect(toggleBtn).toHaveCount(0);
   await expect(appRail.getByRole('link', { name: 'Chat' })).toBeVisible();
-  await expect(appRail.getByRole('link', { name: 'Teamwork' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Công việc' })).toBeVisible();
 
   const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
   const quickCreateX = Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1);
@@ -117,7 +117,11 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       urlPath.endsWith('/overview') ||
       urlPath.endsWith('/messenger') ||
       urlPath.endsWith('/vy') ||
-      urlPath.endsWith('/notifications');
+      urlPath.endsWith('/notifications') ||
+      urlPath.endsWith('/mail') ||
+      urlPath.endsWith('/calendar') ||
+      urlPath.endsWith('/meetings') ||
+      urlPath.endsWith('/notes');
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);
@@ -305,8 +309,8 @@ test.describe('at phone width', () => {
     // The overview shows the rail and no app menu (#3588); the app's menu comes with the app.
     await expect(drawer.getByRole('link', { name: 'Finance', exact: true })).toBeVisible();
     await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
-    await drawer.getByRole('link', { name: 'Teamwork', exact: true }).click();
-    await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
+    await drawer.getByRole('link', { name: 'Công việc', exact: true }).click();
+    await expect(drawer.getByRole('region', { name: 'Ludy Công việc' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     
     // Switch to Tài chính via the bottom AppRail
     

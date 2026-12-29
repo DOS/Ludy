@@ -1693,6 +1693,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.marketplace_proposal_note');
     cover('finance.original_difference_note');
     cover('finance.stock_columns');
+    cover('finance.cash_forecast_columns');
 
     const bankFacts: BankCandidatesLineFacts = {
       language: 'vi',
@@ -1733,6 +1734,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         marketplaceProposalNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         originalDifferenceNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
+        cashForecastColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
       });
 
       expect((await reader.bankCandidatesLineSentence({ ...bankFacts, language: c.language })).kind, `bankCand ${c.id}`).toBe('none');
@@ -1745,6 +1747,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.marketplaceProposalNote({ ...mktProp, language: c.language })).kind, `mktProp ${c.id}`).toBe('none');
       expect((await reader.originalDifferenceNote({ ...origDiff, language: c.language })).kind, `origDiff ${c.id}`).toBe('none');
       expect((await reader.marketplaceColumns({ ...colFacts, language: c.language })).kind, `cols ${c.id}`).toBe('none');
+      expect(
+        (
+          await reader.cashForecastColumns({
+            language: c.language,
+            columns: [
+              { index: 0, header: c.untrustedInput, samples: ['aaaa'] },
+              { index: 1, header: 'Amount', samples: ['9999'] },
+            ],
+          })
+        ).kind,
+        `cfCols ${c.id}`,
+      ).toBe('none');
     }
   });
 

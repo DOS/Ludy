@@ -100,6 +100,9 @@ export const zChannelConnect = z
     placeId: z.string().regex(GOOGLE_PLACE_ID_RE).nullable().optional(),
     // External OAuth hub reference for disconnect revocation of non-Ads channels (#9255).
     oauthHub: z.strictObject({ slug: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), connectionId: zId }).nullable().optional(),
+    // When true, verify under lock before writing that the caller org still holds an active, non-revoking
+    // Facebook Page Hub grant with an active owner/admin connector (#13678).
+    requireActiveHubGrant: z.boolean().optional(),
   })
   .refine((v) => v.placeId === undefined || v.placeId === null || v.provider === 'google_business', {
     path: ['placeId'],
@@ -188,8 +191,50 @@ export const channelConnect = defineCommand({
       .where('status', '<>', 'revoked')
       .forUpdate()
       .executeTakeFirst();
+    // Re-verify the source Hub grant strictly after acquiring locks and before any write so a concurrent
+    // disconnect, connector demotion, or non-grantor admin cannot hijack another admin's unshared Pages (#13678).
+    let preservedHubGrantorId: string | null = null;
+    if (input.requireActiveHubGrant) {
+      if (!input.oauthHub || input.provider !== 'facebook_page' || input.oauthHub.slug !== 'facebook-page') {
+        throw new DomainError('CHANNEL_HUB_GRANT_NOT_FOUND', 404, 'Không tìm thấy kết nối Facebook OAuth Hub hợp lệ trong tổ chức này');
+      }
+      const candidates = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['connected_by', 'oauth_hub_grantor_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'facebook_page')
+        .where('status', '<>', 'revoked')
+        .where('oauth_hub_slug', '=', input.oauthHub.slug)
+        .where('oauth_hub_connection_id', '=', input.oauthHub.connectionId)
+        .where('oauth_hub_revoke_pending', '=', false)
+        .limit(50)
+        .execute();
+      const activeRows = await filterActiveHubGrantRows(ctx.trx, candidates);
+      if (activeRows.length === 0) {
+        throw new DomainError('CHANNEL_HUB_GRANT_NOT_FOUND', 404, 'Kết nối Facebook OAuth Hub không còn hoạt động trong tổ chức này');
+      }
+      if (!existing) {
+        // Adding a brand-new (not_connected) Page from a Hub grant is strictly limited to the original grantor.
+        if (!activeRows.some((r) => r.oauth_hub_grantor_id === userId)) {
+          throw new DomainError('CHANNEL_HUB_GRANT_NOT_FOUND', 404, 'Chỉ người đã cấp quyền Facebook này mới thêm được Trang mới từ kết nối này');
+        }
+        preservedHubGrantorId = userId;
+      } else {
+        // Reconnecting an existing org Page preserves the original grantor so another admin cannot take it over.
+        preservedHubGrantorId =
+          activeRows.find((r) => r.oauth_hub_grantor_id === userId)?.oauth_hub_grantor_id ??
+          activeRows.find((r) => r.oauth_hub_grantor_id !== null)?.oauth_hub_grantor_id ??
+          null;
+      }
+    }
     const nextHubSlug = isAdProviderId(input.provider) ? null : (input.oauthHub?.slug ?? null);
     const nextHubConnId = isAdProviderId(input.provider) ? null : (input.oauthHub?.connectionId ?? null);
+    const nextHubGrantorId =
+      isAdProviderId(input.provider) || !input.oauthHub
+        ? null
+        : input.requireActiveHubGrant
+          ? preservedHubGrantorId
+          : userId;
     const supersededHub =
       existing &&
       !isAdProviderId(input.provider) &&
@@ -214,6 +259,7 @@ export const channelConnect = defineCommand({
       granted_by_hash: isAdProviderId(input.provider) ? null : (input.grantedByHash ?? null),
       oauth_hub_slug: nextHubSlug,
       oauth_hub_connection_id: nextHubConnId,
+      oauth_hub_grantor_id: nextHubGrantorId,
       oauth_hub_revoke_pending: false,
       oauth_hub_revoke_attempts: 0,
       oauth_hub_revoke_next_at: null,
@@ -327,6 +373,7 @@ export const channelConnect = defineCommand({
         .set({
           oauth_hub_slug: null,
           oauth_hub_connection_id: null,
+          oauth_hub_grantor_id: null,
           oauth_hub_revoke_pending: false,
           oauth_hub_revoke_attempts: 0,
           oauth_hub_revoke_next_at: null,
@@ -354,6 +401,7 @@ async function hubRevokePatchOnClose(
 ): Promise<{
   oauth_hub_slug: string | null;
   oauth_hub_connection_id: string | null;
+  oauth_hub_grantor_id: string | null;
   oauth_hub_revoke_pending: boolean;
   oauth_hub_revoke_attempts: number;
   oauth_hub_revoke_next_at: Date | null;
@@ -361,6 +409,7 @@ async function hubRevokePatchOnClose(
   const cleared = {
     oauth_hub_slug: null,
     oauth_hub_connection_id: null,
+    oauth_hub_grantor_id: null,
     oauth_hub_revoke_pending: false,
     oauth_hub_revoke_attempts: 0,
     oauth_hub_revoke_next_at: null,
@@ -380,6 +429,7 @@ async function hubRevokePatchOnClose(
   return {
     oauth_hub_slug: hubSlug,
     oauth_hub_connection_id: hubConnectionId,
+    oauth_hub_grantor_id: null,
     oauth_hub_revoke_pending: true,
     oauth_hub_revoke_attempts: 0,
     oauth_hub_revoke_next_at: null,
@@ -1857,6 +1907,7 @@ export const channelHubRevokeSettle = defineCommand({
       .set({
         oauth_hub_slug: null,
         oauth_hub_connection_id: null,
+        oauth_hub_grantor_id: null,
         oauth_hub_revoke_pending: false,
         oauth_hub_revoke_attempts: 0,
         oauth_hub_revoke_next_at: null,
@@ -1901,6 +1952,7 @@ export const channelHubRevokeFail = defineCommand({
         .set({
           oauth_hub_slug: null,
           oauth_hub_connection_id: null,
+          oauth_hub_grantor_id: null,
           oauth_hub_revoke_pending: false,
           oauth_hub_revoke_attempts: 0,
           oauth_hub_revoke_next_at: null,
@@ -1931,5 +1983,164 @@ export const channelHubRevokeFail = defineCommand({
   },
 });
 
+export interface ChannelHubFacebookGrant {
+  hubConnectionId: string;
+  sourceConnectionId: string;
+  sourceStatus: 'active' | 'expired' | 'error';
+  grantorUserId: string | null;
+  updatedAt: string;
+}
+
+const HUB_FACEBOOK_GRANTS_MAX = 5;
+
+async function activeHubGrantConnectors(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  userIds: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(userIds)];
+  if (unique.length === 0) return new Set();
+  const { rows } = await sql<{ user_id: string }>`
+    SELECT ludy_kernel.channel_hub_grant_active_user_ids(${unique}::uuid[]) AS user_id`.execute(trx);
+  return new Set(rows.map((r) => r.user_id));
+}
+
+async function filterActiveHubGrantRows<T extends { connected_by: string; oauth_hub_grantor_id: string | null }>(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  rows: readonly T[],
+): Promise<T[]> {
+  if (rows.length === 0) return [];
+  const ids: string[] = [];
+  for (const r of rows) {
+    ids.push(r.connected_by);
+    if (r.oauth_hub_grantor_id !== null) ids.push(r.oauth_hub_grantor_id);
+  }
+  const activeIds = await activeHubGrantConnectors(trx, ids);
+  return rows.filter(
+    (r) => activeIds.has(r.connected_by) && (r.oauth_hub_grantor_id === null || activeIds.has(r.oauth_hub_grantor_id)),
+  );
+}
+
+// Lists the caller org's non-revoked Facebook Page OAuth Hub grants (never returned directly to browsers).
+// Owner/admin human-only: strictly refuses agents, MCP grants, and extension tokens, enforces that the
+// grant's connected_by is still an active non-disabled owner/admin (matching credential_get), and verifies
+// any caller-supplied hubConnectionId or sourceConnectionId belongs to ctx.orgId (#13678).
+export const channelHubFacebookGrants = defineQuery({
+  name: 'kernel.channel.hub_facebook_grants',
+  input: z.strictObject({
+    hubConnectionId: zId.optional(),
+    sourceConnectionId: zId.optional(),
+    // When true alongside sourceConnectionId, include other non-revoked grants of the same org as fallback.
+    includeOrgFallback: z.boolean().optional(),
+  }),
+  access: ADMINS,
+  handler: async (ctx: QueryContext, input): Promise<ChannelHubFacebookGrant[]> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp || ctx.actor.extension) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới quản lý được kết nối Facebook');
+    }
+    const actorUserId = ctx.actor.userId;
+
+    const baseQuery = () =>
+      ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'status', 'connected_by', 'oauth_hub_connection_id', 'oauth_hub_grantor_id', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'facebook_page')
+        .where('status', '<>', 'revoked')
+        .where('oauth_hub_slug', '=', 'facebook-page')
+        .where('oauth_hub_connection_id', 'is not', null)
+        .where('oauth_hub_revoke_pending', '=', false);
+
+    if (input.hubConnectionId) {
+      let query = baseQuery().where('oauth_hub_connection_id', '=', input.hubConnectionId);
+      if (input.sourceConnectionId) {
+        query = query.where('id', '=', input.sourceConnectionId);
+      }
+      const matches = await query
+        .orderBy(sql`status = 'active' desc`)
+        .orderBy('updated_at', 'desc')
+        .limit(50)
+        .execute();
+      const activeMatches = await filterActiveHubGrantRows(ctx.trx, matches);
+      const match =
+        activeMatches.find((r) => r.oauth_hub_grantor_id === actorUserId) ?? activeMatches[0];
+      if (!match || !match.oauth_hub_connection_id) {
+        throw new DomainError('CHANNEL_HUB_GRANT_NOT_FOUND', 404, 'Không tìm thấy kết nối Facebook OAuth Hub hợp lệ trong tổ chức này');
+      }
+      const grantorUserId =
+        activeMatches.find((r) => r.oauth_hub_grantor_id === actorUserId)?.oauth_hub_grantor_id ??
+        activeMatches.find((r) => r.oauth_hub_grantor_id !== null)?.oauth_hub_grantor_id ??
+        null;
+      return [
+        {
+          hubConnectionId: match.oauth_hub_connection_id,
+          sourceConnectionId: match.id,
+          sourceStatus: match.status as ChannelHubFacebookGrant['sourceStatus'],
+          grantorUserId,
+          updatedAt: iso(match.updated_at) ?? '',
+        },
+      ];
+    }
+
+    const results: ChannelHubFacebookGrant[] = [];
+    const indexByHubId = new Map<string, number>();
+    const pushRow = (r: { id: string; status: string; oauth_hub_connection_id: string | null; oauth_hub_grantor_id: string | null; updated_at: Date | string }) => {
+      if (!r.oauth_hub_connection_id) return;
+      const existingIdx = indexByHubId.get(r.oauth_hub_connection_id);
+      if (existingIdx !== undefined) {
+        const current = results[existingIdx]!;
+        if (current.grantorUserId !== actorUserId && r.oauth_hub_grantor_id === actorUserId) {
+          results[existingIdx] = { ...current, grantorUserId: r.oauth_hub_grantor_id };
+        } else if (current.grantorUserId === null && r.oauth_hub_grantor_id !== null) {
+          results[existingIdx] = { ...current, grantorUserId: r.oauth_hub_grantor_id };
+        }
+        return;
+      }
+      indexByHubId.set(r.oauth_hub_connection_id, results.length);
+      results.push({
+        hubConnectionId: r.oauth_hub_connection_id,
+        sourceConnectionId: r.id,
+        sourceStatus: r.status as ChannelHubFacebookGrant['sourceStatus'],
+        grantorUserId: r.oauth_hub_grantor_id,
+        updatedAt: iso(r.updated_at) ?? '',
+      });
+    };
+
+    if (input.sourceConnectionId) {
+      const sourceRow = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'status', 'connected_by', 'oauth_hub_slug', 'oauth_hub_connection_id', 'oauth_hub_grantor_id', 'oauth_hub_revoke_pending', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.sourceConnectionId)
+        .where('provider', '=', 'facebook_page')
+        .where('status', '<>', 'revoked')
+        .executeTakeFirst();
+      if (!sourceRow) {
+        throw new DomainError('CHANNEL_HUB_GRANT_NOT_FOUND', 404, 'Không tìm thấy kết nối Facebook OAuth Hub hợp lệ trong tổ chức này');
+      }
+      if (sourceRow.oauth_hub_slug === 'facebook-page' && sourceRow.oauth_hub_connection_id && !sourceRow.oauth_hub_revoke_pending) {
+        const activeSource = await filterActiveHubGrantRows(ctx.trx, [sourceRow]);
+        if (activeSource.length > 0) {
+          pushRow(sourceRow);
+        }
+      }
+      if (!input.includeOrgFallback) {
+        return results;
+      }
+    }
+
+    const rows = await baseQuery()
+      .orderBy(sql`status = 'active' desc`)
+      .orderBy('updated_at', 'desc')
+      .limit(200)
+      .execute();
+    const activeRows = await filterActiveHubGrantRows(ctx.trx, rows);
+    for (const row of activeRows) {
+      pushRow(row);
+      if (results.length >= HUB_FACEBOOK_GRANTS_MAX) break;
+    }
+    return results;
+  },
+});
+
 export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants];

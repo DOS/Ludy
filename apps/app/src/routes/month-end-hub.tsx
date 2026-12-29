@@ -137,7 +137,8 @@ type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KIND_VALUES)[number];
 
 const LINK_CLASS = 'inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
-function riskBandVariant(band: TaxRiskBandContract): 'success' | 'warning' | 'destructive' {
+function riskBandVariant(band: TaxRiskBandContract): 'success' | 'warning' | 'destructive' | 'secondary' {
+  if (band === 'no_data') return 'secondary';
   if (band === 'low_risk') return 'success';
   if (band === 'needs_review') return 'warning';
   return 'destructive';
@@ -912,6 +913,7 @@ function LySummaryCard({
   filingStatus,
   summaryData,
   aiStatus,
+  isGlobalOrg = false,
   month,
   slug,
   onSelectTab,
@@ -921,23 +923,25 @@ function LySummaryCard({
   filingStatus: TaxFilingLifecycleState | null;
   summaryData: FinanceMonthEndSummaryOut | undefined;
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
+  isGlobalOrg?: boolean | undefined;
   month: string;
   slug: string;
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
+  const isNoData = Boolean(audit && (audit.hasData === false || audit.riskBand === 'no_data'));
   const hasFindings = Boolean(
-    audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
+    !isNoData && audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
   );
-  // Suppress server summaries when a zero-finding scan is truncated so the brief never claims the period is clean or ready to lock.
-  const partialScanClean = decree441Truncated && !hasFindings;
-  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean;
+  // Suppress server summaries when a zero-finding scan is truncated or empty so the brief never claims the period is clean or ready to lock.
+  const partialScanClean = !isNoData && decree441Truncated && !hasFindings;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean && !isNoData;
   const effectiveSummary = aiAllowed ? summaryData : undefined;
   const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
   const fallbackActions = useMemo(
-    () => buildDeterministicMonthEndActions(audit, filingStatus),
-    [audit, filingStatus],
+    () => buildDeterministicMonthEndActions(audit, filingStatus, { isGlobalOrg }),
+    [audit, filingStatus, isGlobalOrg],
   );
 
   const sourceText = aiUsed
@@ -948,19 +952,21 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const baseSummaryText = partialScanClean
-    ? t('fallbackSummaryPartialScan')
-    : aiUsed
-      ? effectiveSummary.summary
-      : effectiveSummary && effectiveSummary.summary.trim().length > 0
+  const baseSummaryText = isNoData
+    ? t('fallbackSummaryNoData')
+    : partialScanClean
+      ? t('fallbackSummaryPartialScan')
+      : aiUsed
         ? effectiveSummary.summary
-        : !hasFindings
-          ? t('fallbackSummaryClean')
-          : t('fallbackSummaryIssues', {
-              high: String(audit?.counts.high ?? 0),
-              medium: String(audit?.counts.medium ?? 0),
-              low: String(audit?.counts.low ?? 0),
-            });
+        : effectiveSummary && effectiveSummary.summary.trim().length > 0
+          ? effectiveSummary.summary
+          : !hasFindings
+            ? t('fallbackSummaryClean')
+            : t('fallbackSummaryIssues', {
+                high: String(audit?.counts.high ?? 0),
+                medium: String(audit?.counts.medium ?? 0),
+                low: String(audit?.counts.low ?? 0),
+              });
 
   const summaryText =
     decree441Truncated && hasFindings
@@ -987,9 +993,15 @@ function LySummaryCard({
           a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0;
         return {
           actionKey: a.actionKey,
-          reason: isPartialScanAction
-            ? t('actionLabels.cit_decree441_partial_scan')
-            : t(`actionLabels.${a.actionKey}`),
+          reason: isNoData
+            ? a.actionKey === 'bank_cash_arap'
+              ? t('actionLabels.no_data_bank')
+              : a.actionKey === 'invoices_vat'
+                ? t('actionLabels.no_data_invoices')
+                : t(`actionLabels.${a.actionKey}`)
+            : isPartialScanAction
+              ? t('actionLabels.cit_decree441_partial_scan')
+              : t(`actionLabels.${a.actionKey}`),
           ...(isPartialScanAction ? { partialScanRiskControlLink: true } : {}),
         };
       });
@@ -1172,6 +1184,53 @@ export function CrossAuditPanel({
           </Button>
         )}
       </div>
+      {audit.hasData === false || audit.riskBand === 'no_data' ? (
+        <div
+          className="space-y-4 rounded-lg border border-border bg-muted/30 p-5"
+          data-testid="cross-audit-no-data"
+        >
+          <Empty title={t('noDataTitle')} hint={t('noDataBody')} />
+          <div className="flex flex-wrap justify-center gap-2">
+            <Link
+              to="/$slug/inbox"
+              params={{ slug }}
+              data-testid="cross-audit-cta-inbox"
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'sm' }),
+                'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+              )}
+            >
+              {t('onboarding.inbox')}
+            </Link>
+            <Link
+              to="/$slug/bank"
+              params={{ slug }}
+              search={{ month }}
+              data-testid="cross-audit-cta-bank"
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'sm' }),
+                'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+              )}
+            >
+              {t('onboarding.bank')}
+            </Link>
+            {!isGlobalOrg && (
+              <Link
+                to="/$slug/portal-invoices"
+                params={{ slug }}
+                search={{ period: month }}
+                data-testid="cross-audit-cta-portal-invoices"
+                className={cn(
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+                )}
+              >
+                {t('onboarding.portalInvoices')}
+              </Link>
+            )}
+          </div>
+        </div>
+      ) : (
       <ul className="divide-y divide-border">
         {audit.pairs.map((pair: TaxRiskPairSummaryContract) => {
           const diff = pairTotalDiffAmount(pair);
@@ -1396,6 +1455,7 @@ export function CrossAuditPanel({
           );
         })}
       </ul>
+      )}
     </Card>
     <TaxRiskExplanationDrawer
       finding={activeFinding}
@@ -3195,48 +3255,61 @@ export function MonthEndHubView({
           label={t('stats.riskScore')}
           value={
             audit ? (
-              <span className="inline-flex flex-wrap items-center gap-2">
-                <span className="font-mono tabular-nums" data-testid="stat-risk-score">
-                  {t('stats.riskScoreValue', { score: String(audit.score) })}
-                </span>
-                {auditDecree441Truncated && audit.riskBand === 'low_risk' ? (
-                  <Badge
-                    variant="warning"
-                    className="accounting-status-badge"
-                    data-testid="stat-risk-band"
-                    data-partial-scan="true"
-                  >
-                    {t('crossAudit.statusPartialScan')}
+              audit.hasData === false || audit.riskBand === 'no_data' ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="font-mono tabular-nums text-muted-foreground" data-testid="stat-risk-score">
+                    {t('stats.riskScoreValue', { score: '--' })}
+                  </span>
+                  <Badge variant="secondary" className="accounting-status-badge" data-testid="stat-risk-band">
+                    {t('riskBand.no_data')}
                   </Badge>
-                ) : (
-                  <>
-                    <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
-                      {t(`riskBand.${audit.riskBand}`)}
+                </span>
+              ) : (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="font-mono tabular-nums" data-testid="stat-risk-score">
+                    {t('stats.riskScoreValue', { score: String(audit.score) })}
+                  </span>
+                  {auditDecree441Truncated && audit.riskBand === 'low_risk' ? (
+                    <Badge
+                      variant="warning"
+                      className="accounting-status-badge"
+                      data-testid="stat-risk-band"
+                      data-partial-scan="true"
+                    >
+                      {t('crossAudit.statusPartialScan')}
                     </Badge>
-                    {auditDecree441Truncated && (
-                      <Badge
-                        variant="warning"
-                        className="accounting-status-badge"
-                        data-testid="stat-risk-partial-scan"
-                        data-partial-scan="true"
-                      >
-                        {t('crossAudit.statusPartialScan')}
+                  ) : (
+                    <>
+                      <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
+                        {t(`riskBand.${audit.riskBand}`)}
                       </Badge>
-                    )}
-                  </>
-                )}
-              </span>
+                      {auditDecree441Truncated && (
+                        <Badge
+                          variant="warning"
+                          className="accounting-status-badge"
+                          data-testid="stat-risk-partial-scan"
+                          data-partial-scan="true"
+                        >
+                          {t('crossAudit.statusPartialScan')}
+                        </Badge>
+                      )}
+                    </>
+                  )}
+                </span>
+              )
             ) : (
               '...'
             )
           }
           hint={
             audit
-              ? t('stats.riskCounts', {
-                  high: String(audit.counts.high),
-                  medium: String(audit.counts.medium),
-                  low: String(audit.counts.low),
-                })
+              ? audit.hasData === false || audit.riskBand === 'no_data'
+                ? t('stats.riskNoDataHint')
+                : t('stats.riskCounts', {
+                    high: String(audit.counts.high),
+                    medium: String(audit.counts.medium),
+                    low: String(audit.counts.low),
+                  })
               : undefined
           }
           onClick={() => setActiveTab('cross_audit')}
@@ -3316,6 +3389,7 @@ export function MonthEndHubView({
         filingStatus={filingStatus}
         summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}
+        isGlobalOrg={isGlobalOrg}
         month={month}
         slug={slug}
         onSelectTab={setActiveTab}

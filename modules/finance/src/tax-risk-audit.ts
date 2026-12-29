@@ -97,7 +97,7 @@ import {
 } from './domain/tax-risk-explanation.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
-import { type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
+import { hasEntityAccountingActivity, type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import { statementsBooks } from './statements-regime.ts';
@@ -2164,6 +2164,7 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     cashThreshold,
     citPair7Facts,
     supplierRisk,
+    hasDbActivity,
   ] = await Promise.all([
     shared ? Promise.resolve(portalCheckFromShared(shared.portalCheck)) : readPortalCheck(ctx, entity, b.month, kind),
     loadVatReport(ctx, b.month, entity),
@@ -2176,6 +2177,10 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     readCashPaymentVouchersAboveThreshold(ctx, entity, b),
     readCitDeductibilityProvisionalFacts(ctx, entity, b, today),
     readSupplierRiskScan(ctx, entity, b, today),
+    hasEntityAccountingActivity(ctx, entity, b, {
+      includePortalLists: true,
+      portalPeriodFilter: portalPeriods(b.month, kind),
+    }),
   ]);
 
   const tie = await vatLedgerTie(
@@ -2232,10 +2237,47 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     unreviewedOffDay = counts.off_day;
   }
 
+  const hasSignalActivity =
+    portalCheck.portalListUploaded ||
+    vatReport.input.documents.length > 0 ||
+    vatReport.output.documents.length > 0 ||
+    vatReport.supplementary.documents.length > 0 ||
+    !money(tie.input.difference).isZero() ||
+    !money(tie.output.difference).isZero() ||
+    bankChecks.length > 0 ||
+    bankMismatchCount > 0 ||
+    balanceBreakCount > 0 ||
+    duplicateLineCount > 0 ||
+    manualBankVoucherCount > 0 ||
+    negCashDays > 0 ||
+    unbookedBankLines > 0 ||
+    unallocatedArApLines > 0 ||
+    openStaffAdvances > 0 ||
+    !money(payrollFacts.account334NetDebit).isZero() ||
+    !money(payrollFacts.account338NetDebit).isZero() ||
+    payrollFacts.pendingPayrollProposals > 0 ||
+    payrollFacts.reversedUnreplacedPayrollRuns > 0 ||
+    stockFacts.hasStockActivity ||
+    stockFacts.stockCloseOpen ||
+    stockFacts.stockPeriodClosed ||
+    cashThreshold.count > 0 ||
+    (citPair7Facts.decree441PurchaseCandidateCount ?? 0) > 0 ||
+    (citPair7Facts.decree441PayrollCandidateCount ?? 0) > 0 ||
+    (citPair7Facts.hasRelatedPartyTransactions &&
+      citPair7Facts.priorDisallowedInterestCarryforward.length > 0) ||
+    supplierRisk.summary.scannedDocumentCount > 0 ||
+    unreviewedDuplicateInvoices > 0 ||
+    unreviewedControlManual > 0 ||
+    unreviewedAmountOutliers > 0 ||
+    unreviewedNewAccounts > 0 ||
+    unreviewedOffDay > 0;
+  const hasData = hasDbActivity || hasSignalActivity;
+
   const evaluated = evaluateTaxRiskAudit({
     month: b.month,
     legalEntityId: entity,
     regime: books.regime,
+    hasData,
     pair1InvoicesVat: {
       portalListUploaded: portalCheck.portalListUploaded,
       missingPortalCount: portalCheck.missingPortalCount,

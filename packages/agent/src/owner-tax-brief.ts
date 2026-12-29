@@ -19,7 +19,7 @@ export type OwnerTaxBriefEntityKind = (typeof OWNER_TAX_BRIEF_ENTITY_KINDS)[numb
 export const OWNER_TAX_BRIEF_REGIMES = ['tt133', 'tt99'] as const;
 export type OwnerTaxBriefRegime = (typeof OWNER_TAX_BRIEF_REGIMES)[number];
 
-export const OWNER_TAX_BRIEF_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk'] as const;
+export const OWNER_TAX_BRIEF_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk', 'no_data'] as const;
 export type OwnerTaxBriefRiskBand = (typeof OWNER_TAX_BRIEF_RISK_BANDS)[number];
 
 export const OWNER_TAX_BRIEF_CONFIRMATION_STATES = ['unconfirmed', 'confirmed', 'invalidated'] as const;
@@ -107,13 +107,16 @@ export function deterministicOwnerTaxBriefFallback(facts: OwnerTaxBriefNoteFacts
           ? 'This period tax brief is currently confirmed against the latest ledger snapshot; please review if additional entries are expected.'
           : 'Please review the deterministic tax payable table below before confirming this period.';
 
-    const riskLine = hasBlockers
-      ? 'Hard audit blockers remain open, so extra step-up verification applies and resolving them first is recommended.'
-      : hasHigh || facts.riskBand === 'high_risk'
-        ? 'High-severity cross-audit items remain open; consider reconciling them before closing the period.'
-        : hasAnyFindings
-          ? 'Minor cross-audit items are open for review before locking the period.'
-          : 'Cross-audit checks are currently clean and ready for owner confirmation.';
+    const riskLine =
+      facts.riskBand === 'no_data'
+        ? 'No accounting data is available for cross-audit checks yet.'
+        : hasBlockers
+          ? 'Hard audit blockers remain open, so extra step-up verification applies and resolving them first is recommended.'
+          : hasHigh || facts.riskBand === 'high_risk'
+            ? 'High-severity cross-audit items remain open; consider reconciling them before closing the period.'
+            : hasAnyFindings
+              ? 'Minor cross-audit items are open for review before locking the period.'
+              : 'Cross-audit checks are currently clean and ready for owner confirmation.';
 
     const taxLine = facts.householdExemptCit
       ? facts.hasTotalPayable
@@ -133,13 +136,16 @@ export function deterministicOwnerTaxBriefFallback(facts: OwnerTaxBriefNoteFacts
         ? 'Bảng tóm tắt thuế kỳ này đã được xác nhận theo sổ sách hiện tại; có thể đối chiếu lại nếu còn chứng từ bổ sung.'
         : 'Vui lòng rà soát bảng thuế phải nộp bên trên trước khi xác nhận kỳ này.';
 
-  const riskLine = hasBlockers
-    ? 'Vẫn còn mục chặn đối chiếu thuế nên cần xác thực bổ sung khi xác nhận, gợi ý xử lý trước khi khóa sổ.'
-    : hasHigh || facts.riskBand === 'high_risk'
-      ? 'Còn phát hiện đối chiếu mức cao cần kiểm tra trước khi khóa sổ kỳ.'
-      : hasAnyFindings
-        ? 'Còn một vài mục đối chiếu mức trung bình hoặc thấp nên rà soát trước khi khóa sổ.'
-        : 'Các cặp đối chiếu thuế hiện đang khớp, có thể xem xét xác nhận kỳ.';
+  const riskLine =
+    facts.riskBand === 'no_data'
+      ? 'Hiện chưa có dữ liệu kế toán để thực hiện đối chiếu thuế.'
+      : hasBlockers
+        ? 'Vẫn còn mục chặn đối chiếu thuế nên cần xác thực bổ sung khi xác nhận, gợi ý xử lý trước khi khóa sổ.'
+        : hasHigh || facts.riskBand === 'high_risk'
+          ? 'Còn phát hiện đối chiếu mức cao cần kiểm tra trước khi khóa sổ kỳ.'
+          : hasAnyFindings
+            ? 'Còn một vài mục đối chiếu mức trung bình hoặc thấp nên rà soát trước khi khóa sổ.'
+            : 'Các cặp đối chiếu thuế hiện đang khớp, có thể xem xét xác nhận kỳ.';
 
   const taxLine = facts.householdExemptCit
     ? facts.hasTotalPayable

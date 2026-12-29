@@ -4,7 +4,7 @@
 // scoped per user + org, keyed strictly by canonical org-relative NavItem.to paths
 // with no artificial item cap.
 import { useCallback, useSyncExternalStore } from 'react';
-import { APPS, type NavItem } from './apps.ts';
+import { APPS, type AppId, type NavItem } from './apps.ts';
 import { fingerprintUserId } from './shell-cache.ts';
 
 export const APP_RAIL_PINS_STORAGE_PREFIX = 'ludy-app-rail-pins-v1:';
@@ -35,6 +35,30 @@ const EMPTY_PINS: readonly NavItem['to'][] = Object.freeze([]);
 export const VALID_PINNABLE_NAV_PATHS: ReadonlySet<string> = new Set(
   APPS.flatMap((app) => app.groups.flatMap((group) => group.items.map((item) => item.to))),
 );
+
+/**
+ * Legacy sub-app pin paths promoted to standalone top-level apps in Model B1 (#13691).
+ * Unconditionally suppressed in `resolvePinnedNavItems` so unpinning a standalone app never
+ * resurrects a stale legacy pin inside the Pinned section, while Business Suite sub-app pins
+ * remain fully pinnable and synced via Postgres.
+ */
+export const PROMOTED_STANDALONE_APP_BY_PIN_PATH: Readonly<Record<string, AppId>> = Object.freeze({
+  '/$slug/mail': 'mail',
+  '/$slug/calendar': 'calendar',
+  '/$slug/meetings': 'meetings',
+  '/$slug/tasks': 'work',
+  '/$slug/notes': 'notes',
+});
+
+export function isPromotedStandalonePinPath(path: unknown): path is NavItem['to'] {
+  return typeof path === 'string' && Object.hasOwn(PROMOTED_STANDALONE_APP_BY_PIN_PATH, path);
+}
+
+export function promotedPinPathsForApp(appId: AppId): NavItem['to'][] {
+  return Object.entries(PROMOTED_STANDALONE_APP_BY_PIN_PATH)
+    .filter(([, id]) => id === appId)
+    .map(([path]) => path as NavItem['to']);
+}
 
 export function isCanonicalPinnablePath(path: unknown): path is NavItem['to'] {
   return typeof path === 'string' && VALID_PINNABLE_NAV_PATHS.has(path);
@@ -330,7 +354,7 @@ export function resolvePinnedNavItems(
   const seen = new Set<string>();
   const resolved: NavItem[] = [];
   for (const path of pinnedPaths) {
-    if (!isCanonicalPinnablePath(path) || seen.has(path)) continue;
+    if (!isCanonicalPinnablePath(path) || isPromotedStandalonePinPath(path) || seen.has(path)) continue;
     const match = byPath.get(path);
     if (match) {
       seen.add(path);
@@ -630,7 +654,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
     const seen = new Set<string>();
     const combined: string[] = [];
     for (const p of [...localPins, ...unknownServerPaths]) {
-      if (seen.has(p)) continue;
+      if (isPromotedStandalonePinPath(p) || seen.has(p)) continue;
       seen.add(p);
       combined.push(p);
       if (combined.length >= maxServerPaths) break;
@@ -700,7 +724,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
 
     onServerData(scope: AppRailPinsScope, scopeKey: string, slug: string, data: AppRailPinSyncSaved): void {
       const state = getState(scopeKey, scope);
-      const unknown = data.pinnedPaths.filter((p) => !isCanonicalPinnablePath(p));
+      const unknown = data.pinnedPaths.filter((p) => !isCanonicalPinnablePath(p) && !isPromotedStandalonePinPath(p));
       state.unknownServerPaths = Array.from(new Set(unknown));
 
       if (state.inFlight) return;
@@ -714,7 +738,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       if (state.dirtyPayload !== null) {
         state.hydrated = true;
         let retryList: NavItem['to'][] = [...normalizePinnedList(state.dirtyPayload)];
-        const dirtyUnknown = state.dirtyPayload.filter((p) => !isCanonicalPinnablePath(p));
+        const dirtyUnknown = state.dirtyPayload.filter((p) => !isCanonicalPinnablePath(p) && !isPromotedStandalonePinPath(p));
         if (state.queuedOps.length > 0) {
           const ops = state.queuedOps.splice(0);
           writeQueuedOps(scope, []);
