@@ -40,7 +40,7 @@ import {
   type DyStaleDealsTriageResult,
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
@@ -253,19 +253,31 @@ export async function triageConversationForInbox(
   };
 
   // Owner Decision A2: strictly internal safe write through Runtime.execute(); ZERO outbound sends.
-  const saved = await runtime.execute<DyConversationTriage>(
-    'crm.dy_cskh.triage_save',
-    {
-      conversationId: source.conversationId,
-      triage,
-      ...(source.inboundHash ? { expectedInboundHash: source.inboundHash } : {}),
-    },
-    { actor, orgId },
-  );
+  let saved: DyConversationTriage;
+  try {
+    saved = await runtime.execute<DyConversationTriage>(
+      'crm.dy_cskh.triage_save',
+      {
+        conversationId: source.conversationId,
+        triage,
+        ...(source.inboundHash ? { expectedInboundHash: source.inboundHash } : {}),
+      },
+      { actor, orgId },
+    );
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'CONVERSATION_TRIAGE_STALE') {
+      return {
+        ai: aiState,
+        persisted: false,
+        triage: source.existingTriage ?? triage,
+      };
+    }
+    throw error;
+  }
 
   return {
     ai: aiState,
-    persisted: true,
+    persisted: saved.triagedAt === triage.triagedAt && saved.lastSeq === triage.lastSeq,
     triage: saved,
   };
 }

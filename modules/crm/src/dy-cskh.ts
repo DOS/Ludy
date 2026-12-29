@@ -483,9 +483,16 @@ export const dyCskhTriageSource = defineQuery({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
 
-    const existingTriage = parseStoredTriage(conv.dy_triage);
-    // Short-circuit on cache hit to avoid unnecessary message/Help Center queries.
-    if (!input.force && existingTriage !== null && existingTriage.lastSeq === conv.last_seq) {
+    const newestRows = await readVisibleInboundMessages(ctx, conv.id);
+    const inboundHash = computeInboundHash(newestRows);
+    const stored = splitStoredTriage(conv.dy_triage);
+    // Cache hit only when both lastSeq and the visible inbound message fingerprint match (repairs legacy rows without inboundHash).
+    if (
+      !input.force &&
+      stored !== null &&
+      stored.triage.lastSeq === conv.last_seq &&
+      stored.inboundHash === inboundHash
+    ) {
       return {
         conversationId: conv.id,
         language: input.locale ?? 'vi',
@@ -495,25 +502,24 @@ export const dyCskhTriageSource = defineQuery({
         channelProvider: conv.provider ?? 'unknown',
         conversationKind: conv.kind,
         hasLinkedParty: conv.party_id !== null,
-        hasMatchedHelpArticle: existingTriage.tags.includes('help-center-match'),
-        existingTriage,
+        hasMatchedHelpArticle: stored.triage.tags.includes('help-center-match'),
+        existingTriage: stored.triage,
         inboundMessages: [],
+        inboundHash,
       };
     }
 
-    const [tenant, gates, newestRows] = await Promise.all([
+    const [tenant, gates] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['slug', 'localization_pack'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow(),
       readAiGates(ctx),
-      readVisibleInboundMessages(ctx, conv.id),
     ]);
 
     const newestInbound = newestRows.map((r) => r.body);
     const inboundMessages = [...newestInbound].reverse();
-    const inboundHash = computeInboundHash(newestRows);
     const matchedArticles =
       newestInbound.length > 0
         ? await retrieveOrgPublishedHelpArticles(ctx, newestInbound, tenant.slug, 1)
@@ -529,7 +535,7 @@ export const dyCskhTriageSource = defineQuery({
       conversationKind: conv.kind,
       hasLinkedParty: conv.party_id !== null,
       hasMatchedHelpArticle: matchedArticles.length > 0,
-      existingTriage,
+      existingTriage: null,
       inboundMessages,
       inboundHash,
     };
@@ -695,7 +701,11 @@ export const dyCskhTriageSave = defineCommand({
       input.expectedInboundHash !== undefined &&
       input.expectedInboundHash !== currentInboundHash
     ) {
-      return stored?.triage ?? normalizedTriage;
+      throw new DomainError(
+        'CONVERSATION_TRIAGE_STALE',
+        409,
+        'Nội dung hội thoại vừa thay đổi, vui lòng thử lại',
+      );
     }
 
     const storedPayload = {

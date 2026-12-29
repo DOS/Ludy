@@ -233,7 +233,11 @@ export function DyTriageBadge({
           conversationId: conversation.id,
           locale: uiLocale,
         });
-        showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
+        if (res.persisted || res.ai === 'cached') {
+          showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
+        } else if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
+          void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, expectedOrg] });
+        }
         return res.triage;
       }
       const res = await dyClient.triageGet({ conversationId: conversation.id });
@@ -257,6 +261,12 @@ export function DyTriageBadge({
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (res, _vars, context) => {
       if (!context || !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      if (!res.persisted) {
+        if (context.org) {
+          void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, context.org] });
+        }
+        return;
+      }
       queryClient.setQueryData(
         ['crm', 'dyCskh', 'triage', orgSlug, conversation.id, conversation.lastSeq, uiLocale],
         res.triage,

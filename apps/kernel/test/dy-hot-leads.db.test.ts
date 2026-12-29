@@ -16,7 +16,8 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { DY_HOT_LEADS_BATCH_MAX, zDyHotLeadsResult, type DyConversationTriage } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { listHotLeadsForInbox } from '../src/dy-cskh-ai.ts';
+import { listHotLeadsForInbox, dyCskhAi, triageConversationForInbox } from '../src/dy-cskh-ai.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -176,17 +177,48 @@ suite('hot leads of the Inbox list (#13721)', () => {
     );
     expect(await o.hot(o.owner, [secondId])).toEqual([]);
 
-    // A stale expectedInboundHash cannot overwrite or restore dy_triage after messages changed.
-    await rt.execute(
-      'crm.dy_cskh.triage_save',
-      {
-        conversationId: secondId,
-        triage: { intent: 'sales_lead', score: 95, tier: 'hot', rationale: 'Stale.', tags: ['sales-lead'], source: 'ai', lastSeq: 2, triagedAt: new Date().toISOString() },
-        expectedInboundHash: '0'.repeat(64),
-      },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
+    // A stale expectedInboundHash is explicitly rejected (409 CONVERSATION_TRIAGE_STALE) and leaves dy_triage untouched.
+    await expect(
+      rt.execute(
+        'crm.dy_cskh.triage_save',
+        {
+          conversationId: secondId,
+          triage: { intent: 'sales_lead', score: 95, tier: 'hot', rationale: 'Stale.', tags: ['sales-lead'], source: 'ai', lastSeq: 2, triagedAt: new Date().toISOString() },
+          expectedInboundHash: '0'.repeat(64),
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONVERSATION_TRIAGE_STALE' });
     expect(await o.hot(o.owner, [secondId])).toEqual([]);
+
+    // Opening the thread without `force` after an in-place edit re-scores and saves a fresh triage instead of returning the stale cache.
+    const editedTriage = await triageConversationForInbox(
+      rt,
+      dyCskhAi(null, new DraftBudget(), new DraftBudget()),
+      o.orgId,
+      asUser(o.owner),
+      { conversationId: id, locale: 'vi' },
+    );
+    expect(editedTriage.persisted).toBe(true);
+    expect(editedTriage.triage.intent).toBe('complaint');
+
+    // A legacy stored dy_triage without inboundHash is also re-scored and repaired on read without `force`.
+    const legacyId = await o.thread(['Shop báo giá giúp mình 30 bộ nhé']);
+    await rows('UPDATE ludy_kernel.conversation SET dy_triage = $3::jsonb WHERE org_id = $1 AND id = $2', [
+      o.orgId,
+      legacyId,
+      JSON.stringify({ intent: 'support', score: 20, tier: 'cold', rationale: 'Legacy.', tags: [], source: 'deterministic', lastSeq: 1, triagedAt: new Date().toISOString() }),
+    ]);
+    const repaired = await triageConversationForInbox(
+      rt,
+      dyCskhAi(null, new DraftBudget(), new DraftBudget()),
+      o.orgId,
+      asUser(o.owner),
+      { conversationId: legacyId, locale: 'vi' },
+    );
+    expect(repaired.persisted).toBe(true);
+    expect(repaired.triage.intent).toBe('pricing_quote');
+    expect((await o.hot(o.owner, [legacyId])).map((l) => l.conversationId)).toEqual([legacyId]);
 
     await o.next(id, 2, 'Hàng giao bị lỗi, mình muốn khiếu nại');
     expect(await o.hot(o.owner, [id])).toEqual([]);

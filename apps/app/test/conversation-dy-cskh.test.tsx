@@ -71,6 +71,7 @@ vi.mock('../src/lib/api.ts', () => ({
   },
   queryClient: {
     setQueryData: vi.fn(),
+    invalidateQueries: vi.fn(),
     setQueriesData: (filters: unknown, updater: (prev: DyHotLead[] | undefined) => DyHotLead[] | undefined) => {
       state.setQueriesDataCalls.push({ filters });
       return updater(state.hotLeads);
@@ -408,7 +409,7 @@ describe('hot leads in the conversation list (#13721)', () => {
       lastSeq: 1,
       triagedAt: '2026-12-28T00:00:00.000Z',
     };
-    state.triageConversation.mockImplementationOnce(async () => ({ triage }));
+    state.triageConversation.mockImplementationOnce(async () => ({ ai: 'used', persisted: true, triage }));
     wrap(<DyTriageBadge conversation={row('a')} canWrite />);
     await (state.queries[0] as { queryFn: () => Promise<unknown> }).queryFn();
     expect(state.setQueriesDataCalls).toHaveLength(1);
@@ -425,7 +426,7 @@ describe('hot leads in the conversation list (#13721)', () => {
     state.triageConversation.mockImplementationOnce(async () => {
       state.org = 'other-org';
       state.orgEpoch = 2;
-      return { triage };
+      return { ai: 'used', persisted: true, triage };
     });
     state.org = 'ludy-shop';
     state.orgEpoch = 1;
