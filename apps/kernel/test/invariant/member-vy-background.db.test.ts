@@ -229,6 +229,9 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // #13619 (Meetings Slice 3, Batch 107 Step 0 on main, mirrors dev Step 0c #13653, ADR-0049): pre-register mcp_sealed_closed for summary_mail_preview and summary_mail_setting; graduated by Batch 107 promotion (#13640).
+  { t: "ludy_meetings.summary_mail_preview", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
+  { t: "ludy_meetings.summary_mail_setting", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -431,6 +434,9 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // #13619 (Meetings Slice 3, Batch 107 Step 0 on main, mirrors dev Step 0c #13653, ADR-0049): pre-register member_vy_sealed_closed for summary_mail_preview and summary_mail_setting; graduated by Batch 107 promotion (#13640).
+  { t: "ludy_meetings.summary_mail_preview", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
+  { t: "ludy_meetings.summary_mail_setting", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
