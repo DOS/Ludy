@@ -284,6 +284,7 @@ export interface CoworkerChatPanelProps {
   /** Hides the inline thread selector bar & new-thread CTA (e.g. when VyLeftSidebar owns thread navigation). */
   hideThreadBar?: boolean | undefined;
   onReadyChange?: ((isReady: boolean) => void) | undefined;
+  onLoadingChange?: ((isLoading: boolean) => void) | undefined;
   onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
   onAttachmentsStateChange?: ((state: VyAttachmentBridgeState) => void) | undefined;
   onSubmitFailed?: ((text: string) => void) | undefined;
@@ -326,6 +327,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onThreadsChange,
   hideThreadBar = false,
   onReadyChange,
+  onLoadingChange,
   onStreamingChange,
   onAttachmentsStateChange,
   onSubmitFailed,
@@ -412,6 +414,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const threadSelectedAtRef = useRef(0);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
+  const onLoadingChangeRef = useRef(onLoadingChange);
+  useEffect(() => {
+    onLoadingChangeRef.current = onLoadingChange;
+  }, [onLoadingChange]);
   const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
   onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
   const onAttachmentsStateChangeRef = useRef(onAttachmentsStateChange);
@@ -1940,6 +1946,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   };
 
   const isReady = status === 'ready' && coworkersQuery.data?.enabled === true;
+  const isChatLoading = status === 'loading' && !coworkersQuery.isError && canQueryCoworkers;
   const hasBusyAttachments = pendingAttachments.some((item) => item.status === 'uploading' || item.status === 'pending');
   const hasReadyAttachments = pendingAttachments.some(
     (item) => item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
@@ -1952,6 +1959,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useEffect(() => {
     onReadyChange?.(isReady);
   }, [isReady, onReadyChange]);
+
+  useEffect(() => {
+    onLoadingChangeRef.current?.(isChatLoading);
+  }, [isChatLoading]);
 
   useEffect(() => {
     onStreamingChange?.(isStreaming);

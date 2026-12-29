@@ -31,6 +31,7 @@
   .ludy-thread-header-row {
     flex-direction: column;
     align-items: stretch;
+    height: auto;
   }
 
   .ludy-thread-actions {
