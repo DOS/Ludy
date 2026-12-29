@@ -369,22 +369,25 @@ export function extractCoworkerSegment(
     return extractCoworkerPrompt(body, coworkerKey, customNames, excludeNames);
   }
 
-  interface MentionGroup {
-    keys: Set<MessengerCoworkerKey>;
-    prevGroupEnd: number;
-    firstSpanStart: number;
-    lastSpanEnd: number;
-    nextGroupStart: number;
-  }
-
-  const groups: MentionGroup[] = [];
+  const segments: string[] = [];
   let groupStartIdx = 0;
+  let prevGroupHasTrailing = false;
   while (groupStartIdx < allSpans.length) {
     const firstSpan = allSpans[groupStartIdx]!;
+    const prevSpan = groupStartIdx > 0 ? allSpans[groupStartIdx - 1] : undefined;
+    const prevGroupEnd = prevSpan ? prevSpan.end : 0;
+    const leadingCleaned = cleanSegmentText(nfc.slice(prevGroupEnd, firstSpan.start));
+    const hasUnclaimedLeading = !prevGroupHasTrailing && !isTrivialTrailingText(leadingCleaned);
+
     const keys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
     while (groupEndIdx + 1 < allSpans.length) {
       const gap = nfc.slice(allSpans[groupEndIdx]!.end, allSpans[groupEndIdx + 1]!.start);
+      // Do not merge across a clause boundary (semicolon or newline) when this group already has
+      // unclaimed leading text, so the leading instruction cannot bleed into the next mention.
+      if (hasUnclaimedLeading && /[;\n]/.test(gap)) {
+        break;
+      }
       if (isConnectorOnlySegment(cleanSegmentText(gap))) {
         groupEndIdx += 1;
         keys.add(allSpans[groupEndIdx]!.key);
@@ -392,34 +395,18 @@ export function extractCoworkerSegment(
       }
       break;
     }
-    const lastSpan = allSpans[groupEndIdx]!;
-    const prevSpan = groupStartIdx > 0 ? allSpans[groupStartIdx - 1] : undefined;
-    const nextSpan = allSpans[groupEndIdx + 1];
-    groups.push({
-      keys,
-      prevGroupEnd: prevSpan ? prevSpan.end : 0,
-      firstSpanStart: firstSpan.start,
-      lastSpanEnd: lastSpan.end,
-      nextGroupStart: nextSpan ? nextSpan.start : nfc.length,
-    });
-    groupStartIdx = groupEndIdx + 1;
-  }
 
-  const segments: string[] = [];
-  let prevGroupHasTrailing = false;
-  for (let groupIdx = 0; groupIdx < groups.length; groupIdx += 1) {
-    const group = groups[groupIdx]!;
-    const trailingRaw = nfc.slice(group.lastSpanEnd, group.nextGroupStart);
-    const trailingCleaned = cleanSegmentText(trailingRaw);
+    const lastSpan = allSpans[groupEndIdx]!;
+    const nextSpan = allSpans[groupEndIdx + 1];
+    const nextGroupStart = nextSpan ? nextSpan.start : nfc.length;
+    const trailingCleaned = cleanSegmentText(nfc.slice(lastSpan.end, nextGroupStart));
     const hasTrailing = !isTrivialTrailingText(trailingCleaned);
 
-    if (group.keys.has(coworkerKey)) {
-      if (groupIdx === 0) {
+    if (keys.has(coworkerKey)) {
+      if (groupStartIdx === 0) {
         // Always keep any non-trivial leading instruction before the first mention group even when
         // trailing text (such as "ngay nhé", "gấp", or "xử lý ngay") follows it.
-        const leadingRaw = nfc.slice(0, group.firstSpanStart);
-        const leadingCleaned = cleanSegmentText(leadingRaw);
-        if (!isTrivialTrailingText(leadingCleaned)) {
+        if (hasUnclaimedLeading) {
           segments.push(leadingCleaned);
         }
         if (hasTrailing) {
@@ -427,16 +414,13 @@ export function extractCoworkerSegment(
         }
       } else if (hasTrailing) {
         segments.push(trailingCleaned);
-      } else if (!prevGroupHasTrailing) {
-        const leadingRaw = nfc.slice(group.prevGroupEnd, group.firstSpanStart);
-        const leadingCleaned = cleanSegmentText(leadingRaw);
-        if (!isTrivialTrailingText(leadingCleaned)) {
-          segments.push(leadingCleaned);
-        }
+      } else if (hasUnclaimedLeading) {
+        segments.push(leadingCleaned);
       }
     }
 
     prevGroupHasTrailing = hasTrailing;
+    groupStartIdx = groupEndIdx + 1;
   }
 
   if (segments.length > 0) {

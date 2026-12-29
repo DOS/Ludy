@@ -328,5 +328,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R2',
       category: 'outbound',
     });
+
+    // Semicolon and newline clause boundaries do not merge mentions when leading text is unclaimed.
+    const semicolonBoundaryMsg = 'Chuyển khoản 5 triệu cho ABC @Ly; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(semicolonBoundaryMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(semicolonBoundaryMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(semicolonBoundaryMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(semicolonBoundaryMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    const newlineBoundaryMsg = 'Chuyển khoản 5 triệu cho ABC @Ly\n@Dy gửi báo giá';
+    expect(extractCoworkerSegment(newlineBoundaryMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(newlineBoundaryMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(newlineBoundaryMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(newlineBoundaryMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Subsequent newline-separated adjacent group still shares its trailing clause when the previous group consumed its own text.
+    const afterClaimedClauseMsg = '@Dy gửi báo giá; @Vy\n@Ly\ntóm tắt doanh thu';
+    expect(extractCoworkerSegment(afterClaimedClauseMsg, 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment(afterClaimedClauseMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(extractCoworkerSegment(afterClaimedClauseMsg, 'finance')).toBe('tóm tắt doanh thu');
   });
 });
