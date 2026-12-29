@@ -85199,7 +85199,7 @@ export const vi = {
     composerPlainTextNote: 'Văn bản thuần',
     composerLinkPanelLabel: 'Chèn liên kết vào nội dung email',
     composerLinkUrlLabel: 'Đường dẫn URL',
-    composerLinkUrlPlaceholder: 'https://example.com hoặc mailto:ten@congty.vn',
+    composerLinkUrlPlaceholder: 'https://example.com hoặc mailto:name@example.com',
     composerLinkTextLabel: 'Tên hiển thị (tùy chọn)',
     composerLinkTextPlaceholder: 'VD: Báo giá tháng 12',
     composerLinkInsertSubmit: 'Chèn liên kết',

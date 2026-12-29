@@ -86,14 +86,14 @@ describe('mail-composer-format helpers (#13883)', () => {
       url: 'http://example.com/docs?a=1',
       protocol: 'http:',
     });
-    expect(validateMailLinkUrl('mailto:sales@ludy.vn')).toEqual({
+    expect(validateMailLinkUrl('mailto:sales@example.com')).toEqual({
       ok: true,
-      url: 'mailto:sales@ludy.vn',
+      url: 'mailto:sales@example.com',
       protocol: 'mailto:',
     });
-    expect(validateMailLinkUrl('mailto:sales@ludy.vn?subject=Hello%20World')).toEqual({
+    expect(validateMailLinkUrl('mailto:sales@example.com?subject=Hello%20World')).toEqual({
       ok: true,
-      url: 'mailto:sales@ludy.vn?subject=Hello%20World',
+      url: 'mailto:sales@example.com?subject=Hello%20World',
       protocol: 'mailto:',
     });
 
@@ -151,11 +151,11 @@ describe('mail-composer-format helpers (#13883)', () => {
       ok: false,
       reason: 'control_chars',
     });
-    expect(validateMailLinkUrl('mailto:sales@ludy.vn?subject=a\u2028b')).toEqual({
+    expect(validateMailLinkUrl('mailto:sales@example.com?subject=a\u2028b')).toEqual({
       ok: false,
       reason: 'control_chars',
     });
-    expect(validateMailLinkUrl('mailto:sales@ludy.vn?subject=a\u00a0b')).toEqual({
+    expect(validateMailLinkUrl('mailto:sales@example.com?subject=a\u00a0b')).toEqual({
       ok: false,
       reason: 'control_chars',
     });
@@ -187,13 +187,13 @@ describe('mail-composer-format helpers (#13883)', () => {
     expect(bareUrl.text).toBe('Link: https://ludy.vn/');
 
     const matchingMailto = insertPlainTextLink(
-      'sales@ludy.vn',
+      'sales@example.com',
       0,
-      13,
-      'mailto:sales@ludy.vn',
-      'sales@ludy.vn',
+      17,
+      'mailto:sales@example.com',
+      'sales@example.com',
     );
-    expect(matchingMailto.text).toBe('mailto:sales@ludy.vn');
+    expect(matchingMailto.text).toBe('mailto:sales@example.com');
   });
 
   it('toggles plain-text bulleted and numbered lists across lines and respects trailing newlines', () => {
@@ -366,7 +366,7 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
     }
 
     const textarea = container.querySelector('textarea[data-testid="mail-composer-body-input"]')!;
-    setNodeSelection(textarea, 0, textarea.value.length);
+    setNodeSelection(textarea, 0, SAMPLE_DRAFT.bodyText.length);
 
     await act(async () => {
       clickNode(container.querySelector('button[data-testid="mail-composer-bullet-list-btn"]')!);

@@ -2435,8 +2435,27 @@ export function MailPage() {
             attachments: mergedSessionAttachments,
           });
           // Upload RPC already succeeded and persisted to server draft state; report 'uploaded'
-          // even if the user switched sessions so callers never flag a completed file as missing.
-          if (sessionId !== composerSessionIdRef.current) return 'uploaded';
+          // even if the user switched sessions so callers never flag a completed file as missing,
+          // and clear any parked failure entry for this exact file on the draft.
+          if (sessionId !== composerSessionIdRef.current) {
+            const draftKey = attachmentStashKey(messageId, null);
+            const mbKey = attachmentStashKey(null, activeMailboxId);
+            for (const key of [draftKey, mbKey]) {
+              if (!key) continue;
+              const parked = parkedAttachmentFailuresRef.current.get(key);
+              if (!parked) continue;
+              const nextParked = clearSessionAttachmentFailure(parked, parked.sessionId, file);
+              if (nextParked) {
+                parkedAttachmentFailuresRef.current.set(key, nextParked);
+              } else {
+                parkedAttachmentFailuresRef.current.delete(key);
+              }
+            }
+            if (latestDraftRef.current?.draftId === messageId) {
+              clearAttachmentErrorForFile(composerSessionIdRef.current, file);
+            }
+            return 'uploaded';
+          }
           if (latestDraftRef.current) {
             const hasAtt = latestDraftRef.current.attachments.some(
               (a) => a.id === uploadedAttachment.id,

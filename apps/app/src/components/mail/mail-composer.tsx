@@ -97,7 +97,7 @@ const DEFAULT_COMPOSER_LABELS: MailComposerLabels = {
   plainTextNote: 'Văn bản thuần',
   linkPanelLabel: 'Chèn liên kết vào nội dung email',
   linkUrlLabel: 'Đường dẫn URL',
-  linkUrlPlaceholder: 'https://example.com hoặc mailto:ten@congty.vn',
+  linkUrlPlaceholder: 'https://example.com hoặc mailto:name@example.com',
   linkTextLabel: 'Tên hiển thị (tùy chọn)',
   linkTextPlaceholder: 'VD: Báo giá tháng 12',
   linkInsertSubmit: 'Chèn liên kết',
@@ -434,7 +434,7 @@ export function MailComposer({
 
   const applyBodyEdit = (edit: TextEditResult) => {
     const el = bodyTextareaRef.current;
-    const previous = el?.value ?? bodyText;
+    const previous = bodyText;
     let appliedViaExec = false;
 
     if (
@@ -481,7 +481,7 @@ export function MailComposer({
   const handleApplyList = (kind: 'bullet' | 'number') => {
     if (readOnly || sending) return;
     const el = bodyTextareaRef.current;
-    const current = el?.value ?? bodyText;
+    const current = bodyText;
     const start = typeof el?.selectionStart === 'number' ? el.selectionStart : current.length;
     const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
     const edit = applyPlainTextList(current, start, end, kind);
@@ -491,7 +491,7 @@ export function MailComposer({
   const openLinkPanel = () => {
     if (readOnly || sending) return;
     const el = bodyTextareaRef.current;
-    const current = el?.value ?? bodyText;
+    const current = bodyText;
     const start = typeof el?.selectionStart === 'number' ? el.selectionStart : current.length;
     const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
     pendingSelectionRef.current = { start, end };
@@ -545,7 +545,7 @@ export function MailComposer({
       return;
     }
     const { start, end } = pendingSelectionRef.current;
-    const current = bodyTextareaRef.current?.value ?? bodyText;
+    const current = bodyText;
     const edit = insertPlainTextLink(current, start, end, validation.url, linkLabelInput);
     setLinkPanelOpen(false);
     setLinkUrlInput('');
