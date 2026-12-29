@@ -503,6 +503,38 @@ export function notificationAppsIn(items: readonly { kind: string }[], activeApp
   return APP_FILTER_ORDER.filter((app) => present.has(app));
 }
 
+export interface NotificationKindAppGroup {
+  app: NotificationAppFilter;
+  kinds: KnownNotificationKind[];
+}
+
+/** Group muteable notification kinds by their canonical app bucket for inline popover preferences. */
+export function groupNotificationKindsByApp(kinds: readonly KnownNotificationKind[]): NotificationKindAppGroup[] {
+  const buckets = new Map<NotificationAppFilter, KnownNotificationKind[]>();
+  for (const kind of kinds) {
+    const app = notificationApp(kind);
+    const list = buckets.get(app);
+    if (list) list.push(kind);
+    else buckets.set(app, [kind]);
+  }
+  const groups: NotificationKindAppGroup[] = [];
+  for (const app of APP_FILTER_ORDER) {
+    const groupKinds = buckets.get(app);
+    if (groupKinds && groupKinds.length > 0) groups.push({ app, kinds: groupKinds });
+  }
+  return groups;
+}
+
+/** Compute the updated muted list by applying per-kind desired mute booleans without clobbering unrelated kinds. */
+export function applyMutedChanges(current: readonly string[], changes: ReadonlyMap<string, boolean>): string[] {
+  const next = new Set(current);
+  for (const [kind, isMuted] of changes) {
+    if (isMuted) next.add(kind);
+    else next.delete(kind);
+  }
+  return [...next].sort();
+}
+
 /** Filter notification items by read status and optional app filter while preserving newest-first order. */
 export function filterNotifications<T extends { kind: string; read: boolean }>(
   items: readonly T[],
