@@ -358,8 +358,12 @@ export function EInvoiceConnectionsCard({
   // No provider on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !einvoiceCardShown(offered, list)) return null;
 
-  const activeCount = list.filter((c) => c.status === 'active' && c.statusReason !== 'owner_left').length;
-  const attentionCount = list.filter((c) => c.status !== 'active' || c.statusReason === 'owner_left').length;
+  const needsAttention = (c: EInvoiceConnection) =>
+    c.status !== 'active' ||
+    c.statusReason === 'owner_left' ||
+    (c.lastTestState !== null && c.lastTestState !== 'works' && c.lastTestState !== 'signing_needs_person');
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
   const summaryStatusLabel = loading
     ? undefined
     : failure

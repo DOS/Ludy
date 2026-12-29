@@ -326,8 +326,10 @@ export function MisaAmisConnectionsCard({
   const free = connectableEntities(entities.data ?? [], list);
   const cardTitle = both ? t('titleBoth') : t('title');
   const cardIntro = both ? t('introBoth') : t('intro');
-  const activeCount = list.filter((c) => c.status === 'active').length;
-  const attentionCount = list.filter((c) => c.status !== 'active').length;
+  const needsAttention = (c: MisaAmisConnection) =>
+    c.status !== 'active' || (c.lastTestState !== null && c.lastTestState !== 'works');
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
   const summaryStatusLabel = loading
     ? undefined
     : failure

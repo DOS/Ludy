@@ -528,13 +528,15 @@ export function MarketplaceConnectionsCard({
   // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
   const now = new Date();
-  const activeCount = list.filter((c) => c.status === 'active').length;
-  const attentionCount = list.filter(
-    (c) =>
-      c.status !== 'active' ||
-      reauthorizeNotice(c, now) !== null ||
-      renewalFailingKey(c, canAuthorize(c, adapters)) !== null,
-  ).length;
+  const needsAttention = (c: MarketplaceConnection) =>
+    c.status !== 'active' ||
+    (c.lastTestState !== null && c.lastTestState !== 'works') ||
+    (c.lastPollState !== null && c.lastPollState !== 'ok') ||
+    Boolean(c.lastIncomePollState && c.lastIncomePollState !== 'ok') ||
+    reauthorizeNotice(c, now) !== null ||
+    renewalFailingKey(c, canAuthorize(c, adapters)) !== null;
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
   const summaryStatusLabel = loading
     ? undefined
     : failure

@@ -58,7 +58,7 @@ export function CqtEInvoiceVisualRenderer({
     preview.invoiceTitle?.trim() ||
     (formCode === '1'
       ? t('cqtVisualTitle')
-      : formCode === '2' || formCode === '7'
+      : formCode === '2'
         ? t('cqtSalesInvoiceTitle')
         : t('cqtGenericInvoiceTitle'));
 

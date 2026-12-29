@@ -1040,8 +1040,11 @@ export function BankFeedsCard({
   const failure = connections.error ?? accounts.error ?? chart.error ?? entities.error;
   // Read again only what failed, so the retry does not refetch what is already shown.
   const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
-  const activeCount = scopedConnections.filter((c) => c.status === 'active').length;
-  const attentionCount = scopedConnections.filter((c) => c.status !== 'active').length;
+  const needsAttention = (c: Connection) =>
+    c.status !== 'active' ||
+    mappedOf(scopedAccounts, c.id).some((a) => a.lastPull !== null && a.lastPull.outcome !== 'ok');
+  const attentionCount = scopedConnections.filter(needsAttention).length;
+  const activeCount = scopedConnections.filter((c) => !needsAttention(c)).length;
   const summaryStatusLabel = loading
     ? undefined
     : failure

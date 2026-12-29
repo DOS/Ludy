@@ -231,19 +231,19 @@ describe('Wave 39-1 IntegrationSummaryCard & IntegrationConfigDrawer (#13829)', 
     expect(bankHtml).toContain('1 kết nối cần xử lý');
     expect(bankHtml).not.toContain('Chưa có kết nối nào');
 
-    const expiredMisa: MisaAmisConnection = {
+    const failedTestMisa: MisaAmisConnection = {
       id: 'm-exp',
       product: 'amis',
       connectionId: 'c-exp',
       legalEntityId: 'e1',
       displayName: 'MISA AMIS',
-      status: 'error',
+      status: 'active',
       connectedAt: AT,
       lastTestState: 'wrong_credentials',
       lastTestedAt: AT,
     };
     qc.setQueryData(['misaAmis', 'status'], { offered: true, pushOffered: false, aspOffered: false, aspPushOffered: false });
-    qc.setQueryData(['misaAmis', 'connections', 'list'], [expiredMisa]);
+    qc.setQueryData(['misaAmis', 'connections', 'list'], [failedTestMisa]);
 
     const misaHtml = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
@@ -255,6 +255,7 @@ describe('Wave 39-1 IntegrationSummaryCard & IntegrationConfigDrawer (#13829)', 
     expect(misaHtml).toContain('data-testid="misa-summary-card"');
     expect(misaHtml).toContain('1 kết nối cần xử lý');
     expect(misaHtml).not.toContain('Chưa có kết nối nào');
+    expect(misaHtml).not.toContain('1 kết nối đang hoạt động');
   });
 
   it('wires slide-over drawer triggers across all 5 integration screens with motion-reduce safety', () => {
@@ -311,6 +312,16 @@ describe('Wave 39-1 CqtEInvoiceVisualRenderer (#13829)', () => {
     );
     expect(template2Html).toContain('HÓA ĐƠN BÁN HÀNG');
     expect(template2Html).not.toContain('HÓA ĐƠN GIÁ TRỊ GIA TĂNG');
+
+    const template7Html = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <OrgCurrencyProvider currency="VND">
+          <CqtEInvoiceVisualRenderer preview={{ ...basePreview, formCode: '7', series: '7C26TAA' }} />
+        </OrgCurrencyProvider>
+      </IntlProvider>,
+    );
+    expect(template7Html).toContain('HÓA ĐƠN ĐIỆN TỬ');
+    expect(template7Html).not.toContain('HÓA ĐƠN BÁN HÀNG');
   });
 
   it('renders CQT invoice fields, discounts, VAT breakdown, and signature safely via JSX text nodes', () => {
