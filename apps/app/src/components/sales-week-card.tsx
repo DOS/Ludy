@@ -37,6 +37,7 @@ function hasAnyWeeklyActivity(summary: SalesWeekSummary): boolean {
     summary.deliveries.delivered > 0 ||
     summary.deliveries.failed > 0 ||
     summary.support.inquiries > 0 ||
+    summary.support.partial ||
     summary.openDealsByStage.some((s) => s.count > 0) ||
     summary.staleDeals.length > 0
   );
@@ -175,7 +176,7 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
                 </dd>
               </div>
 
-              {summary.support.inquiries > 0 && (
+              {(summary.support.inquiries > 0 || summary.support.partial) && (
                 <div className="col-span-2 sm:col-span-3 lg:col-span-5" data-testid="sales-week-support">
                   <dt className="text-xs text-subtle-foreground">{t('tiles.support')}</dt>
                   <dd className="font-mono tabular-nums text-foreground">

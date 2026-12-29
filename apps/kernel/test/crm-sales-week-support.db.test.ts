@@ -188,6 +188,28 @@ suite('weekly sales summary: customer care (#13654)', () => {
     // A resent reply keeps its first attempt's time: it answers, and its time stays out of the median.
     await o.thread(o.facebook, [{ dir: 'in', at: '2026-12-01T06:00:00Z' }, { dir: 'out', at: '2026-12-01T06:01:00Z', attempt: 2 }]);
     expect(await o.support()).toEqual({ inquiries: 5, answered: 4, waiting: 1, medianReplyMinutes: 30, partial: false });
+    // A late-synced reply dated before the previous customer message does not split one waiting turn into two (#13694).
+    await o.thread(o.facebook, [
+      { dir: 'in', at: '2026-12-02T10:00:00Z' },
+      { dir: 'out', at: '2026-12-02T09:59:00Z' },
+      { dir: 'in', at: '2026-12-02T10:01:00Z' },
+    ]);
+    expect(await o.support()).toEqual({ inquiries: 6, answered: 4, waiting: 2, medianReplyMinutes: 30, partial: false });
+    // A reply dated between the two customer messages still ends the first turn and starts a second inquiry (30 min keeps median at 30).
+    await o.thread(o.facebook, [
+      { dir: 'in', at: '2026-12-02T11:00:00Z' },
+      { dir: 'out', at: '2026-12-02T11:30:00Z' },
+      { dir: 'in', at: '2026-12-02T11:35:00Z' },
+    ]);
+    expect(await o.support()).toEqual({ inquiries: 8, answered: 5, waiting: 3, medianReplyMinutes: 30, partial: false });
+    // Late-synced reply dated between two earlier messages does not hide a newer unanswered turn (#13694).
+    await o.thread(o.facebook, [
+      { dir: 'in', at: '2026-12-02T12:00:00Z' },
+      { dir: 'in', at: '2026-12-02T12:05:00Z' },
+      { dir: 'out', at: '2026-12-02T12:03:00Z' },
+      { dir: 'in', at: '2026-12-02T12:06:00Z' },
+    ]);
+    expect(await o.support()).toEqual({ inquiries: 10, answered: 6, waiting: 4, medianReplyMinutes: 30, partial: false });
   }, 60_000);
 
   it('keeps to the Vietnam week, and an answer after it still counts', async () => {

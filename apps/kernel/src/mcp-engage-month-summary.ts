@@ -783,9 +783,20 @@ function careFieldOf(cleaned: string, idx: number, rawLen: number): SalesWeekCar
   const cut = /[,;:.()/\n\d]|(?<![\p{L}\p{N}_])(?:và|cùng|còn|nhưng|and|but)(?![\p{L}\p{N}_])/iu;
   const after = cleaned.slice(idx + rawLen, idx + rawLen + 40).split(cut)[0] ?? '';
   if (/^\s*(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(after)) return 'medianReplyMinutes';
-  if (!/^\s*(?:(?:lượt|luot|khách(?: hàng)?|khach(?: hang)?|người|nguoi|hội thoại|hoi thoai|customers?)\s*)*$/iu.test(after)) return careFieldOfWords(after);
-  const before = cleaned.slice(Math.max(0, idx - 32), idx).replace(/:\s*$/, ' ').split(new RegExp(cut.source, 'giu')).at(-1) ?? '';
-  return careFieldOfWords(before);
+  const beforeField = (): SalesWeekCareField | null => {
+    const before = cleaned.slice(Math.max(0, idx - 32), idx).replace(/:\s*$/, ' ').split(new RegExp(cut.source, 'giu')).at(-1) ?? '';
+    return careFieldOfWords(before);
+  };
+  if (/^\s*(?:(?:lượt|luot|khách(?: hàng)?|khach(?: hang)?|người|nguoi|hội thoại|hoi thoai|customers?)\s*)*$/iu.test(after)) {
+    return beforeField();
+  }
+  const afterField = careFieldOfWords(after);
+  // "Đã trả lời 10 lượt khách nhắn" and "Chờ trả lời 2 lượt khách nhắn" name the action before the number (#13694).
+  if (afterField === 'inquiries') {
+    const preceding = beforeField();
+    if (preceding === 'answered' || preceding === 'waiting') return preceding;
+  }
+  return afterField;
 }
 
 function inferSalesWeekField(

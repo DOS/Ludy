@@ -491,17 +491,57 @@ export async function loadSalesWeekSummary(
           AND e.platform_removed_at IS NULL
           AND e.hidden_at IS NULL
       ) m
+      -- Order turns by effective time (at, seq) with separate top-1 inbound/outbound branches.
+      -- Direct messages and outbound email replies use conversation_message_recent_idx (sent_at);
+      -- an inbound email received_at index is tracked separately to keep this hotfix migration-free (#13694).
       LEFT JOIN LATERAL (
-        SELECT p.direction
-        FROM ludy_kernel.conversation_message p
-        WHERE p.org_id = m.org_id
-          AND p.conversation_id = m.conversation_id
-          AND p.seq < m.seq
-          AND (
-            (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
-            OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
+        SELECT sub.direction
+        FROM (
+          (
+            SELECT p.direction, p.sent_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'direct'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND (p.sent_at, p.seq) < (m.at, m.seq)
+              AND (
+                (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
+                OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
+              )
+            ORDER BY p.sent_at DESC, p.seq DESC
+            LIMIT 1
           )
-        ORDER BY p.seq DESC
+          UNION ALL
+          (
+            SELECT p.direction, p.received_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'email'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND p.direction = 'in'
+              AND NOT p.from_bot
+              AND p.platform_removed_at IS NULL
+              AND p.hidden_at IS NULL
+              AND (p.received_at, p.seq) < (m.at, m.seq)
+            ORDER BY p.received_at DESC, p.seq DESC
+            LIMIT 1
+          )
+          UNION ALL
+          (
+            SELECT p.direction, p.sent_at AS at, p.seq
+            FROM ludy_kernel.conversation_message p
+            WHERE r.kind = 'email'
+              AND p.org_id = m.org_id
+              AND p.conversation_id = m.conversation_id
+              AND p.direction = 'out'
+              AND NOT p.is_auto_reply
+              AND p.send_state = 'sent'
+              AND (p.sent_at, p.seq) < (m.at, m.seq)
+            ORDER BY p.sent_at DESC, p.seq DESC
+            LIMIT 1
+          )
+        ) sub
+        ORDER BY sub.at DESC, sub.seq DESC
         LIMIT 1
       ) prev ON true
       LEFT JOIN LATERAL (
@@ -509,12 +549,11 @@ export async function loadSalesWeekSummary(
         FROM ludy_kernel.conversation_message o
         WHERE o.org_id = m.org_id
           AND o.conversation_id = m.conversation_id
-          AND o.seq > m.seq
           AND o.direction = 'out'
           AND NOT o.is_auto_reply
           AND o.send_state = 'sent'
-          AND o.sent_at >= m.at
-        ORDER BY o.seq ASC
+          AND (o.sent_at, o.seq) > (m.at, m.seq)
+        ORDER BY o.sent_at ASC, o.seq ASC
         LIMIT 1
       ) a ON true
       WHERE r.intent IS DISTINCT FROM 'spam'

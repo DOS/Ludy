@@ -36,7 +36,12 @@ function freshUuid(): string {
 export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.externalGuestApproval');
   const queryClient = useQueryClient();
-  const [sentCount, setSentCount] = useState<number | null>(null);
+  const [sendOutcome, setSendOutcome] = useState<{
+    factsKey: string;
+    queued: number;
+    suppressed: number;
+    attemptedEmails: readonly string[];
+  } | null>(null);
   const [confirmUnpublished, setConfirmUnpublished] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
   const [staleRefreshed, setStaleRefreshed] = useState(false);
@@ -82,31 +87,42 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
     mutationFn: async () => {
       if (!draft || recipientEmails.length === 0) return null;
       if (needsUnpublishedTick && !confirmUnpublished) return null;
-      return client.meetings.followup.send({
+      const factsKey = draft.factsKey;
+      const attemptedEmails = [...recipientEmails];
+      const result = await client.meetings.followup.send({
         meetingId,
         idempotencyKey: getAttemptKey(),
         style: 'structured',
         stage,
-        factsKey: draft.factsKey,
+        factsKey,
         subject: draft.words.subject,
         greeting: draft.words.greeting,
         lead: draft.words.lead,
         closing: draft.words.closing,
         confirmUnpublished: needsUnpublishedTick ? confirmUnpublished : false,
-        recipients: recipientEmails,
+        recipients: attemptedEmails,
         confirmedOutsiders: [],
         confirmRepeat: false,
         fromVy: false,
         reviewed: false,
       });
+      return { result, factsKey, attemptedEmails };
     },
-    onSuccess: (res) => {
-      if (!res) return;
+    onSuccess: (payload) => {
+      if (!payload) return;
+      const { result: res, factsKey, attemptedEmails } = payload;
       // Rotate key after a completed send so a later retry after a delivery failure creates a fresh mail.
       attemptRef.current = null;
       setStaleRefreshed(false);
-      setSentCount(res.queued);
-      toast(t('sentToast', { count: res.queued }), 'success');
+      const suppressed = res.suppressed ?? 0;
+      setSendOutcome({ factsKey, queued: res.queued, suppressed, attemptedEmails });
+      if (suppressed > 0 && res.queued === 0) {
+        toast(t('allSuppressedToast', { suppressed }), 'error');
+      } else if (suppressed > 0) {
+        toast(t('partialSuppressedToast', { queued: res.queued, suppressed }), 'error');
+      } else {
+        toast(t('sentToast', { count: res.queued }), 'success');
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }).queryKey });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }).queryKey });
     },
@@ -121,8 +137,15 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
     },
   });
 
+  const activeOutcome = sendOutcome !== null && sendOutcome.factsKey === (draft?.factsKey ?? '') ? sendOutcome : null;
+  const blockedBySuppression =
+    activeOutcome !== null &&
+    activeOutcome.suppressed > 0 &&
+    recipientEmails.length > 0 &&
+    recipientEmails.every((email) => activeOutcome.attemptedEmails.includes(email));
+
   if (draftQuery.isPending || draftQuery.error || !draft) return null;
-  if (externalGuests.length === 0 && sentCount === null) return null;
+  if (externalGuests.length === 0 && activeOutcome === null) return null;
 
   const subjectPreview = sanitizeFollowupDisplayInline(draft.words.subject);
   const greetingPreview = sanitizeFollowupDisplayInline(draft.words.greeting);
@@ -142,9 +165,9 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
         <p className="text-xs text-muted-foreground">{t('hint')}</p>
       </div>
 
-      {sentCount !== null && externalGuests.length === 0 ? (
+      {activeOutcome !== null && activeOutcome.suppressed === 0 && externalGuests.length === 0 ? (
         <p role="status" className="text-xs font-medium text-success" data-testid="external-guest-sent-status">
-          {t('sentStatus', { count: sentCount })}
+          {t('sentStatus', { count: activeOutcome.queued })}
         </p>
       ) : (
         <>
@@ -233,6 +256,14 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
             </label>
           )}
 
+          {activeOutcome !== null && activeOutcome.suppressed > 0 && (
+            <p role="status" className="text-xs font-medium text-warning" data-testid="external-guest-suppressed-status">
+              {activeOutcome.queued === 0
+                ? t('allSuppressedStatus', { suppressed: activeOutcome.suppressed })
+                : t('partialSuppressedStatus', { queued: activeOutcome.queued, suppressed: activeOutcome.suppressed })}
+            </p>
+          )}
+
           {staleRefreshed && (
             <p role="status" className="text-xs font-medium text-warning" data-testid="external-guest-stale-notice">
               {t('staleRefreshed')}
@@ -244,7 +275,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
               type="button"
               size="sm"
               className="min-h-11 px-4"
-              disabled={send.isPending || draftQuery.isFetching || externalGuests.length === 0 || draft.sendsLeft <= 0 || (needsUnpublishedTick && !confirmUnpublished)}
+              disabled={send.isPending || draftQuery.isFetching || externalGuests.length === 0 || draft.sendsLeft <= 0 || blockedBySuppression || (needsUnpublishedTick && !confirmUnpublished)}
               onClick={() => {
                 setStaleRefreshed(false);
                 send.mutate();

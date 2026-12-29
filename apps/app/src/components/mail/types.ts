@@ -144,6 +144,7 @@ export interface MailAiReplyDraftProposal {
 export interface MailThreadDetailView extends MailThreadSummaryView {
   messages: MailMessageView[];
   aiReplyDraft?: MailAiReplyDraftProposal | null | undefined;
+  folderIds?: string[] | undefined;
 }
 
 export interface MailSignatureOption {

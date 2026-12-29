@@ -711,9 +711,18 @@ export const mailThreadGet = defineQuery({
       }
     }
 
+    const folderRows = await ctx.trx
+      .selectFrom('ludy_mail.thread_folder')
+      .select(['folder_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', thread.mailbox_id)
+      .where('thread_id', '=', thread.id)
+      .execute();
+
     return zMailThreadDetailView.parse({
       thread: toThreadSummaryView(thread),
       messages: messages.map((m) => toMessageView(m, attachmentsByMessage.get(m.id) ?? [])),
+      folderIds: folderRows.map((r) => r.folder_id),
     });
   },
 });
