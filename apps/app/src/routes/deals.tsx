@@ -549,8 +549,10 @@ export function DealsPage() {
   const bulkStageList = needsAllStagesForBulk ? (allStages.data ?? stageList) : stageList;
   const exportDisabled =
     exportingCsv ||
+    !stages.data ||
+    stages.isPending ||
     (view === 'list' && (deals.isPending || rows.length === 0)) ||
-    (view === 'board' && (!pipelineReady || stages.isPending || noDeals));
+    (view === 'board' && (!pipelineReady || noDeals));
   const handleExportFilteredCsv = async () => {
     if (exportingCsv || exportDisabled) return;
     const runId = exportRunIdRef.current + 1;

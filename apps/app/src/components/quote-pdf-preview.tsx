@@ -352,10 +352,10 @@ export function QuotePdfPreviewDialog({
                 <p className="max-w-md text-sm text-muted-foreground">{t('renderFallback')}</p>
               </div>
             ) : (
-              <div className="flex min-h-64 flex-col items-center gap-2 p-2">
+              <div className="flex min-h-64 w-full flex-col items-start gap-2 p-2">
                 {pdfFailedPage === pdfPage && (
                   <div
-                    className="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center"
+                    className="mx-auto flex flex-col items-center justify-center gap-2 px-4 py-8 text-center"
                     data-testid="quote-pdf-preview-fallback"
                   >
                     <AlertCircleIcon className="size-6 text-warning" />
@@ -370,45 +370,46 @@ export function QuotePdfPreviewDialog({
                   className={
                     pdfFailedPage === pdfPage
                       ? 'hidden'
-                      : 'max-w-none rounded-md border border-border bg-image-surface shadow-xs'
+                      : 'mx-auto max-w-none rounded-md border border-border bg-image-surface shadow-xs'
                   }
                 />
-                {totalPages > 1 && (
-                  <div className="flex items-center gap-2 pt-1 text-xs">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={pdfPage <= 1}
-                      onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
-                      data-testid="quote-pdf-preview-prev"
-                      className={PHONE_TARGET}
-                    >
-                      {t('prevPage')}
-                    </Button>
-                    <span
-                      className="tabular-nums text-muted-foreground"
-                      data-testid="quote-pdf-preview-page"
-                    >
-                      {t('pageIndicator', { page: String(pdfPage), total: String(totalPages) })}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={pdfPage >= totalPages}
-                      onClick={() => setPdfPage((p) => Math.min(totalPages, p + 1))}
-                      data-testid="quote-pdf-preview-next"
-                      className={PHONE_TARGET}
-                    >
-                      {t('nextPage')}
-                    </Button>
-                  </div>
-                )}
               </div>
             )
           ) : null}
         </div>
+
+        {!loading && fetchError === null && !invalidPdf && pdfBytes && !pdfDocFailed && totalPages > 1 && (
+          <div className="flex items-center justify-center gap-2 text-xs">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pdfPage <= 1}
+              onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+              data-testid="quote-pdf-preview-prev"
+              className={PHONE_TARGET}
+            >
+              {t('prevPage')}
+            </Button>
+            <span
+              className="tabular-nums text-muted-foreground"
+              data-testid="quote-pdf-preview-page"
+            >
+              {t('pageIndicator', { page: String(pdfPage), total: String(totalPages) })}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pdfPage >= totalPages}
+              onClick={() => setPdfPage((p) => Math.min(totalPages, p + 1))}
+              data-testid="quote-pdf-preview-next"
+              className={PHONE_TARGET}
+            >
+              {t('nextPage')}
+            </Button>
+          </div>
+        )}
 
         <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
           <div className="flex items-center gap-1">

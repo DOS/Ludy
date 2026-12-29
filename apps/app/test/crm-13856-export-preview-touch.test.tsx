@@ -28,7 +28,7 @@ const testState = vi.hoisted(() => ({
   listCalls: [] as Array<{ slug: string; input: Record<string, unknown> }>,
   moveCalls: [] as Array<Record<string, unknown>>,
   pdfBytes: new Uint8Array(0) as Uint8Array<ArrayBuffer>,
-  pdfFetchCalls: [] as Array<{ path: string; orgSlug?: string | null }>,
+  pdfFetchCalls: [] as Array<{ path: string; orgSlug?: string | null | undefined }>,
   pdfLoadCalls: [] as Uint8Array[],
   pdfPageCount: 2,
   pdfRenderCalls: [] as Array<{ page: number; scale: number }>,
@@ -578,10 +578,12 @@ describe('CRM core UX (#13856)', () => {
       await act(async () => {
         clickNode(exportBtn);
       });
-      await waitUntil(() => testState.listCalls.length === 3, 'second export request completed');
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      });
+      await waitUntil(
+        () =>
+          testState.listCalls.length === 3 &&
+          Boolean(root.querySelector('[data-testid="deals-export-notice"]')?.textContent?.includes('Không có deal phù hợp để xuất.')),
+        'empty export notice shown',
+      );
       expect(clickSpy).toHaveBeenCalledTimes(1);
     } finally {
       (globalThis as unknown as { Blob: unknown }).Blob = prevBlob;
@@ -631,6 +633,26 @@ describe('CRM core UX (#13856)', () => {
       dealId: sampleDeal.id,
       version: sampleDeal.version,
       stageId: 'stage-quote',
+    });
+
+    // Moving to a Lost stage via the mobile menu opens the Lost reason dialog before sending any move.
+    const lostMoveOption = root.querySelector('[data-testid="deal-card-move-stage-option"][data-stage-id="stage-lost"]') as FakeDomNode;
+    expect(lostMoveOption).not.toBeNull();
+    await act(async () => {
+      clickNode(lostMoveOption);
+    });
+    const lostDialog = root.querySelector('[data-testid="deal-lost-dialog"]') as FakeDomNode;
+    expect(lostDialog).not.toBeNull();
+    expect(testState.moveCalls).toHaveLength(1);
+    const lostForm = lostDialog.querySelector('form') as FakeDomNode;
+    await act(async () => {
+      lostForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.moveCalls.length === 2, 'lost stage move submitted');
+    expect(testState.moveCalls[1]).toEqual({
+      dealId: sampleDeal.id,
+      version: sampleDeal.version,
+      stageId: 'stage-lost',
     });
 
     // Viewer cannot drag or move stages.
