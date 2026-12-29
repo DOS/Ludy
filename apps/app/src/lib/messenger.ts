@@ -463,3 +463,129 @@ export function chunkCardPreviewRefs(
   }
   return chunks;
 }
+
+const SAME_SENDER_GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Returns true when consecutive messages should collapse into a compact Slack/Lark-style
+ * group (same sender within 5 minutes, neither deleted, no rich approval/app cards).
+ */
+export function isSameMessageSenderGroup(
+  prev: MessengerMessageView | null | undefined,
+  curr: MessengerMessageView,
+): boolean {
+  if (!prev) return false;
+  if (prev.deletedAt !== null || curr.deletedAt !== null) return false;
+  if (prev.senderKind === 'system' || curr.senderKind === 'system') return false;
+  if (prev.senderKind !== curr.senderKind) return false;
+  if (prev.approvalCard !== null || curr.approvalCard !== null) return false;
+  if (prev.approvalId !== null || curr.approvalId !== null) return false;
+  if (prev.appCard != null || curr.appCard != null) return false;
+
+  if (prev.senderKind === 'user') {
+    if (!prev.authorUserId || !curr.authorUserId || prev.authorUserId.toLowerCase() !== curr.authorUserId.toLowerCase()) return false;
+  } else if (prev.senderKind === 'vy') {
+    if ((prev.coworkerKey ?? 'gm') !== (curr.coworkerKey ?? 'gm')) return false;
+  } else if (prev.senderKind === 'app') {
+    if ((prev.appName ?? '') !== (curr.appName ?? '')) return false;
+  }
+
+  const prevMs = new Date(prev.createdAt).getTime();
+  const currMs = new Date(curr.createdAt).getTime();
+  if (Number.isNaN(prevMs) || Number.isNaN(currMs)) return false;
+  return currMs - prevMs >= 0 && currMs - prevMs <= SAME_SENDER_GROUP_WINDOW_MS;
+}
+
+export interface ExtractedChannelLink {
+  readonly key: string;
+  readonly url: string;
+  readonly label: string;
+  readonly hostname: string;
+  readonly messageId: string;
+  readonly senderKind: MessengerMessageView['senderKind'];
+  readonly authorUserId: string | null;
+  readonly coworkerKey: MessengerMessageView['coworkerKey'];
+  readonly appName: string | null;
+  readonly createdAt: string;
+}
+
+const HTTP_LINK_RE = /https?:\/\/[^\s<>"]+/gi;
+const TRAILING_URL_DELIM_RE = /[.,;:!?'"`*_~]+$/;
+const MAX_EXTRACTED_LINKS = 100;
+
+function trimExtractedUrl(raw: string): string {
+  let url = raw.replace(TRAILING_URL_DELIM_RE, '');
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (last === ')' || last === ']') {
+      const openChar = last === ')' ? '(' : '[';
+      const opens = url.split(openChar).length - 1;
+      const closes = url.split(last).length - 1;
+      if (closes > opens) {
+        url = url.slice(0, -1).replace(TRAILING_URL_DELIM_RE, '');
+        continue;
+      }
+    }
+    break;
+  }
+  return url;
+}
+
+/** Extracts deduplicated safe http(s) URLs from non-deleted messages, newest first. */
+export function extractLinksFromMessages(
+  messages: readonly MessengerMessageView[],
+): ExtractedChannelLink[] {
+  const ordered = messages.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const seen = new Set<string>();
+  const results: ExtractedChannelLink[] = [];
+
+  for (const msg of ordered) {
+    if (msg.deletedAt !== null || !msg.body) continue;
+    HTTP_LINK_RE.lastIndex = 0;
+    let match: RegExpExecArray | null = HTTP_LINK_RE.exec(msg.body);
+    while (match !== null) {
+      const cleaned = trimExtractedUrl(match[0]);
+      if (cleaned.length > 0 && !seen.has(cleaned)) {
+        try {
+          const parsed = new URL(cleaned);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            seen.add(cleaned);
+            const pathPart = parsed.pathname === '/' ? '' : parsed.pathname;
+            results.push({
+              key: `${msg.id}:${cleaned}`,
+              url: cleaned,
+              label: `${parsed.hostname}${pathPart}` || cleaned,
+              hostname: parsed.hostname,
+              messageId: msg.id,
+              senderKind: msg.senderKind,
+              authorUserId: msg.authorUserId,
+              coworkerKey: msg.coworkerKey ?? null,
+              appName: msg.appName ?? null,
+              createdAt: msg.createdAt,
+            });
+            if (results.length >= MAX_EXTRACTED_LINKS) return results;
+          }
+        } catch {
+          // Ignore malformed URL tokens.
+        }
+      }
+      match = HTTP_LINK_RE.exec(msg.body);
+    }
+  }
+
+  return results;
+}
+
+/** Builds a copyable permalink to a specific Messenger message (optionally inside a thread). */
+export function buildMessengerMessagePermalink(
+  origin: string,
+  slug: string,
+  channelId: string,
+  messageId: string,
+  parentMessageId?: string | null | undefined,
+): string {
+  const base = `${origin.replace(/\/+$/, '')}/${encodeURIComponent(slug)}/messenger`;
+  const params = new URLSearchParams({ channel: channelId, message: messageId });
+  if (parentMessageId) params.set('thread', parentMessageId);
+  return `${base}?${params.toString()}`;
+}
