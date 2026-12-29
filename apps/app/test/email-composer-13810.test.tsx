@@ -524,6 +524,7 @@ describe('Email composer, template picker, preview toggle, and external test-sen
 
       const subjectInput = container.querySelector('#email-campaign-subject')!;
       await act(async () => {
+        if (subjectInput.type === '') subjectInput.type = 'text';
         valueSetter.call(subjectInput, 'Hi there');
         (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionStart = 8;
         (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionEnd = 8;
