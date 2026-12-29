@@ -99,14 +99,23 @@ describe('heuristic column matching & PII masking (#13683)', () => {
   });
 
   it('masks unrecognized headers containing PII (emails, phones, personal names, or title banners) before calling AI', () => {
-    const parsed = parseScheduleCsvText('Nguyễn Văn A,owner@example.com,0912345678,Số tiền\nItem,x@y.z,0987654321,15000000');
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-    const masked = buildMaskedImportColumns(parsed.table);
+    const withPhone = parseScheduleCsvText('Nguyễn Văn A,owner@example.com,0912345678,Số tiền\nItem,x@y.z,0987654321,15000000');
+    expect(withPhone.ok).toBe(true);
+    if (!withPhone.ok) return;
+    const maskedPhone = buildMaskedImportColumns(withPhone.table);
+    // Phone number triggers data-row detection, masking every cell in row 1.
+    expect(maskedPhone[3]?.header).toBe('aa aaaa');
+    expect(JSON.stringify(maskedPhone)).not.toContain('Nguyễn Văn A');
+    expect(JSON.stringify(maskedPhone)).not.toContain('owner@example.com');
+    expect(JSON.stringify(maskedPhone)).not.toContain('0912345678');
+
+    const withEmailAndName = parseScheduleCsvText('Nguyễn Văn A,owner@example.com,Số tiền\nItem,x@y.z,15000000');
+    expect(withEmailAndName.ok).toBe(true);
+    if (!withEmailAndName.ok) return;
+    const masked = buildMaskedImportColumns(withEmailAndName.table);
     expect(JSON.stringify(masked)).not.toContain('Nguyễn Văn A');
     expect(JSON.stringify(masked)).not.toContain('owner@example.com');
-    expect(JSON.stringify(masked)).not.toContain('0912345678');
-    expect(masked[3]?.header).toBe('Số tiền');
+    expect(masked[2]?.header).toBe('Số tiền');
   });
 
   it('masks row 1 when a headerless CSV contains date or amount values so zero raw data leaves the browser', () => {
