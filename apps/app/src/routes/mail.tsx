@@ -948,6 +948,10 @@ export function MailPage() {
       };
       setActionError(null);
       setComposerConflict(null);
+      activeDraftTokenRef.current = null;
+      activeChainTokenRef.current = null;
+      activeSendOriginSessionRef.current = null;
+      if (activeMailboxIdRef.current) parkedDraftsRef.current.delete(activeMailboxIdRef.current);
       setComposerDraft(nextDraft);
       latestDraftRef.current = nextDraft;
       setSyncBanner({
@@ -1907,6 +1911,16 @@ export function MailPage() {
             sha256: uploaded.attachment.sha256,
             storageKey: uploaded.attachment.storageKey,
           };
+          // If the user explicitly re-uploads a previously removed file, unmark its removal key.
+          if (sessionId === composerSessionIdRef.current && activeChainTokenRef.current !== null) {
+            const removedKeys = removedAttachmentsByTokenRef.current.get(activeChainTokenRef.current);
+            if (removedKeys) {
+              removedKeys.delete(uploadedAttachment.id);
+              if (uploadedAttachment.sha256 && uploadedAttachment.storageKey) {
+                removedKeys.delete(`${uploadedAttachment.sha256}:${uploadedAttachment.storageKey}`);
+              }
+            }
+          }
           const priorSessionAttachments =
             sessionId === composerSessionIdRef.current && latestDraftRef.current
               ? latestDraftRef.current.attachments
@@ -2512,7 +2526,11 @@ export function MailPage() {
             const base = latestDraftRef.current ?? composerDraft;
             if (!base) return;
             const removed = base.attachments.find((item) => item.id === attachmentId);
-            if (removed && activeChainTokenRef.current !== null) {
+            if (removed) {
+              if (activeChainTokenRef.current === null) {
+                activeChainTokenRef.current = nextParkedSaveTokenRef.current;
+                nextParkedSaveTokenRef.current += 1;
+              }
               const token = activeChainTokenRef.current;
               const set = removedAttachmentsByTokenRef.current.get(token) ?? new Set<string>();
               set.add(removed.id);

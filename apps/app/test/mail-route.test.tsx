@@ -1234,6 +1234,25 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(mergeSavedAttachments([existingAtt], [existingAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
       existingAtt,
     ]);
+    // Remove during first-switch in-flight upload: allocated chainToken carries removal into switch-save.
+    const removeChainSwitch = planMailboxSwitchDraftTransition({
+      previousMailboxId: mbA,
+      nextMailboxId: mbB,
+      currentDraft: { ...draft, attachments: [existingAtt] },
+      currentConflict: null,
+      currentReplyContext: replyContext,
+      currentChainToken: 42,
+      edits: { sessionId: 9, revision: 2, savedRevision: 1 },
+      sessionId: 9,
+      sendInFlight: false,
+      parkedByMailbox: new Map(),
+      nextSaveToken: 43,
+    });
+    expect(removeChainSwitch.parkedToStore?.chainToken).toBe(42);
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, uploadedAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
+      existingAtt,
+      uploadedAtt,
+    ]);
 
     const mapped = mapThreadDetailToUi(
       {
