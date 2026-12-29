@@ -2975,6 +2975,10 @@ async function hydrateTriggerSnapshot(
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       const dueDate = normalizeSqlDateIso(row.due_date);
+      // Reject stale queued/resumed runs if the employee's due date changed (renewed/converted/extended).
+      if (typeof ref.scalars.dueDate === 'string' && ref.scalars.dueDate !== dueDate) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       if (kind === 'probation') {
         const daysLeft = Number(row.days_left);
         values['probation.employeeId'] = row.employee_id;
@@ -5738,6 +5742,7 @@ async function loadDryRunSamples(
   limit: number,
   legalEntityId: string | null,
   allowedEntityIds: readonly string[] | '*',
+  triggerConfig?: Readonly<Record<string, unknown>>,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -5861,7 +5866,13 @@ async function loadDryRunSamples(
     case 'hr.probation.ending_soon':
     case 'hr.contract.expiring_soon': {
       const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
-      const horizonDays = kind === 'probation' ? 60 : 30;
+      const defaultHorizon = kind === 'probation' ? 60 : 30;
+      const horizonDays =
+        typeof triggerConfig?.horizonDays === 'number' &&
+        Number.isFinite(triggerConfig.horizonDays) &&
+        triggerConfig.horizonDays >= 0
+          ? Math.min(Math.floor(triggerConfig.horizonDays), 180)
+          : defaultHorizon;
       const res = await ctx.query<HrFlowLifecycleCandidate[]>('hr.flow.lifecycle_candidates', {
         kind,
         ...(legalEntityId !== null ? { legalEntityId } : {}),
@@ -6131,18 +6142,20 @@ export const flowDryRun = defineQuery({
   access: ADMIN_ROLES,
   handler: async (ctx, input): Promise<FlowDryRunResult> => {
     let triggerEvent: FlowTriggerEvent;
+    let triggerConfig: Readonly<Record<string, unknown>> | undefined;
     let conditions: FlowConditions;
     let legalEntityId: string | null = input.legalEntityId ?? null;
 
     if (input.flowId) {
       const flow = await ctx.trx
         .selectFrom('ludy_kernel.automation_flow')
-        .select(['trigger_event', 'conditions', 'legal_entity_id'])
+        .select(['trigger_event', 'trigger_config', 'conditions', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.flowId)
         .executeTakeFirst();
       if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
       triggerEvent = flow.trigger_event as FlowTriggerEvent;
+      triggerConfig = asRecord(flow.trigger_config);
       const parsed = zFlowConditions.safeParse(flow.conditions);
       conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
       if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
@@ -6177,7 +6190,14 @@ export const flowDryRun = defineQuery({
       }
     }
     const limit = Math.min(input.limit ?? FLOW_LIMITS.DRY_RUN_LIMIT, FLOW_LIMITS.DRY_RUN_LIMIT);
-    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId, allowedEntityIds);
+    const rows = await loadDryRunSamples(
+      ctx,
+      triggerEvent,
+      limit,
+      legalEntityId,
+      allowedEntityIds,
+      triggerConfig,
+    );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
     let matched = 0;
@@ -7520,7 +7540,9 @@ export const flowScheduleCandidates = defineCommand({
           const bucket = isProbation
             ? probationDaysLeftBucketOf(daysLeft)
             : contractDaysLeftBucketOf(daysLeft);
-          const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${compactUuid(row.employment_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
+          const idempotencyKey = isProbation
+            ? `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`
+            : `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:s${row.fixed_term_sequence ?? 1}:${bucket}`;
           if (await alreadyHasRun(idempotencyKey)) continue;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),

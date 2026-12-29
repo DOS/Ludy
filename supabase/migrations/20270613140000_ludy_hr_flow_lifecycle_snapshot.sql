@@ -152,8 +152,8 @@ BEGIN
       f.target_due,
       f.d_left,
       f.c_type,
-      f.t_months,
-      f.f_seq,
+      f.t_months::integer,
+      f.f_seq::integer,
       0::integer,
       f.rev_decision,
       false
@@ -162,7 +162,6 @@ BEGIN
        OR NOT (
          (
            pg_catalog.lower(pg_catalog.replace(f.emp_id::text, '-', ''))
-           || ':' || pg_catalog.lower(pg_catalog.replace(f.term_id::text, '-', ''))
            || ':' || pg_catalog.to_char(f.target_due, 'YYYYMMDD')
            || ':' || f.bucket
          ) = ANY (p_exclude_run_keys)
@@ -251,8 +250,8 @@ BEGIN
        OR NOT (
          (
            pg_catalog.lower(pg_catalog.replace(f.emp_id::text, '-', ''))
-           || ':' || pg_catalog.lower(pg_catalog.replace(f.term_id::text, '-', ''))
            || ':' || pg_catalog.to_char(f.target_due, 'YYYYMMDD')
+           || ':s' || COALESCE(f.f_seq::integer, 1)::text
            || ':' || f.bucket
          ) = ANY (p_exclude_run_keys)
        )
@@ -346,8 +345,8 @@ BEGIN
     due_date := v_rec.target_due;
     days_left := v_rec.d_left;
     contract_type := v_rec.c_type;
-    term_months := v_rec.t_months;
-    fixed_term_sequence := COALESCE(v_rec.f_seq, CASE WHEN v_consec > 0 THEN v_consec ELSE 1 END);
+    term_months := v_rec.t_months::integer;
+    fixed_term_sequence := COALESCE(v_rec.f_seq::integer, CASE WHEN v_consec > 0 THEN v_consec ELSE 1 END);
     consecutive_fixed_term_count := v_consec;
     latest_probation_decision := NULL;
     art20_cap_reached := v_consec >= 2;

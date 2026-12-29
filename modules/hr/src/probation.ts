@@ -1160,11 +1160,26 @@ export const flowLifecycleCandidates = defineQuery({
       .where('e.org_id', '=', ctx.orgId)
       .where('e.status', '=', 'active')
       .where('e.erased_at', 'is', null)
-      .where(legalEntityScopeSql('e.legal_entity_id'));
+      .where(legalEntityScopeSql('e.legal_entity_id'))
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_hr.payroll_employment as pe')
+            .select('pe.id')
+            .whereRef('pe.org_id', '=', 'e.org_id')
+            .whereRef('pe.employee_id', '=', 'e.id')
+            .where('pe.effective_from', '<=', todayIso)
+            .where(
+              parsed.kind === 'probation'
+                ? eb('pe.probation_end_on', 'is not', null)
+                : eb('pe.contract_type', '=', 'fixed_term'),
+            ),
+        ),
+      );
     if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== null) {
       empQuery = empQuery.where('e.legal_entity_id', '=', parsed.legalEntityId);
     }
-    const employees = await empQuery.execute();
+    const employees = await empQuery.orderBy('e.id', 'asc').limit(500).execute();
     if (employees.length === 0) return [];
 
     const employeeIds = employees.map((e) => e.id);

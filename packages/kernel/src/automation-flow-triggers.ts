@@ -449,11 +449,12 @@ export function normalizeTriggerEvent(
       const daysLeft = readNum(rawPayload, 'daysLeft', 'days_left');
       const daysLeftBucket = readStr(rawPayload, 'daysLeftBucket', 'days_left_bucket');
       const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const latestDecision = readStr(rawPayload, 'latestDecision', 'latest_decision');
       return {
         eventType,
         recordId: employeeId,
         ids: { employeeId, employmentId, legalEntityId },
-        scalars: { daysLeft, daysLeftBucket, dueDate },
+        scalars: { daysLeft, daysLeftBucket, dueDate, latestDecision },
       };
     }
     case 'hr.contract.expiring_soon': {
@@ -463,6 +464,8 @@ export function normalizeTriggerEvent(
       const daysLeft = readNum(rawPayload, 'daysLeft', 'days_left');
       const daysLeftBucket = readStr(rawPayload, 'daysLeftBucket', 'days_left_bucket');
       const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const contractType = readStr(rawPayload, 'contractType', 'contract_type');
+      const termMonths = readNum(rawPayload, 'termMonths', 'term_months');
       const fixedTermSequence = readNum(rawPayload, 'fixedTermSequence', 'fixed_term_sequence');
       const consecutiveFixedTermCount = readNum(
         rawPayload,
@@ -478,6 +481,8 @@ export function normalizeTriggerEvent(
           daysLeft,
           daysLeftBucket,
           dueDate,
+          contractType,
+          termMonths,
           fixedTermSequence,
           consecutiveFixedTermCount,
           art20CapReached,

@@ -667,9 +667,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           coworkerKey: 'finance',
           language: 'vi',
           instruction:
-            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch đánh giá thử việc theo Điều 25 BLLĐ 2019 dựa trên mã hồ sơ và số ngày còn lại. Tuyệt đối không nêu tên, lương, CCCD, BHXH hoặc tự quyết định.',
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch đánh giá thử việc theo Điều 25 BLLĐ 2019 dựa trên mốc ngày còn lại. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự quyết định.',
           fallbackText:
-            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): hồ sơ {{trigger.probation.employeeId}} còn {{trigger.probation.daysLeft}} ngày (mốc {{trigger.probation.daysLeftBucket}}, hạn {{trigger.probation.dueDate}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
+            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): có hồ sơ còn {{trigger.probation.daysLeft}} ngày (mốc {{trigger.probation.daysLeftBucket}}, hạn {{trigger.probation.dueDate}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
         },
       },
       {
@@ -677,9 +677,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.flow.create_task',
         config: {
-          title: 'Đánh giá thử việc ({{trigger.probation.daysLeftBucket}}): {{trigger.probation.employeeId}}',
+          title: 'Rà soát đánh giá thử việc (mốc {{trigger.probation.daysLeftBucket}})',
           description:
-            '{{steps.summarize_probation.summary}}\nMở Ludy Nhân sự để thực hiện đánh giá thử việc (hr.probation.decide). Hệ thống không tự động duyệt hoặc chấm dứt.',
+            '{{steps.summarize_probation.summary}}\nMở Ludy Nhân sự (chỉ quản lý có quyền xem hồ sơ) để thực hiện đánh giá thử việc (hr.probation.decide). Hệ thống không tự động duyệt hoặc chấm dứt.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
@@ -721,9 +721,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           coworkerKey: 'finance',
           language: 'vi',
           instruction:
-            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch rà soát gia hạn hợp đồng lao động theo Điều 20(2) BLLĐ 2019 dựa trên mã hồ sơ, số ngày còn lại và thứ tự hợp đồng. Tuyệt đối không nêu tên, lương, CCCD, BHXH hoặc tự gia hạn.',
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch rà soát gia hạn hợp đồng lao động theo Điều 20(2) BLLĐ 2019 dựa trên mốc ngày còn lại và thứ tự hợp đồng. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự gia hạn.',
           fallbackText:
-            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): hồ sơ {{trigger.contract.employeeId}} còn {{trigger.contract.daysLeft}} ngày (mốc {{trigger.contract.daysLeftBucket}}, hạn {{trigger.contract.dueDate}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
+            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): có hợp đồng còn {{trigger.contract.daysLeft}} ngày (mốc {{trigger.contract.daysLeftBucket}}, hạn {{trigger.contract.dueDate}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
         },
       },
       {
@@ -731,9 +731,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.flow.create_task',
         config: {
-          title: 'Rà soát gia hạn HĐLĐ ({{trigger.contract.daysLeftBucket}}): {{trigger.contract.employeeId}}',
+          title: 'Rà soát gia hạn HĐLĐ (mốc {{trigger.contract.daysLeftBucket}})',
           description:
-            '{{steps.summarize_renewal.summary}}\nMở Ludy Nhân sự để thực hiện gia hạn hợp đồng (hr.contract.renew). Hệ thống không tự động gia hạn.',
+            '{{steps.summarize_renewal.summary}}\nMở Ludy Nhân sự (chỉ quản lý có quyền xem hồ sơ) để thực hiện gia hạn hợp đồng (hr.contract.renew). Hệ thống không tự động gia hạn.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

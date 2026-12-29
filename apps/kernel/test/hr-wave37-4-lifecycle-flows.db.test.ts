@@ -251,9 +251,9 @@ suite('Wave 37-4 HR probation & contract expiry Ludy Flows (#13754)', () => {
 
       entityB = randomUUID();
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, name, is_default)
-         VALUES ($1, $2, 'BR-B', 'Branch B', false)`,
-        [orgId, entityB],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+         VALUES ($1, $2, 'Branch B', 'branch', false, $3)`,
+        [orgId, entityB, owner],
       );
 
       const { rows: otherEntRows } = await c.query<{ id: string }>(
@@ -650,6 +650,8 @@ suite('Wave 37-4 HR probation & contract expiry Ludy Flows (#13754)', () => {
       const taskText = JSON.stringify(tasks);
       expect(taskText).toContain('hr.probation.decide');
       expect(taskText).toContain('hr.contract.renew');
+      expect(taskText).not.toContain(probEmpId);
+      expect(taskText).not.toContain(contract2EmpId);
       expect(taskText).not.toContain(secretNameProb);
       expect(taskText).not.toContain(secretNameContract2);
       expect(taskText).not.toContain(secretWage);
