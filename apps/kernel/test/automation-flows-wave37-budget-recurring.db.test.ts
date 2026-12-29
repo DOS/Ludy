@@ -169,12 +169,18 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     );
     await app.execute(
       'finance.expense_budget.set',
+      { legalEntityId: entityA1, month: currentMonth, category: 'saas_software', budgetAmount: '10000000', warningPct: 70 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'finance.expense_budget.set',
       { legalEntityId: entityA2, month: currentMonth, category: 'logistics', budgetAmount: '5000000' },
       { orgId: orgA, actor: asUser(ownerA) },
     );
 
     await postExpense(orgA, entityA1, todayIso, '6421', '8500000'); // 85% warning
     await postExpense(orgA, entityA1, todayIso, '64227', '21000000'); // 105% over
+    await postExpense(orgA, entityA1, todayIso, '64223', '7500000'); // 75% warning (custom warningPct: 70)
     await postExpense(orgA, entityA2, todayIso, '64217', '4500000'); // 90% warning (entity A2 only)
 
     const alertsA1 = await worker.execute<FlowBudgetAlertCandidate[]>(
@@ -185,6 +191,7 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     expect(alertsA1.map((a) => `${a.category}:${a.status}:${a.thresholdBucket}`).sort()).toEqual([
       'ads:warning:t80',
       'rent:over:t100',
+      'saas_software:warning:t80',
     ]);
     for (const row of alertsA1) {
       expect(row.legalEntityId).toBe(entityA1);
@@ -222,8 +229,36 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
       { flowId: flow.id, limit: 10 },
       { orgId: orgA, actor: asSystem },
     );
-    expect(sweep.candidates).toHaveLength(2);
+    expect(sweep.candidates).toHaveLength(3);
     expect(sweep.candidates.every((c) => c.rawPayload.legalEntityId === entityA1)).toBe(true);
+
+    // Custom warningPct: 70 must succeed (never skipped as CONDITIONS_NOT_MET) and include structured detail in notification.
+    const saasCandidate = sweep.candidates.find((c) => c.rawPayload.category === 'saas_software')!;
+    const saasDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: saasCandidate.triggerEventId,
+        triggerEventType: saasCandidate.triggerEventType,
+        idempotencyKey: saasCandidate.idempotencyKey,
+        rawPayload: saasCandidate.rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(saasDispatch.status).toBe('succeeded');
+    await admin(async (c) => {
+      const notices = await c.query<{ detail: Record<string, string> }>(
+        `SELECT detail FROM ludy_kernel.notification WHERE org_id = $1 AND detail->>'runId' = $2`,
+        [orgA, saasDispatch.runId],
+      );
+      expect(notices.rows[0]?.detail).toMatchObject({
+        category: 'saas_software',
+        status: 'warning',
+        percentUsed: '75.0',
+        month: currentMonth,
+        threshold: '70',
+      });
+    });
 
     const candidate = sweep.candidates.find((c) => c.rawPayload.category === 'ads')!;
     const dispatch = await worker.execute<FlowDispatchResult>(
@@ -389,7 +424,15 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     );
     expect(afterCandidates).toHaveLength(0);
 
-    // Direct duplicate dispatch with a fresh triggerEventId is refused by the advisory-locked generation guard.
+    // Cross-month leadDays boundary (2026-12-29 + 5 days -> surfaces 2027-01-01 candidate).
+    const crossMonth = await worker.execute<FlowRecurringExpenseCandidate[]>(
+      'finance.flow.recurring_candidates',
+      { legalEntityId: entityA1, asOfDate: '2026-12-29', leadDays: 5, limit: 25 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(crossMonth.some((c) => c.templateId === dueTpl.id && c.month === '2027-01' && c.voucherDate === '2027-01-01')).toBe(true);
+
+    // Direct duplicate dispatch with a fresh triggerEventId is refused without incrementing consecutive_fails.
     const dupDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
@@ -402,5 +445,12 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     );
     expect(dupDispatch.proposalsEnqueued).toHaveLength(0);
     expect(dupDispatch.reasonCode).toBe('RECURRING_ALREADY_GENERATED');
+    await admin(async (c) => {
+      const f = await c.query<{ consecutive_fails: number }>(
+        `SELECT consecutive_fails FROM ludy_kernel.automation_flow WHERE org_id = $1 AND id = $2`,
+        [orgA, flow.id],
+      );
+      expect(f.rows[0]?.consecutive_fails).toBe(0);
+    });
   });
 });

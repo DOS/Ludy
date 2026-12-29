@@ -181,7 +181,11 @@ export async function runAutomationFlowAiJob(
     stopRun: boolean;
   } => {
     if (preflight.onAiUnavailable === 'use_deterministic_fallback') {
-      if (budgetAlertFacts) {
+      const hasCustomFallback =
+        request.kind === 'ai.summarize' &&
+        typeof request.fallbackText === 'string' &&
+        request.fallbackText.trim().length > 0;
+      if (budgetAlertFacts && !hasCustomFallback) {
         const text = budgetAlertFallbackText(budgetAlertFacts);
         if (text) {
           return {

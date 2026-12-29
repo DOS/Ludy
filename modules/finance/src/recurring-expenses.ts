@@ -670,8 +670,11 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<FlowRecurringExpenseCandidate[]> => {
     const today = input.asOfDate ?? (await databaseToday(ctx.trx));
-    const month = input.month ?? today.slice(0, 7);
+    const baseMonth = input.month ?? today.slice(0, 7);
     const cutoffDate = addDaysIso(today, input.leadDays);
+    const cutoffMonth = cutoffDate.slice(0, 7);
+    const monthsToCheck =
+      !input.month && cutoffMonth > baseMonth ? [baseMonth, cutoffMonth] : [baseMonth];
     const bookCurrency = await orgBookCurrency(ctx);
     const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
     const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
@@ -692,78 +695,81 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
     }
 
     const results: FlowRecurringExpenseCandidate[] = [];
-    for (const entity of entityIds) {
-      if (results.length >= input.limit) break;
-      const { rows } = await sql<{
-        id: string;
-        legal_entity_id: string;
-        label: string;
-        category: ExpenseBudgetCategory;
-        voucher_type: RecurringExpenseVoucherType;
-        amount: string;
-        party_id: string | null;
-        expense_account: string;
-        cash_account: string;
-        day_of_month: number;
-        cost_object_kind: CostObjectKind | null;
-        cost_object_code: string | null;
-      }>`
-        SELECT
-          t.id,
-          t.legal_entity_id,
-          t.label,
-          t.category,
-          t.voucher_type,
-          t.amount::text AS amount,
-          t.party_id,
-          t.expense_account,
-          t.cash_account,
-          t.day_of_month,
-          t.cost_object_kind,
-          t.cost_object_code
-        FROM ludy_finance.recurring_expense_template t
-        WHERE t.org_id = ${ctx.orgId}
-          AND t.legal_entity_id = ${entity}
-          AND t.active = true
-          AND NOT EXISTS (
-            SELECT 1
-            FROM ludy_finance.recurring_expense_generation g
-            INNER JOIN ludy_kernel.proposal pr
-              ON pr.org_id = g.org_id AND pr.id = g.proposal_id
-            WHERE g.org_id = t.org_id
-              AND g.legal_entity_id = t.legal_entity_id
-              AND g.template_id = t.id
-              AND g.period_ym = ${month}
-              AND pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})
-          )
-        ORDER BY t.day_of_month ASC, t.id ASC
-        LIMIT ${RECURRING_EXPENSE_TEMPLATES_MAX}`.execute(ctx.trx);
-
-      for (const row of rows) {
+    for (const month of monthsToCheck) {
+      for (const entity of entityIds) {
         if (results.length >= input.limit) break;
-        const voucherDate = clampDayToMonth(month, Number(row.day_of_month));
-        if (voucherDate > cutoffDate) continue;
-        const runKey = `${compactUuid(row.id)}:${month}`.toLowerCase();
-        if (excludedRunKeys.has(runKey)) continue;
-        const costObject = costObjectOf(row) ?? null;
-        results.push({
-          templateId: row.id,
-          legalEntityId: row.legal_entity_id,
-          month,
-          category: row.category,
-          voucherType: row.voucher_type,
-          voucherDate,
-          dayOfMonth: Number(row.day_of_month),
-          amount: canonicalMoney(row.amount),
-          currency: bookCurrency,
-          expenseAccount: row.expense_account,
-          cashAccount: row.cash_account,
-          partyId: row.party_id,
-          hasParty: row.party_id !== null,
-          description: buildRecurringVoucherDescription(`Chi phí định kỳ: ${row.label}`, month),
-          costObject,
-        });
+        const { rows } = await sql<{
+          id: string;
+          legal_entity_id: string;
+          label: string;
+          category: ExpenseBudgetCategory;
+          voucher_type: RecurringExpenseVoucherType;
+          amount: string;
+          party_id: string | null;
+          expense_account: string;
+          cash_account: string;
+          day_of_month: number;
+          cost_object_kind: CostObjectKind | null;
+          cost_object_code: string | null;
+        }>`
+          SELECT
+            t.id,
+            t.legal_entity_id,
+            t.label,
+            t.category,
+            t.voucher_type,
+            t.amount::text AS amount,
+            t.party_id,
+            t.expense_account,
+            t.cash_account,
+            t.day_of_month,
+            t.cost_object_kind,
+            t.cost_object_code
+          FROM ludy_finance.recurring_expense_template t
+          WHERE t.org_id = ${ctx.orgId}
+            AND t.legal_entity_id = ${entity}
+            AND t.active = true
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_finance.recurring_expense_generation g
+              INNER JOIN ludy_kernel.proposal pr
+                ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+              WHERE g.org_id = t.org_id
+                AND g.legal_entity_id = t.legal_entity_id
+                AND g.template_id = t.id
+                AND g.period_ym = ${month}
+                AND pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})
+            )
+          ORDER BY t.day_of_month ASC, t.id ASC
+          LIMIT ${RECURRING_EXPENSE_TEMPLATES_MAX}`.execute(ctx.trx);
+
+        for (const row of rows) {
+          if (results.length >= input.limit) break;
+          const voucherDate = clampDayToMonth(month, Number(row.day_of_month));
+          if (voucherDate > cutoffDate) continue;
+          const runKey = `${compactUuid(row.id)}:${month}`.toLowerCase();
+          if (excludedRunKeys.has(runKey)) continue;
+          const costObject = costObjectOf(row) ?? null;
+          results.push({
+            templateId: row.id,
+            legalEntityId: row.legal_entity_id,
+            month,
+            category: row.category,
+            voucherType: row.voucher_type,
+            voucherDate,
+            dayOfMonth: Number(row.day_of_month),
+            amount: canonicalMoney(row.amount),
+            currency: bookCurrency,
+            expenseAccount: row.expense_account,
+            cashAccount: row.cash_account,
+            partyId: row.party_id,
+            hasParty: row.party_id !== null,
+            description: buildRecurringVoucherDescription(`Chi phí định kỳ: ${row.label}`, month),
+            costObject,
+          });
+        }
       }
+      if (results.length >= input.limit) break;
     }
 
     return results;

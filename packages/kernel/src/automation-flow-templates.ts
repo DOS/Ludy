@@ -651,10 +651,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     triggerType: 'schedule',
     triggerEvent: 'finance.expense_budget.threshold_crossed',
     triggerConfig: { minThreshold: 'warning' },
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'budget.threshold', op: 'gte', value: 80 }],
-    },
+    // finance.flow.budget_alerts already filters by per-category warningPct (50..99) and minThreshold;
+    // keep conditions empty so custom warningPct < 80% is never skipped as CONDITIONS_NOT_MET.
+    conditions: EMPTY_CONDITIONS,
     requiredModules: ['finance'],
     hasAiStep: true,
     buildSteps: () => [

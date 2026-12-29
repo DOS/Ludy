@@ -208,4 +208,33 @@ describe('runAutomationFlowAiJob finance.expense_budget.threshold_crossed (#1375
       );
     }
   });
+
+  it('honors custom fallbackText on queued budget alert runs when AI is unavailable', async () => {
+    const customPreflight = makePreflight();
+    const requestWithFallback =
+      customPreflight.proceed && customPreflight.request.kind === 'ai.summarize'
+        ? { ...customPreflight, request: { ...customPreflight.request, fallbackText: 'Cảnh báo tùy chỉnh cho kế toán.' } }
+        : customPreflight;
+    const execute = vi.fn(async (cmd: string) => {
+      if (cmd === 'kernel.flow.ai_preflight') return requestWithFallback;
+      return { resume: true, flowId: FLOW_ID, idempotencyKey: BASE_JOB.idempotencyKey, triggerEventId: EVENT_ID, triggerEventType: BASE_JOB.triggerEventType };
+    });
+
+    const res = await runAutomationFlowAiJob(
+      { runtime: { execute } as unknown as Runtime, flowAiRunner: null, aiMeter: STUB_METER },
+      BASE_JOB,
+    );
+    expect(res.executionMode).toBe('ai_fallback');
+    expect(execute).toHaveBeenCalledWith(
+      'kernel.flow.record_ai_step',
+      expect.objectContaining({
+        executionMode: 'ai_fallback',
+        status: 'succeeded',
+        outputSummary: {
+          summary: 'Cảnh báo tùy chỉnh cho kế toán.',
+        },
+      }),
+      expect.anything(),
+    );
+  });
 });

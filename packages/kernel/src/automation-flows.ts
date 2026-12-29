@@ -5681,13 +5681,36 @@ export const flowDispatch = defineCommand({
             typeof step.config.kind === 'string' && /^[a-z]+\.[a-z0-9_]+$/.test(step.config.kind)
               ? step.config.kind
               : 'kernel.flow_notice';
+          const detail: Record<string, string> = { flowId: flow.id, runId };
+          if (input.triggerEventType === 'finance.expense_budget.threshold_crossed') {
+            const cat = triggerMap.get('budget.category');
+            const status = triggerMap.get('budget.status');
+            const month = triggerMap.get('budget.month');
+            const pct = triggerMap.get('budget.percentUsed');
+            const threshold = triggerMap.get('budget.threshold');
+            if (typeof cat === 'string' && FLOW_EXPENSE_BUDGET_CATEGORIES.has(cat)) {
+              detail.category = cat;
+            }
+            if (status === 'warning' || status === 'over') {
+              detail.status = status;
+            }
+            if (typeof month === 'string' && FLOW_PERIOD_YM_RE.test(month)) {
+              detail.month = month;
+            }
+            if (typeof pct === 'number' && Number.isFinite(pct)) {
+              detail.percentUsed = pct.toFixed(1);
+            }
+            if (typeof threshold === 'number' && Number.isFinite(threshold)) {
+              detail.threshold = String(threshold);
+            }
+          }
           const sent = await notifyMembers(ctx, {
             kind,
             users: rawUsers,
             key: stepIdempotencyKey,
             subject: { type: 'kernel.automation_flow', id: flow.id },
             legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-            detail: { flowId: flow.id, runId },
+            detail,
           });
           autoResult = { ok: true, output: { sent }, tainted: false };
           break;
@@ -5755,6 +5778,7 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+        'RECURRING_ALREADY_GENERATED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
