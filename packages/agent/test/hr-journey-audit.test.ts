@@ -582,11 +582,50 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(msFirstBreakdownValidOut.usedAi).toBe(true);
     expect(msFirstBreakdownValidOut.ai).toEqual({ ok: true, reason: 'ok' });
 
+    const ordinaryViPhrases = [
+      'Cần bổ sung bước từ mốc ngày 30.',
+      'Cần làm rõ mục tiêu.',
+      'Cần làm việc với quản lý.',
+      'Đã hoàn thành 1/3 bước và còn lại 2 bước.',
+      '1 quá hạn và còn lại 2 bước.',
+    ];
+    for (const summary of ordinaryViPhrases) {
+      const phraseOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(phraseOut.usedAi, `expected allowed for: ${summary}`).toBe(true);
+      expect(phraseOut.ai, `expected allowed for: ${summary}`).toEqual({ ok: true, reason: 'ok' });
+    }
+
+    const msLateFirstValidOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 6,
+        completedItems: 1,
+        overdueItems: 5,
+        overdueByMilestone: { day_1: 1, day_30: 4 },
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Ngày 1 quá hạn 1 bước, ngày 30 quá hạn 4 bước.',
+            proposedTemplateKeys: ['onb_d30_training_basics'],
+          },
+        }),
+      },
+    );
+    expect(msLateFirstValidOut.usedAi).toBe(true);
+    expect(msLateFirstValidOut.ai).toEqual({ ok: true, reason: 'ok' });
+
     const swappedBreakdownCases = [
+      'Đã hoàn thành 1/6 bước, 1 bước quá hạn.',
       'Đã hoàn thành 1/6 bước, 5 quá hạn (4 ở ngày 1, 1 ở ngày 30).',
       'Đã hoàn thành 1/6 bước, 5 quá hạn (4 bước quá hạn ở ngày 1, 1 bước quá hạn ở ngày 30).',
       'Đã hoàn thành 1/6 bước, 5 quá hạn (4 bước hội nhập quá hạn ở ngày 1, 1 bước quá hạn ở ngày 30).',
       'Ngày 1 có 4 bước quá hạn, ngày 30 có 1 bước quá hạn.',
+      'Ngày 1 quá hạn 4 bước, ngày 30 quá hạn 1 bước.',
       'Day 1: 4 overdue, day 30: 1 overdue.',
       'Completed 1/6 steps, 5 overdue (4 steps overdue on day 1, 1 step overdue on day 30).',
       'Completed 1/6 steps, 5 overdue (4 overdue steps on day 1, 1 overdue step on day 30).',
@@ -643,6 +682,7 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       '1 bước trễ 30 ngày.',
       '1 step is 30 days late.',
       '1/3 bước chưa hoàn thành.',
+      'Đã hoàn thành 2/3 bước và còn lại 2 bước.',
       '1 of 3 steps remain.',
       '3 buoc qua han.',
       'Chin buoc qua han.',
