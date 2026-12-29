@@ -2457,9 +2457,17 @@ async function hydrateTriggerSnapshot(
       if (typeof row.renewal_notice_days === 'number' && Number.isFinite(row.renewal_notice_days)) {
         values['obligation.renewalNoticeDays'] = row.renewal_notice_days;
       }
+      const docRows = await trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select('id')
+        .where('org_id', '=', orgId)
+        .where('envelope_id', '=', row.envelope_id)
+        .limit(2)
+        .execute();
       values['envelope.id'] = row.envelope_id;
       values['envelope.sourceKind'] = row.source_kind;
       values['envelope.confidential'] = false;
+      values['envelope.isMultiDocument'] = docRows.length > 1;
       return {
         ok: true,
         values,
@@ -5529,6 +5537,7 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+        'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -6045,6 +6054,7 @@ async function loadDryRunSamples(
         auto_renew: boolean;
         renewal_notice_days: number | null;
         source_kind: string;
+        is_multi_document: boolean;
       }>`
         SELECT
           o.id,
@@ -6053,7 +6063,12 @@ async function loadDryRunSamples(
           (o.expiry_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
           o.auto_renew,
           o.renewal_notice_days,
-          e.source_kind
+          e.source_kind,
+          (
+            SELECT pg_catalog.count(*) > 1
+            FROM ludy_sign.envelope_document ed
+            WHERE ed.org_id = o.org_id AND ed.envelope_id = o.envelope_id
+          ) AS is_multi_document
         FROM ludy_sign.envelope_obligation o
         JOIN ludy_sign.envelope e
           ON e.org_id = o.org_id AND e.id = o.envelope_id
@@ -6087,6 +6102,7 @@ async function loadDryRunSamples(
             'envelope.id': r.envelope_id,
             'envelope.sourceKind': r.source_kind,
             'envelope.confidential': false,
+            'envelope.isMultiDocument': r.is_multi_document === true,
           },
           summary: {
             obligationId: r.id,
@@ -6095,6 +6111,7 @@ async function loadDryRunSamples(
             daysUntilRenewal,
             bucket,
             sourceKind: r.source_kind,
+            isMultiDocument: r.is_multi_document === true,
           },
         };
       });

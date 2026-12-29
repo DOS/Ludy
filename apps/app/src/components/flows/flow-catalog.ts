@@ -300,6 +300,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.id', kind: 'string' },
       { key: 'envelope.sourceKind', kind: 'string' },
       { key: 'envelope.confidential', kind: 'boolean' },
+      { key: 'envelope.isMultiDocument', kind: 'boolean' },
     ],
   },
   'finance.invoice.overdue': {

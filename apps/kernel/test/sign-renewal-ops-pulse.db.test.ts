@@ -782,4 +782,123 @@ suite('Wave 37-5 sign renewal trigger, template and sign_ops_pulse (#13755)', ()
     expect(pulseBOff.counts.sign_pending_post_seal).toBe(0);
     expect(pulseBOff.recordsReadCount).toBe(0);
   });
+
+  it('skips AI and draft proposal on multi-document envelopes without tripping the circuit breaker', async () => {
+    const fMulti1 = await seedPdfFile(orgA, ownerA, 'multi-doc-1');
+    const fMulti2 = await seedPdfFile(orgA, ownerA, 'multi-doc-2');
+    let multiEnvId = '';
+    let multiObId = '';
+    await admin(async (c) => {
+      multiEnvId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+             sealed_sha256, completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng nhiều tài liệu', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', 'sealed', $6, now(), $7)
+           RETURNING id`,
+          [orgA, fMulti1.id, fMulti1.storageKey, fMulti1.generation, fMulti1.sha256, 'd'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_sign.envelope_document (
+           org_id, envelope_id, doc_index, title, file_id, storage_key, generation, source_sha256, inspect_status, page_count
+         ) VALUES
+           ($1, $2, 1, 'Chính', $3, $4, $5, $6, 'passed', 1),
+           ($1, $2, 2, 'Phụ lục', $7, $8, $9, $10, 'passed', 1)`,
+        [
+          orgA,
+          multiEnvId,
+          fMulti1.id,
+          fMulti1.storageKey,
+          fMulti1.generation,
+          fMulti1.sha256,
+          fMulti2.id,
+          fMulti2.storageKey,
+          fMulti2.generation,
+          fMulti2.sha256,
+        ],
+      );
+      multiObId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope_obligation (
+             org_id, envelope_id, counterparty_name, expiry_date, renewal_notice_days, auto_renew,
+             contract_value, currency, status
+           ) VALUES (
+             $1, $2, 'PII-MULTIDOC',
+             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 10,
+             15, true, '50000000', 'VND', 'confirmed'
+           )
+           RETURNING id`,
+          [orgA, multiEnvId],
+        )
+      ).rows[0]!.id;
+    });
+
+    const flows = await app.query<FlowView[]>('kernel.flow.list', {}, {
+      actor: asUser(ownerA),
+      orgId: orgA,
+    });
+    const starterFlow = flows.find((f) => f.templateKey === 'sign_renewal_draft_proposal')!;
+    const runRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: starterFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.obligation.renewal_due',
+        rawPayload: { obligationId: multiObId, envelopeId: multiEnvId },
+        idempotencyKey: `multidoc-starter:${randomUUID()}`,
+      },
+    );
+    expect(runRes.status).toBe('succeeded');
+    expect(runRes.proposalsEnqueued).toBe(0);
+
+    // Custom flow without the isMultiDocument guard fails with SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE
+    // but must NOT increment consecutive_fails or pause the flow.
+    const customFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Custom unguarded renewal flow',
+        triggerType: 'schedule',
+        triggerEvent: 'sign.obligation.renewal_due',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              title: 'Draft renewal',
+              payload: { sourceEnvelopeId: '{{trigger.envelope.id}}', relationshipKind: 'renewal' },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await app.execute('kernel.flow.enable', { flowId: customFlow.id }, { actor: asUser(ownerA), orgId: orgA });
+
+    const customRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: customFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.obligation.renewal_due',
+        rawPayload: { obligationId: multiObId, envelopeId: multiEnvId },
+        idempotencyKey: `multidoc-custom:${randomUUID()}`,
+      },
+    );
+    expect(customRes.status).toBe('failed');
+    expect(customRes.reasonCode).toBe('SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE');
+
+    const refreshed = await app.query<FlowView>(
+      'kernel.flow.get',
+      { flowId: customFlow.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(refreshed.consecutiveFails).toBe(0);
+    expect(refreshed.status).toBe('enabled');
+  });
 });

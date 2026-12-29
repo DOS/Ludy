@@ -659,6 +659,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'summarize_renewal',
         kind: 'ai',
         actionType: 'ai.summarize',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
         onAiUnavailable: 'use_deterministic_fallback',
         config: {
           coworkerKey: 'gm',
@@ -672,6 +673,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'propose_renewal_draft',
         kind: 'action',
         actionType: 'sign.envelope_draft.create_approved',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
         config: {
           title: 'Đề xuất bản nháp gia hạn hợp đồng {{trigger.envelope.id}}',
           payload: {
@@ -679,6 +681,15 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             relationshipKind: 'renewal',
             renewalBrief: '{{steps.summarize_renewal.summary}}',
           },
+        },
+      },
+      {
+        id: 'notify_multidoc_template',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: true },
+        config: {
+          kind: 'kernel.flow_notice',
         },
       },
     ],

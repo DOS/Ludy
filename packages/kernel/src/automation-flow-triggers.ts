@@ -122,6 +122,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.id': { kind: 'string' },
       'envelope.sourceKind': { kind: 'string' },
       'envelope.confidential': { kind: 'boolean' },
+      'envelope.isMultiDocument': { kind: 'boolean' },
     },
   },
   'finance.payment_collection.received': {
