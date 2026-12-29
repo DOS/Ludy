@@ -1265,6 +1265,8 @@ export const en = {
       meetings_minutes_published: 'Meeting minutes published',
       hr_leave_approved: 'HR leave approved',
       hr_payslip_published: 'Payslips published',
+      hr_probation_ending_soon: 'Probation ending soon (scheduled)',
+      hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       social_variant_outperforming: 'Social post outperforming',
       schedule_cron: 'Recurring schedule',
@@ -65784,6 +65786,9 @@ export const en = {
         list: 'List employee recognition, kudos, and labor discipline records in the organization',
         revoke: 'Revoke an employee recognition, kudos, or labor discipline record',
         summary_audit: 'Record a Ly recognition note or discipline checklist run (counts only, no personal text)',
+      },
+      flow: {
+        lifecycle_candidates: 'List non-PII probation and fixed-term contract candidates for Ludy Flows',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
