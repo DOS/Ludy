@@ -1142,6 +1142,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['status', 'title', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_journey_item', ['title', 'description', 'assigned_user_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'one_on_one_note', ['summary', 'action_items', 'employee_reflection', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_profile_change_request', [
@@ -2011,6 +2012,19 @@ export const employeeErase = defineCommand({
       .where('employee_id', '=', input.employeeId)
       .where('note', 'is not', null)
       .returning('id')
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.employee_journey_item')
+      .set({ title: '[erased]', description: null, assigned_user_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('title', '!=', '[erased]'),
+          eb('description', 'is not', null),
+          eb('assigned_user_id', 'is not', null),
+        ]),
+      )
       .execute();
     const erasedOneOnOneNotes = await ctx.trx
       .updateTable('ludy_hr.one_on_one_note')

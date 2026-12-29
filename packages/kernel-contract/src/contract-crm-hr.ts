@@ -1312,6 +1312,19 @@ import {
   zHrSelfOnboardingSubmitResult,
 } from './hr-onboarding.ts';
 import {
+  zHrJourneyAddItemInput,
+  zHrJourneyAiAuditInput,
+  zHrJourneyAiAuditResult,
+  zHrJourneyCreateFromTemplateInput,
+  zHrJourneyCreateFromTemplateResult,
+  zHrJourneyItemActionResult,
+  zHrJourneyItemRef,
+  zHrJourneyItemView,
+  zHrJourneyListInput,
+  zHrJourneyListResult,
+  zHrJourneySelfListInput,
+} from './hr-journey.ts';
+import {
   zHrPreboardingInviteActionResult,
   zHrPreboardingInviteApprove,
   zHrPreboardingInviteApproveResult,
@@ -2788,6 +2801,16 @@ export const hrContract = {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
     approve: oc.input(zHrOnboardingDecide).output(zHrOnboardingApproveResult),
     reject: oc.input(zHrOnboardingDecide).output(zHrOnboardingRejectResult),
+  },
+  journey: {
+    list: oc.input(zHrJourneyListInput).output(zHrJourneyListResult),
+    selfList: oc.input(zHrJourneySelfListInput).output(zHrJourneyListResult),
+    createFromTemplate: oc.input(zHrJourneyCreateFromTemplateInput).output(zHrJourneyCreateFromTemplateResult),
+    addItem: oc.input(zHrJourneyAddItemInput).output(zHrJourneyItemView),
+    completeItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    reopenItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    removeItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    aiAudit: oc.input(zHrJourneyAiAuditInput).output(zHrJourneyAiAuditResult),
   },
   preboarding: {
     list: oc.input(zHrPreboardingInviteList).output(z.array(zHrPreboardingInviteSummary)),
