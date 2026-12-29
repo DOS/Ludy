@@ -1089,7 +1089,7 @@ export const inboxGet = defineQuery({
             checklist: item.checklist,
           })),
         };
-      } else {
+      } else if (parsedVyLyDraft.draftType === 'recurring_expense_draft_pack') {
         vyLyDraftPreview = {
           draftType: 'recurring_expense_draft_pack',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
@@ -1114,6 +1114,76 @@ export const inboxGet = defineQuery({
             varianceStatus: item.varianceStatus,
             generationStatus: item.generationStatus,
             currency: item.currency,
+          })),
+        };
+      } else if (parsedVyLyDraft.draftType === 'vat_tie_audit_brief') {
+        vyLyDraftPreview = {
+          draftType: 'vat_tie_audit_brief',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          period: parsedVyLyDraft.period,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          hasData: parsedVyLyDraft.hasData,
+          indicator22: parsedVyLyDraft.indicator22,
+          indicator24: parsedVyLyDraft.indicator24,
+          indicator35: parsedVyLyDraft.indicator35,
+          inputTie: {
+            working: parsedVyLyDraft.inputTie.working,
+            ledger: parsedVyLyDraft.inputTie.ledger,
+            difference: parsedVyLyDraft.inputTie.difference,
+          },
+          outputTie: {
+            working: parsedVyLyDraft.outputTie.working,
+            ledger: parsedVyLyDraft.outputTie.ledger,
+            difference: parsedVyLyDraft.outputTie.difference,
+          },
+          hasMismatch: parsedVyLyDraft.hasMismatch,
+          inputInvoiceCount: parsedVyLyDraft.inputInvoiceCount,
+          outputInvoiceCount: parsedVyLyDraft.outputInvoiceCount,
+          flaggedCount: parsedVyLyDraft.flaggedCount,
+          lateSalesCount: parsedVyLyDraft.lateSalesCount,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            documentId: item.documentId.toLowerCase(),
+            direction: item.direction,
+            series: item.series,
+            number: item.number,
+            issueDate: item.issueDate,
+            vatAmount: item.vatAmount,
+            warnings: [...item.warnings],
+          })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'bank_unmatched_triage_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          bankAccount: parsedVyLyDraft.bankAccount,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          totalOpenCount: parsedVyLyDraft.totalOpenCount,
+          suggestedCount: parsedVyLyDraft.suggestedCount,
+          ambiguousCount: parsedVyLyDraft.ambiguousCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            bankLineId: item.bankLineId.toLowerCase(),
+            bankAccount: item.bankAccount,
+            date: item.date,
+            direction: item.direction,
+            amount: item.amount,
+            currency: item.currency,
+            ambiguous: item.ambiguous,
+            regime: item.regime,
+            suggestionSource: item.suggestionSource,
+            suggestedAccountCode: item.suggestedAccountCode,
+            suggestedAccountName: item.suggestedAccountName,
+            confidenceTier: item.confidenceTier,
+            confidenceScore: item.confidenceScore,
           })),
         };
       }
