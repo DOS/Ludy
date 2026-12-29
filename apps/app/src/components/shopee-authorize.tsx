@@ -40,8 +40,10 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
     setBusy(true);
     setFailure(null);
     try {
-      const { authorizeUrl } = await start.mutateAsync({ id: connectionId });
-      const origin = window.location.origin;
+      const { authorizeUrl, callbackOrigin } = await start.mutateAsync({ id: connectionId });
+      // On APP_URL_ALIASES origins (e.g. app.ludy.so), authorizeStart still builds the Shopee redirect on canonical
+      // APP_URL (e.g. app.ludy.vn) and bounces back on callback (#13595); verify against the server-supplied canonical origin.
+      const origin = callbackOrigin ?? window.location.origin;
       const state = shopeeConsentState(authorizeUrl, origin);
       if (!state) throw new Error('SHOPEE_CONSENT_ADDRESS');
       const signed = await signShopeeConsentUrl({ address: authorizeUrl, origin, partnerKey: typed, nowSeconds: Math.floor(Date.now() / 1000) });

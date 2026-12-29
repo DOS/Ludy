@@ -279,7 +279,13 @@ describe('third-party integration OAuth callbacks', () => {
   });
 
   it.each([
-    '/calendar/oauth/google/callback',
+    '/calendar/oauth/google_calendar/callback',
+    '/calendar/oauth/microsoft_calendar/callback',
+    '/mail/oauth/gmail/callback',
+    '/mail/oauth/outlook/callback',
+    '/crm/mailbox/oauth/gmail/callback',
+    '/crm/mailbox/oauth/outlook/callback',
+    '/bank-feed/oauth/bank_gocardless/callback',
     '/meetings/oauth/zoom/callback',
     '/marketplace/oauth/shopee/callback',
   ])('preserves code and state on %s', async (pathname) => {

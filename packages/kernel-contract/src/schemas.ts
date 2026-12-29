@@ -649,6 +649,27 @@ export const OAUTH_MAX_ACCOUNTS_PER_GRANT = 100;
 // metawrite_ads, googlewrite_ads, tiktokwrite_ads, and xwrite_ads are the write connections of ad accounts (ADR-0043, W0b, #8082, #8084, #8085): the owner connects them while the org's switch is on.
 export const OAUTH_AD_PROVIDERS = ['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads'] as const;
 export const zOAuthProvider = z.enum([...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS]);
+// All third-party OAuth callback providers eligible for dual-domain APP_URL_ALIASES bounce and cross-tab orgSlug recovery (#13286, #13595).
+export const OAUTH_ATTEMPT_PROVIDERS = [
+  ...OAUTH_CHANNEL_PROVIDERS,
+  ...OAUTH_AD_PROVIDERS,
+  'github_app',
+  'google_calendar',
+  'microsoft_calendar',
+  'mail_gmail',
+  'mail_outlook',
+  'rep_mailbox_gmail',
+  'rep_mailbox_outlook',
+  'google_meet',
+  'zoom',
+  'microsoft_teams',
+  'bank_gocardless',
+  'marketplace_lazada',
+  'marketplace_tiktok_shop',
+  'marketplace_shopee',
+] as const;
+export type OAuthAttemptProvider = (typeof OAUTH_ATTEMPT_PROVIDERS)[number];
+export const zOAuthAttemptProvider = z.enum(OAUTH_ATTEMPT_PROVIDERS);
 export const zOAuthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 export const zOAuthConnectionResult = z.object({

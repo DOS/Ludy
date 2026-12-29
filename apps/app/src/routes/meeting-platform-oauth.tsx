@@ -8,10 +8,10 @@ import { useTranslations } from 'use-intl';
 import { zMeetingPlatformConnectProvider, type MeetingPlatformConnectProvider } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orglessClient, orpc, queryClient } from '../lib/api.ts';
 import { needsAdminConsent, takeAdminLink } from '../lib/calendar-oauth.ts';
 import { MEETINGS_TEAMS_GUIDE } from '../lib/meeting-platform.ts';
-import { takeOAuthAttempt } from '../lib/oauth.ts';
+import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -73,8 +73,18 @@ type FinishCallback = {
   adminLink: string | null;
 };
 
+type RecoverCallback = {
+  kind: 'recover';
+  runKey: string;
+  provider: MeetingPlatformConnectProvider;
+  state: string;
+  code: string;
+  adminLink: string | null;
+};
+
 type Callback =
   | FinishCallback
+  | RecoverCallback
   | { kind: 'cancelled'; runKey: string; slug: string | null; adminConsent: boolean; adminLink: string | null }
   | { kind: 'lost'; runKey: string };
 
@@ -102,7 +112,12 @@ function readCallback(knownProvider: MeetingPlatformConnectProvider | null, prov
     return { kind: 'cancelled', runKey, slug, adminConsent, adminLink: adminConsent ? adminLink : null };
   }
   const code = params.get('code');
-  if (!slug || !code) return { kind: 'lost', runKey };
+  if (!code) return { kind: 'lost', runKey };
+  if (!slug) {
+    return isValidOAuthState(state)
+      ? { kind: 'recover', runKey, provider: knownProvider, state, code, adminLink }
+      : { kind: 'lost', runKey };
+  }
   return { kind: 'finish', runKey, provider: knownProvider, slug, state, code, adminLink };
 }
 
@@ -207,18 +222,59 @@ export function MeetingPlatformOAuthCallbackPage() {
   const mutateFinishRef = useRef(finish.mutate);
   mutateFinishRef.current = finish.mutate;
 
+  const recover = useMutation({
+    mutationFn: (c: RecoverCallback) =>
+      orglessClient.channels.oauthResolveAttempt({
+        provider: c.provider,
+        state: c.state,
+      }),
+    onSuccess: (res, vars) => {
+      if (!mountedRef.current || activeRunKeyRef.current !== vars.runKey) return;
+      const safeSlug = parseSafeOrgSlug(res.orgSlug);
+      if (!safeSlug) {
+        setCallback({ kind: 'lost', runKey: vars.runKey });
+        return;
+      }
+      const next: FinishCallback = {
+        kind: 'finish',
+        runKey: vars.runKey,
+        provider: vars.provider,
+        slug: safeSlug,
+        state: vars.state,
+        code: vars.code,
+        adminLink: vars.adminLink,
+      };
+      setCallback(next);
+      mutateFinishRef.current(next);
+    },
+    onError: (_error, vars) => {
+      if (!mountedRef.current || activeRunKeyRef.current !== vars.runKey) return;
+      setCallback({ kind: 'lost', runKey: vars.runKey });
+    },
+  });
+
+  const mutateRecoverRef = useRef(recover.mutate);
+  mutateRecoverRef.current = recover.mutate;
+
   useEffect(() => {
-    if (!callback || callback.runKey !== routeKey || callback.kind !== 'finish') return;
+    if (!callback || callback.runKey !== routeKey) return;
+    if (callback.kind !== 'finish' && callback.kind !== 'recover') return;
     if (startedKeyRef.current === routeKey) return;
     startedKeyRef.current = routeKey;
-    mutateFinishRef.current(callback);
+    if (callback.kind === 'finish') mutateFinishRef.current(callback);
+    else mutateRecoverRef.current(callback);
   }, [callback, routeKey]);
 
   const activeCallback = callback?.runKey === routeKey ? callback : null;
   const activeResult = finishResult?.runKey === routeKey ? finishResult : null;
-  const slug = parseSafeOrgSlug(!activeCallback || activeCallback.kind === 'lost' ? null : activeCallback.slug);
+  const slug = parseSafeOrgSlug(
+    !activeCallback || activeCallback.kind === 'lost' || activeCallback.kind === 'recover' ? null : activeCallback.slug,
+  );
   // Waiting for the first read or for the server.
-  const busy = !activeCallback || (activeCallback.kind === 'finish' && activeResult === null);
+  const busy =
+    !activeCallback ||
+    activeCallback.kind === 'recover' ||
+    (activeCallback.kind === 'finish' && activeResult === null);
   const back = slug ? (
     <Link to="/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
       {t('back')}
