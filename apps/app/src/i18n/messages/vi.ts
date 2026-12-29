@@ -42911,6 +42911,7 @@ export const vi = {
       finance_close_autopilot_brief: 'Tóm tắt sẵn sàng chốt sổ tự động và các bước ưu tiên từ {finance}',
       finance_portal_three_way_brief: 'Tóm tắt chênh lệch đối chiếu 3 chiều (CQT, sổ sách, ngân hàng) từ {finance}',
       finance_cfo_flash_report: 'Ghi chú tư vấn cho báo cáo nhanh CFO 5 dòng từ {finance}',
+      finance_variance_memo_draft: 'Tóm tắt gợi ý giải trình chênh lệch thuế & sổ cái từ {finance}',
       finance_vy_ly_dispatch: '{gm} điều phối tác vụ đề xuất nháp (chốt sổ, nhắc nợ, lô chi) cho {finance}',
       finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ {finance}',
       finance_recurring_sales_brief: 'Tóm tắt lịch hóa đơn bán ra định kỳ sắp đến hạn và bản nháp chờ phát hành từ {finance}',

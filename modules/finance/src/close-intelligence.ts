@@ -43,6 +43,9 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { periodLockedThrough } from './period-lock.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
+import { CIT_PRIOR_PATTERN } from './domain/cit-proposal.ts';
+import { latestRevision } from './source-entry.ts';
+import { ledgerVatTurnover } from './vat-ledger-tie.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -389,28 +392,73 @@ async function readMonthlyClosingBalances(
   return out;
 }
 
-async function readQuarterCitMovement(
+interface MonthlyVatTurnoverRow {
+  period: string;
+  input: string;
+  output: string;
+}
+
+// Per-month grouped version of ledgerVatTurnover() (vat-ledger-tie.ts):
+// avoids settlement offset (Dr 3331 / Cr 133), VAT payment (Dr 3331 / Cr 112), and import VAT (33312) distortion.
+async function readMonthlyVatTurnover(
+  ctx: QueryContext,
+  entity: string,
+  periods: readonly string[],
+): Promise<Map<string, { input: string; output: string }>> {
+  const uniquePeriods = [...new Set(periods)].sort();
+  if (uniquePeriods.length === 0) return new Map();
+  const dateRangeCond = periodRangesSql(sql.ref('e.entry_date'), uniquePeriods);
+  const { rows } = await sql<MonthlyVatTurnoverRow>`
+    SELECT
+      pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS period,
+      COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.debit - l.credit ELSE l.debit END) FILTER (WHERE l.account_code LIKE '133%'), 0)::text AS input,
+      COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.credit - l.debit ELSE l.credit END) FILTER (WHERE l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'), 0)::text AS output
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND ${dateRangeCond}
+      AND (l.account_code LIKE '133%' OR l.account_code LIKE '3331%')
+      AND e.reverses_entry_id IS NULL
+      AND ${latestRevision('e')}
+      AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
+    GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')`.execute(ctx.trx);
+
+  const out = new Map<string, { input: string; output: string }>();
+  for (const r of rows) {
+    out.set(r.period, { input: r.input, output: r.output });
+  }
+  return out;
+}
+
+// Mirrors standingCredits3334() in cit-estimate.ts: counts standing 3334 credits only,
+// excluding reversals and prior-year [cit-prior:<year>] true-ups on journal vouchers so payments do not net against accruals.
+async function readStandingCredits3334(
   ctx: QueryContext,
   entity: string,
   period: string,
   citPrefixes: readonly string[],
 ): Promise<string> {
   if (citPrefixes.length === 0) return '0';
+  const year = Number(period.slice(0, 4));
   const qBounds = ledgerPeriod(quarterOfMonth(period));
   const endDate = monthBounds(period).last;
   const toDate = endDate < qBounds.to ? endDate : qBounds.to;
+  const trueUp = sql<boolean>`(e.source_type = 'finance.journal_voucher' AND coalesce(pg_catalog.substring(e.description, ${CIT_PRIOR_PATTERN}::text)::integer, 2147483647) < ${year}::integer)`;
   const citCond = anyPrefixSql(sql.ref('l.account_code'), citPrefixes);
-  const { rows } = await sql<{ net_cit: string }>`
-    SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS net_cit
-    FROM ludy_finance.journal_entry e
-    JOIN ludy_finance.journal_line l
-      ON l.org_id = e.org_id AND l.entry_id = e.id AND l.legal_entity_id = e.legal_entity_id
-    WHERE e.org_id = ${ctx.orgId}::uuid
-      AND e.legal_entity_id = ${entity}::uuid
+  const { rows } = await sql<{ credit: string | null }>`
+    SELECT pg_catalog.sum(l.credit) FILTER (WHERE NOT ${trueUp})::text AS credit
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e
+      ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND (${citCond})
       AND e.entry_date >= ${qBounds.from}::date
       AND e.entry_date <= ${toDate}::date
-      AND (${citCond})`.execute(ctx.trx);
-  return canonical(money(rows[0]?.net_cit ?? '0'));
+      AND e.reverses_entry_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(ctx.trx);
+  return canonical(money(rows[0]?.credit ?? '0'));
 }
 
 async function readFilingStatus(
@@ -459,6 +507,8 @@ async function safeCitEstimatePayable(
   try {
     const quarter = quarterOfMonth(period);
     const estimate = await financeCitEstimate(ctx, { quarter, legalEntityId: entity }, upToDate);
+    // Preserve #13707 empty-org no_data semantics: empty books return estimate.empty === true with 0 estimate.
+    if (estimate.empty) return null;
     return positivePayable(estimate.estimateQuarter);
   } catch (err) {
     if (
@@ -495,18 +545,24 @@ export async function computeVarianceMemo(
   const map = accountMapFor(effBooks.regime);
   const entityKind: 'company' | 'household' = entityRow.kind === 'household' ? 'household' : 'company';
 
-  const [movements, closing, vatReport, bankChecks, citEstimate, citQuarterMovement] = await Promise.all([
+  const [movements, closing, vatReport, vatTurnover, allBankChecks, citEstimate, citStandingCredit3334] = await Promise.all([
     readPeriodMovements(ctx, entity, [input.period, priorMonth, priorYear], map),
     readClosingBalances(ctx, entity, bounds.last, map),
     loadVatReport(ctx, input.period, entity),
+    isInternationalRegime(effBooks.regime)
+      ? Promise.resolve(null)
+      : ledgerVatTurnover(ctx, entity, bounds.from, bounds.last),
     bankBalanceChecks(ctx, entity, input.period, { diagnose: false }),
     safeCitEstimatePayable(ctx, entity, input.period, entityKind, bounds.last),
-    readQuarterCitMovement(ctx, entity, input.period, map.cit),
+    readStandingCredits3334(ctx, entity, input.period, map.cit),
   ]);
 
   const currMov = movements.get(input.period);
   const prevMov = movements.get(priorMonth);
   const yoyMov = movements.get(priorYear);
+
+  // Only accept bank statements whose latest line falls within the requested month (avoid stale prior-month statements).
+  const bankChecks = allBankChecks.filter((c) => c.asOfDate >= bounds.from && c.asOfDate <= bounds.last);
 
   const hasAnyEntries = Number(closing.entry_count) > 0;
   const hasPeriodEntries = currMov !== undefined && Number(currMov.entry_count) > 0;
@@ -604,9 +660,13 @@ export async function computeVarianceMemo(
     },
     taxGl: {
       inputVatReturn: hasVatInputSide ? canonical(money(vatReport.input.totals.vat)) : null,
-      inputVatLedger133: hasPeriodEntries ? canonical(money(currMov.vat_input)) : null,
+      inputVatLedger133: hasPeriodEntries
+        ? canonical(money(vatTurnover ? vatTurnover.input : currMov.vat_input))
+        : null,
       outputVatReturn: hasVatOutputSide ? canonical(money(vatReport.output.totals.vat)) : null,
-      outputVatLedger3331: hasPeriodEntries ? canonical(money(currMov.vat_output)) : null,
+      outputVatLedger3331: hasPeriodEntries
+        ? canonical(money(vatTurnover ? vatTurnover.output : currMov.vat_output))
+        : null,
       revenueVatReturn,
       revenueLedger511: hasPeriodEntries
         ? canonical(money(currMov.revenue).minus(money(currMov.deductions)))
@@ -614,7 +674,7 @@ export async function computeVarianceMemo(
       pitWithheldReturn: null,
       pitLedger3335: hasAnyEntries ? canonical(money(closing.pit_closing)) : null,
       citEstimatedPayable: citEstimate,
-      citLedger3334: hasAnyEntries ? citQuarterMovement : null,
+      citLedger3334: hasAnyEntries ? citStandingCredit3334 : null,
       bankStatementEnding,
       bankLedger112Closing: bankLedgerMatchedClosing,
     },
@@ -637,20 +697,24 @@ export async function computeCashflowTaxTrends(
   ]);
   const map = accountMapFor(effBooks.regime);
 
-  const [movements, cashFlows, closingByPeriod] = await Promise.all([
+  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover] = await Promise.all([
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
     readMonthlyClosingBalances(ctx, entity, windowPeriods, map),
+    isInternationalRegime(effBooks.regime)
+      ? Promise.resolve(null)
+      : readMonthlyVatTurnover(ctx, entity, windowPeriods),
   ]);
 
   const points: CashflowTaxPeriodPointInput[] = windowPeriods.map((period) => {
     const mov = movements.get(period);
     const cf = cashFlows.get(period);
     const cl = closingByPeriod.get(period);
+    const vt = monthlyVatTurnover?.get(period);
     const hasEntries = mov !== undefined && Number(mov.entry_count) > 0;
     const hasBank = cf !== undefined && (money(cf.cash_in).greaterThan(0) || money(cf.cash_out).greaterThan(0));
-    const vatIn = hasEntries ? canonical(money(mov.vat_input)) : null;
-    const vatOut = hasEntries ? canonical(money(mov.vat_output)) : null;
+    const vatIn = hasEntries ? canonical(money(monthlyVatTurnover ? (vt?.input ?? '0') : mov.vat_input)) : null;
+    const vatOut = hasEntries ? canonical(money(monthlyVatTurnover ? (vt?.output ?? '0') : mov.vat_output)) : null;
     const hasVat =
       hasEntries &&
       ((vatIn !== null && !money(vatIn).isZero()) || (vatOut !== null && !money(vatOut).isZero()));

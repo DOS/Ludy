@@ -123,32 +123,6 @@ function isPositiveStr(raw: string | null): boolean {
   return d.isPositive() && !d.isZero();
 }
 
-function riskBandLabelVi(band: CloseSummaryReviewInput['riskBand']): string {
-  switch (band) {
-    case 'low_risk':
-      return 'Rủi ro thấp';
-    case 'needs_review':
-      return 'Cần rà soát';
-    case 'high_risk':
-      return 'Rủi ro cao';
-    case 'no_data':
-      return 'Chưa có dữ liệu';
-  }
-}
-
-function riskBandLabelEn(band: CloseSummaryReviewInput['riskBand']): string {
-  switch (band) {
-    case 'low_risk':
-      return 'Low risk';
-    case 'needs_review':
-      return 'Needs review';
-    case 'high_risk':
-      return 'High risk';
-    case 'no_data':
-      return 'No data yet';
-  }
-}
-
 function filingLabelVi(status: CloseSummaryReviewInput['filingStatus']): string {
   switch (status) {
     case 'receipt_stored':
@@ -244,30 +218,28 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
       '',
       `Kỳ kế toán ${periodLabelVi} hiện chưa có dữ liệu sổ cái, hóa đơn hoặc sao kê ngân hàng để lập báo cáo đóng sổ.`,
       '',
-      CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI,
+      'Trân trọng,',
+      'Bộ phận Kế toán',
     ].join('\n');
     const emptyZaloVi = [
       `TÓM TẮT ĐÓNG SỔ ${periodLabelVi.toUpperCase()} - ${companyName}`,
       taxCode ? `MST: ${taxCode} | Chưa có dữ liệu` : 'Chưa có dữ liệu',
       '',
       'Kỳ này chưa phát sinh dữ liệu kế toán trên hệ thống.',
-      '',
-      CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI,
     ].join('\n');
     const emptyBodyEn = [
       `Dear ${companyName} leadership${taxCode ? ` (Tax ID: ${taxCode})` : ''},`,
       '',
       `No ledger entries, invoices, or bank statements have been recorded for ${input.period} yet.`,
       '',
-      CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_EN,
+      'Best regards,',
+      'Accounting team',
     ].join('\n');
     const emptyZaloEn = [
       `MONTHLY CLOSE SUMMARY ${input.period} - ${companyName}`,
       taxCode ? `Tax ID: ${taxCode} | No data yet` : 'No data yet',
       '',
       'No accounting data exists for this period yet.',
-      '',
-      CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_EN,
     ].join('\n');
 
     const payloadWithoutHash = {
@@ -395,12 +367,9 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
     '',
     '3. Tiến độ soát xét hồ sơ:',
     `- Trạng thái khóa sổ: ${input.review.periodLocked ? 'Đã khóa sổ' : 'Chưa khóa sổ'}`,
-    `- Mức rủi ro đối chiếu: ${riskBandLabelVi(input.review.riskBand)} (${input.review.hardBlockers} cảnh báo chặn, ${input.review.highCount} cao, ${input.review.mediumCount} trung bình)`,
     `- Tình trạng kê khai: ${filingLabelVi(input.review.filingStatus)}`,
     ...missingVi,
     ...hiVi,
-    '',
-    CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI,
     '',
     'Trân trọng,',
     'Bộ phận Kế toán',
@@ -408,7 +377,7 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
 
   const zaloMessageVi = [
     `TÓM TẮT ĐÓNG SỔ ${periodLabelVi.toUpperCase()} - ${companyName}`,
-    `${taxCode ? `MST: ${taxCode} | ` : ''}${input.review.periodLocked ? 'Đã khóa sổ' : 'Chưa khóa sổ'} | ${riskBandLabelVi(input.review.riskBand)}`,
+    `${taxCode ? `MST: ${taxCode} | ` : ''}${input.review.periodLocked ? 'Đã khóa sổ' : 'Chưa khóa sổ'}`,
     '',
     '1. Kinh doanh tạm tính:',
     ...pnlVi,
@@ -417,8 +386,6 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
     ...taxVi,
     ...missingVi,
     ...hiVi,
-    '',
-    CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI,
   ].join('\n');
 
   const emailBodyEn = [
@@ -434,12 +401,9 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
     '',
     '3. Close & review status:',
     `- Period lock: ${input.review.periodLocked ? 'Locked' : 'Unlocked'}`,
-    `- Cross-audit risk: ${riskBandLabelEn(input.review.riskBand)} (${input.review.hardBlockers} blockers, ${input.review.highCount} high, ${input.review.mediumCount} medium)`,
     `- Filing status: ${filingLabelEn(input.review.filingStatus)}`,
     ...missingEn,
     ...hiEn,
-    '',
-    CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_EN,
     '',
     'Best regards,',
     'Accounting team',
@@ -447,7 +411,7 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
 
   const zaloMessageEn = [
     `MONTHLY CLOSE SUMMARY ${input.period} - ${companyName}`,
-    `${taxCode ? `Tax ID: ${taxCode} | ` : ''}${input.review.periodLocked ? 'Locked' : 'Unlocked'} | ${riskBandLabelEn(input.review.riskBand)}`,
+    `${taxCode ? `Tax ID: ${taxCode} | ` : ''}${input.review.periodLocked ? 'Locked' : 'Unlocked'}`,
     '',
     '1. Operating results:',
     ...pnlEn,
@@ -456,8 +420,6 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
     ...taxEn,
     ...missingEn,
     ...hiEn,
-    '',
-    CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_EN,
   ].join('\n');
 
   const payloadWithoutHash = {

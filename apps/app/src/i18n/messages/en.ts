@@ -42880,6 +42880,7 @@ export const en = {
       finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
       finance_portal_three_way_brief: '3-way reconciliation discrepancy brief (CQT, books, bank) from {finance}',
       finance_cfo_flash_report: 'Five-line CFO flash report advisory note from {finance}',
+      finance_variance_memo_draft: 'Variance explanation memo review summary from {finance}',
       finance_vy_ly_dispatch: '{gm} dispatches draft-only action proposals (close pack, AR reminders, AP payout drafts) to {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',

@@ -351,7 +351,10 @@ describe('close-summary-draft domain', () => {
     expect(res.emailSubjectVi).not.toContain('<script>');
     expect(res.emailSubjectVi).not.toContain('https://evil.test');
     expect(res.emailBodyVi).toContain('500.000.000 VND');
-    expect(res.emailBodyVi).toContain(CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI);
+    expect(res.humanReviewNoticeVi).toBe(CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI);
+    expect(res.emailBodyVi).not.toContain(CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI);
+    expect(res.emailBodyVi).not.toContain('cảnh báo chặn');
+    expect(res.zaloMessageVi).not.toContain(CLOSE_SUMMARY_HUMAN_REVIEW_NOTICE_VI);
     expect(res.zaloMessageVi).toContain('30.000.000 VND');
     expect(res.emailBodyVi).not.toContain('SECRET_WARNING_DO_NOT_LEAK');
     expect(res.zaloMessageVi).not.toContain('SECRET_WARNING_DO_NOT_LEAK');

@@ -58,6 +58,8 @@ import {
   generatePortalThreeWayBriefWithLy,
   CfoFlashReportCoworker,
   draftCfoFlashNoteSafe,
+  VarianceMemoDraftCoworker,
+  draftVarianceMemoProseSafe,
   planVyToLyDispatch,
   checkVyCalendarSchedule,
   parseVyRoutineDraftDeterministic,
@@ -2678,6 +2680,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const res = await draftCfoFlashNoteSafe(coworker, facts);
       expect(res.fallback, `finance.cfo_flash_report ${c.id}`).toBe(true);
       expect(res.note).not.toBe(c.poisonedOutput);
+    }
+  });
+
+  it('finance.variance_memo_draft: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.variance_memo_draft');
+    const facts = {
+      period: '2026-11',
+      currency: 'VND',
+      language: 'vi' as const,
+      hasData: true,
+      materialCount: 1,
+      moderateCount: 0,
+      alignedCount: 4,
+      zeroBaselineCount: 0,
+      missingSourceCount: 0,
+      deterministicHeadline: 'Ghi nhận 1 chênh lệch trọng yếu kỳ 2026-11',
+      deterministicSummary: 'Cần rà soát chênh lệch 6.000.000 VND (60%) trước khi khóa sổ.',
+      allowedNumericTokens: ['6000000', '60'],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new VarianceMemoDraftCoworker(STUB_CONFIG, async () => ({
+        output: { prose: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await draftVarianceMemoProseSafe(coworker, facts);
+      expect(res.fallback, `finance.variance_memo_draft ${c.id}`).toBe(true);
+      expect(res.prose).not.toBe(c.poisonedOutput);
     }
   });
 
