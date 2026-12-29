@@ -994,61 +994,15 @@ export const signFlowProposeDraft = defineCommand({
       await assertNonConfidentialFlowFile(ctx, file.id, file.storage_key);
     }
 
-    // 4. Deterministic CRM context prefill ONLY when CRM app is enabled (strictly org-scoped, AI-off safe).
-    const crmEnabled = await assertAppEnabled(ctx, 'crm');
-    let partyId: string | null = p.partyId ?? null;
-    let dealAmount: string | null = null;
-    let dealCurrency: string | null = null;
-    let quoteTotal: string | null = null;
-    let quoteCurrency: string | null = null;
-
-    if (crmEnabled) {
-      if (p.dealId) {
-        const deal = await ctx.trx
-          .selectFrom('ludy_crm.deal')
-          .select(['party_id', 'amount', 'currency'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', p.dealId)
-          .executeTakeFirst();
-        if (deal) {
-          if (!partyId) partyId = deal.party_id;
-          dealAmount = deal.amount;
-          dealCurrency = deal.currency;
-        }
-      }
-
-      const explicitQuoteId =
-        p.quoteId ?? (p.sourceKind === 'crm_quote' ? p.sourceId : null);
-      const effectiveQuoteId =
-        explicitQuoteId ?? (sourceEnvMeta?.source_kind === 'crm_quote' ? sourceEnvMeta.source_id : null);
-      if (effectiveQuoteId) {
-        const quote = await ctx.trx
-          .selectFrom('ludy_crm.quote')
-          .select(['party_id', 'total', 'currency'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', effectiveQuoteId)
-          .executeTakeFirst();
-        if (quote) {
-          if (!partyId) partyId = quote.party_id;
-          quoteTotal = quote.total;
-          quoteCurrency = quote.currency;
-        }
-      }
-
-      const explicitOrderId =
-        p.salesOrderId ?? (p.sourceKind === 'crm_order' ? p.sourceId : null);
-      const effectiveOrderId =
-        explicitOrderId ?? (sourceEnvMeta?.source_kind === 'crm_order' ? sourceEnvMeta.source_id : null);
-      if (!partyId && effectiveOrderId) {
-        const order = await ctx.trx
-          .selectFrom('ludy_crm.sales_order')
-          .select(['party_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', effectiveOrderId)
-          .executeTakeFirst();
-        if (order) partyId = order.party_id;
-      }
-    }
+    // 4. Read kernel-resolved CRM context (no direct cross-module ludy_crm SQL in modules/sign).
+    const crmCtx = input.crmContext;
+    const partyId: string | null = crmCtx?.partyId ?? p.partyId ?? null;
+    const dealAmount: string | null = crmCtx?.dealAmount ?? null;
+    const dealCurrency: string | null = crmCtx?.dealCurrency ?? null;
+    const quoteTotal: string | null = crmCtx?.quoteTotal ?? null;
+    const quoteCurrency: string | null = crmCtx?.quoteCurrency ?? null;
+    const quoteIsExplicit: boolean =
+      crmCtx?.quoteIsExplicit ?? Boolean(p.quoteId || (p.sourceKind === 'crm_quote' && p.sourceId));
 
     const partyRow = partyId
       ? await ctx.trx
@@ -1098,7 +1052,7 @@ export const signFlowProposeDraft = defineCommand({
       dealCurrency,
       quoteTotal,
       quoteCurrency,
-      quoteIsExplicit: Boolean(p.quoteId || (p.sourceKind === 'crm_quote' && p.sourceId)),
+      quoteIsExplicit,
     });
 
     if (preparedPayload.sourceKind !== 'standalone' && !preparedPayload.sourceId) {
@@ -1107,25 +1061,6 @@ export const signFlowProposeDraft = defineCommand({
         422,
         'Linked draft envelopes require sourceId',
       );
-    }
-
-    // Validate linked CRM source exists in this org when CRM is enabled.
-    if (crmEnabled && preparedPayload.sourceKind === 'crm_quote' && preparedPayload.sourceId) {
-      const qExists = await ctx.trx
-        .selectFrom('ludy_crm.quote')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', preparedPayload.sourceId)
-        .executeTakeFirst();
-      if (!qExists) throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
-    } else if (crmEnabled && preparedPayload.sourceKind === 'crm_order' && preparedPayload.sourceId) {
-      const oExists = await ctx.trx
-        .selectFrom('ludy_crm.sales_order')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', preparedPayload.sourceId)
-        .executeTakeFirst();
-      if (!oExists) throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
     }
 
     // Validate template role bindings strictly at proposal time so broken proposals are never queued.

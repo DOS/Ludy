@@ -116,8 +116,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title, earliest verified upcoming booking, and active customer portal link presence from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, ludy_crm.event_type, and ludy_crm.customer_portal_link for savedReplyContext merge fields (#9086, #12389), returning nulls/omitting portal link flags when CRM is absent or disabled; and campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies",
   },
   'packages/kernel/src/engage-view.ts': {
-    modules: ['ads', 'crm', 'email', 'social'],
-    why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social), an Email campaign with its audience and topic (email, #6441) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
+    modules: ['ads', 'crm', 'email', 'sign', 'social'],
+    why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social), an Email campaign with its audience and topic (email, #6441), a live ad launch with its draft and account (ads), and non-confidential eSign draft template/envelope titles (sign, #13686). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
   },
   'packages/kernel/src/zns-consent.ts': {
     modules: ['crm'],

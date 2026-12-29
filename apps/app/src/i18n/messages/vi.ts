@@ -62345,6 +62345,9 @@ export const vi = {
       SIGN_INVALID_SELLER_CONTACT: 'Thông tin liên hệ người gửi chưa hợp lệ: hãy nhập vai trò, số điện thoại, email hoặc đường dẫn https://zalo.me/ đúng định dạng',
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',
+      SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Không được dùng hợp đồng lao động, biên bản họp hoặc hồ sơ riêng tư trong đề xuất tạo nháp từ luồng tự động',
+      SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Hồ sơ gốc có nhiều tài liệu cần chọn mẫu hợp đồng để không bị thiếu tài liệu khi gia hạn',
+      SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Không thể tự ánh xạ người ký vào đúng vai trò trong mẫu hợp đồng, hãy chỉ định người nhận rõ ràng',
       SIGN_INVALID_SOURCE_FILE: 'Tệp này không được tải lên cho mục đích ký hoặc thiếu phiên bản lưu trữ',
       SIGN_MERGE_NO_SOURCE_DOCX: 'Mẫu này không còn tệp Word (.docx) gốc để trộn biến và xuất PDF',
       SIGN_MERGE_REVIEW_REQUIRED: 'Hồ sơ từ mẫu có biến trộn cần tạo bản nháp để xuất PDF và kiểm tra lại trước khi gửi',
@@ -68799,6 +68802,12 @@ export const vi = {
         list: 'Xem danh sách điều khoản mẫu dùng lại trong không gian làm việc',
         seed_defaults: 'Nạp 6 điều khoản mẫu SME Việt Nam vào thư viện điều khoản',
         upsert: 'Tạo hoặc cập nhật điều khoản mẫu dùng lại trong thư viện eSign',
+      },
+      envelope_draft: {
+        create_approved: 'Tạo hồ sơ hợp đồng nháp eSign từ đề xuất quy trình đã duyệt (không tự gửi, không tự ký)',
+      },
+      flow: {
+        propose_draft: 'Chuẩn bị đề xuất tạo hồ sơ hợp đồng nháp eSign từ quy trình tự động',
       },
       folder: {
         create: 'Tạo thư mục lưu trữ hồ sơ ký',

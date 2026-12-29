@@ -1189,118 +1189,171 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     };
   },
 
-  [SIGN_FLOW_DRAFT_COMMAND]: async (ctx, input, actorCtx) => {
-    // Drop optional ID keys left blank after template interpolation (e.g. {{trigger.deal.id}} on standalone envelopes).
-    const normalizedPayload: Record<string, unknown> = { ...input.payload };
-    for (const idKey of [
-      'dealId',
-      'partyId',
-      'quoteId',
-      'salesOrderId',
-      'sourceId',
-      'templateId',
-      'sourceEnvelopeId',
-      'sourceFileId',
-    ]) {
-      if (typeof normalizedPayload[idKey] === 'string' && (normalizedPayload[idKey] as string).trim() === '') {
-        delete normalizedPayload[idKey];
-      }
-    }
-    const parsed = zSignFlowProposeDraftPayload.safeParse(normalizedPayload);
-    if (!parsed.success) {
-      throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
-    }
-    if (
-      parsed.data.sourceKind === 'hr_contract' ||
-      parsed.data.sourceKind === 'meeting_minutes'
-    ) {
-      throw new DomainError(
-        'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
-        403,
-        'Confidential hr_contract and meeting_minutes envelopes cannot be used in Ludy Flows draft proposals',
-      );
-    }
-    if (!ctx.command(SIGN_FLOW_PROPOSE_DRAFT_COMMAND)) {
-      throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
-    }
-    let resolvedEntityId = input.legalEntityId ?? null;
-    const rawQuoteId = parsed.data.quoteId ?? (parsed.data.sourceKind === 'crm_quote' ? parsed.data.sourceId : null);
-    const rawOrderId = parsed.data.salesOrderId ?? (parsed.data.sourceKind === 'crm_order' ? parsed.data.sourceId : null);
-    let sourceEnvKind: string | null = null;
-    let sourceEnvId: string | null = null;
-    if (parsed.data.sourceEnvelopeId) {
-      const envGuard = await ctx.trx
-        .selectFrom('ludy_sign.envelope')
-        .select(['source_kind', 'source_id', 'retained_org_visible'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', parsed.data.sourceEnvelopeId)
-        .executeTakeFirst();
-      if (envGuard) {
-        if (
-          envGuard.source_kind === 'hr_contract' ||
-          envGuard.source_kind === 'meeting_minutes' ||
-          envGuard.retained_org_visible === false
-        ) {
-          throw new DomainError(
-            'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
-            403,
-            'Confidential hr_contract, meeting_minutes, or private retained envelopes cannot be used in Ludy Flows draft proposals',
-          );
-        }
-        sourceEnvKind = envGuard.source_kind;
-        sourceEnvId = envGuard.source_id;
-      }
-    }
-    const crmEnabledRow = await sql<{ enabled: boolean }>`
-      SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'crm') AS enabled
-    `.execute(ctx.trx);
-    if (crmEnabledRow.rows[0]?.enabled) {
-      const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
-      if (effectiveQuoteId) {
-        const q = await ctx.trx
-          .selectFrom('ludy_crm.quote')
-          .select('issuer_entity_id')
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', effectiveQuoteId)
-          .executeTakeFirst();
-        if (q) {
-          assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
-          if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
-        }
-      }
-      const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
-      if (effectiveOrderId) {
-        const so = await ctx.trx
-          .selectFrom('ludy_crm.sales_order')
-          .select('issuer_entity_id')
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', effectiveOrderId)
-          .executeTakeFirst();
-        if (so) {
-          assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
-          if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
-        }
-      }
-    }
-    const legalEntityId = await resolveProposalLegalEntity(ctx, resolvedEntityId, actorCtx);
-    const prepared = await ctx.run<{
-      kind: string;
-      command: string;
-      title: string;
-      payload: Record<string, unknown>;
-    }>(SIGN_FLOW_PROPOSE_DRAFT_COMMAND, {
-      actingUserId: input.actingUserId,
-      payload: parsed.data,
-      ...(input.title ? { title: input.title } : {}),
-    });
-    return {
-      kind: prepared.kind,
-      title: input.title ?? prepared.title,
-      payload: prepared.payload,
-      legalEntityId,
-    };
-  },
+  [SIGN_FLOW_DRAFT_COMMAND]: (ctx, input, actorCtx) =>
+    prepareFlowSignDraftProposal(ctx, input, actorCtx),
 };
+
+async function prepareFlowSignDraftProposal(
+  ctx: CommandContext,
+  input: {
+    flowId: string;
+    flowRunId: string;
+    actingUserId: string;
+    command: FlowProposalAction;
+    title?: string | undefined;
+    payload: Record<string, unknown>;
+    legalEntityId?: string | null | undefined;
+    tainted: boolean;
+  },
+  actorCtx: AutomationActorContext,
+): Promise<FlowPreparedProposal> {
+  // Drop optional ID keys left blank after template interpolation (e.g. {{trigger.deal.id}} on standalone envelopes).
+  const normalizedPayload: Record<string, unknown> = { ...input.payload };
+  for (const idKey of [
+    'dealId',
+    'partyId',
+    'quoteId',
+    'salesOrderId',
+    'sourceId',
+    'templateId',
+    'sourceEnvelopeId',
+    'sourceFileId',
+  ]) {
+    if (typeof normalizedPayload[idKey] === 'string' && (normalizedPayload[idKey] as string).trim() === '') {
+      delete normalizedPayload[idKey];
+    }
+  }
+  const parsed = zSignFlowProposeDraftPayload.safeParse(normalizedPayload);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
+  }
+  if (
+    parsed.data.sourceKind === 'hr_contract' ||
+    parsed.data.sourceKind === 'meeting_minutes'
+  ) {
+    throw new DomainError(
+      'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+      403,
+      'Confidential hr_contract and meeting_minutes envelopes cannot be used in Ludy Flows draft proposals',
+    );
+  }
+  if (!ctx.command(SIGN_FLOW_PROPOSE_DRAFT_COMMAND)) {
+    throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
+  }
+  let resolvedEntityId = input.legalEntityId ?? null;
+  const rawQuoteId = parsed.data.quoteId ?? (parsed.data.sourceKind === 'crm_quote' ? parsed.data.sourceId : null);
+  const rawOrderId = parsed.data.salesOrderId ?? (parsed.data.sourceKind === 'crm_order' ? parsed.data.sourceId : null);
+  let sourceEnvKind: string | null = null;
+  let sourceEnvId: string | null = null;
+  if (parsed.data.sourceEnvelopeId) {
+    const envGuard = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['source_kind', 'source_id', 'retained_org_visible'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.sourceEnvelopeId)
+      .executeTakeFirst();
+    if (envGuard) {
+      if (
+        envGuard.source_kind === 'hr_contract' ||
+        envGuard.source_kind === 'meeting_minutes' ||
+        envGuard.retained_org_visible === false
+      ) {
+        throw new DomainError(
+          'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+          403,
+          'Confidential hr_contract, meeting_minutes, or private retained envelopes cannot be used in Ludy Flows draft proposals',
+        );
+      }
+      sourceEnvKind = envGuard.source_kind;
+      sourceEnvId = envGuard.source_id;
+    }
+  }
+  let partyId: string | null = parsed.data.partyId ?? null;
+  let dealAmount: string | null = null;
+  let dealCurrency: string | null = null;
+  let quoteTotal: string | null = null;
+  let quoteCurrency: string | null = null;
+  const quoteIsExplicit = Boolean(
+    parsed.data.quoteId || (parsed.data.sourceKind === 'crm_quote' && parsed.data.sourceId),
+  );
+  const crmEnabledRow = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'crm') AS enabled
+  `.execute(ctx.trx);
+  if (crmEnabledRow.rows[0]?.enabled) {
+    if (parsed.data.dealId) {
+      const deal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['party_id', 'amount', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.data.dealId)
+        .executeTakeFirst();
+      if (deal) {
+        if (!partyId) partyId = deal.party_id;
+        dealAmount = deal.amount;
+        dealCurrency = deal.currency;
+      }
+    }
+    const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
+    if (effectiveQuoteId) {
+      const q = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'party_id', 'total', 'currency', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', effectiveQuoteId)
+        .executeTakeFirst();
+      if (q) {
+        assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
+        if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
+        if (!partyId) partyId = q.party_id;
+        quoteTotal = q.total;
+        quoteCurrency = q.currency;
+      } else if (parsed.data.sourceKind === 'crm_quote' && parsed.data.sourceId === effectiveQuoteId) {
+        throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
+      }
+    }
+    const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
+    if (effectiveOrderId) {
+      const so = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'party_id', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', effectiveOrderId)
+        .executeTakeFirst();
+      if (so) {
+        assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
+        if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
+        if (!partyId) partyId = so.party_id;
+      } else if (parsed.data.sourceKind === 'crm_order' && parsed.data.sourceId === effectiveOrderId) {
+        throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
+      }
+    }
+  }
+  const legalEntityId = await resolveProposalLegalEntity(ctx, resolvedEntityId, actorCtx);
+  const prepared = await ctx.run<{
+    kind: string;
+    command: string;
+    title: string;
+    payload: Record<string, unknown>;
+  }>('sign.flow.propose_draft', {
+    actingUserId: input.actingUserId,
+    payload: parsed.data,
+    ...(input.title ? { title: input.title } : {}),
+    crmContext: {
+      partyId,
+      dealAmount,
+      dealCurrency,
+      quoteTotal,
+      quoteCurrency,
+      quoteIsExplicit,
+    },
+  });
+  return {
+    kind: prepared.kind,
+    title: input.title ?? prepared.title,
+    payload: prepared.payload,
+    legalEntityId,
+  };
+}
 
 async function prepareFlowPaymentReminderProposal(
   ctx: CommandContext,

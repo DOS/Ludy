@@ -10536,9 +10536,20 @@ export type SignEnvelopeDraftCreateApprovedPayload = z.infer<
   typeof zSignEnvelopeDraftCreateApprovedPayload
 >;
 
+export const zSignFlowCrmContext = z.strictObject({
+  partyId: zId.nullable().optional(),
+  dealAmount: z.string().regex(/^\d{1,16}(\.\d{1,6})?$/).nullable().optional(),
+  dealCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).nullable().optional(),
+  quoteTotal: z.string().regex(/^\d{1,16}(\.\d{1,6})?$/).nullable().optional(),
+  quoteCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).nullable().optional(),
+  quoteIsExplicit: z.boolean().optional(),
+});
+export type SignFlowCrmContext = z.infer<typeof zSignFlowCrmContext>;
+
 export const zSignFlowProposeDraftInput = z.strictObject({
   actingUserId: zId,
   payload: zSignFlowProposeDraftPayload,
   title: z.string().trim().min(1).max(300).optional(),
+  crmContext: zSignFlowCrmContext.optional(),
 });
 export type SignFlowProposeDraftInput = z.infer<typeof zSignFlowProposeDraftInput>;

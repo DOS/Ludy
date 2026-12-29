@@ -62312,6 +62312,9 @@ export const en = {
       SIGN_INVALID_SELLER_CONTACT: 'Invalid seller contact details: provide a valid role, phone, email, or https://zalo.me/ URL.',
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
+      SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in flow draft proposals.',
+      SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped.',
+      SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Source envelope signers do not unambiguously match template roles; specify recipients explicitly.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',
       SIGN_MERGE_NO_SOURCE_DOCX: 'This template does not retain a source Word (.docx) file for variable merging.',
       SIGN_MERGE_REVIEW_REQUIRED: 'Draft the envelope first so the merged Word PDF can be reviewed before sending.',
@@ -68766,6 +68769,12 @@ export const en = {
         list: 'List reusable eSign clause snippets for the workspace',
         seed_defaults: 'Seed 6 starter Vietnamese SME contract clauses into the clause library',
         upsert: 'Create or update a reusable eSign clause snippet',
+      },
+      envelope_draft: {
+        create_approved: 'Create a draft eSign contract envelope from an approved flow proposal (never auto-sends or signs)',
+      },
+      flow: {
+        propose_draft: 'Prepare a draft eSign contract proposal from an automation flow',
       },
       folder: {
         create: 'Create a custom eSign folder',
