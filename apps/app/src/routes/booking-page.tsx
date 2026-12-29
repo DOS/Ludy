@@ -1,11 +1,11 @@
 // The public booking page (#1318): /-/b/<org>/<event type>, no account. A visitor sees the type's free slots for a week
-// in their own time zone, picks one, leaves a name and an email, and the page follows the request until the worker
+// in their own time zone (or another they choose, #13817), picks one, leaves a name and an email, and the page follows the request until the worker
 // confirms it or says the time was just taken. The request token stays in memory and goes to the API in a POST body.
 //
 // The links in the booking's mails (#1319) open the same page with a manage token in the fragment (#m=<token>), which
 // the browser never sends: the page reads the booking with it and lets the visitor cancel it or move it to another
 // free slot, then follows the ask until the worker answers. A cancel or a move ends the link.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -33,6 +33,7 @@ import { Label } from '@ludy/ui/components/label';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { CardSkeleton, ErrorText, FieldError, fieldControl, focusFirstInvalid, isEmailAddress, Logo, Spinner, useFieldErrors } from '../components/ui.tsx';
+import { BookingZonePicker } from '../components/booking-zone-picker.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { apiUrl } from '../lib/api-base.ts';
@@ -413,25 +414,28 @@ function PublicPageSkeleton() {
 }
 
 // A week of the type's free slots, with the weeks before and after; picking one calls onPick. The bookings screen
-// (#1320) uses it for a host's move too.
-export function SlotPicker({ path, zone, onPick }: { path: string; zone: string; onPick: (slot: Slot) => void }) {
+// (#1320) uses it for a host's move too. `zoneShown`: the page already names the zone and its offset now (the zone picker, #13817),
+// so the week says its own offset only when the clocks change and it differs.
+export function SlotPicker({ path, zone, zoneShown = false, onPick }: { path: string; zone: string; zoneShown?: boolean; onPick: (slot: Slot) => void }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
   const [week, setWeek] = useState(0);
   const [now] = useState(() => Date.now());
   const range = weekRange(now, week, zone);
   const page = useQuery({
-    queryKey: ['booking-page', path, range.from],
+    queryKey: ['booking-page', path, range.from, range.to],
     queryFn: () => call<Page>(`${path}?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
   });
   if (page.isLoading) return <SlotsSkeleton />;
   if (page.error) return <RetryError error={page.error} onRetry={() => void page.refetch()} />;
   const days = slotsByDay(page.data?.slots ?? [], zone);
+  const offset = weekOffset(zone, range);
+  const zoneSaid = zoneShown ? offset === zoneOffset(zone, now) : isVietnamZone(zone);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {/* The zone is named only to a visitor outside Vietnam, whose times differ from the host's; by place and offset, never by IANA name (#3646). */}
-        {isVietnamZone(zone) ? <span /> : <p className="text-sm text-muted-foreground">{t('zone', { place: zonePlace(zone), offset: weekOffset(zone, range) })}</p>}
+        {zoneSaid ? <span /> : <p className="text-sm text-muted-foreground">{t(zoneShown ? 'zoneWeek' : 'zone', { place: zonePlace(zone), offset })}</p>}
         <div className="flex gap-2">
           <Button type="button" variant="outline" className="h-11 px-4" disabled={week === 0} onClick={() => setWeek((w) => w - 1)}>
             {t('previousWeek')}
@@ -544,7 +548,7 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
 }
 
 // A booking opened from a link in its mails: cancel it, or move it to another free slot of the type.
-function Manage({ path, token, zone }: { path: string; token: string; zone: string }) {
+function Manage({ path, token, zone, named, zonePicker }: { path: string; token: string; zone: string; named: boolean; zonePicker: ReactNode }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
   const [mode, setMode] = useState<'view' | 'cancel' | 'move'>('view');
@@ -595,7 +599,7 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       </PublicMessage>
     );
   }
-  const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
+  const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale, { named });
   const waiting = asked !== null && b.requestId === asked && b.outcome === null;
   const answered = asked !== null && b.requestId === asked ? b.outcome : null;
   let body;
@@ -647,7 +651,7 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
     body = (
       <div className="space-y-3">
         <p className="text-sm text-foreground">{t('manage.movePick')}</p>
-        <SlotPicker path={path} zone={zone} onPick={(s) => !ask.isPending && ask.mutate({ action: 'move', startsAt: s.start })} />
+        <SlotPicker path={path} zone={zone} zoneShown onPick={(s) => !ask.isPending && ask.mutate({ action: 'move', startsAt: s.start })} />
         <Button type="button" variant="ghost" onClick={() => setMode('view')}>
           {t('manage.keep')}
         </Button>
@@ -691,6 +695,7 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       <Card className="block space-y-3 p-4">
         <p className="text-sm font-medium text-foreground">{t('manage.title')}</p>
         <p className="text-sm text-foreground">{t('manage.when', { when })}</p>
+        {zonePicker}
         {b.deposit && b.deposit.status !== 'none' && (
           <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
         )}
@@ -703,14 +708,19 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
 
 export function BookingPage({ org, type }: { org: string; type: string }) {
   const path = `/api/booking/${encodeURIComponent(org)}/${encodeURIComponent(type)}`;
-  const [zone] = useState(visitorTimeZone);
+  const [detected] = useState(visitorTimeZone);
+  const [zone, setZone] = useState(detected);
+  const [now] = useState(() => Date.now());
+  const zonePicker = (disabled = false) => <BookingZonePicker zone={zone} detected={detected} now={now} disabled={disabled} onChange={setZone} />;
+  // Vietnam's offset is left unsaid to a visitor there; one who chose Vietnam from elsewhere is told it.
+  const named = zone !== detected;
   // The manage token is read once and kept in memory; the address bar loses it, so it is not left on screen.
   const [manage] = useState(() => manageTokenOf(window.location.hash));
   useEffect(() => {
     if (manage) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   }, [manage]);
-  if (manage) return <Manage path={path} token={manage} zone={zone} />;
-  return <Book path={path} zone={zone} />;
+  if (manage) return <Manage path={path} token={manage} zone={zone} named={named} zonePicker={zonePicker()} />;
+  return <Book path={path} zone={zone} named={named} zonePicker={zonePicker} />;
 }
 
 // Cloudflare Turnstile's widget (#1353), when the deployment sets a site key: it hands its token to onToken, and null
@@ -768,7 +778,8 @@ export function isPublicBookingZnsConsentVisible(page: Pick<Page, 'znsAvailable'
   return page?.znsAvailable !== false && phone.trim().length > 0;
 }
 
-function Book({ path, zone }: { path: string; zone: string }) {
+function Book({ path, zone, named, zonePicker }: { path: string; zone: string; named: boolean; zonePicker: (disabled?: boolean) => ReactNode }) {
+  const queryClient = useQueryClient();
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
   const [dealToken] = useState(() => (typeof window === 'undefined' ? null : dealTokenOf(window.location.search)));
@@ -778,16 +789,17 @@ function Book({ path, zone }: { path: string; zone: string }) {
       ? null
       : extractUtmFromUrl(window.location.href, typeof document === 'undefined' ? null : document.referrer),
   );
-  const [now] = useState(() => Date.now());
+  // The page itself (its title, its owner) is read once, for the first week in the zone the visitor came with: picking another zone
+  // reads only that zone's slots, so the page, the open form and the zone picker stay in place (#13817).
+  const [range] = useState(() => weekRange(Date.now(), 0, zone));
   const [slot, setSlot] = useState<Slot | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', znsConsent: false });
   const [token, setToken] = useState<string | null>(null);
   const siteKey = getConfig().turnstileSiteKey ?? null;
   const [check, setCheck] = useState<string | null>(null);
   const [round, setRound] = useState(0);
-  const range = weekRange(now, 0, zone);
   const page = useQuery({
-    queryKey: ['booking-page', path, range.from],
+    queryKey: ['booking-page', path, range.from, range.to],
     queryFn: () => call<Page>(`${path}?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
   });
   const request = useMutation({
@@ -837,7 +849,8 @@ function Book({ path, zone }: { path: string; zone: string }) {
     setToken(null);
     setSlot(null);
     request.reset();
-    void page.refetch();
+    // Every week read so far, in any zone, may still offer the time that was just taken.
+    void queryClient.invalidateQueries({ queryKey: ['booking-page', path] });
   };
 
   if (page.isLoading) return <PublicPageSkeleton />;
@@ -881,20 +894,23 @@ function Book({ path, zone }: { path: string; zone: string }) {
         )}
         {eventType.description && <p className="mt-2 whitespace-pre-line text-sm text-foreground">{eventType.description}</p>}
       </header>
-      <Card className="block p-4">
+      <Card className="block space-y-4 p-4">
+        {/* Fixed once the request is sent: the booking and its mails keep the zone it was sent with. */}
+        {token ? null : zonePicker(request.isPending)}
         {isGroupType ? (
           <GroupSessionBook
             path={path}
             zone={zone}
+            named={named}
             sessions={page.data.sessions ?? []}
             siteKey={siteKey}
             onRefresh={() => void page.refetch()}
           />
         ) : token && slot ? (
-          <Followed path={path} token={token} when={whenOf(slot, zone, locale)} onAgain={again} />
+          <Followed path={path} token={token} when={whenOf(slot, zone, locale, { named })} onAgain={again} />
         ) : slot ? (
           <form className="space-y-3" noValidate onSubmit={submit} aria-label={t('formTitle')}>
-            <p className="text-sm text-foreground">{t('chosen', { when: whenOf(slot, zone, locale) })}</p>
+            <p className="text-sm text-foreground">{t('chosen', { when: whenOf(slot, zone, locale, { named }) })}</p>
             <div className="space-y-1">
               <Label htmlFor="booking-name">{t('name')}</Label>
               <Input
@@ -960,7 +976,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
             {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
           </form>
         ) : (
-          <SlotPicker path={path} zone={zone} onPick={setSlot} />
+          <SlotPicker path={path} zone={zone} zoneShown onPick={setSlot} />
         )}
       </Card>
       {page.data.testimonials && page.data.testimonials.length > 0 && (
@@ -1171,12 +1187,14 @@ const GROUP_MAX_WINDOW_INDEX = 5;
 function GroupSessionBook({
   path,
   zone,
+  named,
   sessions: initialSessions,
   siteKey,
   onRefresh,
 }: {
   path: string;
   zone: string;
+  named: boolean;
   sessions: readonly PublicGroupSession[];
   siteKey: string | null;
   onRefresh: () => void;
@@ -1337,7 +1355,7 @@ function GroupSessionBook({
         : liveStatus
           ? liveStatus.locationText
           : registered.locationText;
-    const when = whenOf({ start: activeStartsAt, end: activeEndsAt }, zone, locale);
+    const when = whenOf({ start: activeStartsAt, end: activeEndsAt }, zone, locale, { named });
     const isSessionCancelled = activeSessionStatus === 'cancelled';
     const showDepositPanel =
       activeDeposit !== null &&
@@ -1423,7 +1441,7 @@ function GroupSessionBook({
   }
 
   if (selected) {
-    const when = whenOf({ start: selected.startsAt, end: selected.endsAt }, zone, locale);
+    const when = whenOf({ start: selected.startsAt, end: selected.endsAt }, zone, locale, { named });
     const joinsWaitlist = selected.joinsWaitlist ?? (selected.isFull && selected.waitlistEnabled);
     return (
       <form className="space-y-3" noValidate onSubmit={handleSubmit} aria-label={t('formTitle')} data-testid="public-group-session-form">
@@ -1562,7 +1580,7 @@ function GroupSessionBook({
                 <div className="min-w-0 space-y-1">
                   <p className="text-sm font-semibold text-foreground">{s.title}</p>
                   <p className="text-xs text-muted-foreground">
-                    {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale)}
+                    {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale, { named })}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant={s.isFull || joinsWaitlist ? 'warning' : 'success'}>
