@@ -1230,6 +1230,10 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       uploadedAtt,
     ]);
     expect(mergeSavedAttachments([existingAtt], [uploadedAtt], new Set(['a2']))).toEqual([existingAtt]);
+    // Fast A->B->A->B: save 2 omits removed X while save 1 recorded a newer version still holding X.
+    expect(mergeSavedAttachments([existingAtt], [existingAtt, removedAtt], new Set(['a3', 's3:k3']))).toEqual([
+      existingAtt,
+    ]);
 
     const mapped = mapThreadDetailToUi(
       {

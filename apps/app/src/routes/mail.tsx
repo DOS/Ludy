@@ -1144,7 +1144,13 @@ export function MailPage() {
                       : draft.draftContentHash,
                   attachments:
                     recorded.draftVersion > draft.draftVersion
-                      ? recorded.attachments
+                      ? mergeSavedAttachments(
+                          draft.attachments,
+                          recorded.attachments,
+                          effectiveChainToken !== null
+                            ? removedAttachmentsByTokenRef.current.get(effectiveChainToken)
+                            : undefined,
+                        )
                       : draft.attachments,
                 }
               : draft;
