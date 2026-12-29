@@ -721,6 +721,53 @@ export function resolveActiveThreadId(input: {
   return threads[0]?.id ?? null;
 }
 
+/** Edits of one composer session, counted, so a save clears only the edits it holds. */
+export interface MailDraftEdits {
+  sessionId: number;
+  revision: number;
+  savedRevision: number;
+}
+
+export function recordDraftEdit(edits: MailDraftEdits, sessionId: number): MailDraftEdits {
+  return edits.sessionId === sessionId
+    ? { ...edits, revision: edits.revision + 1 }
+    : { sessionId, revision: 1, savedRevision: 0 };
+}
+
+/** `savedEdits` is the count read when the save took its copy of the draft: later edits stay unsaved. */
+export function recordDraftSaved(edits: MailDraftEdits, savedEdits: MailDraftEdits): MailDraftEdits {
+  return edits.sessionId === savedEdits.sessionId
+    ? { ...edits, savedRevision: Math.max(edits.savedRevision, savedEdits.revision) }
+    : edits;
+}
+
+export function hasDraftContent(draft: MailComposerDraft): boolean {
+  return (
+    draft.to.length > 0 ||
+    draft.cc.length > 0 ||
+    draft.bcc.length > 0 ||
+    draft.subject.trim().length > 0 ||
+    draft.bodyText.trim().length > 0
+  );
+}
+
+/**
+ * Whether closing the composer must save it first. A send in progress saves its own draft, and a version conflict needs
+ * the user to choose which version wins.
+ */
+export function shouldSaveDraftBeforeClosing(input: {
+  draft: MailComposerDraft | null;
+  edits: MailDraftEdits;
+  sessionId: number;
+  hasConflict: boolean;
+  sendInFlight: boolean;
+}): boolean {
+  const { draft, edits, sessionId, hasConflict, sendInFlight } = input;
+  if (!draft || hasConflict || sendInFlight) return false;
+  if (edits.sessionId !== sessionId || edits.revision <= edits.savedRevision) return false;
+  return Boolean(draft.draftId) || hasDraftContent(draft);
+}
+
 export interface MailViewAddress {
   mailbox?: string | undefined;
   folder?: string | undefined;

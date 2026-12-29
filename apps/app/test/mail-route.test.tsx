@@ -41,6 +41,8 @@ import {
   mergeComposerFieldChange,
   mergeThreadPages,
   quickFilterToThreadListInput,
+  recordDraftEdit,
+  recordDraftSaved,
   resolveActiveThreadId,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
@@ -49,6 +51,7 @@ import {
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
+  shouldSaveDraftBeforeClosing,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -569,6 +572,30 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     // A linked email can be in Sent or Archive, so it is often missing from the inbox list.
     expect(resolveActiveThreadId({ threads, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
     expect(resolveActiveThreadId({ threads: [], requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+  });
+
+  it('saves unsaved edits when Back changes the mailbox under an open composer (#13657)', () => {
+    const draft = mapServerDraftToComposer(
+      { ...SAMPLE_CONTRACT_MESSAGE, status: 'draft' as const, bodyText: 'Chào anh' },
+      'new',
+      null,
+      1,
+    );
+    const none = { sessionId: 0, revision: 0, savedRevision: 0 };
+    const base = { draft, sessionId: 1, hasConflict: false, sendInFlight: false };
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: none })).toBe(false);
+    // Edited and not saved: the send dialog is open, or the autosave failed.
+    const edited = recordDraftEdit(none, 1);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited })).toBe(true);
+    // A save clears only the edits it took with it.
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: recordDraftSaved(edited, edited) })).toBe(false);
+    const editedDuringSave = recordDraftSaved(recordDraftEdit(edited, 1), edited);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: editedDuringSave })).toBe(true);
+    // Edits of a closed composer say nothing about the next one.
+    expect(shouldSaveDraftBeforeClosing({ ...base, sessionId: 2, edits: edited })).toBe(false);
+    // A send saves its own draft, and a conflict is the user's to resolve.
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited, sendInFlight: true })).toBe(false);
+    expect(shouldSaveDraftBeforeClosing({ ...base, edits: edited, hasConflict: true })).toBe(false);
   });
 
   it('tells a new view from the one already open, for the browser history (#13657)', () => {

@@ -42,6 +42,7 @@ import {
   computePreviewTicketRefreshDelayMs,
   computePreviewTicketRetryDelayMs,
   extractDraftConflict,
+  hasDraftContent,
   isSameMailView,
   mapAiDraftResultToComposer,
   mapFolderToUi,
@@ -52,6 +53,8 @@ import {
   mergeComposerFieldChange,
   mergeThreadPages,
   quickFilterToThreadListInput,
+  recordDraftEdit,
+  recordDraftSaved,
   resolveActiveThreadId,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
@@ -60,7 +63,9 @@ import {
   shouldAbortSendAfterUploadWait,
   shouldApplyAiDraftToComposer,
   shouldAutoMarkRead,
+  shouldSaveDraftBeforeClosing,
   type MailComposerSnapshot,
+  type MailDraftEdits,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
@@ -199,6 +204,7 @@ export function MailPage() {
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
   const sendInFlightRef = useRef(false);
+  const draftEditsRef = useRef<MailDraftEdits>({ sessionId: 0, revision: 0, savedRevision: 0 });
   const draftOpQueueRef = useRef<Promise<void>>(Promise.resolve());
   const draftStateBySessionRef = useRef<
     Map<
@@ -612,6 +618,13 @@ export function MailPage() {
   // added its history entry straight over that list (or, for the finder, over an open thread), so closing it steps back.
   const openedOverList = search.view ?? search.thread ?? null;
   const steppableRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!openedOverList) steppableRef.current = null;
   }, [openedOverList]);
@@ -670,7 +683,8 @@ export function MailPage() {
   // Closes the open thread or the attachment finder. Without stepping back, every email read and closed on a phone would
   // leave one more dead Back press.
   const closeOpened = useCallback(() => {
-    if (!openedOverList) return;
+    // A move can finish after the user has left Mail: never step back from another page.
+    if (!openedOverList || !mountedRef.current) return;
     if (steppableRef.current === openedOverList) {
       steppableRef.current = null;
       router.history.back();
@@ -1011,6 +1025,7 @@ export function MailPage() {
       /** Where the draft was written, when the mailbox on screen has already changed. */
       origin?: { mailboxId: string; reply: typeof composerReplyContextRef.current };
     }) => {
+      const editsAtEnqueue = draftEditsRef.current;
       const mailboxId = origin?.mailboxId ?? activeMailboxId;
       if (!mailboxId) throw new Error('No active mailbox');
       const capturedReplyAtEnqueue = origin ? origin.reply : composerReplyContextRef.current;
@@ -1117,6 +1132,9 @@ export function MailPage() {
             ? { attachments: attachmentsPayload }
             : {}),
         });
+        if (editsAtEnqueue.sessionId === sessionId) {
+          draftEditsRef.current = recordDraftSaved(draftEditsRef.current, editsAtEnqueue);
+        }
         recordSessionDraftState(sessionId, {
           draftId: saved.message.id,
           threadId: saved.threadId,
@@ -1228,6 +1246,9 @@ export function MailPage() {
         throw new Error('Composer session changed');
       }
       sendInFlightRef.current = true;
+      // Back can change the mailbox while this waits: the draft is still saved where it was written.
+      const origin = { mailboxId: activeMailboxId, reply: composerReplyContextRef.current };
+      const latestAtStart = latestDraftRef.current;
       pendingAutosaveSessionAfterUploadRef.current = null;
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
@@ -1241,13 +1262,10 @@ export function MailPage() {
           uploadFailuresBefore,
           uploadFailuresAfter: uploadFailureCounterRef.current,
         });
-        if (abortReason === 'session_changed') {
-          throw new Error('Composer session changed');
-        }
         if (abortReason === 'upload_failed') {
           throw new Error(lastUploadErrorRef.current || t('attachmentsUploadError'));
         }
-        const latest = latestDraftRef.current;
+        const latest = abortReason === 'session_changed' ? latestAtStart : latestDraftRef.current;
         const draftToSave: MailComposerDraft = {
           draftId: latest?.draftId ?? payload.draftId ?? null,
           threadId: latest?.threadId ?? composerDraft?.threadId ?? null,
@@ -1268,7 +1286,10 @@ export function MailPage() {
           draft: draftToSave,
           sessionId,
           ignoreExpectedVersion: false,
-          applySignature: true,
+          // A draft that will not be sent stays unsigned, so sending it later signs it once.
+          applySignature: abortReason !== 'session_changed',
+          explicit: true,
+          origin,
         });
         if (sessionId !== composerSessionIdRef.current) {
           throw new Error('Composer session changed');
@@ -1341,17 +1362,26 @@ export function MailPage() {
   }, [flushComposerDraftEdits, search.folder, search.thread, search.view]);
 
   // An open draft belongs to its mailbox. However the mailbox changes (a click, a link, Back), close the composer before
-  // an autosave or a send could use the other mailbox, and save edits still waiting for the autosave where they belong.
+  // an autosave or a send could use the other mailbox, and save any unsaved edits where they belong.
   const { mutate: saveDraft } = saveDraftMutation;
   const composerMailboxIdRef = useRef(activeMailboxId);
   useLayoutEffect(() => {
     const previous = composerMailboxIdRef.current;
     composerMailboxIdRef.current = activeMailboxId;
     if (previous === null || previous === activeMailboxId) return;
-    const unsaved = autosaveTimerRef.current !== null || pendingAutosaveSessionAfterUploadRef.current !== null;
-    if (unsaved && latestDraftRef.current && !composerConflictRef.current && !sendInFlightRef.current) {
+    const draft = latestDraftRef.current;
+    if (
+      draft &&
+      shouldSaveDraftBeforeClosing({
+        draft,
+        edits: draftEditsRef.current,
+        sessionId: composerSessionIdRef.current,
+        hasConflict: composerConflictRef.current !== null,
+        sendInFlight: sendInFlightRef.current,
+      })
+    ) {
       saveDraft({
-        draft: latestDraftRef.current,
+        draft,
         sessionId: composerSessionIdRef.current,
         explicit: true,
         background: true,
@@ -1379,18 +1409,13 @@ export function MailPage() {
     (nextDraft: MailComposerDraft) => {
       const mergedDraft = mergeComposerFieldChange(latestDraftRef.current, nextDraft);
       latestDraftRef.current = mergedDraft;
+      draftEditsRef.current = recordDraftEdit(draftEditsRef.current, composerSessionIdRef.current);
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
       }
       if (composerConflict || sendMessageMutation.isPending || sendInFlightRef.current) return;
-      const hasContent =
-        mergedDraft.to.length > 0 ||
-        mergedDraft.cc.length > 0 ||
-        mergedDraft.bcc.length > 0 ||
-        mergedDraft.subject.trim().length > 0 ||
-        mergedDraft.bodyText.trim().length > 0;
-      if (!hasContent && !mergedDraft.draftId) return;
+      if (!hasDraftContent(mergedDraft) && !mergedDraft.draftId) return;
       scheduleDebouncedAutosave(composerSessionIdRef.current);
     },
     [composerConflict, scheduleDebouncedAutosave, sendMessageMutation.isPending],
@@ -2136,6 +2161,7 @@ export function MailPage() {
               attachments: base.attachments.filter((item) => item.id !== attachmentId),
             };
             latestDraftRef.current = next;
+            draftEditsRef.current = recordDraftEdit(draftEditsRef.current, composerSessionIdRef.current);
             setComposerDraft(next);
             if (next.draftId && !composerConflict) {
               if (autosaveTimerRef.current) {
