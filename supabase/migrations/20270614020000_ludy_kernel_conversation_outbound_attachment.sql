@@ -41,12 +41,17 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_outbound_staging (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_outbound_staging_key_uq
   ON ludy_kernel.conversation_outbound_staging (org_id, storage_key);
+CREATE INDEX IF NOT EXISTS conversation_outbound_staging_fk_idx
+  ON ludy_kernel.conversation_outbound_staging (org_id, conversation_id, channel_connection_id, kind);
 CREATE INDEX IF NOT EXISTS conversation_outbound_staging_conv_idx
   ON ludy_kernel.conversation_outbound_staging (org_id, conversation_id, uploaded_by)
   WHERE claimed_message_id IS NULL;
 CREATE INDEX IF NOT EXISTS conversation_outbound_staging_expiry_idx
   ON ludy_kernel.conversation_outbound_staging (expires_at)
   WHERE claimed_message_id IS NULL;
+CREATE INDEX IF NOT EXISTS conversation_outbound_staging_claimed_idx
+  ON ludy_kernel.conversation_outbound_staging (created_at, id)
+  WHERE claimed_message_id IS NOT NULL;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.conversation_outbound_staging');
 REVOKE INSERT, UPDATE, DELETE ON ludy_kernel.conversation_outbound_staging FROM ludy_tenant;

@@ -128,9 +128,9 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role, status)
-         VALUES ($1, $2, 'admin', 'active')
-         ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'admin', status = 'active'`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')
+         ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'admin'`,
         [orgId, member],
       );
     });

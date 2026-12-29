@@ -3035,6 +3035,27 @@ export type ConversationAttachmentTable = Refine<
     ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
   }
 >;
+export const OUTBOUND_STAGING_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const OUTBOUND_STAGING_MEDIA_KINDS = ['image', 'video', 'file'] as const;
+export const OUTBOUND_STAGING_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/3gpp',
+  'application/pdf',
+] as const;
+export type ConversationOutboundStagingTable = Refine<
+  G.KernelConversationOutboundStagingTable,
+  {
+    kind: (typeof OUTBOUND_STAGING_KINDS)[number];
+    media_kind: (typeof OUTBOUND_STAGING_MEDIA_KINDS)[number];
+    content_type: (typeof OUTBOUND_STAGING_CONTENT_TYPES)[number];
+  }
+>;
 // Bookings of the public booking page (#1318, #8185, #12388): requested, then awaiting_deposit or confirmed or refused by the worker; expired unpaid holds move to deposit_expired; ended confirmed bookings may be marked no_show.
 export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
 export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
@@ -7132,6 +7153,7 @@ type Refined = Tables<{
   'ludy_kernel.conversation_faq_rule': ConversationFaqRuleTable;
   'ludy_kernel.conversation_faq_suggestion': ConversationFaqSuggestionTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
+  'ludy_kernel.conversation_outbound_staging': ConversationOutboundStagingTable;
   'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
   'ludy_kernel.conversation_setting': ConversationSettingTable;
