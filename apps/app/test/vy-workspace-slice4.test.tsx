@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   slug: 'org-alpha',
   canUseVy: true,
   aiOn: true,
+  // The legacy AI meter, when it says something other than the relay (`aiOn`); null follows `aiOn`.
+  meterAiOn: null as boolean | null,
   orgRole: 'owner' as 'owner' | 'admin' | 'member' | 'viewer',
   installedModules: ['finance', 'projects'] as string[],
   channels: [] as VyChannelView[],
@@ -428,10 +430,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 queryKey: path,
                 queryFn: () =>
                   Promise.resolve({
-                    aiOn: state.aiOn,
-                    percent: state.aiOn ? 20 : null,
-                    state: state.aiOn ? 'ok' : 'none',
-                    scope: state.aiOn ? 'org' : null,
+                    aiOn: state.meterAiOn ?? state.aiOn,
+                    percent: (state.meterAiOn ?? state.aiOn) ? 20 : null,
+                    state: (state.meterAiOn ?? state.aiOn) ? 'ok' : 'none',
+                    scope: (state.meterAiOn ?? state.aiOn) ? 'org' : null,
                     resetAt: '2026-12-31T00:00:00Z',
                   }),
               };
@@ -654,6 +656,7 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     state.slug = 'org-alpha';
     state.canUseVy = true;
     state.aiOn = true;
+    state.meterAiOn = null;
     state.orgRole = 'owner';
     state.installedModules = ['finance', 'projects'];
     state.channels = makeDefaultChannels();
@@ -1065,6 +1068,34 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     expect(container.querySelector('[data-testid="vy-activity-reply-error"]')).toBeNull();
     expect(container.querySelector('[data-testid="vy-channel-reset-all"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)?.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('replies to a task through Vy on a phone when the relay is on and the legacy meter is off, as on desktop (#13623)', async () => {
+    state.meterAiOn = false;
+    state.activityDetailLinkedThreadId = THREAD_GENERAL_ID;
+    const { body, container } = await mountPage('vi', 375);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-mobile-rail-trigger"]')!);
+    });
+    await flushTicks(15);
+    await act(async () => {
+      clickNode(body.querySelector(`[data-vy-rail-item-id="task:${CHANNEL_FINANCE_ID}:1"]`)!);
+    });
+    await flushTicks(20);
+
+    await act(async () => {
+      typeInput(body.querySelector('[data-testid="vy-activity-reply-input"]')!, 'Kiem tra lai chung tu');
+    });
+    await act(async () => {
+      body.querySelector('[data-testid="vy-activity-reply-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushTicks(25);
+    expect(state.streamMessageCalls).toHaveLength(1);
+    expect(state.streamMessageCalls[0]).toMatchObject({ threadId: THREAD_GENERAL_ID, aborted: false });
   });
 
   it('omits unchanged scopeProjectId when renaming a channel whose linked project is not in projects.list', async () => {

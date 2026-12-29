@@ -81252,6 +81252,15 @@ export const vi = {
       replyCommentSuccess: 'Đã thêm ghi chú vào công việc.',
       replyChatSuccess: 'Đã gửi tiếp trong hội thoại với {name}.',
       replyChatFailed: 'Không mở được luồng hội thoại lúc này.',
+      progressAnnouncement: 'Tiến độ đã cập nhật: {status}. {step}',
+      progressAnnouncementNoStep: 'Tiến độ đã cập nhật: {status}.',
+      stepStatuses: {
+        done: 'Đã xong',
+        active: 'Đang làm',
+        needs_attention: 'Cần chú ý',
+        upcoming: 'Sắp tới',
+        failed: 'Lỗi',
+      },
       stepActors: {
         user: 'Bạn',
         member: 'Thành viên',

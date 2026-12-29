@@ -140,10 +140,14 @@ export function VyActivityDrawer({
   }, [selected.subjectType, selected.subjectId]);
 
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      onBack();
-    }
+    if (event.key !== 'Escape') return;
+    // A dialog opened from here (step-up) is a React child in a portal: its Escape bubbles to this handler, but it must
+    // close that dialog only, not the drawer behind it.
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    event.stopPropagation();
+    // Escape that cancels an IME composition belongs to the reply box; closing here would drop the typed text.
+    if (isImeComposing(event)) return;
+    onBack();
   };
 
   const invalidateActivity = () => {
@@ -166,6 +170,26 @@ export function VyActivityDrawer({
   const commentTaskMutation = useMutation(orpc.tasks.comment.mutationOptions());
 
   const detail = detailQuery.data ?? null;
+
+  // Says a change of the open item (a refetch, an approval, a coworker's new step) to a screen reader. The first load is
+  // not a change: the focus has just moved into the drawer and the content is read from there.
+  const latestStep = detail?.steps.filter((step) => step.status !== 'upcoming').at(-1) ?? null;
+  const progressKey = detail
+    ? `${detail.lifecycleStatus}|${latestStep ? `${latestStep.id}:${latestStep.status}` : ''}`
+    : null;
+  const [seenProgressKey, setSeenProgressKey] = useState<string | null>(null);
+  const [progressAnnouncement, setProgressAnnouncement] = useState('');
+  if (detail !== null && progressKey !== seenProgressKey) {
+    setSeenProgressKey(progressKey);
+    if (seenProgressKey !== null) {
+      const status = tRail(`status.${detail.lifecycleStatus}`);
+      setProgressAnnouncement(
+        latestStep
+          ? t('progressAnnouncement', { status, step: latestStep.summary })
+          : t('progressAnnouncementNoStep', { status }),
+      );
+    }
+  }
 
   const handleOpenChat = async () => {
     if (!detail || openingChat) return;
@@ -268,6 +292,9 @@ export function VyActivityDrawer({
         className,
       )}
     >
+      <p role="status" className="sr-only" data-testid="vy-activity-drawer-announcement">
+        {progressAnnouncement}
+      </p>
       {/* Top sticky header: < Back, Open thread, Close */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <button
