@@ -308,13 +308,17 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:(?:xin\s+)?(?:chào|chao)|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|vào|đến|tới|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|nhân sự|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà|đại lý|bên|công ty|shop|cửa hàng|tài khoản|tk|stk))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|vào|vao|đến|den|tới|toi|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|ban|sếp|sep|team|nhân viên|nhan vien|nhân sự|nhan su|khách hàng|khach hang|khách|khach|đối tác|doi tac|đồng nghiệp|dong nghiep|nhà cung cấp|nha cung cap|kế toán|ke toan|cộng tác viên|cong tac vien|quản lý|quan ly|chủ nhà|chu nha|đại lý|dai ly|bên|ben|công ty|cong ty|shop|cửa hàng|cua hang|tài khoản|tai khoan|tk|stk))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
   /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
-const COMPLETED_GOVERNED_RISK_NFC_RE =
-  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
+const RISK_PHRASE_NFC_BODY =
+  '(?:chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)';
+const COMPLETED_GOVERNED_RISK_NFC_RE = new RegExp(
+  `(?<!\\p{L})(?:đã|vừa)(?:\\s+(?:được|bị))?\\s+${RISK_PHRASE_NFC_BODY}(?:\\s+${RISK_PHRASE_NFC_BODY})?(?!\\p{L})`,
+  'giu',
+);
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|đảm bảo|bảo đảm|chắc chắn|yêu cầu|đề nghị|ensure|make sure|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
@@ -439,7 +443,7 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|tom tat|kiểm tra|kiem tra|xem|liệt kê|liet ke|báo cáo|bao cao|phân tích|phan tich|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|doi soat|cập nhật|cap nhat|chỉnh sửa|chinh sua|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|lien he|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|thong bao|tag|bàn giao|ban giao|phụ trách|phu trach|theo dõi|theo doi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|len lich|xếp lịch|xep lich|chuẩn bị|chuan bi|gặp|tư vấn|tu van|chăm sóc|cham soc|đàm phán|dam phan|thương lượng|thuong luong|chốt|hỗ trợ|ho tro|giải đáp|giai dap|phản hồi|phan hoi|trả lời|tra loi|tiếp nhận|tiep nhan|tiếp cận|tiep can|chào bán|chao ban|giới thiệu|gioi thieu|thu hồi|thu hoi|gửi|đăng ký|dang ky|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|thiet ke|mua|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design|buy|purchase)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
 const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L})/iu;
 const QUALIFIER_LEAD_NFC_RE =
   /^(?:cho|của|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|trước khi|tính đến|tính tới|tính từ|đợi|chờ|vào|đến|tới|kèm|vì|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
@@ -817,7 +821,14 @@ export function extractCoworkerSegmentInfo(
         break;
       }
       // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
-      if (endsWithNonInstructionClause(cleanedBetween)) break;
+      if (endsWithNonInstructionClause(cleanedBetween)) {
+        // Keep earlier valid links deferable; only this failing link caches false.
+        if (curEnd > fromEndIdx) {
+          canDeferCache.set(curKey, false);
+          result = true;
+        }
+        break;
+      }
 
       const betweenIsAction = isLeadingInstruction(cleanedBetween);
       let nextEnd = curEnd + 1;

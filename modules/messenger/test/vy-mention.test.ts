@@ -1502,5 +1502,54 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       });
       expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(acctPayeeMsg, 'sales').classificationText)).toBeNull();
     }
+
+    // Unaccented task verbs and "mua" split cleanly from an R3 transfer across ', '.
+    for (const msg of [
+      'Chuyen khoan 5 trieu cho ABC @Ly, @Dy cap nhat CRM',
+      'Chuyển khoản 5 triệu cho ABC @Ly, @Dy mua văn phòng phẩm',
+    ]) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(msg, 'finance').classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(msg, 'sales').classificationText)).toBeNull();
+    }
+
+    // Unaccented role nouns and account phrases must NOT defer an R3 transfer onto the payee.
+    for (const msg of [
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu cho nhan vien @Dy',
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu cho nha cung cap @Dy',
+      'Kiem tra so du @Ly, chuyen khoan 5 trieu vao tai khoan @Dy',
+    ]) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(msg, 'finance').classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(msg, 'sales').classificationText)).toBeNull();
+    }
+
+    // Adjacent completed risk phrases ("đã chuyển khoản thanh toán") stay context-only during classification.
+    const doubleCompletedMsg =
+      'Khách ABC đã chuyển khoản thanh toán hóa đơn 123. @Ly kiểm tra công nợ, @Dy gửi email cảm ơn';
+    const doubleCompletedFinance = extractCoworkerSegmentInfo(doubleCompletedMsg, 'finance');
+    expect(doubleCompletedFinance.prompt).toContain('hóa đơn 123');
+    expect(detectR2R3ActionIntent(doubleCompletedFinance.classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(doubleCompletedMsg, 'sales').classificationText),
+    ).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // A trailing cc must NOT cancel deferral of earlier valid links in a suffix chain.
+    const trailingCcChainMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly; soạn báo giá, cc @Dy';
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcChainMsg, 'gm').classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcChainMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(trailingCcChainMsg, 'sales').classificationText)).toBeNull();
   });
 });
