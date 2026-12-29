@@ -3809,7 +3809,10 @@ export function ReplyBox({
     setInsertTooLong(false);
     setSlashTooLong(false);
     setText(inserted.nextText);
-    setFrom(reply.id.startsWith('optimistic-') ? {} : { savedReplyId: reply.id });
+    setFrom((prev) => ({
+      ...(prev.draftId ? { draftId: prev.draftId } : {}),
+      ...(reply.id.startsWith('optimistic-') ? {} : { savedReplyId: reply.id }),
+    }));
     setSlashRange(null);
     setSlashHighlight(0);
     requestAnimationFrame(() => {
@@ -4178,6 +4181,9 @@ export function ReplyBox({
                   <div
                     data-testid="slash-reply-popover"
                     className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-56 overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-sm"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                    }}
                   >
                     {slashHasOptions ? (
                       <>
@@ -4298,12 +4304,12 @@ export function ReplyBox({
                         return;
                       }
                       if (slashHasOptions) {
-                        if (e.key === 'ArrowDown') {
+                        if (e.key === 'ArrowDown' && !isSlashImeEvent(e, slashComposingRef.current)) {
                           e.preventDefault();
                           setSlashHighlight((prev) => (prev + 1) % slashCandidates.length);
                           return;
                         }
-                        if (e.key === 'ArrowUp') {
+                        if (e.key === 'ArrowUp' && !isSlashImeEvent(e, slashComposingRef.current)) {
                           e.preventDefault();
                           setSlashHighlight((prev) => (prev - 1 + slashCandidates.length) % slashCandidates.length);
                           return;
@@ -4340,32 +4346,20 @@ export function ReplyBox({
                       setSlashRange(null);
                       setSlashHighlight(0);
                     } else {
-                      if (!isSlashImeEvent(e, slashComposingRef.current)) {
-                        syncSlashAtCaret(nextVal, e.target.selectionStart);
-                      }
+                      syncSlashAtCaret(nextVal, e.target.selectionStart);
                       if (Date.now() - lastMarked.current > COMPOSING_EVERY_MS) {
                         lastMarked.current = Date.now();
                         void client.conversations.composing({ conversationId: id }).catch(() => undefined);
                       }
                     }
                   }}
-                  onClick={(e) => {
-                    if (!isSlashImeEvent(e, slashComposingRef.current)) {
-                      syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
-                    }
-                  }}
-                  onSelect={(e) => {
-                    if (!isSlashImeEvent(e, slashComposingRef.current)) {
-                      syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
-                    }
-                  }}
+                  onClick={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onSelect={(e) => syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
                   onKeyUp={(e) => {
                     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
                       return;
                     }
-                    if (!isSlashImeEvent(e, slashComposingRef.current)) {
-                      syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
-                    }
+                    syncSlashAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
                   }}
                   data-testid="conversation-reply-text"
                 />

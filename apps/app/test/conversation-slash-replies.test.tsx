@@ -473,4 +473,39 @@ describe('ReplyBox / slash quick-reply popover (#13811)', () => {
     });
     expect(container.querySelector('[data-testid="slash-reply-popover"]')).toBeNull();
   });
+
+  it('filters live during Vietnamese/mobile IME composition while guarding arrow/enter keys until compositionend', async () => {
+    const container = await mount(<ReplyBox detail={baseDetail} seen={1} onMoved={() => undefined} />);
+    const textarea = container.querySelector('[data-testid="conversation-reply-text"]') as unknown as FakeDomNode & {
+      selectionStart?: number;
+      value: string;
+    };
+
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+      typeInReply(textarea, '/gia');
+    });
+
+    // Filtered live BEFORE compositionend
+    expect(container.querySelector(`[data-testid="slash-reply-option-${R_PRICE}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="slash-reply-option-${R_HELLO}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="slash-reply-option-${R_PRICE}"]`)?.getAttribute('aria-selected')).toBe('true');
+
+    // ArrowDown and Enter during composition must NOT move highlight or insert prematurely
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      textarea.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector(`[data-testid="slash-reply-option-${R_PRICE}"]`)?.getAttribute('aria-selected')).toBe('true');
+    expect(textarea.value).toBe('/gia');
+
+    // After compositionend, Enter inserts cleanly
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'compositionend', bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+    });
+    expect(textarea.value).toBe('Dạ Chị Mai Lan ơi, báo giá cho gói Gói năm là 2.500.000đ ạ.');
+  });
 });
