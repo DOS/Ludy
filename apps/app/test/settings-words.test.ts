@@ -145,6 +145,6 @@ describe('Settings and the shell agree on the names of the apps and their module
   }
 
   it('groups the modules under the app they belong to, in the order of the switcher', () => {
-    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['messenger'], ['notes', 'projects', 'meetings', 'mail'], ['finance'], ['crm'], ['social', 'ads', 'email'], ['hr'], ['sign'], ['analytics'], []]);
+    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['messenger'], ['mail'], [], ['meetings'], ['projects'], ['notes'], ['finance'], ['crm'], ['social', 'ads', 'email'], ['hr'], ['sign'], ['analytics'], []]);
   });
 });

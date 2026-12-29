@@ -143,7 +143,7 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
           <ShellNav
             slug="acme"
             apps={apps}
-            app="teamwork"
+            app="work"
             badges={{}}
             sidebarProjects={[
               { id: 'p-1', name: 'Quyết toán Quý IV' },

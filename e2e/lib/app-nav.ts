@@ -8,7 +8,8 @@ import { expect, type Page } from '@playwright/test';
 const APP_DISPLAY_NAME: Record<string, string> = {
   'Tin nhắn': 'Chat',
   Messenger: 'Chat',
-  'Cộng tác': 'Teamwork',
+  'Cộng tác': 'Công việc',
+  Teamwork: 'Công việc',
   'Tài chính': 'Finance',
   'Nhân sự': 'HRM',
   'Ludy AI': 'Ứng dụng & AI',

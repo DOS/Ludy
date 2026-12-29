@@ -118,6 +118,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { NoteInspectorPane } = await import('../src/components/note-inspector-pane.tsx');
+const { NotebooksSidebar } = await import('../src/components/note-notebooks.tsx');
 const { NotesPage } = await import('../src/routes/notes.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -295,21 +296,16 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     expect(matchesNotesBucket({ title: 'Danh mục vật tư', tags: ['kho'] }, 'meetings')).toBe(false);
   });
 
-  it('renders nested Notes smart buckets and notebooks directly underneath Ghi chu in ShellNav', () => {
+  it('suppresses ShellNav secondary sidebar on desktop for standalone Notes app and exposes Daily/Meetings filters in NotebooksSidebar (#13691)', () => {
     installMockStorageWindow();
     state.pathname = '/demo/notes';
     state.searchStr = '?bucket=daily';
     const apps = installedApps(Object.keys(MODULE_SCREENS) as Array<keyof typeof MODULE_SCREENS>);
-    const sidebarNotes = {
-      allCount: 5,
-      notebooks: [{ id: NB_ID, name: 'Khách VIP', stackName: 'Kinh doanh', noteCount: 2 }],
-    };
     const navProps = {
       slug: 'demo',
       apps,
-      app: 'teamwork' as const,
+      app: 'notes' as const,
       badges: {},
-      sidebarNotes,
       notesEnabled: true,
       orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo' }],
       email: 'owner@example.com',
@@ -317,23 +313,48 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
       paletteKeys: 'Ctrl K',
     };
 
-    const viHtml = renderWithIntl('vi', <ShellNav {...navProps} />);
-    expect(viHtml).toContain('sidebar-notes-toggle');
-    expect(viHtml).toContain('sidebar-notes-list');
-    expect(viHtml).toContain('sidebar-notes-all');
-    expect(viHtml).toContain('Tất cả ghi chú');
-    expect(viHtml).toContain('sidebar-notes-daily');
-    expect(viHtml).toContain('Nhật ký ngày');
-    expect(viHtml).toContain('sidebar-notes-meetings');
-    expect(viHtml).toContain('Ghi chú cuộc họp');
-    expect(viHtml).toContain(`sidebar-notes-notebook-${NB_ID}`);
-    expect(viHtml).toContain('Khách VIP');
+    expect(renderWithIntl('vi', <ShellNav {...navProps} />)).toBe('');
+    expect(renderWithIntl('en', <ShellNav {...navProps} />)).toBe('');
 
-    const enHtml = renderWithIntl('en', <ShellNav {...navProps} />);
-    expect(enHtml).toContain('All notes');
-    expect(enHtml).toContain('Daily notes');
-    expect(enHtml).toContain('Meeting notes');
-    expect(enHtml).toContain('Notebooks');
+    const viSidebar = renderWithIntl(
+      'vi',
+      <NotebooksSidebar
+        slug="demo"
+        canWrite={true}
+        notebooks={[]}
+        allCount={5}
+        unfiledCount={2}
+        selectedNotebook={undefined}
+        selectedStack={undefined}
+        selectedBucket="daily"
+        onSelectFilter={() => {}}
+        onSelectBucket={() => {}}
+      />,
+    );
+    expect(viSidebar).toContain('data-testid="notebook-filter-daily"');
+    expect(viSidebar).toContain('data-testid="notebook-filter-meetings"');
+    expect(viSidebar).toContain('Nhật ký ngày');
+    expect(viSidebar).toContain('Ghi chú cuộc họp');
+    expect(viSidebar).toMatch(/<button[^>]*data-testid="notebook-filter-daily"[^>]*aria-pressed="true"|<button[^>]*aria-pressed="true"[^>]*data-testid="notebook-filter-daily"/);
+
+    const enSidebar = renderWithIntl(
+      'en',
+      <NotebooksSidebar
+        slug="demo"
+        canWrite={true}
+        notebooks={[]}
+        allCount={5}
+        unfiledCount={2}
+        selectedNotebook={undefined}
+        selectedStack={undefined}
+        selectedBucket="meetings"
+        onSelectFilter={() => {}}
+        onSelectBucket={() => {}}
+      />,
+    );
+    expect(enSidebar).toContain('Daily notes');
+    expect(enSidebar).toContain('Meeting notes');
+    expect(enSidebar).toMatch(/<button[^>]*data-testid="notebook-filter-meetings"[^>]*aria-pressed="true"|<button[^>]*aria-pressed="true"[^>]*data-testid="notebook-filter-meetings"/);
   });
 
   it('renders calm 2-pane Notes layout by default, opens tabbed Inspector on demand, and hides note list and inspector in Focus Mode', () => {

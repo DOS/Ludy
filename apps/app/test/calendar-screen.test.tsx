@@ -567,20 +567,18 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     await dom.teardownScopedDom();
   });
 
-  it('renders overlap columns, dashed tentative state with explicit text, mobile agenda, 1-click pin toggle, view switcher, Google CTA + passive Outlook, and zero coworker chat triggers', async () => {
-    const pinnedSet = new Set<string>();
-    const toggled: string[] = [];
+  it('renders overlap columns, dashed tentative state with explicit text, mobile agenda, 1-click app-rail pin toggle, view switcher, Google CTA + passive Outlook, and zero coworker chat triggers', async () => {
+    const unpinned: string[] = [];
     const renderTree = () => (
       <QueryClientProvider client={state.qc}>
         <I18nProvider>
           <TooltipProvider>
             <AppRailPinProvider
               value={{
-                pinnedPaths: new Set(pinnedSet),
-                togglePin: (to) => {
-                  toggled.push(to);
-                  if (pinnedSet.has(to)) pinnedSet.delete(to);
-                  else pinnedSet.add(to);
+                pinnedPaths: new Set(),
+                togglePin: undefined,
+                unpinItem: (to) => {
+                  unpinned.push(to);
                 },
               }}
             >
@@ -613,20 +611,28 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(tentativeCard?.getAttribute('class') ?? '').toContain('border-dashed');
     expect(tentativeCard?.textContent ?? '').toContain('Chưa chắc chắn');
 
-    // Unpinned by default -> 1-click pin button flips state
+    // Standalone Calendar app starts pinned (visible on rail); clicking unpins and cleans legacy pin, clicking again re-pins.
     const pinBtn = container.querySelector('[data-testid="calendar-pin-toggle"]');
     expect(pinBtn).not.toBeNull();
-    expect(pinBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(pinBtn?.textContent ?? '').toContain('Ghim lên thanh trái');
+    expect(pinBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinBtn?.textContent ?? '').toContain('Bỏ ghim thanh trái');
 
     await act(async () => {
       clickNode(pinBtn!);
       root!.render(renderTree());
     });
-    expect(toggled).toEqual(['/$slug/calendar']);
-    const pinBtnAfter = container.querySelector('[data-testid="calendar-pin-toggle"]');
-    expect(pinBtnAfter?.getAttribute('aria-pressed')).toBe('true');
-    expect(pinBtnAfter?.textContent ?? '').toContain('Bỏ ghim thanh trái');
+    expect(unpinned).toEqual(['/$slug/calendar']);
+    const pinBtnAfterUnpin = container.querySelector('[data-testid="calendar-pin-toggle"]');
+    expect(pinBtnAfterUnpin?.getAttribute('aria-pressed')).toBe('false');
+    expect(pinBtnAfterUnpin?.textContent ?? '').toContain('Ghim lên thanh trái');
+
+    await act(async () => {
+      clickNode(pinBtnAfterUnpin!);
+      root!.render(renderTree());
+    });
+    const pinBtnAfterRepin = container.querySelector('[data-testid="calendar-pin-toggle"]');
+    expect(pinBtnAfterRepin?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinBtnAfterRepin?.textContent ?? '').toContain('Bỏ ghim thanh trái');
 
     // View switching calls navigate with ?view=month
     const monthBtn = container.querySelector('[data-testid="calendar-view-month"]');

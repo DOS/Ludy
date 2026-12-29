@@ -447,7 +447,10 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
       expect(html).toContain('data-app-status="finance"');
       expect(html).toContain('data-app-status="crm"');
       expect(html).toContain('data-app-status="marketing"');
-      expect(html).toContain('data-app-status="teamwork"');
+      expect(html).toContain('data-app-status="work"');
+      expect(html).toContain('data-app-status="notes"');
+      expect(html).toContain('data-app-status="meetings"');
+      expect(html).toContain('data-app-status="calendar"');
       expect(html).toContain('max-md:min-h-11');
 
       if (locale === 'vi') {

@@ -83,7 +83,9 @@ export function NotebooksSidebar({
   unfiledCount,
   selectedNotebook,
   selectedStack,
+  selectedBucket,
   onSelectFilter,
+  onSelectBucket,
   advisorSlot,
 }: {
   slug: string;
@@ -93,10 +95,13 @@ export function NotebooksSidebar({
   unfiledCount: number;
   selectedNotebook: string | undefined;
   selectedStack: string | undefined;
+  selectedBucket?: 'daily' | 'meetings' | undefined;
   onSelectFilter: (filter: { notebook?: string; stack?: string }) => void;
+  onSelectBucket?: ((bucket: 'daily' | 'meetings') => void) | undefined;
   advisorSlot?: ReactNode | undefined;
 }) {
   const t = useTranslations('notes');
+  const tNav = useTranslations('nav');
   const api = useMemo(() => clientForOrg(slug), [slug]);
   const datalistId = useId();
 
@@ -258,8 +263,8 @@ export function NotebooksSidebar({
     );
   };
 
-  const isAllSelected = !selectedNotebook && !selectedStack;
-  const isUnfiledSelected = selectedNotebook === 'unfiled';
+  const isAllSelected = !selectedNotebook && !selectedStack && !selectedBucket;
+  const isUnfiledSelected = selectedNotebook === 'unfiled' && !selectedBucket;
 
   return (
     <nav aria-label={t('notebooks.heading')} data-testid="notebooks-sidebar" className="mt-4 space-y-2 border-t border-border pt-3">
@@ -289,6 +294,32 @@ export function NotebooksSidebar({
             <span>{t('notebooks.unfiled')}</span>
             <span className="text-xs tabular-nums text-subtle-foreground">{unfiledCount}</span>
           </Button>
+          {onSelectBucket && (
+            <>
+              <Button
+                type="button"
+                variant={selectedBucket === 'daily' ? 'secondary' : 'ghost'}
+                size="xs"
+                onClick={() => onSelectBucket('daily')}
+                aria-pressed={selectedBucket === 'daily'}
+                data-testid="notebook-filter-daily"
+                className="gap-1.5 rounded-full px-2.5 max-md:min-h-11"
+              >
+                <span>{tNav('notesSidebar.daily')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant={selectedBucket === 'meetings' ? 'secondary' : 'ghost'}
+                size="xs"
+                onClick={() => onSelectBucket('meetings')}
+                aria-pressed={selectedBucket === 'meetings'}
+                data-testid="notebook-filter-meetings"
+                className="gap-1.5 rounded-full px-2.5 max-md:min-h-11"
+              >
+                <span>{tNav('notesSidebar.meetings')}</span>
+              </Button>
+            </>
+          )}
         </div>
         {canWrite && !creating && !editing && (
           <Button type="button" variant="outline" size="xs" onClick={openCreate} data-testid="notebook-new-btn" className="rounded-full max-md:min-h-11">

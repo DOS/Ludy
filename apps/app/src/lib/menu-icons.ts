@@ -4,7 +4,11 @@ import type { AppId, NavLabel, SettingsLabel } from './apps.ts';
 
 export const APP_ICON: Record<AppId, NavIconName> = {
   messenger: 'messenger',
-  teamwork: 'appTeamwork',
+  mail: 'mail',
+  calendar: 'calendar',
+  meetings: 'comments',
+  work: 'appTeamwork',
+  notes: 'notes',
   finance: 'appAccounting',
   crm: 'appCrm',
   marketing: 'appSocial',

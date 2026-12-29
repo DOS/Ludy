@@ -18,7 +18,11 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(appOfPath('/acme/guide')).toBe('finance');
     // The screens Ctrl K finds that are no menu item still open in their app.
     for (const path of ['marketplace', 'household', 'payment-reminders', 'customers', 'customers/0190-abc', 'ledger', 'fixed-assets']) expect(appOfPath(`/acme/${path}`), path).toBe('finance');
-    for (const path of ['tasks', 'tasks/0190-abc', 'calendar', 'projects', 'projects/0190-abc', 'my-work', 'notes', 'meetings']) expect(appOfPath(`/acme/${path}`), path).toBe('teamwork');
+    for (const path of ['tasks', 'tasks/0190-abc', 'projects', 'projects/0190-abc', 'my-work']) expect(appOfPath(`/acme/${path}`), path).toBe('work');
+    expect(appOfPath('/acme/calendar')).toBe('calendar');
+    expect(appOfPath('/acme/notes')).toBe('notes');
+    expect(appOfPath('/acme/meetings')).toBe('meetings');
+    expect(appOfPath('/acme/mail')).toBe('mail');
     for (const path of ['apps', 'agents', 'ai-flows', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
     expect(appOfPath('/acme/hr/employees')).toBe('hr');
     for (const path of ['sign/envelopes', 'sign/envelopes/0190-abc', 'sign/templates', 'sign/verify', 'sign/settings']) expect(appOfPath(`/acme/${path}`), path).toBe('sign');
@@ -44,20 +48,20 @@ describe('apps of the shell (#1528, #3225)', () => {
   });
 
   it('lists only the apps whose module runs, each opening on its first screen', () => {
-    // The kernel alone runs Cộng tác (the team's tasks) and Ludy AI; the overview, the bell and Settings are not apps.
-    expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
+    // The kernel alone runs Calendar, Work (the team's tasks) and Ludy AI; the overview, the bell and Settings are not apps.
+    expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['calendar', 'work', 'ai']);
     const all = installedApps(['kernel', 'finance', 'social', 'crm']);
     // CRM opens on Inbox when social is on, or Help Center when only crm is on (#13306); Marketing opens on Posts (#8777).
-    expect(all.map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'ai']);
+    expect(all.map((a) => a.id)).toEqual(['calendar', 'work', 'finance', 'crm', 'marketing', 'ai']);
     expect(all.find((a) => a.id === 'finance')?.home).toBe('/$slug/accounting');
-    expect(all.find((a) => a.id === 'teamwork')?.home).toBe('/$slug/tasks');
+    expect(all.find((a) => a.id === 'work')?.home).toBe('/$slug/tasks');
     expect(all.find((a) => a.id === 'crm')?.home).toBe('/$slug/social/inbox');
     expect(all.find((a) => a.id === 'marketing')?.home).toBe('/$slug/social');
     expect(installedApps(['kernel', 'crm']).find((a) => a.id === 'crm')?.home).toBe('/$slug/help-center');
   });
 
   it('puts the apps in the order of the switcher, and the overview, the bell and Settings around them', () => {
-    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'hr', 'sign', 'notes', 'meetings', 'projects']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai']);
+    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'hr', 'sign', 'notes', 'meetings', 'projects']).map((a) => a.id)).toEqual(['calendar', 'meetings', 'work', 'notes', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai']);
     expect(TOP_ITEMS.map((i) => i.to)).toEqual(['/$slug/overview']);
     expect(BELL_ITEM?.to).toBe('/$slug/notifications');
     expect(ADMIN_ITEMS.map((i) => i.to)).toEqual(['/$slug/settings']);

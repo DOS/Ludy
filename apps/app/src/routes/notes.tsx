@@ -4337,7 +4337,9 @@ export function NotesPage() {
                 unfiledCount={notebooksQuery.data?.unfiledCount ?? 0}
                 selectedNotebook={search.notebook}
                 selectedStack={search.stack}
+                selectedBucket={bucket === 'daily' || bucket === 'meetings' ? bucket : undefined}
                 onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
+                onSelectBucket={(nextBucket) => go({ list: view, bucket: nextBucket, ...(tag ? { tag } : {}) })}
                 advisorSlot={
                   writer && selectedNotebookObj?.visibility === 'org' ? (
                     <NoteWikiSopAdvisorTrigger
