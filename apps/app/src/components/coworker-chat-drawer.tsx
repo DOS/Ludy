@@ -70,6 +70,7 @@ import {
 } from '../lib/coworker-chat-attachments.ts';
 import { ApiError } from '../lib/errors.ts';
 import { isKernelErrorCode } from '../lib/kernel-errors.ts';
+import type { Role } from '../lib/members.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -83,6 +84,10 @@ import {
   type PendingVyAttachment,
   type VyAttachmentBridgeState,
 } from './vy-chat-attachments.tsx';
+import { entityRefsOf, missingConnectorsOf, type VyEntityRef } from '../lib/vy-tool-trace.ts';
+import { VyEntityChip, type VyKnownEntity } from './vy/vy-entity-chip.tsx';
+import { VyInlineConnectCard } from './vy/vy-inline-connect-card.tsx';
+import { VyToolTrace, type VyToolTraceHandoff } from './vy/vy-tool-trace.tsx';
 
 function errorCodeOf(error: unknown): string | null {
   if (error instanceof ApiError) return error.code;
@@ -213,6 +218,8 @@ export interface CoworkerChatPanelHandle {
   submitMessage: (text?: string) => boolean;
   canSendNow: () => boolean;
   sendToThread: (threadId: string, text: string) => Promise<boolean>;
+  /** Scrolls the transcript to its latest message once the thread's messages are on screen (#13586). */
+  revealLatest: (threadId: string) => void;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
   removeAttachment: (localId: string) => void;
@@ -241,6 +248,7 @@ export interface CoworkerChatPanelProps {
   canUseVy: boolean;
   permissionsLoaded: boolean;
   aiMeter: AiMeterData | undefined;
+  role?: Role | undefined;
   initialPrompt?: string | null | undefined;
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
@@ -268,6 +276,10 @@ export interface CoworkerChatPanelProps {
   keepStreamAliveWhenClosed?: boolean | undefined;
   onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
   onChatActivity?: (() => void) | undefined;
+  /** Opens a task or proposal a reply refers to; without it no chips are shown (#13586). */
+  onOpenEntity?: ((entity: VyEntityRef) => void) | undefined;
+  /** Title and status of a record the member already sees, or null. */
+  resolveEntity?: ((entity: VyEntityRef) => VyKnownEntity | null) | undefined;
 }
 
 export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
@@ -277,6 +289,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   canUseVy,
   permissionsLoaded,
   aiMeter,
+  role,
   initialPrompt = null,
   onClose,
   composerRef,
@@ -298,6 +311,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   keepStreamAliveWhenClosed = false,
   onBackgroundStatusChange,
   onChatActivity,
+  onOpenEntity,
+  resolveEntity,
 }, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -348,6 +363,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const [dispatchedTargets, setDispatchedTargets] = useState<Record<string, CoworkerAttachmentWorkflowTarget>>({});
   const [dispatchingKey, setDispatchingKey] = useState<string | null>(null);
   const [, setEventsResyncTick] = useState(0);
+  const [revealThreadId, setRevealThreadId] = useState<string | null>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const traceHandoffRef = useRef<VyToolTraceHandoff>({ open: false, focused: false });
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -485,7 +503,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       setInterruptedNotice(false);
       setChatState((prev) =>
         prev.running || prev.streamingText !== '' || prev.streamingMessageId !== null || prev.streamError !== null
-          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamError: null }
+          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamingTools: undefined, streamError: null }
           : prev,
       );
     }
@@ -1648,11 +1666,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         createdAt: new Date().toISOString(),
       };
       const turnStreamEvents: CoworkerStreamEvent[] = [];
+      traceHandoffRef.current = { open: false, focused: false };
       setChatScope({ orgId: submitOrgId, threadId });
       setChatState((prev) => ({
         ...prev,
         running: true,
         streamError: null,
+        streamingTools: undefined,
         messages: [
           ...prev.messages,
           {
@@ -1902,6 +1922,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           });
         });
       },
+      revealLatest: (threadId: string) => setRevealThreadId(threadId),
       interrupt: () => void handleInterrupt(),
       attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
       removeAttachment: (localId: string) => void handleRemoveAttachment(localId),
@@ -1986,6 +2007,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     !isStreaming &&
     hydratedThreadRef.current !== effectiveActiveThreadId;
 
+  const shownMessageCount = displayedChatState.messages.length;
+  useEffect(() => {
+    if (revealThreadId === null || revealThreadId !== effectiveActiveThreadId || shownMessageCount === 0) return;
+    const transcript = transcriptRef.current;
+    if (transcript) transcript.scrollTop = transcript.scrollHeight;
+    setRevealThreadId(null);
+  }, [revealThreadId, effectiveActiveThreadId, shownMessageCount]);
+
   const isEmptyTranscript =
     displayedChatState.messages.length === 0 && displayedChatState.streamingText === '' && !isStreaming;
   const actionErrorCode = actionError !== null ? errorCodeOf(actionError) : null;
@@ -2037,7 +2066,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     )
   ) : (
     <>
-      {displayedChatState.messages.map((message) => {
+      {displayedChatState.messages.map((message, messageIndex) => {
         if (message.role === 'user') {
           const enrichedPills: MessageAttachmentPill[] = (message.attachments ?? []).map((pill) => {
             const persisted = threadAttachmentsById.get(pill.id);
@@ -2076,6 +2105,21 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             </div>
           );
         }
+        const isCoworkerReply = message.role === 'coworker';
+        const entityRefs =
+          isCoworkerReply && onOpenEntity
+            ? entityRefsOf(message, (entity) => (resolveEntity?.(entity) ?? null) !== null)
+            : [];
+        // Only the end of the latest turn asks to connect (an older turn may have been answered already), for all its messages.
+        const isLatest = messageIndex === displayedChatState.messages.length - 1;
+        const connectors =
+          isCoworkerReply && isLatest
+            ? missingConnectorsOf(
+                displayedChatState.messages
+                  .slice(displayedChatState.messages.findLastIndex((m) => m.role === 'user') + 1)
+                  .flatMap((m) => m.tools ?? []),
+              )
+            : [];
         return (
           <ProposalSurface
             key={message.id}
@@ -2088,6 +2132,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 {message.role === 'system' ? t('systemLabel') : t('aiBadge', { name: selectedName })}
               </Badge>
             </div>
+            {isCoworkerReply ? <VyToolTrace steps={message.tools} handoff={isLatest ? traceHandoffRef : undefined} /> : null}
             {message.role === 'system' ? (
               <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
                 {message.text}
@@ -2095,6 +2140,28 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             ) : (
               <SafeChatMarkdown text={message.text} />
             )}
+            {connectors.map((connector) => (
+              <VyInlineConnectCard
+                key={connector}
+                connector={connector}
+                slug={slug}
+                installedModules={orgInstalledModules}
+                canConnectPersonal={role !== undefined && role !== 'viewer'}
+                onNavigate={onClose}
+              />
+            ))}
+            {onOpenEntity && entityRefs.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5" data-testid="vy-entity-chips">
+                {entityRefs.map((entity) => (
+                  <VyEntityChip
+                    key={`${entity.type}:${entity.id}`}
+                    entity={entity}
+                    known={resolveEntity?.(entity) ?? null}
+                    onOpen={onOpenEntity}
+                  />
+                ))}
+              </div>
+            ) : null}
           </ProposalSurface>
         );
       })}
@@ -2106,6 +2173,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
             )}
           </div>
+          <VyToolTrace steps={displayedChatState.streamingTools} live={isStreaming} handoff={traceHandoffRef} />
           {displayedChatState.streamingText ? (
             <SafeChatMarkdown text={displayedChatState.streamingText} />
           ) : isStreaming ? (
@@ -2301,6 +2369,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
           {/* Transcript log: user/system as plain text; Vy replies via strictly XSS-safe React Markdown (ADR-0018) */}
           <div
+            ref={transcriptRef}
             role="log"
             aria-live="polite"
             aria-label={t('title', { name: selectedName })}

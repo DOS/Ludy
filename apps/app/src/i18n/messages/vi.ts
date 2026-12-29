@@ -782,6 +782,34 @@ export const vi = {
     youLabel: 'Bạn',
     systemLabel: 'Hệ thống',
     streamingLabel: '{name} đang trả lời...',
+    toolTrace: {
+      working: 'Đang xử lý...',
+      used: 'Đã dùng {count, number} công cụ',
+      unnamedTool: 'Công cụ',
+      seconds: '{value} giây',
+      status: {
+        running: 'Đang chạy',
+        ok: 'Xong',
+        error: 'Lỗi',
+        unknown: 'Chưa có kết quả',
+      },
+    },
+    connectCard: {
+      message: {
+        google_calendar: 'Google Calendar chưa được kết nối.',
+        gmail: 'Gmail chưa được kết nối.',
+      },
+      action: {
+        google_calendar: 'Kết nối Google Calendar',
+        gmail: 'Kết nối Gmail',
+      },
+    },
+    entityChip: {
+      kind: {
+        task: 'Công việc',
+        proposal: 'Đề xuất',
+      },
+    },
     inputLabel: 'Tin nhắn gửi {name}',
     inputPlaceholder: 'Nhập câu hỏi cho {name}...',
     send: 'Gửi',

@@ -15,6 +15,15 @@ import {
 } from './coworker-chat-attachments.ts';
 import { ApiError, apiErrorFromResponse } from './errors.ts';
 import { requestHeaders } from './org-access.ts';
+import {
+  addToolCall,
+  addToolResult,
+  parseToolCall,
+  parseToolResult,
+  type VyToolCall,
+  type VyToolResult,
+  type VyToolStep,
+} from './vy-tool-trace.ts';
 
 export type {
   CoworkerAttachmentDispatchResult,
@@ -102,6 +111,18 @@ export type CoworkerStreamEvent =
       eventId?: string | undefined;
       usage?: CoworkerUsage | undefined;
     }
+  | ({
+      type: 'agent.tool_call';
+      sessionId: string;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    } & VyToolCall)
+  | ({
+      type: 'agent.tool_result';
+      sessionId: string;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    } & VyToolResult)
   | {
       type: 'session.status_idle';
       sessionId: string;
@@ -138,12 +159,16 @@ export interface CoworkerChatMessage {
   runId?: string | undefined;
   tainted: boolean;
   attachments?: readonly MessageAttachmentPill[] | undefined;
+  /** Tools used before this reply (#13586): tainted display data. */
+  tools?: readonly VyToolStep[] | undefined;
 }
 
 export interface CoworkerChatState {
   messages: CoworkerChatMessage[];
   streamingText: string;
   streamingMessageId: string | null;
+  /** Tools of the reply being written; they move onto its message when it lands. */
+  streamingTools?: readonly VyToolStep[] | undefined;
   running: boolean;
   activeRunId: string | null;
   streamError: { code: string; message: string; retryable: boolean } | null;
@@ -269,6 +294,20 @@ export function parseCoworkerStreamEvent(
         ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
         ...(usage !== undefined ? { usage } : {}),
       };
+    }
+    case 'agent.tool_call':
+    case 'agent.tool_result': {
+      const ids = {
+        sessionId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+      };
+      if (type === 'agent.tool_call') {
+        const call = parseToolCall(obj);
+        return call ? { type, ...ids, ...call } : null;
+      }
+      const result = parseToolResult(obj);
+      return result ? { type, ...ids, ...result } : null;
     }
     case 'session.status_idle': {
       const usage = parseUsage(obj['usage']);
@@ -770,13 +809,41 @@ export function createInitialChatState(): CoworkerChatState {
 }
 
 /**
+ * Ends a turn whose tools have no reply after them: they go to the turn's last reply, or to a reply with no text, so a
+ * connect card is not lost and the tools never land on the next turn (the cache keeps no turn boundary, #13586).
+ */
+function settleStreamingTools(state: CoworkerChatState): CoworkerChatState {
+  const pending = state.streamingTools;
+  const rest = withoutStreamingTools(state);
+  if (pending === undefined || pending.length === 0) return rest;
+  const last = state.messages.at(-1);
+  if (last?.role === 'coworker') {
+    return { ...rest, messages: [...state.messages.slice(0, -1), { ...last, tools: [...(last.tools ?? []), ...pending] }] };
+  }
+  return {
+    ...rest,
+    messages: [...state.messages, { id: `tools-${state.messages.length}`, role: 'coworker', text: '', tainted: true, tools: pending }],
+  };
+}
+
+function withoutStreamingTools(state: CoworkerChatState): CoworkerChatState {
+  if (state.streamingTools === undefined) return state;
+  const { streamingTools: _dropped, ...rest } = state;
+  return rest;
+}
+
+/**
  * Pure reducer applying a single CoworkerStreamEvent to chat state.
  * Preserves deterministic snapshot replacement and deduplicates replayed message IDs.
  */
 export function applyStreamEventToChatState(
-  state: CoworkerChatState,
+  previous: CoworkerChatState,
   event: CoworkerStreamEvent,
 ): CoworkerChatState {
+  const turnEnds =
+    (event.type === 'agent.message' && event.role === 'user') ||
+    (event.type === 'session.status_idle' && previous.streamingText.length === 0);
+  const state = turnEnds ? settleStreamingTools(previous) : previous;
   switch (event.type) {
     case 'session.status_running':
       return {
@@ -801,8 +868,30 @@ export function applyStreamEventToChatState(
         streamingMessageId: event.messageId ?? state.streamingMessageId,
         streamingText: event.text,
       };
+    case 'agent.tool_call':
+      return {
+        ...state,
+        running: true,
+        activeRunId: event.runId ?? state.activeRunId,
+        streamingTools: addToolCall(state.streamingTools ?? [], event),
+      };
+    case 'agent.tool_result':
+      return {
+        ...state,
+        running: true,
+        activeRunId: event.runId ?? state.activeRunId,
+        streamingTools: addToolResult(state.streamingTools ?? [], event),
+      };
     case 'agent.message': {
       const existingIndex = state.messages.findIndex((m) => m.id === event.messageId);
+      const earlier = state.messages[existingIndex]?.tools;
+      const pending = state.streamingTools;
+      // A reply sent again keeps its earlier steps; a replayed step replaces its first copy.
+      const merged =
+        earlier && pending
+          ? [...earlier.filter((step) => !pending.some((next) => next.id === step.id)), ...pending]
+          : (pending ?? earlier);
+      const tools = event.role === 'coworker' ? merged : undefined;
       const parsedUser = event.role === 'user' ? stripFramedAttachmentEnvelope(event.text) : null;
       const nextMessage: CoworkerChatMessage = {
         id: event.messageId,
@@ -812,6 +901,7 @@ export function applyStreamEventToChatState(
         ...(event.runId !== undefined ? { runId: event.runId } : {}),
         tainted: event.role === 'coworker',
         ...(parsedUser && parsedUser.attachments.length > 0 ? { attachments: parsedUser.attachments } : {}),
+        ...(tools !== undefined ? { tools } : {}),
       };
       const messages =
         existingIndex >= 0
@@ -821,7 +911,7 @@ export function applyStreamEventToChatState(
         event.role !== 'user' &&
         (state.streamingMessageId === null || state.streamingMessageId === event.messageId);
       return {
-        ...state,
+        ...(event.role === 'coworker' ? withoutStreamingTools(state) : state),
         messages,
         ...(clearStreaming ? { streamingText: '', streamingMessageId: null } : {}),
       };
@@ -839,12 +929,13 @@ export function applyStreamEventToChatState(
               text: state.streamingText,
               ...(event.runId !== undefined ? { runId: event.runId } : {}),
               tainted: true,
+              ...(state.streamingTools !== undefined ? { tools: state.streamingTools } : {}),
             },
           ];
         }
       }
       return {
-        ...state,
+        ...withoutStreamingTools(state),
         messages,
         streamingText: '',
         streamingMessageId: null,
@@ -854,7 +945,7 @@ export function applyStreamEventToChatState(
     }
     case 'session.error':
       return {
-        ...state,
+        ...withoutStreamingTools(state),
         running: false,
         activeRunId: null,
         streamError: {
@@ -872,7 +963,7 @@ export function replayEventsToChatState(events: readonly CoworkerStreamEvent[]):
     state = applyStreamEventToChatState(state, event);
   }
   return {
-    ...state,
+    ...settleStreamingTools(state),
     running: false,
     activeRunId: null,
   };

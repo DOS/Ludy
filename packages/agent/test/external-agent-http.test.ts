@@ -994,6 +994,70 @@ describe('createExternalAgentHttpClient', () => {
   });
 });
 
+describe('tool trace events (#13586)', () => {
+  const parse = (raw: Record<string, unknown>) => parseExternalAgentStreamEvent({ session_id: 's1', ...raw });
+  const TASK_ID = '01950000-0000-7000-8000-0000000000aa';
+
+  it('keeps the label, status, duration, summary, connector and references, and never the raw input or output', () => {
+    expect(parse({ type: 'agent.tool_call', tool_call_id: 'c1', name: 'tasks.list', input: { password: 'hunter2' } })).toEqual({
+      type: 'agent.tool_call',
+      sessionId: 's1',
+      toolCallId: 'c1',
+      tool: 'tasks.list',
+    });
+    const result = parse({
+      type: 'agent.tool_result',
+      tool_call_id: 'c1',
+      is_error: true,
+      duration_ms: 1200.4,
+      summary: 'Two\n open\u202e tasks',
+      output: 'hunter2',
+      missing_connector: 'gmail',
+      refs: [
+        { type: 'task', id: TASK_ID.toUpperCase() },
+        { type: 'task', id: TASK_ID },
+        { type: 'invoice', id: TASK_ID },
+        { type: 'proposal', id: '../../evil' },
+        null,
+      ],
+    });
+    expect(result).toEqual({
+      type: 'agent.tool_result',
+      sessionId: 's1',
+      toolCallId: 'c1',
+      status: 'error',
+      durationMs: 1200,
+      summary: 'Two open tasks',
+      missingConnector: 'gmail',
+      refs: [{ type: 'task', id: TASK_ID }],
+    });
+    expect(JSON.stringify(result)).not.toContain('hunter2');
+  });
+
+  it('fills a malformed tool event with defaults instead of breaking the reply', () => {
+    expect(parse({ type: 'agent.tool_call' })).toMatchObject({ toolCallId: 'tool', tool: 'tool' });
+    expect(parse({ type: 'agent.tool_result', event_id: 'e9', duration_ms: -1, missing_connector: 'https://evil.test', refs: 'x' })).toEqual({
+      type: 'agent.tool_result',
+      sessionId: 's1',
+      toolCallId: 'e9',
+      eventId: 'e9',
+      status: 'ok',
+    });
+    // First-party Vy has automatic server-side org context (#13553): ludy_mcp must be dropped by the allowlist.
+    expect(parse({ type: 'agent.tool_result', tool_call_id: 'c3', missing_connector: 'ludy_mcp' })).toEqual({
+      type: 'agent.tool_result',
+      sessionId: 's1',
+      toolCallId: 'c3',
+      status: 'ok',
+    });
+  });
+
+  it('bounds a long label and summary, leaving the display cut to the relay that blanks secrets first', () => {
+    const event = parse({ type: 'agent.tool_result', id: 'c2', tool: 'a'.repeat(5000), summary: 'b'.repeat(5000) });
+    expect(event).toMatchObject({ tool: 'a'.repeat(2048), summary: 'b'.repeat(2048) });
+  });
+});
+
 describe('createAgentProvisioningHttpClient optional wake metadata (#13531)', () => {
   it('parses optional snake_case and camelCase wake_url / wake_secret on active provisioning responses', async () => {
     const { privateKey } = makeEcKeyPair();

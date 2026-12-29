@@ -130,6 +130,8 @@ export type CoworkerExternalGrantMode = (typeof COWORKER_EXTERNAL_GRANT_MODES)[n
 export const COWORKER_EXTERNAL_ID_MAX_LEN = 128;
 export const COWORKER_THREAD_TITLE_MAX_LEN = 200;
 export const COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT = 200;
+// Of those, at most this many are tool results (#13586), so a tool-heavy thread does not push its messages out of the window.
+export const COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT = 60;
 // Keep compact JSON strictly below Postgres CHECK octet_length(cached_events::text) <= 524288
 // with comfortable margin for PostgreSQL jsonb::text whitespace formatting.
 export const COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES = 480_000;
@@ -337,6 +339,21 @@ export const zCoworkerCachedEvent = z.discriminatedUnion('type', [
     eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
     usage: zCachedEventUsage.optional(),
   }),
+  // Finished tool steps of a turn (#13586): labels only, never a tool's arguments or output.
+  z.strictObject({
+    type: z.literal('agent.tool_result'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    toolCallId: z.string().min(1).max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    // Twice the relay's cut in characters: an astral character counts as two here.
+    tool: z.string().max(160).optional(),
+    status: z.enum(['ok', 'error']),
+    durationMs: z.number().int().min(0).optional(),
+    summary: z.string().max(400).optional(),
+    missingConnector: z.enum(['google_calendar', 'gmail']).optional(),
+    refs: z.array(z.strictObject({ type: z.enum(['task', 'proposal']), id: zId })).max(5).optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
   z.strictObject({
     type: z.literal('session.status_idle'),
     sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
@@ -369,7 +386,16 @@ function parseStoredCachedEvents(raw: unknown): CoworkerCachedEvent[] {
   return out;
 }
 
-function mergeCachedEvents(
+type CachedToolResult = Extract<CoworkerCachedEvent, { type: 'agent.tool_result' }>;
+
+/** Same finished step: by event id, else by run and call id. A call id alone may be reused by a later turn. */
+function isSameToolResult(a: CachedToolResult, b: CachedToolResult): boolean {
+  if (a.eventId && b.eventId) return a.eventId === b.eventId;
+  return Boolean(a.runId) && a.runId === b.runId && a.toolCallId === b.toolCallId;
+}
+
+/** Adds a turn to the cache; a message or tool step a background refresh already stored is replaced in place. */
+export function mergeCachedEvents(
   existing: readonly CoworkerCachedEvent[],
   incoming: readonly CoworkerCachedEvent[],
 ): CoworkerCachedEvent[] {
@@ -390,6 +416,10 @@ function mergeCachedEvents(
         messageIndexById.set(ev.messageId, merged.length);
         merged.push(ev);
       }
+    } else if (ev.type === 'agent.tool_result') {
+      const existingIdx = merged.findIndex((m) => m.type === 'agent.tool_result' && isSameToolResult(m, ev));
+      if (existingIdx >= 0) merged[existingIdx] = ev;
+      else merged.push(ev);
     } else {
       merged.push(ev);
     }
@@ -397,14 +427,21 @@ function mergeCachedEvents(
   return merged;
 }
 
+/** Drops the oldest tool results past the cap, then the oldest events past the window. */
+export function windowCachedEvents<T extends { type: string }>(events: readonly T[]): readonly T[] {
+  let extraTools =
+    events.filter((ev) => ev.type === 'agent.tool_result').length - COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT;
+  const capped = extraTools > 0 ? events.filter((ev) => ev.type !== 'agent.tool_result' || extraTools-- <= 0) : events;
+  return capped.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
+    ? capped.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
+    : capped;
+}
+
 function trimCachedEventsToBudget(events: readonly CoworkerCachedEvent[]): {
   events: CoworkerCachedEvent[];
   serialized: string;
 } {
-  const windowed =
-    events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
-      ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
-      : events;
+  const windowed = windowCachedEvents(events);
   if (windowed.length === 0) {
     return { events: [], serialized: '[]' };
   }

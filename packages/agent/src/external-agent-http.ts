@@ -4,9 +4,13 @@
 import { createHash, createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { readFileSync as defaultReadFileSync } from 'node:fs';
 import {
+  EXTERNAL_AGENT_CONNECTORS,
+  EXTERNAL_AGENT_ENTITY_TYPES,
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   EXTERNAL_AGENT_SSE_MAX_BYTES,
+  EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX,
+  EXTERNAL_AGENT_TOOL_REFS_MAX,
   EXTERNAL_AGENT_VISION_MAX_IMAGES,
   EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES,
   EXTERNAL_AGENT_VISION_MIME_TYPES,
@@ -18,6 +22,7 @@ import {
   type AgentProvisioningPort,
   type CreateExternalAgentSessionInput,
   type ExternalAgentChatPort,
+  type ExternalAgentEntityRef,
   type ExternalAgentEventPage,
   type ExternalAgentImageAttachment,
   type ExternalAgentInterruptResult,
@@ -338,6 +343,30 @@ function extractMessageText(raw: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+const ENTITY_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const DEFAULT_TOOL_LABEL = 'tool';
+
+// One bounded line for the tool trace. The relay blanks secrets and makes the final cut (EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX).
+function toolText(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const text = stripStealthControls(raw.slice(0, EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX)).replace(/\s+/g, ' ').trim();
+  return text === '' ? undefined : text;
+}
+
+function readEntityRefs(value: unknown): ExternalAgentEntityRef[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const refs: ExternalAgentEntityRef[] = [];
+  for (const item of value.slice(0, EXTERNAL_AGENT_TOOL_REFS_MAX * 4)) {
+    if (refs.length >= EXTERNAL_AGENT_TOOL_REFS_MAX) break;
+    if (!isRecord(item)) continue;
+    const type = EXTERNAL_AGENT_ENTITY_TYPES.find((known) => known === item.type);
+    const id = typeof item.id === 'string' && ENTITY_ID_RE.test(item.id) ? item.id.toLowerCase() : undefined;
+    if (type === undefined || id === undefined) continue;
+    if (!refs.some((ref) => ref.type === type && ref.id === id)) refs.push({ type, id });
+  }
+  return refs.length > 0 ? refs : undefined;
+}
+
 export function parseExternalAgentStreamEvent(
   raw: unknown,
   fallbackEventName?: string,
@@ -456,6 +485,41 @@ export function parseExternalAgentStreamEvent(
         ...(createdAt !== undefined ? { createdAt } : {}),
         ...(runId !== undefined ? { runId } : {}),
         ...(eventId !== undefined ? { eventId } : {}),
+      };
+    }
+    // The trace is decoration: a malformed tool event is filled with defaults, it never breaks the reply.
+    // Raw arguments and outputs (`input`, `arguments`, `output`, `content`) are never read.
+    case 'agent.tool_call':
+    case 'agent.tool_result': {
+      const toolCallId =
+        readOptionalString(raw, 'tool_call_id', 'toolCallId', 'id') ?? eventId ?? fallbackMessageId ?? 'tool';
+      const tool = toolText(readOptionalString(raw, 'tool_label', 'toolLabel', 'tool', 'tool_name', 'name'));
+      const ids = {
+        sessionId,
+        toolCallId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(eventId !== undefined ? { eventId } : {}),
+      };
+      if (eventType === 'agent.tool_call') {
+        return { type: 'agent.tool_call', ...ids, tool: tool ?? DEFAULT_TOOL_LABEL };
+      }
+      const failed = raw.is_error === true || raw.isError === true || raw.status === 'error' || raw.status === 'failed';
+      const durationRaw = raw.duration_ms ?? raw.durationMs;
+      const durationMs =
+        typeof durationRaw === 'number' && Number.isFinite(durationRaw) && durationRaw >= 0 ? Math.round(durationRaw) : undefined;
+      const summary = toolText(readOptionalString(raw, 'summary'));
+      const connectorRaw = raw.missing_connector ?? raw.missingConnector;
+      const missingConnector = EXTERNAL_AGENT_CONNECTORS.find((known) => known === connectorRaw);
+      const refs = readEntityRefs(raw.refs);
+      return {
+        type: 'agent.tool_result',
+        ...ids,
+        status: failed ? 'error' : 'ok',
+        ...(tool !== undefined ? { tool } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(missingConnector !== undefined ? { missingConnector } : {}),
+        ...(refs !== undefined ? { refs } : {}),
       };
     }
     case 'session.status_idle': {

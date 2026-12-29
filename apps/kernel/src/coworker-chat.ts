@@ -9,8 +9,14 @@ import { bodyLimit } from 'hono/body-limit';
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
+  EXTERNAL_AGENT_CONNECTORS,
+  EXTERNAL_AGENT_ENTITY_TYPES,
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
+  EXTERNAL_AGENT_TOOL_LABEL_MAX,
+  EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX,
+  EXTERNAL_AGENT_TOOL_REFS_MAX,
+  EXTERNAL_AGENT_TOOL_SUMMARY_MAX,
   ExternalAgentHttpError,
   ExternalAgentNotConfiguredError,
   ExternalAgentStreamError,
@@ -30,10 +36,12 @@ import {
   COWORKER_ATTACHMENT_MAX_PER_TURN,
   COWORKER_EXTERNAL_ID_MAX_LEN,
   COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT,
+  COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT,
   PAID_COWORKER_KEYS,
   assertPaidCoworkerBillingEntitled,
   resolveCoworkerBillingSnapshot,
   sanitizeCoworkerThreadTitle,
+  windowCachedEvents,
   zBoundedExternalId,
   zCoworkerAttachmentWorkflowTarget,
   zCoworkerEntitlementStatus,
@@ -67,6 +75,7 @@ import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
+import { redact } from './log.ts';
 import {
   ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
   ATTACHMENT_UPLOAD_MAX_BODY_BYTES,
@@ -165,14 +174,28 @@ function toCacheableEvents(
   events: readonly ExternalAgentStreamEvent[],
   expectedSessionId: string,
 ): CoworkerCachedEvent[] {
-  const windowed =
-    events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
-      ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
-      : events;
+  // A tool call is live progress only: its label moves to the result, and the result is what the cache keeps.
+  // In order, because a gateway may use the same call id again in a later turn.
+  const toolLabels = new Map<string, string>();
+  const kept: ExternalAgentStreamEvent[] = [];
+  for (const event of events) {
+    if (event.type === 'agent.tool_call') {
+      toolLabels.set(event.toolCallId, event.tool);
+    } else if (event.type === 'agent.tool_result') {
+      const tool = event.tool ?? toolLabels.get(event.toolCallId);
+      toolLabels.delete(event.toolCallId);
+      kept.push(tool !== undefined ? { ...event, tool } : event);
+    } else {
+      kept.push(event);
+    }
+  }
+  const windowed = windowCachedEvents(kept);
   const out: CoworkerCachedEvent[] = [];
   for (let i = 0; i < windowed.length; i += 1) {
     const sanitized = sanitizeStreamEvent(windowed[i]!, expectedSessionId);
     switch (sanitized.type) {
+      case 'agent.tool_call':
+        break;
       case 'agent.message_delta':
         out.push({
           ...sanitized,
@@ -586,6 +609,19 @@ function sanitizeUsage(
   };
 }
 
+// What `redact` cannot match once a text was cut inside a secret: a JWT without its last part, a URL password without its "@"
+// (a port number is not a password).
+const CUT_JWT_RE = /\bey[J][A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*/g;
+const CUT_URL_PASSWORD_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]{0,256}):(?!\d{1,5}(?:[/?#\s]|$))[^\s@/]+/gi;
+
+/** One plain line of tool trace: invisible characters dropped, secrets blanked, and only then cut at `max`. */
+function toolTraceLine(value: string, max: number): string {
+  const redacted = redact(plainLine(value, EXTERNAL_AGENT_TOOL_RAW_TEXT_MAX))
+    .replace(CUT_JWT_RE, '[jwt redacted]')
+    .replace(CUT_URL_PASSWORD_RE, '$1:[redacted]');
+  return plainLine(redacted, max);
+}
+
 function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId: string): ExternalAgentStreamEvent {
   const sessionId = expectedSessionId;
   switch (event.type) {
@@ -629,6 +665,37 @@ function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId:
         ...(usage !== undefined ? { usage } : {}),
       };
     }
+    case 'agent.tool_call':
+    case 'agent.tool_result': {
+      const ids = {
+        sessionId,
+        toolCallId: stripSseStealthControls(event.toolCallId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) || 'tool',
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+      };
+      const tool = event.tool !== undefined ? toolTraceLine(event.tool, EXTERNAL_AGENT_TOOL_LABEL_MAX) : '';
+      if (event.type === 'agent.tool_call') {
+        return { type: 'agent.tool_call', ...ids, tool: tool || 'tool' };
+      }
+      const summary = event.summary !== undefined ? toolTraceLine(event.summary, EXTERNAL_AGENT_TOOL_SUMMARY_MAX) : '';
+      const missingConnector = EXTERNAL_AGENT_CONNECTORS.find((known) => known === event.missingConnector);
+      const refs = (event.refs ?? [])
+        .filter((ref) => EXTERNAL_AGENT_ENTITY_TYPES.includes(ref.type) && zId.safeParse(ref.id).success)
+        .slice(0, EXTERNAL_AGENT_TOOL_REFS_MAX)
+        .map((ref) => ({ type: ref.type, id: ref.id }));
+      return {
+        type: 'agent.tool_result',
+        ...ids,
+        status: event.status === 'error' ? 'error' : 'ok',
+        ...(tool !== '' ? { tool } : {}),
+        ...(event.durationMs !== undefined && Number.isFinite(event.durationMs) && event.durationMs >= 0
+          ? { durationMs: Math.min(Math.round(event.durationMs), Number.MAX_SAFE_INTEGER) }
+          : {}),
+        ...(summary !== '' ? { summary } : {}),
+        ...(missingConnector !== undefined ? { missingConnector } : {}),
+        ...(refs.length > 0 ? { refs } : {}),
+      };
+    }
     case 'session.status_idle': {
       const usage = sanitizeUsage(event.usage);
       return {
@@ -650,6 +717,15 @@ function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId:
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
       };
   }
+}
+
+/** The last `limit` events, with the tool results between them on top: a client that skips those still gets its full page. */
+function lastEventsWithTools(events: ExternalAgentStreamEvent[], limit: number): ExternalAgentStreamEvent[] {
+  let left = limit;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]!.type !== 'agent.tool_result' && left-- === 0) return events.slice(i + 1);
+  }
+  return events;
 }
 
 function encodeSseFrame(encoder: TextEncoder, event: ExternalAgentStreamEvent): Uint8Array {
@@ -1385,6 +1461,8 @@ export function mountCoworkerChatRoutes(
           let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
           let observedMessageId: string | null = null;
           const streamedMessages: CoworkerCachedEvent[] = [];
+          const turnToolLabels = new Map<string, string>();
+          let turnToolResults = 0;
           let accumulatedAssistantText = '';
           let accumulatedAssistantMessageId: string | undefined;
           let hadStreamError = false;
@@ -1410,6 +1488,16 @@ export function mountCoworkerChatRoutes(
               if (sanitized.role !== 'user') {
                 accumulatedAssistantText = '';
                 accumulatedAssistantMessageId = undefined;
+              }
+            } else if (sanitized.type === 'agent.tool_call') {
+              if (turnToolLabels.size < COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT) {
+                turnToolLabels.set(sanitized.toolCallId, sanitized.tool);
+              }
+            } else if (sanitized.type === 'agent.tool_result') {
+              turnToolResults += 1;
+              if (turnToolResults <= COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT) {
+                const tool = sanitized.tool ?? turnToolLabels.get(sanitized.toolCallId);
+                streamedMessages.push({ ...sanitized, ...(tool !== undefined ? { tool } : {}) });
               }
             } else if (sanitized.type === 'session.error') {
               hadStreamError = true;
@@ -1649,9 +1737,7 @@ export function mountCoworkerChatRoutes(
           sanitizeStreamEvent(event as ExternalAgentStreamEvent, thread.externalSessionId),
         );
         const limitedEvents =
-          limit !== undefined && sanitizedCached.length > limit
-            ? sanitizedCached.slice(-limit)
-            : sanitizedCached;
+          limit !== undefined ? lastEventsWithTools(sanitizedCached, limit) : sanitizedCached;
         scheduleBackgroundEventCacheRefresh({
           orgId,
           userId: user.userId,
