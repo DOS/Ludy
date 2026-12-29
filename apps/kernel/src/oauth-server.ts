@@ -508,13 +508,19 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
   const remainingExpiresIn = (expiresIn: number, createdAt: number): number =>
     Math.max(1, expiresIn - Math.floor(Math.max(0, now() - createdAt) / 1000));
 
+  const activeRotation = (entry: GraceCacheEntry, self?: InFlightRefresh): InFlightRefresh | undefined => {
+    const candidate = inFlight.get(entry.returnedRefreshKey);
+    if (!candidate || candidate === self || candidate.settled || candidate.clientId !== entry.clientId) return undefined;
+    return candidate;
+  };
+
   const serveVerifiedEntry = async (entry: GraceCacheEntry, flight?: InFlightRefresh): Promise<RefreshGraceOutcome> => {
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       // If the entry's current returned refresh token is actively rotating (R1 -> R2), wait for that flight to
-      // settle so advancePredecessors updates this entry before we check consumed_at in PostgreSQL.
-      const rotating = inFlight.get(entry.returnedRefreshKey);
-      if (rotating && rotating.clientId === entry.clientId && rotating.requestedResource === entry.requestedResource && rotating.requestedScope === entry.requestedScope) {
+      // settle so advancePredecessors updates or deletes this entry before we check consumed_at in PostgreSQL.
+      const rotating = activeRotation(entry, flight);
+      if (rotating) {
         await rotating.promise;
         if (entry.evicted || flight?.evicted) {
           evictByOauthGrantId(entry.grant.oauthGrantId);
@@ -554,13 +560,14 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
         // A concurrent R1 -> R2 rotation may have advanced this entry while our DB read was in flight.
         if (!entry.returnedRefreshHash.equals(checkedHash)) continue;
         // Or the rotation may still be in flight after consuming R1 in PostgreSQL.
-        const activeNext = inFlight.get(entry.returnedRefreshKey);
-        if (activeNext && activeNext.clientId === entry.clientId && activeNext.requestedResource === entry.requestedResource && activeNext.requestedScope === entry.requestedScope) continue;
+        if (activeRotation(entry, flight)) continue;
         deleteGraceEntry(entry);
         return { kind: 'bypass' };
       }
-      // If a newer rotation superseded checkedHash during our DB read, re-verify the new hash before returning.
+      // If a newer rotation superseded checkedHash or started in flight during our DB read,
+      // wait for it and re-verify before returning so stale R1 is never handed out.
       if (!entry.returnedRefreshHash.equals(checkedHash)) continue;
+      if (activeRotation(entry, flight)) continue;
       return { kind: 'ok', status: 200, body: { ...entry.body, expires_in: remainingExpiresIn(entry.expiresIn, entry.createdAt) } };
     }
     deleteGraceEntry(entry);

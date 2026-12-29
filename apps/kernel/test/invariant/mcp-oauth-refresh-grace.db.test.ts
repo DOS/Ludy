@@ -3,8 +3,9 @@
 // (ADR-0032 2026-12-29 amendment, issue #13664). Self-contained inside test/invariant/: no imports from outside
 // this directory except the code under test.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, ServerResponse, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -17,7 +18,7 @@ import { BlobNotFoundError, Runtime, sha256Hex, type BlobStore } from '@ludy/ker
 import { createAuthenticator } from '../../src/auth.ts';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
-import { createOauthServer, REFRESH_GRACE_SECONDS } from '../../src/oauth-server.ts';
+import { createOauthServer, REFRESH_GRACE_SECONDS, type RefreshGraceLeader } from '../../src/oauth-server.ts';
 import { createSessionStatusSource } from '../../src/sessions.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -62,6 +63,8 @@ suite('MCP OAuth 30s refresh grace security invariants (#13664)', () => {
   let adminUrl = '';
   let pool: pg.Pool;
   let server: Server;
+  let runtime: Runtime;
+  let oauthConfig: ReturnType<typeof loadConfig>;
   let base = '';
   let resource = '';
   let clockMs = Date.now();
@@ -242,7 +245,7 @@ suite('MCP OAuth 30s refresh grace security invariants (#13664)', () => {
     resource = `${base}/mcp`;
     const pair = await generateKeyPair('ES256', { extractable: true });
     const jwk = { ...(await exportJWK(pair.privateKey)), kid: 'inv-grace-key-1', alg: 'ES256', use: 'sig' };
-    const config = loadConfig({
+    oauthConfig = loadConfig({
       DATABASE_URL: appUrl.toString(),
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,
@@ -258,12 +261,12 @@ suite('MCP OAuth 30s refresh grace security invariants (#13664)', () => {
       OAUTH_REGISTER_GLOBAL_PER_MINUTE: '1000',
       MCP_ALLOWED_ORIGINS: 'https://allowed.example.com',
     });
-    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
       commands: kernelCommands,
       queries: kernelQueries({ inboundDomain: null }),
     });
-    const oauth = await createOauthServer(config, (fn) => runtime.orgless(fn), { now: () => clockMs });
-    const app = createHttpApp({ config, oauth, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false });
+    const oauth = await createOauthServer(oauthConfig, (fn) => runtime.orgless(fn), { now: () => clockMs });
+    const app = createHttpApp({ config: oauthConfig, oauth, runtime, store: new MemoryStore(), authenticate: createAuthenticator(oauthConfig, db), pool, aiEnabled: false });
     server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }) as unknown as Server;
     await new Promise((resolve) => setTimeout(resolve, 100));
     const created = await rpc('org/create', { name: `Inv Grace Org ${randomUUID().slice(0, 6)}`, idempotencyKey: randomUUID() }, null);
@@ -348,5 +351,144 @@ suite('MCP OAuth 30s refresh grace security invariants (#13664)', () => {
     expect(lateReplay.body.error).toBe('invalid_grant');
     expect(await aboutStatus(String(next.body.access_token))).toBe(401);
     expect((await refreshWith(c.clientId, String(next.body.refresh_token))).status).toBe(400);
+  });
+
+  it('waits and never returns a stale refresh token when a concurrent rotation starts during the DB standing check (#13693)', async () => {
+    let interceptStandingOnce: (() => Promise<void>) | null = null;
+    const isolatedOauth = await createOauthServer(
+      oauthConfig,
+      async (fn) => {
+        const result = await runtime.orgless(fn);
+        if (interceptStandingOnce) {
+          const hook = interceptStandingOnce;
+          interceptStandingOnce = null;
+          await hook();
+        }
+        return result;
+      },
+      { now: () => clockMs },
+    );
+
+    const runTokenRotation = async (clientId: string, refreshToken: string, leader: RefreshGraceLeader, scope?: string) => {
+      const params: Record<string, string> = {
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: clientId,
+        resource,
+      };
+      if (scope !== undefined) params.scope = scope;
+      const rawBody = Buffer.from(new URLSearchParams(params).toString(), 'utf8');
+      const fakeReq = Readable.from([rawBody], { objectMode: false }) as unknown as IncomingMessage;
+      Object.defineProperties(fakeReq, {
+        method: { value: 'POST', configurable: true },
+        url: { value: '/oauth/token', configurable: true },
+        httpVersion: { value: '1.1', configurable: true },
+        httpVersionMajor: { value: 1, configurable: true },
+        httpVersionMinor: { value: 1, configurable: true },
+        headers: { value: { host: new URL(base).host, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(rawBody.byteLength) }, configurable: true },
+        rawHeaders: { value: ['host', new URL(base).host, 'content-type', 'application/x-www-form-urlencoded', 'content-length', String(rawBody.byteLength)], configurable: true },
+        socket: { value: { encrypted: false, remoteAddress: '127.0.0.1', writable: false, destroyed: true }, configurable: true },
+        complete: { value: true, configurable: true },
+      });
+      const fakeRes = new ServerResponse(fakeReq);
+      fakeRes.on('error', () => undefined);
+      fakeRes.destroy();
+      const captured: { body: Record<string, unknown> | null } = { body: null };
+      const origOnSuccess = leader.capture.onSuccess;
+      leader.capture.onSuccess = (grant, body, expiresIn) => {
+        captured.body = body;
+        return origOnSuccess ? origOnSuccess(grant, body, expiresIn) : true;
+      };
+      isolatedOauth.refreshGrace.bindRequest(fakeReq, leader.capture);
+      try {
+        await isolatedOauth.provider.callback()(fakeReq, fakeRes);
+      } finally {
+        isolatedOauth.refreshGrace.unbindRequest(fakeReq);
+        leader.release();
+      }
+      if (!captured.body) throw new Error('expected rotated token body');
+      return captured.body;
+    };
+
+    const c = await connectClient('Inv Standing Race Client');
+    const r0 = c.refresh;
+    const graceResource = `\x01${resource}`;
+
+    // Warm the isolated grace cache with R0 -> R1.
+    const claim1 = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' });
+    expect(claim1.kind).toBe('leader');
+    if (claim1.kind !== 'leader') return;
+    const body1 = await runTokenRotation(c.clientId, r0, claim1.leader);
+    const r1 = String(body1.refresh_token);
+    expect(r1).not.toBe(r0);
+
+    // Case 1: same resource/scope R1 -> R2 rotation starts while standing check for R1 returns ok.
+    let leaderB!: RefreshGraceLeader;
+    let r1ClaimedResolve!: () => void;
+    const r1Claimed = new Promise<void>((resolve) => {
+      r1ClaimedResolve = resolve;
+    });
+    interceptStandingOnce = async () => {
+      const claimB = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r1, requestedResource: graceResource, requestedScope: '' });
+      if (claimB.kind !== 'leader') throw new Error(`expected leader claim for R1, got ${claimB.kind}`);
+      leaderB = claimB.leader;
+      r1ClaimedResolve();
+    };
+    let retryAResolved = false;
+    const retryAPromise = isolatedOauth.refreshGrace
+      .claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' })
+      .then((res) => {
+        retryAResolved = true;
+        return res;
+      });
+    await r1Claimed;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(retryAResolved).toBe(false);
+
+    const body2 = await runTokenRotation(c.clientId, r1, leaderB);
+    const r2 = String(body2.refresh_token);
+    expect(r2).not.toBe(r1);
+    const retryA = await retryAPromise;
+    expect(retryA.kind).toBe('hit');
+    if (retryA.kind === 'hit') {
+      expect(retryA.outcome.kind).toBe('ok');
+      if (retryA.outcome.kind === 'ok') {
+        expect(String(retryA.outcome.body.refresh_token)).toBe(r2);
+        expect(await aboutStatus(String(retryA.outcome.body.access_token))).toBe(200);
+      }
+    }
+
+    // Case 2: concurrent scope-explicit R2 -> R3 rotation drops the predecessor and must bypass instead of returning stale R2.
+    let leaderC!: RefreshGraceLeader;
+    let r2ClaimedResolve!: () => void;
+    const r2Claimed = new Promise<void>((resolve) => {
+      r2ClaimedResolve = resolve;
+    });
+    interceptStandingOnce = async () => {
+      const claimC = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r2, requestedResource: graceResource, requestedScope: '\x01ludy.read' });
+      if (claimC.kind !== 'leader') throw new Error(`expected leader claim for R2, got ${claimC.kind}`);
+      leaderC = claimC.leader;
+      r2ClaimedResolve();
+    };
+    let retryA2Resolved = false;
+    const retryA2Promise = isolatedOauth.refreshGrace
+      .claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' })
+      .then((res) => {
+        retryA2Resolved = true;
+        return res;
+      });
+    await r2Claimed;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(retryA2Resolved).toBe(false);
+
+    const body3 = await runTokenRotation(c.clientId, r2, leaderC, 'ludy.read');
+    const r3 = String(body3.refresh_token);
+    expect(r3).not.toBe(r2);
+    const retryA2 = await retryA2Promise;
+    expect(retryA2.kind).toBe('hit');
+    if (retryA2.kind === 'hit') {
+      expect(retryA2.outcome.kind).toBe('bypass');
+    }
+    expect(await aboutStatus(String(body3.access_token))).toBe(200);
   });
 });

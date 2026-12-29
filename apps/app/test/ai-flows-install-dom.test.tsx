@@ -7,12 +7,16 @@ import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowTemplateView } from '@ludy/kernel-contract';
+import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  slug: 'demo',
+  currentOrg: 'demo' as string | null,
+  orgId: '01900000-0000-7000-8000-00000000000a',
   templates: [] as unknown[],
   templatesError: null as Error | null,
   install: null as unknown as (input: Record<string, unknown>) => Promise<unknown>,
@@ -25,7 +29,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useParams: () => ({ slug: 'demo' }),
+  useParams: () => ({ slug: state.slug }),
   Link: ({ children }: { children?: ReactNode }) => <a href="/">{children}</a>,
 }));
 
@@ -33,7 +37,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient } = await import('@tanstack/react-query');
   state.queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const answers: Record<string, () => unknown> = {
-    'org.get': () => ({ role: 'owner', members: [], permissions: [] }),
+    'org.get': () => ({ orgId: state.orgId, slug: state.slug, role: 'owner', members: [], permissions: [] }),
     'flows.list': () => state.flows,
     'flows.templatesList': () => {
       if (state.templatesError) throw state.templatesError;
@@ -69,6 +73,7 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     },
     queryClient: state.queryClient,
+    getCurrentOrg: () => state.currentOrg,
     errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
     takeOrgLeftNotice: () => null,
   };
@@ -177,6 +182,9 @@ describe('one-click template install (#13613)', () => {
 
   beforeEach(() => {
     state.queryClient.clear();
+    state.slug = 'demo';
+    state.currentOrg = 'demo';
+    state.orgId = '01900000-0000-7000-8000-00000000000a';
     state.templates = [template()];
     state.templatesError = null;
     state.installCalls = [];
@@ -490,5 +498,81 @@ describe('one-click template install (#13613)', () => {
     state.templatesError = null;
     await click(await waitFor(container, 'load-error-retry'));
     expect(await waitFor(container, `flow-template-${KEY}`)).not.toBeNull();
+  });
+
+  it('does not write Org A flow id into Org B templates cache when switching org mid-install (#13693)', async () => {
+    let resolveInstall: (value: unknown) => void = () => undefined;
+    state.install = () => new Promise((resolve) => (resolveInstall = resolve));
+    const orgBTemplates = [template({ installedFlowIds: [] })];
+
+    const container = await openTemplates();
+    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+    await act(async () => {
+      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.installCalls).toHaveLength(1);
+
+    // Simulate switching from Org A to Org B mid-install: bump cache epoch, switch active org, and seed Org B's gallery cache.
+    bumpCacheEpoch(state.queryClient);
+    state.slug = 'org-b';
+    state.currentOrg = 'org-b';
+    state.orgId = '01900000-0000-7000-8000-00000000000b';
+    const templatesKey = ['flows', 'templatesList', {}];
+    state.queryClient.setQueryData(templatesKey, orgBTemplates);
+
+    await act(async () => resolveInstall(flow('enabled')));
+    await settle();
+
+    const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
+    expect(cached?.[0]?.installedFlowIds).toEqual([]);
+    expect(state.toasts).toEqual([]);
+  });
+
+  it('does not mutate templates cache or show toast when install resolves after unmount (#13693)', async () => {
+    let resolveInstall: (value: unknown) => void = () => undefined;
+    state.install = () => new Promise((resolve) => (resolveInstall = resolve));
+    const templatesKey = ['flows', 'templatesList', {}];
+
+    const container = await openTemplates();
+    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+    await act(async () => {
+      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.installCalls).toHaveLength(1);
+
+    await dom.teardownScopedDom();
+    state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
+    resolveInstall(flow('enabled'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
+    expect(cached?.[0]?.installedFlowIds).toEqual([]);
+    expect(state.toasts).toEqual([]);
+  });
+
+  it('does not mutate Org B cache when Org A install fails mid-switch (#13693)', async () => {
+    let rejectInstall: (error: Error) => void = () => undefined;
+    state.install = () => new Promise((_resolve, reject) => (rejectInstall = reject));
+    const templatesKey = ['flows', 'templatesList', {}];
+
+    const container = await openTemplates();
+    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+    await act(async () => {
+      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.installCalls).toHaveLength(1);
+
+    bumpCacheEpoch(state.queryClient);
+    state.slug = 'org-b';
+    state.currentOrg = 'org-b';
+    state.orgId = '01900000-0000-7000-8000-00000000000b';
+    state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
+    const orgBCacheStateBefore = state.queryClient.getQueryState(templatesKey);
+
+    await act(async () => rejectInstall(new Error('Org A install failed')));
+    await settle();
+
+    expect(state.toasts).toEqual([]);
+    expect(state.queryClient.getQueryState(templatesKey)?.isInvalidated).toBe(orgBCacheStateBefore?.isInvalidated);
   });
 });

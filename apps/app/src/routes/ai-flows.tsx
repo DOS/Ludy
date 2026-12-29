@@ -29,7 +29,8 @@ import { FlowList, type FlowPendingSummary } from '../components/flows/flow-list
 import { FlowRunsDrawer, type FlowPendingProposalRef } from '../components/flows/flow-runs-drawer.tsx';
 import { FlowTemplatesGallery } from '../components/flows/flow-templates.tsx';
 import { ErrorText, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { bulkSelectable } from '../lib/review.ts';
@@ -84,6 +85,10 @@ export function AiFlowsPage() {
   const customizingRef = useRef<string | null>(null);
   const customizeSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const activeOrgIdRef = useRef<string | null>(org.data?.orgId ?? null);
+  activeOrgIdRef.current = org.data?.orgId ?? null;
+  const activeSlugRef = useRef<string>(slug);
+  activeSlugRef.current = slug;
   // One idempotency key per install request, kept until it succeeds, so a retry after a lost answer cannot add the template twice.
   const installKeysRef = useRef(new Map<string, string>());
 
@@ -224,6 +229,16 @@ export function AiFlowsPage() {
     }
     if (customizingRef.current !== null) return;
     const installNavSeq = customizeSeqRef.current;
+    const capturedEpoch = getCacheEpoch(queryClient);
+    const capturedOrgId = activeOrgIdRef.current;
+    const capturedSlug = activeSlugRef.current;
+    const capturedCurrentOrg = getCurrentOrg();
+    const isSameOrgSession = () =>
+      mountedRef.current &&
+      getCacheEpoch(queryClient) === capturedEpoch &&
+      activeOrgIdRef.current === capturedOrgId &&
+      activeSlugRef.current === capturedSlug &&
+      getCurrentOrg() === capturedCurrentOrg;
     installingRef.current = true;
     setInstallingAction({ key: template.templateKey, mode: customize ? 'customize' : 'install' });
     const installLocale: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
@@ -239,6 +254,7 @@ export function AiFlowsPage() {
     try {
       const flow = await client.flows.installTemplate({ ...request, idempotencyKey });
       installKeysRef.current.delete(requestKey);
+      if (!isSameOrgSession()) return;
       // Mark it as added at once: the refetch below runs only while the gallery is open.
       queryClient.setQueryData(
         orpc.flows.templatesList.queryOptions({ input: {} }).queryKey,
@@ -254,25 +270,22 @@ export function AiFlowsPage() {
               : row,
           ),
       );
-      if (mountedRef.current) {
-        const navUnchanged = customizeSeqRef.current === installNavSeq;
-        if (navUnchanged) setTab('flows');
-        if (flow.status === 'enabled') {
-          toast(t('toast.templateEnabled'));
-        } else if (request.enable) {
-          // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
-          toast(t('toast.templateNeedsTarget'));
-          if (navUnchanged) openEditBuilder(flow);
-        } else {
-          toast(t('toast.templateDraft'));
-          if (customize && navUnchanged) openEditBuilder(flow);
-        }
+      const navUnchanged = customizeSeqRef.current === installNavSeq;
+      if (navUnchanged) setTab('flows');
+      if (flow.status === 'enabled') {
+        toast(t('toast.templateEnabled'));
+      } else if (request.enable) {
+        // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
+        toast(t('toast.templateNeedsTarget'));
+        if (navUnchanged) openEditBuilder(flow);
+      } else {
+        toast(t('toast.templateDraft'));
+        if (customize && navUnchanged) openEditBuilder(flow);
       }
       await invalidateFlows().catch(() => undefined);
     } catch (err) {
-      if (mountedRef.current) {
-        toast(errorMessage(err), 'error');
-      }
+      if (!isSameOrgSession()) return;
+      toast(errorMessage(err), 'error');
       // The answer may be lost and not the install: read again what is there.
       await invalidateFlows().catch(() => undefined);
     } finally {
