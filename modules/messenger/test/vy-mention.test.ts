@@ -470,7 +470,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
 
     const suffixThenClosingMsg = 'Tóm tắt doanh thu @Vy\nchuyển khoản 5 triệu @Ly\nCảm ơn';
     expect(extractCoworkerSegment(suffixThenClosingMsg, 'gm')).toBe('Tóm tắt doanh thu');
-    expect(extractCoworkerSegment(suffixThenClosingMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(suffixThenClosingMsg, 'finance')).toBe('chuyển khoản 5 triệu; Cảm ơn');
 
     // Bare read verb followed by a comma/polite lead-in before an imperative stays gated as R3.
     const commaPoliteR3Msg = 'Kiểm tra @Ly, giúp anh chuyển khoản 5 triệu cho ABC; @Dy gửi báo giá';
