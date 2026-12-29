@@ -1598,8 +1598,20 @@ function normalizeDeclaration(
   const lineEnvSum = sumLines((l) => l.envTaxVnd);
   const lineVatSum = sumLines((l) => l.importVatVnd);
 
+  const headerCifForeignRaw = raw.cifForeign && !raw.cifForeign.startsWith(NUMERIC_TAG) ? raw.cifForeign.trim() : undefined;
   const headerCifForeign = parseOptionalMoney(raw.cifForeign, ctx.numberLocale, currencyCode, 'cifForeign');
   const headerCifVnd = parseOptionalMoney(raw.cifVnd, ctx.numberLocale, 'VND', 'cifVnd');
+  if (
+    ctx.numberLocale === 'auto' &&
+    currencyCode !== 'VND' &&
+    headerCifVnd === undefined &&
+    headerCifForeignRaw &&
+    /^\d{1,3}\.\d{3}$/.test(headerCifForeignRaw)
+  ) {
+    warnings.push(
+      `Declaration ${declarationNo}: ambiguous ${currencyCode} amount "${headerCifForeignRaw}" parsed as decimal; specify numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
+    );
+  }
 
   let cifVnd: DecimalValue;
   if (headerCifVnd !== undefined) cifVnd = roundVnd(headerCifVnd);
@@ -1752,6 +1764,7 @@ export function parseVnaccsCustomsDeclarations(
   }
 
   const declarations: VnaccsDeclaration[] = [];
+  const seenDeclNos = new Set<string>();
   const warnings: string[] = [];
   let skippedOutOfPeriodCount = 0;
 
@@ -1773,6 +1786,11 @@ export function parseVnaccsCustomsDeclarations(
       continue;
     }
     if (res.declaration) {
+      const declKey = res.declaration.declarationNo.trim();
+      if (seenDeclNos.has(declKey)) {
+        throw new CustomsParseError('DUPLICATE_DECLARATION', `Duplicate declarationNo "${declKey}" found in input`);
+      }
+      seenDeclNos.add(declKey);
       declarations.push(res.declaration);
       warnings.push(...res.declaration.warnings);
     }

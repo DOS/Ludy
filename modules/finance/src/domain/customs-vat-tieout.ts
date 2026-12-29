@@ -665,6 +665,21 @@ export function reconcileCustomsImportVat(input: {
       descriptionVi: (d) => `Phát sinh Có TK 3333 (${canonical(tb3333Credit)} đ) khác thuế NK VNACCS (${canonical(vnaccsDuty)} đ), chênh lệch ${d} đ.`,
       descriptionEn: (d) => `TK 3333 credit (${canonical(tb3333Credit)} VND) differs from VNACCS import duty (${canonical(vnaccsDuty)} VND) by ${d} VND.`,
     });
+    if (excludedExportCount > 0 && tb3333Credit.greaterThan(0)) {
+      findings.push({
+        id: `customs-3333-export-note-${input.period}`,
+        pair: 'customs_vs_tb',
+        checkCode: 'customs_duty_3333_tieout',
+        ruleCode: 'CUSTOMS_DUTY_3333_MAY_INCLUDE_EXPORT_DUTY',
+        severity: 'medium',
+        status: 'flagged',
+        accountCode: '3333',
+        titleVi: 'TK 3333 có thể bao gồm thuế xuất khẩu trong kỳ',
+        titleEn: 'TK 3333 credit may include export duty in this period',
+        descriptionVi: `Kỳ ${input.period} có ${excludedExportCount} tờ khai xuất khẩu; hãy kiểm tra phát sinh Có TK 3333 trước khi đối trừ thuế nhập khẩu.`,
+        descriptionEn: `Period ${input.period} has ${excludedExportCount} export declaration(s); verify TK 3333 credit excludes export duty before netting import duty.`,
+      });
+    }
   }
 
   if (hasDeclarations && hasTrialBalance && vnaccsSct.greaterThan(0)) {

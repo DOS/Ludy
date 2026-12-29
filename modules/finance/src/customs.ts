@@ -318,6 +318,9 @@ export async function refuseSecondCustomsEntry(
     if (own?.created_at) {
       const p = vatPeriod(periodText);
       const acctPrefix = tagPrefix === '3333' ? '3333' : '33312';
+      // Filter by the exact side each draft's shortfall uses so accrual (Cr 33312) and
+      // GNT 1702 payment (Dr 33312) never falsely mark each other stale.
+      const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
       const { rows } = await sql<{ cnt: string }>`
         SELECT pg_catalog.count(*)::text AS cnt
         FROM ludy_finance.journal_line l
@@ -329,6 +332,7 @@ export async function refuseSecondCustomsEntry(
           AND e.created_at > ${own.created_at}
           AND e.reverses_entry_id IS NULL
           AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
+          AND ${sideCondition}
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(
         ctx.trx,
       );
@@ -336,7 +340,7 @@ export async function refuseSecondCustomsEntry(
         throw new DomainError(
           'STALE_CUSTOMS_PROPOSAL',
           409,
-          `Ledger account ${acctPrefix} changed in ${periodText} after this proposal was staged; restage from reconciled figures.`,
+          `Ledger account ${acctPrefix} changed in ${periodText} after this proposal was staged; reject this stale proposal before restaging from reconciled figures.`,
         );
       }
     }

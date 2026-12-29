@@ -279,5 +279,89 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     expect(xmlOverride.body.ct24a).toBe('8000000');
     expect(xmlOverride.body.ct24aSource).toBe('edited');
     expect(xmlOverride.body.xml).toContain('<ct24a>8000000</ct24a>');
+
+    // Stage GNT 1702 payment alongside the pending accrual proposal, then approve BOTH:
+    // accrual (Cr 33312) and payment (Dr 33312) must not falsely mark each other stale.
+    const mfaToken = await tokenFor(owner, { mfa: true });
+    const gntPaid = {
+      id: 'gnt-1702-ok',
+      orgId: org.orgId,
+      legalEntityId: parsed.legalEntityId,
+      period: '2026-09',
+      receiptNo: 'GNT-1702-OK',
+      paymentDate: '2026-09-20',
+      taxType: 'VAT' as const,
+      budgetSubCode: '1702',
+      amount: '10500000',
+    };
+    const payStage = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-09',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-09-30',
+      declarations: parsed.declarations,
+      gntReceipts: [gntPaid],
+    });
+    expect(payStage.status).toBe(200);
+
+    const approveAccrual = await rpc('inbox/approve', mfaToken, {
+      id: staged.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(approveAccrual.status).toBe(200);
+
+    const approvePayment = await rpc('inbox/approve', mfaToken, {
+      id: payStage.body.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(approvePayment.status).toBe(200);
+
+    // For a fresh period (2026-10), stage an accrual, post a manual same-side Cr 33312 entry,
+    // and verify approving the stale proposal is refused with 409 STALE_CUSTOMS_PROPOSAL.
+    const octXml = xml.replace('105008887770', '105008887771').replace('2026-09-18', '2026-10-12');
+    const octParsed = await rpc('financeCustoms/parse', token, {
+      period: '2026-10',
+      file: {
+        filename: 'vnaccs-2026-10.xml',
+        contentBase64: Buffer.from(octXml, 'utf8').toString('base64'),
+      },
+    });
+    expect(octParsed.status).toBe(200);
+    const octStage = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-10',
+      draftKind: 'import_vat_accrual',
+      entryDate: '2026-10-31',
+      declarations: octParsed.body.declarations,
+    });
+    expect(octStage.status).toBe(200);
+
+    const manualReq = await rpc('inbox/request', token, {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: '2026-10-20',
+        description: 'Manual import VAT entry',
+        legalEntityId: octParsed.body.legalEntityId,
+        lines: [
+          { account: '1331', partyId: null, debit: '1000000', credit: '0' },
+          { account: '33312', partyId: null, debit: '0', credit: '1000000' },
+        ],
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(manualReq.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: manualReq.body.proposalId, revision: 1, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+
+    const staleApprove = await rpc('inbox/approve', mfaToken, {
+      id: octStage.body.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(staleApprove.status).toBe(409);
   });
 });
