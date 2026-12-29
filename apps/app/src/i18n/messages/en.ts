@@ -35605,6 +35605,8 @@ export const en = {
         ai: 'Generate with AI ({marketing})',
         template: 'Built-in template (no AI)',
       },
+      brandColorUsed: 'New pictures are made around your brand color {color}.',
+      brandColorMissing: 'New pictures use a standard color. An owner or admin can set your brand color in eSign settings, “Custom signing branding”.',
       generateButton: 'Generate creative',
       generating: 'Generating visual asset and 3 copy variants…',
       requestQueued: 'Creative request queued. Results will appear shortly.',
@@ -69093,6 +69095,7 @@ export const en = {
         revoke: 'Revoke an organization eSign integration API key',
       },
       branding: {
+        accent_color: 'Read the organization brand color for generated ad pictures (system)',
         get: 'Read organization eSign branding settings',
         reset: 'Reset organization eSign branding to Ludy defaults',
         save: 'Save organization eSign branding settings',

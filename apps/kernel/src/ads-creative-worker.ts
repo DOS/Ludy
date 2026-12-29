@@ -21,7 +21,7 @@ import {
   type AiMeter,
 } from '@ludy/agent';
 import type { AdsCreativeRequestSource } from '@ludy/kernel-contract';
-import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { photoType, storePhoto } from './image-ingest.ts';
 
@@ -44,6 +44,22 @@ export interface AdsCreativeWorkerDeps {
   budget?: DraftBudget | undefined;
 }
 
+// The org's brand color (#13858), saved in the eSign module's branding settings. It only decorates the picture, so a server
+// without that module, or a failed read, leaves the request on the standard palette.
+async function brandColorOf(runtime: Runtime, orgId: string): Promise<string | null> {
+  if (!runtime.installed('sign')) return null;
+  try {
+    const { accentColor } = await runtime.query<{ accentColor: string | null }>('sign.branding.accent_color', {}, { actor: SYSTEM, orgId });
+    return accentColor;
+  } catch (error) {
+    // An org may have switched eSign off: expected, so not logged.
+    if (!(error instanceof DomainError && error.code === 'MODULE_OFF')) {
+      console.error('[ads-creative] brand color not read', { error: safeErrorTag(error) });
+    }
+    return null;
+  }
+}
+
 export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreativeJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   const none = async (code: string): Promise<void> => {
@@ -63,6 +79,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
   );
   if (!source) return 'gone';
 
+  const brandColor = await brandColorOf(deps.runtime, job.orgId);
   let creative: AdsCreativeGenerated | null = null;
   const useAi = source.mode === 'ai' && Boolean(deps.writer);
 
@@ -74,6 +91,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
       brief: source.brief,
       orgName: source.orgName,
       style: source.adStyle,
+      brandColor,
       requestId: job.requestId,
     });
   } else {
@@ -91,6 +109,7 @@ export async function runAdsCreative(deps: AdsCreativeWorkerDeps, job: AdsCreati
         brief: source.brief,
         orgName: source.orgName,
         requestId: job.requestId,
+        ...(brandColor ? { brandColor } : {}),
         ...(source.adStyle ? { style: source.adStyle } : {}),
       };
       const writer = deps.writer!;
