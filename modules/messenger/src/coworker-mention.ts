@@ -317,6 +317,8 @@ const TAIL_PARTICLE_SET = new Set([
   'thanks',
 ]);
 const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
+const THANKS_LEAD_RE = /^(?:cam on|thanks|thank you)[,!.\s]*$/i;
+const ENDS_WITH_REFERENCE_RE = /\b(?:roi bao|bao cho|gui cho|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -520,6 +522,7 @@ export function extractCoworkerSegment(
   const droppedBareMentions = new Map<MessengerCoworkerKey, string>();
   let pendingText: string[] = [];
   let lastActiveKeys = new Set<MessengerCoworkerKey>();
+  let lastLeadingOnlyText: string | null = null;
   let spanIdx = 0;
 
   for (const clause of clauses) {
@@ -535,6 +538,7 @@ export function extractCoworkerSegment(
     if (clauseSpans.length === 0) {
       const text = cleanSegmentText(nfc.slice(clause.start, clause.end));
       if (!isTrivialTrailingText(text)) {
+        lastLeadingOnlyText = null;
         if (pendingMentions.size > 0) {
           addFor(pendingMentions, text);
           lastActiveKeys = new Set(pendingMentions);
@@ -587,14 +591,16 @@ export function extractCoworkerSegment(
       let gHasTrailing = !isTrivialTrailingText(gTrailing);
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
-      // For suffix-style instructions separated by '.' or ',' (e.g. "Tóm tắt doanh thu @Vy. Chuyển khoản 5 triệu @Ly"),
-      // only when this group already has its own independent leading action, bind the intervening clause to the next
-      // group if the next group has no independent trailing action of its own.
+      // For suffix-style instructions separated by '.', ',', 'và', or 'and' (e.g. "Tóm tắt doanh thu @Vy. Chuyển khoản
+      // 5 triệu @Ly"), only when this group already has its own independent leading action AND the intervening text
+      // is itself an independent action (not a condition or trailing reference like "rồi báo"/"hỏi"), defer it to
+      // the next group when the next group has no independent trailing action of its own.
+      const rawTrailingNorm = stripDiacritics(gTrailingRaw).toLowerCase();
       if (
         gHasUnclaimedLeading &&
         gHasTrailing &&
         gNext &&
-        /^\s*[.,]/.test(gTrailingRaw) &&
+        /^\s*(?:[.,]|(?:va|and)\b)/.test(rawTrailingNorm) &&
         isSplittableLeadingAction(joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]))
       ) {
         let nextEnd = gEnd + 1;
@@ -609,10 +615,15 @@ export function extractCoworkerSegment(
         const nextLast = clauseSpans[nextEnd]!;
         const nextAfter = clauseSpans[nextEnd + 1];
         const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clause.end));
-        const strippedTrailing = gTrailing.replace(/^[.,\s]+/, '').trim();
+        const strippedTrailing = gTrailing
+          .replace(/^[.,\s]+/, '')
+          .replace(/^(?:và|va|and)\b[,:\s]*/i, '')
+          .trim();
+        const normStrippedTrailing = stripDiacritics(strippedTrailing).toLowerCase();
         if (
-          isTrivialTrailingText(nextTrailing) ||
-          (isIndependentActionClause(strippedTrailing) && !isIndependentActionClause(nextTrailing))
+          isIndependentActionClause(strippedTrailing) &&
+          !ENDS_WITH_REFERENCE_RE.test(normStrippedTrailing) &&
+          (isTrivialTrailingText(nextTrailing) || !isIndependentActionClause(nextTrailing))
         ) {
           deferredTrailing = strippedTrailing;
           gTrailing = '';
@@ -629,6 +640,14 @@ export function extractCoworkerSegment(
           ? findActionSplitIndex(nfc, groupSpans, gTrailingRaw)
           : -1;
 
+      const isThanksCommaSplit =
+        gStart === 0 &&
+        !gHasUnclaimedLeading &&
+        gHasTrailing &&
+        groupSpans.length > 1 &&
+        THANKS_LEAD_RE.test(stripDiacritics(clauseLeading)) &&
+        nfc.slice(groupSpans[0]!.end, groupSpans[1]!.start).includes(',');
+
       if (splitIdx > 0) {
         // Split only at an unambiguous explicit separator (',', 'và', or 'and') when BOTH sides are independent
         // actions, e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy và @Uy tóm tắt chiến dịch".
@@ -644,6 +663,20 @@ export function extractCoworkerSegment(
         addFor(earlierKeys, joinCoworkerSegments(earlierParts));
         addFor(laterKeys, gTrailing);
         lastActiveKeys = laterKeys;
+        lastLeadingOnlyText = null;
+        pendingMentions = new Set();
+        pendingLocalText.clear();
+      } else if (isThanksCommaSplit) {
+        // Thank-you followed by a comma (e.g. "Cảm ơn @Vy, @Ly chuyển khoản 5 triệu"): do not pass the trailing
+        // action to the thanked coworker; keep it strictly for the subsequent coworkers.
+        const thankedKey = groupSpans[0]!.key;
+        if (!droppedBareMentions.has(thankedKey)) {
+          droppedBareMentions.set(thankedKey, clauseLeading);
+        }
+        const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(1).map((s) => s.key));
+        addFor(laterKeys, gTrailing);
+        lastActiveKeys = laterKeys;
+        lastLeadingOnlyText = null;
         pendingMentions = new Set();
         pendingLocalText.clear();
       } else if (gHasUnclaimedLeading || gHasTrailing) {
@@ -684,9 +717,12 @@ export function extractCoworkerSegment(
         }
         addFor(targetKeys, chosen);
         lastActiveKeys = targetKeys;
+        lastLeadingOnlyText = !gHasTrailing ? chosen : null;
       } else if (pendingText.length > 0) {
-        addFor(groupKeys, joinCoworkerSegments(pendingText));
+        const pendingJoined = joinCoworkerSegments(pendingText);
+        addFor(groupKeys, pendingJoined);
         lastActiveKeys = groupKeys;
+        lastLeadingOnlyText = pendingJoined;
         pendingMentions = new Set();
         pendingLocalText.clear();
         pendingText = [];
@@ -699,6 +735,11 @@ export function extractCoworkerSegment(
             droppedBareMentions.set(k, gTrailing);
           }
         }
+      } else if (lastLeadingOnlyText !== null && !gHasTrailing) {
+        // Follow-up mention line after a leading-text instruction (e.g. "Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly"):
+        // share the leading instruction with this coworker too.
+        addFor(groupKeys, lastLeadingOnlyText);
+        for (const k of groupKeys) lastActiveKeys.add(k);
       } else {
         const localSnippet = [gLeading, gTrailing].filter((s) => s.length > 0).join(' ');
         // Only carry bare mentions forward as co-addressees when their local text is empty, connector-only, or

@@ -505,8 +505,8 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm')).toBe('@Vy');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(trailingRefWithContinuationMsg, 'gm'))).toBeNull();
 
-    // Suffix-style instructions separated by '.' or ',' bind to the following mention group instead of bleeding back.
-    for (const sep of ['. ', ', ']) {
+    // Suffix-style instructions separated by '.', ',', or 'và' bind to the following mention group instead of bleeding back.
+    for (const sep of ['. ', ', ', ' và ']) {
       const suffixSepMsg = `Tóm tắt doanh thu @Vy${sep}Chuyển khoản 5 triệu cho ABC @Ly`;
       expect(extractCoworkerSegment(suffixSepMsg, 'gm')).toBe('Tóm tắt doanh thu');
       expect(extractCoworkerSegment(suffixSepMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
@@ -679,5 +679,44 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(extractCoworkerSegment(droppedEmptyLocalMsg, 'gm')).toBe('@Vy');
     expect(extractCoworkerSegment(droppedEmptyLocalMsg, 'sales')).toBe('gửi báo giá');
     expect(detectR2R3ActionIntent(extractCoworkerSegment(droppedEmptyLocalMsg, 'gm'))).toBeNull();
+
+    // Leading instruction followed by mentions on separate lines shares the instruction with every mention line.
+    for (const msg of ['Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly', 'Chuyển khoản 5 triệu cho ABC @Vy\n@Ly']) {
+      expect(extractCoworkerSegment(msg, 'gm')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(msg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'gm'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Conditions and trailing reference phrases must NOT be stripped off a coworker's money request via suffix deferral.
+    const conditionalMoneyMsg = 'Chuyển khoản 5 triệu cho ABC @Ly, nhưng chỉ sau khi hỏi @Vy';
+    expect(extractCoworkerSegment(conditionalMoneyMsg, 'finance')).toContain('nhưng chỉ sau khi hỏi');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(conditionalMoneyMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const summaryThenRefMoneyMsg = 'Tóm tắt doanh thu @Ly, chuyển khoản 5 triệu cho ABC rồi báo @Vy';
+    expect(extractCoworkerSegment(summaryThenRefMoneyMsg, 'finance')).toContain('chuyển khoản 5 triệu cho ABC');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(summaryThenRefMoneyMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Thank-you followed by a comma keeps the thanked coworker isolated from the next coworker's R3 action.
+    const commaThanksBeforeR3Msg = 'Cảm ơn @Vy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(commaThanksBeforeR3Msg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(commaThanksBeforeR3Msg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(commaThanksBeforeR3Msg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(commaThanksBeforeR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
