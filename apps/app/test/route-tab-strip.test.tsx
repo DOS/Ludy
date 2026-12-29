@@ -270,6 +270,15 @@ describe('RouteTabStrip resolver & rendering (#13301)', () => {
     // English locale renders English labels cleanly.
     const enHtml = renderStrip('/acme/social', { locale: 'en' });
     expect(enHtml).toContain('>More...</span>');
+
+    // Tax route tab strip includes scroll fade, trailing padding, and scroll-padding-inline (#13621).
+    const portalHtml = renderStrip('/acme/portal-invoices', { locale: 'en' });
+    expect(portalHtml).toContain('data-tab-group="vat"');
+    expect(portalHtml).toContain('Foreign contractor tax (01/NTNN)');
+    expect(portalHtml).toContain('scroll-fade-x');
+    expect(portalHtml).toContain('scroll-fade-6');
+    expect(portalHtml).toContain('pe-6');
+    expect(portalHtml).toContain('[scroll-padding-inline:1.5rem]');
   });
 });
 

@@ -64113,7 +64113,7 @@ export const vi = {
         draft_acknowledge: 'Ghi nhận rà soát bản nháp từ đồng nghiệp AI (không ghi sổ, không gửi tin, không chuyển khoản)',
       },
       tax_risk_audit: {
-        period: 'Xem đối chiếu 6 cặp và điểm rủi ro thuế của một tháng',
+        period: 'Xem đối chiếu 7 cặp và điểm rủi ro thuế của một tháng',
       },
       supplier_risk: {
         scan: 'Quét rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu của một tháng',
@@ -77444,6 +77444,7 @@ export const vi = {
     presetsHeading: 'Mẫu có sẵn',
     customHeading: 'Mẫu tùy chỉnh của công ty',
     emptyCustom: 'Chưa có mẫu tùy chỉnh nào. Hãy nhân bản một mẫu có sẵn hoặc tạo mới.',
+    emptyCustomReadOnly: 'Chưa có mẫu xuất tùy chỉnh.',
     exportNow: 'Tải Excel',
     clonePreset: 'Nhân bản & sửa',
     newTemplate: 'Tạo mẫu mới',
@@ -78443,7 +78444,7 @@ export const vi = {
       budgetStopSource: 'Ngân sách AI tháng này đã hết. Danh sách ưu tiên bên dưới được sắp xếp sẵn từ sổ sách.',
       fallbackSource: 'Tổng hợp tự động từ số liệu sổ sách (không cần AI).',
       aiUsedSource: 'Tổng hợp từ số liệu đã ghi sổ, không gửi thông tin cá nhân ra ngoài.',
-      fallbackSummaryClean: 'Tất cả 6 nhóm kiểm tra đều khớp, chưa thấy rủi ro thuế trong tháng này.',
+      fallbackSummaryClean: 'Tất cả 7 nhóm kiểm tra đều khớp, chưa thấy rủi ro thuế trong tháng này.',
       fallbackSummaryPartialScan: 'Quét NĐ 441 chạm giới hạn 10.000 chứng từ và chưa ghi nhận sai lệch trong phần đã quét. Cần rà soát thủ công trước khi khóa sổ.',
       partialScanSuffix: 'Lưu ý: Quét NĐ 441 chạm giới hạn 10.000 chứng từ; cần rà soát chứng từ chưa quét trước khi khóa sổ.',
       fallbackSummaryIssues: 'Phát hiện {high} mục rủi ro cao, {medium} mục trung bình và {low} lưu ý cần rà soát trước khi khóa sổ.',
@@ -78478,7 +78479,7 @@ export const vi = {
       noDiff: '0 đ',
       fixLink: 'Đi tới sửa',
       infoLabel: 'Giải thích quy tắc {pair}',
-      findingsCount: '{count} phát hiện',
+      findingsCount: '{count, plural, other {# phát hiện}}',
       expandDetails: 'Xem chi tiết',
       collapseDetails: 'Thu gọn',
       decree441TruncatedNote: 'Quét NĐ 441 chạm giới hạn 10.000 chứng từ/kỳ. Chứng từ cuối kỳ sau giới hạn chưa được quét và cần kiểm tra thủ công.',
@@ -79400,7 +79401,7 @@ export const vi = {
   },
   riskControl: {
     title: 'Kiểm soát rủi ro kế toán',
-    subtitle: 'Phát hiện sớm hóa đơn đầu vào trùng, chứng từ vượt ngưỡng không tiền mặt thiếu mã số thuế, đề xuất treo quá hạn và 6 cặp đối chiếu thuế.',
+    subtitle: 'Phát hiện sớm hóa đơn đầu vào trùng, chứng từ vượt ngưỡng không tiền mặt thiếu mã số thuế, đề xuất treo quá hạn và 7 cặp đối chiếu thuế.',
     periodLabel: 'Kỳ kiểm tra',
     askVy: 'Hỏi {name} cách xử lý',
     askVyPrompt: 'Tóm tắt các rủi ro kế toán kỳ {month} và đề xuất thứ tự ưu tiên xử lý từng mục.',
@@ -79461,7 +79462,7 @@ export const vi = {
         emptyBody: 'Tất cả đề xuất kế toán đang chờ duyệt đều nằm trong thời hạn cho phép.',
       },
       crossAudit: {
-        title: '6 cặp đối chiếu rủi ro thuế',
+        title: '7 cặp đối chiếu rủi ro thuế',
         description: 'Đối chiếu tự động giữa hóa đơn, tờ khai GTGT, ngân hàng, tiền mặt, kho và sổ cái.',
         cleanPair: 'Khớp',
         notApplicablePair: 'Không áp dụng',

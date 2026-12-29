@@ -64080,7 +64080,7 @@ export const en = {
         draft_acknowledge: 'Record human review of an AI coworker draft proposal (no posting, no outbound send, no bank transfer)',
       },
       tax_risk_audit: {
-        period: 'Read the 6-pair cross-audit and tax risk score of a month',
+        period: 'Read the 7-pair cross-audit and tax risk score of a month',
       },
       supplier_risk: {
         scan: 'Scan supplier risk and 5M split-invoice patterns for a month',
@@ -77411,6 +77411,7 @@ export const en = {
     presetsHeading: 'Built-in presets',
     customHeading: 'Company custom templates',
     emptyCustom: 'No custom templates yet. Clone a built-in preset or create one.',
+    emptyCustomReadOnly: 'No custom templates yet.',
     exportNow: 'Download Excel',
     clonePreset: 'Clone & edit',
     newTemplate: 'New template',
@@ -78094,7 +78095,7 @@ export const en = {
   },
   financeMonthEndHub: {
     title: 'Month-end close hub',
-    subtitle: 'Run 6-pair tax risk cross-audits, review managerial P&L, and archive electronic filing receipts in one place.',
+    subtitle: 'Run 7-pair tax risk cross-audits, review managerial P&L, and archive electronic filing receipts in one place.',
     monthLabel: 'Close period',
     monthOption: 'Month {month}, {year}',
     regimeLabel: 'Accounting regime',
@@ -78145,7 +78146,7 @@ export const en = {
     tabs: {
       label: 'Month-end close steps',
       checklist: '1. Close checklist',
-      crossAudit: '2. 6-pair cross-audit & tax risk',
+      crossAudit: '2. 7-pair cross-audit & tax risk',
       managerialPnl: '3. Managerial P&L',
       receipts: '4. Lock & tax receipts',
       dossier: '5. Audit dossier',
@@ -78410,7 +78411,7 @@ export const en = {
       budgetStopSource: 'AI budget reached. Showing deterministic priority order from your books.',
       fallbackSource: 'Using deterministic summary from posted books without AI.',
       aiUsedSource: 'Generated from aggregate posted book metrics with no personal data.',
-      fallbackSummaryClean: 'All 6 cross-audit pairs are clean with no tax risk discrepancies found for this period.',
+      fallbackSummaryClean: 'All 7 cross-audit pairs are clean with no tax risk discrepancies found for this period.',
       fallbackSummaryPartialScan: 'Decree 441 scan hit the 10,000-record cap with no flagged items in the scanned slice. Check remaining vouchers manually before locking.',
       partialScanSuffix: 'Note: Decree 441 scan hit the 10,000-record cap; check unscanned vouchers manually before locking.',
       fallbackSummaryIssues: 'Found {high} high-risk, {medium} medium-risk, and {low} advisory items to review before locking the period.',
@@ -78445,7 +78446,7 @@ export const en = {
       noDiff: '0 VND',
       fixLink: 'Fix now',
       infoLabel: 'Explain {pair} rule',
-      findingsCount: '{count} findings',
+      findingsCount: '{count, plural, one {# finding} other {# findings}}',
       expandDetails: 'Show details',
       collapseDetails: 'Hide details',
       decree441TruncatedNote: 'Decree 441 scan hit the 10,000-record period cap. Later-dated records were not scanned and must be checked manually.',
@@ -79367,7 +79368,7 @@ export const en = {
   },
   riskControl: {
     title: 'Accounting risk control',
-    subtitle: 'Detect duplicate supplier invoices, high-value purchases missing a supplier tax code, stale pending proposals, and 6-pair tax risk cross-audit findings.',
+    subtitle: 'Detect duplicate supplier invoices, high-value purchases missing a supplier tax code, stale pending proposals, and 7-pair tax risk cross-audit findings.',
     periodLabel: 'Review period',
     askVy: 'Ask {name} how to fix',
     askVyPrompt: 'Summarize the accounting risk control findings for {month} and suggest the priority order to resolve them.',
@@ -79428,7 +79429,7 @@ export const en = {
         emptyBody: 'All pending accounting proposals are within the allowed review window.',
       },
       crossAudit: {
-        title: '6-pair tax risk cross-audit',
+        title: '7-pair tax risk cross-audit',
         description: 'Automated cross-checks across e-invoices, VAT returns, bank, cash, inventory, and the general ledger.',
         cleanPair: 'Clean',
         notApplicablePair: 'Not applicable',

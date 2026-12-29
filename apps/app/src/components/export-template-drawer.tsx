@@ -676,7 +676,9 @@ export function ExportTemplateDrawer({
                 </div>
                 {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
                 {(list.data?.templates ?? []).length === 0 ? (
-                  <p className="text-sm text-subtle-foreground">{t('emptyCustom')}</p>
+                  <p className="text-sm text-subtle-foreground">
+                    {canManage ? t('emptyCustom') : t('emptyCustomReadOnly')}
+                  </p>
                 ) : (
                   <ul className="divide-y rounded-md border">
                     {(list.data?.templates ?? []).map((template) => (

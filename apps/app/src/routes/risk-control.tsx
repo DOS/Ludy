@@ -1371,7 +1371,7 @@ export function RiskControlView({ slug }: { slug: string }) {
           </Card>
         ) : null}
 
-        {/* Section 4 (VN only): 6-pair Tax Risk Cross-Audit */}
+        {/* Section 4 (VN only): 7-pair Tax Risk Cross-Audit */}
         {isVnOrg ? (
         <Card className="accounting-below-fold p-4" data-testid="risk-control-cross-audit-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

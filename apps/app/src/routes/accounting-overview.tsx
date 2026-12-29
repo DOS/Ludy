@@ -526,7 +526,7 @@ export function AccountingOverviewPage() {
             </SegmentedControl>
             <label className="flex items-center gap-2 text-xs text-subtle-foreground">
               <span className="whitespace-nowrap">{t('range.label')}</span>
-              <NativeSelect className="w-36 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+              <NativeSelect className="w-auto min-w-44 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
                 {OVERVIEW_RANGES.map((r) => (
                   <NativeSelectOption key={r} value={r}>
                     {t(`range.${r}`)}
