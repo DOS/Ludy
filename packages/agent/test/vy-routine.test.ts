@@ -582,11 +582,29 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(viApprovals.title).toBe('Nhịp vận hành nhân sự định kỳ');
 
     const viProbation = parseVyRoutineDraftDeterministic({
-      prompt: 'Thứ Tư 9h kiểm tra thử việc sắp hết hạn và hợp đồng sắp hết hạn',
+      prompt: 'Thứ Tư 9h cảnh báo thử việc sắp hết hạn và hợp đồng sắp hết hạn',
       locale: 'vi',
     });
     expect(viProbation.coworkers).toEqual(['gm']);
     expect(viProbation.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    const hrAndSignals = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Monday check HR pulse and open signals',
+      locale: 'en',
+    });
+    expect(hrAndSignals.coworkerPlan.map((s) => s.domainRead)).toEqual(['signals_open', 'hr_operations_pulse']);
+
+    const partnerContractDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra hợp đồng sắp hết hạn với đối tác',
+      locale: 'vi',
+    });
+    expect(partnerContractDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const supplierContractDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Monday review supplier contract expiry',
+      locale: 'en',
+    });
+    expect(supplierContractDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
 
     const viJourney = parseVyRoutineDraftDeterministic({
       prompt: 'Hàng tuần rà soát bước hội nhập và nghỉ việc bàn giao còn thiếu',

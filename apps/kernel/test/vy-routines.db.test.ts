@@ -1089,6 +1089,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
   });
 
   it('Wave 38-1: guards cross-admin run_now on private hr_operations_pulse routines with clean 403 (#13794)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'vy.routines.test' };
     const adminBId = await upsertIdentity(workerDb, {
       issuer: 'vy-rt-e2e',
       subject: randomUUID(),

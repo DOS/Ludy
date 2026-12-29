@@ -939,7 +939,9 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
       folded,
     );
   const hasNonHrContractOrOnboardingCue =
-    /\b(?:esign|khach\s+hang|nha\s+cung\s+cap|dich\s+vu|customer|client|vendor)\b/.test(folded);
+    /\b(?:esign|khach\s+hang|nha\s+cung\s+cap|doi\s+tac|dich\s+vu|customers?|clients?|vendors?|partners?|suppliers?)\b/.test(
+      folded,
+    );
   const hasAmbiguousHrTerm =
     /\b(?:contract\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|hoi\s+nhap)\b/.test(
       folded,
@@ -993,7 +995,13 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   // Vy (gm / projects / weekly / signals)
   const hasProjects = /\b(?:du\s+an|dau\s+viec|teamwork|cham\s+tien\s+do|blocker|blockers|tasks?|project|projects)\b/.test(folded);
   const hasWeeklySummary = /\b(?:tong\s+ket\s+tuan|weekly\s+(?:summary|brief|report))\b/.test(folded);
-  const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(folded);
+  const foldedForSignals = hasHrPulse
+    ? folded.replace(
+        /\b(?:(?:probation|hr|contract|lifecycle|onboarding|offboarding|journey)\s+alerts?|canh\s+bao\s+(?:nhan\s+su|thu\s+viec|hop\s+dong|hoi\s+nhap|nghi\s+viec))\b/g,
+        ' ',
+      )
+    : folded;
+  const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(foldedForSignals);
   const hasSignOps = /\b(?:esign|ky\s+ket(?!\s+chuyen)|gia\s+han\s+hop\s+dong|niem\s+phong|post[- ]?seal|contract\s+renewals?)\b/.test(folded);
   if (hasProjects) addStep('projects_today', reviewAction);
   if (hasWeeklySummary) addStep('today_weekly', 'none');
