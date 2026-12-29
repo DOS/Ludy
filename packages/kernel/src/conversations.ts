@@ -775,6 +775,7 @@ async function ingestEvents(
       return out;
     }
   }
+  let allowedEvents = inputEvents;
   // A Threads profile that did not opt in to reading replies (#3133) has none stored, whatever the platform pushes for the app.
   if (connection.provider === 'threads') {
     const scopes = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('scopes').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
@@ -782,6 +783,29 @@ async function ingestEvents(
       out.ignored = inputEvents.length;
       ctx.audit({ connection_id: connectionId, ...out });
       return out;
+    }
+  }
+  // A Facebook Page saved as publish-only (without inbox scopes) drops comment and direct-message webhooks at intake
+  // without issuing an app-wide DELETE /{page-id}/subscribed_apps that could break linked Instagram accounts or other orgs (#13678).
+  if (connection.provider === 'facebook_page') {
+    const storedScopes = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('scopes').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
+    const granted = new Set((storedScopes?.scopes ?? []).map((s) => s.toLowerCase()));
+    if (granted.size > 0) {
+      const canComments = granted.has('pages_read_user_content');
+      const canMessages = granted.has('pages_messaging');
+      allowedEvents = inputEvents.filter((event) => {
+        if (event.kind === 'comment') return canComments;
+        if (event.kind === 'direct') return canMessages;
+        return true;
+      });
+      const dropped = inputEvents.length - allowedEvents.length;
+      if (dropped > 0) {
+        out.ignored += dropped;
+        if (allowedEvents.length === 0) {
+          ctx.audit({ connection_id: connectionId, ...out });
+          return out;
+        }
+      }
     }
   }
   // Telegram Business (#3191): the events came through a business connection, which counts only while this connection's stored state lists it as
@@ -822,7 +846,7 @@ async function ingestEvents(
     receivedBeforeConnected = Boolean(since?.received_before_connected);
   }
   // Oldest first, so a thread's messages take their seq in the order the platform dated them within one notice.
-  const events = inputEvents
+  const events = allowedEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
   const isEventBlocked = (event: ConversationEvent, eventNanos: bigint | null): boolean => {

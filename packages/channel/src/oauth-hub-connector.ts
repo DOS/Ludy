@@ -28,7 +28,6 @@ import {
   resolveMetaPageAccessToken,
   safeHttpsMetaUrl,
   subscribeFacebookPageWebhooks,
-  unsubscribeFacebookPageWebhooks,
   type MetaPageRow,
 } from './meta.ts';
 import { ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
@@ -212,8 +211,6 @@ export interface HubFacebookDiscoveryResult {
   readonly accounts: ConnectedAccount[];
   /** Subscribes a discovered Page using the credential already resolved for this discovery call. */
   readonly subscribe: (account: ConnectedAccount) => Promise<HubWebhookSubscribeStatus>;
-  /** Removes Meta webhook subscription using the already-resolved credential when downgrading to publish-only. */
-  readonly unsubscribe: (account: ConnectedAccount) => Promise<boolean>;
 }
 
 export type HubWebhookSubscribeStatus = 'subscribed' | 'not_needed' | 'failed';
@@ -394,7 +391,7 @@ export class SocialOAuthHubConnector implements OAuthConnector {
    * Lists Facebook Pages granted to an existing OAuth Hub connection without subscribing webhooks or
    * returning raw provider tokens. Returned ConnectedAccount secrets contain only OAuthHubRef pointers.
    */
-  async discoverFacebookGrant(hubConnectionId: string, options?: { comments?: boolean }): Promise<HubFacebookDiscoveryResult> {
+  async discoverFacebookGrant(hubConnectionId: string, options?: { comments?: boolean | undefined }): Promise<HubFacebookDiscoveryResult> {
     if (this.provider !== 'facebook_page') {
       throw new ConnectorError('provider', 'Facebook Hub discovery is only supported for facebook_page');
     }
@@ -444,27 +441,12 @@ export class SocialOAuthHubConnector implements OAuthConnector {
         return 'failed';
       }
     };
-    const unsubscribe = async (account: ConnectedAccount): Promise<boolean> => {
-      if (account.provider !== 'facebook_page') return true;
-      const entry = entryById.get(account.externalAccountId);
-      if (!entry || !NUMERIC_ID.test(entry.id)) return false;
-      try {
-        const pageToken =
-          entry.pageAccessToken ??
-          (await resolveMetaPageAccessToken(this.graph, entry.id, cred.access_token, cred.metadata).catch(() => null));
-        if (!pageToken) return false;
-        return await unsubscribeFacebookPageWebhooks(this.graph, entry.id, pageToken);
-      } catch {
-        return false;
-      }
-    };
     return {
       scopes,
       expiresAt,
       ...(validRootHash ? { grantedByHash: validRootHash } : {}),
       accounts,
       subscribe,
-      unsubscribe,
     };
   }
 

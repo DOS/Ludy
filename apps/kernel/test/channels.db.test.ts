@@ -1662,7 +1662,44 @@ suite('channel connections through the API (ADR-0025)', () => {
       );
       expect(optedOut.status).toBe(200);
       expect(optedOut.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'not_needed' });
-      expect(fbHubState.unsubscribed).toEqual(['20002']);
+      // Opt-out never calls app-wide DELETE /{page-id}/subscribed_apps (shared with Instagram and other orgs);
+      // instead it strips inbox scopes so intake ignores comment/direct events for this connection.
+      expect(fbHubState.unsubscribed).toEqual([]);
+      const listDAfterOptOut = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgD.slug });
+      expect((listDAfterOptOut.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === inboxConn.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+      ]);
+      const dropped = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: inboxConn.connectionId,
+          events: [
+            {
+              kind: 'comment',
+              threadId: 'post_1',
+              postId: 'post_1',
+              messageId: 'cmt_1',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: 'Test comment',
+              at: new Date().toISOString(),
+            },
+            {
+              kind: 'direct',
+              threadId: 'dm_1',
+              messageId: 'msg_1',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: 'Test DM',
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(dropped).toEqual({ stored: 0, duplicates: 0, ignored: 2 });
     });
   });
 });

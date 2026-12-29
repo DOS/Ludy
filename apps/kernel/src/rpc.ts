@@ -11276,12 +11276,7 @@ export function createRpcHandler(
               }
               throw error;
             }
-            const webhookStatus =
-              effectiveComments === false && existingHadInbox
-                ? (await discovery.unsubscribe(account))
-                  ? ('not_needed' as const)
-                  : ('failed' as const)
-                : await discovery.subscribe(account);
+            const webhookStatus = await discovery.subscribe(account);
             if (social && account.avatarUrl) {
               try {
                 const avatarDataUrl = await (channels.fetchChannelAvatar ?? fetchChannelAvatarDataUrl)(account.avatarUrl);
