@@ -376,6 +376,7 @@ export function NewMeetingFormPanel({
   const [uploadFailedKind, setUploadFailedKind] = useState<'audio' | 'video' | null>(null);
   const [audioValidationError, setAudioValidationError] = useState<MeetingMediaValidationError | null>(null);
   const [videoValidationError, setVideoValidationError] = useState<MeetingMediaValidationError | null>(null);
+  const [mediaResetCount, setMediaResetCount] = useState(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -541,6 +542,7 @@ export function NewMeetingFormPanel({
     setTitle((current) => (current.trim() === '' ? titleFromFileName(read.file.name) : current));
     setAudioValidationError(null);
     setVideoValidationError(null);
+    setMediaResetCount((n) => n + 1);
   };
 
   const submitMeeting = async () => {
@@ -585,7 +587,9 @@ export function NewMeetingFormPanel({
 
     const seq = ++uploadSeqRef.current;
     const startOrgSlug = orgSlug;
-    const isCurrent = () => mountedRef.current && uploadSeqRef.current === seq && orgSlugRef.current === startOrgSlug;
+    // Same org and still the latest upload: may advance the upload sequence. Mounted too: may update UI or navigate.
+    const current = () => uploadSeqRef.current === seq && orgSlugRef.current === startOrgSlug;
+    const live = () => mountedRef.current && current();
     let activeKind: 'audio' | 'video' | null = null;
     submittingRef.current = true;
     try {
@@ -604,7 +608,7 @@ export function NewMeetingFormPanel({
           idempotencyKey: transcriptKey.current,
         });
         await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
-        if (!isCurrent()) return;
+        if (!live()) return;
         toast(t('created'), 'success');
         onCreated(imported.meetingId);
         return;
@@ -620,9 +624,9 @@ export function NewMeetingFormPanel({
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
-        if (!isCurrent()) return;
+        if (!current()) return;
         createdIdRef.current = made.meetingId;
-        setMeetingCreated(true);
+        if (live()) setMeetingCreated(true);
       }
       const created = { meetingId: createdIdRef.current };
 
@@ -632,31 +636,31 @@ export function NewMeetingFormPanel({
         uploadAbortRef.current = controller;
         const initialProgress = { loaded: 0, total: audioFile.size, percent: 0 };
         uploadProgressRef.current = { kind: 'audio', progress: initialProgress };
-        setUploadProgress({ kind: 'audio', progress: initialProgress });
+        if (live()) setUploadProgress({ kind: 'audio', progress: initialProgress });
         try {
           await uploadMeetingMedia(created.meetingId, 'audio', audioFile, undefined, undefined, {
             ...(startOrgSlug !== undefined ? { orgSlug: startOrgSlug } : {}),
             signal: controller.signal,
             onProgress: (progress) => {
-              if (!isCurrent()) return;
+              if (!current()) return;
               uploadProgressRef.current = { kind: 'audio', progress };
-              setUploadProgress({ kind: 'audio', progress });
+              if (live()) setUploadProgress({ kind: 'audio', progress });
             },
           });
         } catch (err) {
           if (isMediaAlreadyRecorded(err)) {
             const seen = abortedFilesByKindRef.current.audio;
-            if (Array.from(seen).some((prev) => prev !== audioFile) && isCurrent()) {
+            if (Array.from(seen).some((prev) => prev !== audioFile) && live()) {
               toast(t('record.mediaUpload.keptPrevious'), 'success');
             }
           } else {
             throw err;
           }
         }
-        if (!isCurrent()) return;
+        if (!current()) return;
         abortedFilesByKindRef.current.audio.clear();
         uploadedRef.current.add('audio');
-        setUploadedKinds([...uploadedRef.current]);
+        if (live()) setUploadedKinds([...uploadedRef.current]);
       }
 
       if (keepVideo && videoFile && !uploadedRef.current.has('video')) {
@@ -665,42 +669,42 @@ export function NewMeetingFormPanel({
         uploadAbortRef.current = controller;
         const initialProgress = { loaded: 0, total: videoFile.size, percent: 0 };
         uploadProgressRef.current = { kind: 'video', progress: initialProgress };
-        setUploadProgress({ kind: 'video', progress: initialProgress });
+        if (live()) setUploadProgress({ kind: 'video', progress: initialProgress });
         try {
           await uploadMeetingMedia(created.meetingId, 'video', videoFile, undefined, undefined, {
             ...(startOrgSlug !== undefined ? { orgSlug: startOrgSlug } : {}),
             signal: controller.signal,
             onProgress: (progress) => {
-              if (!isCurrent()) return;
+              if (!current()) return;
               uploadProgressRef.current = { kind: 'video', progress };
-              setUploadProgress({ kind: 'video', progress });
+              if (live()) setUploadProgress({ kind: 'video', progress });
             },
           });
         } catch (err) {
           if (isMediaAlreadyRecorded(err)) {
             const seen = abortedFilesByKindRef.current.video;
-            if (Array.from(seen).some((prev) => prev !== videoFile) && isCurrent()) {
+            if (Array.from(seen).some((prev) => prev !== videoFile) && live()) {
               toast(t('record.mediaUpload.keptPrevious'), 'success');
             }
           } else {
             throw err;
           }
         }
-        if (!isCurrent()) return;
+        if (!current()) return;
         abortedFilesByKindRef.current.video.clear();
         uploadedRef.current.add('video');
-        setUploadedKinds([...uploadedRef.current]);
+        if (live()) setUploadedKinds([...uploadedRef.current]);
       }
 
       uploadAbortRef.current = null;
       uploadProgressRef.current = null;
-      setUploadProgress(null);
+      if (live()) setUploadProgress(null);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
-      if (!isCurrent()) return;
+      if (!live()) return;
       toast(t('created'), 'success');
       onCreated(created.meetingId);
     } catch (err) {
-      if (!isCurrent()) return;
+      if (!live()) return;
       if (isMeetingUploadAborted(err)) {
         if (activeKind !== null) {
           const activeFile = activeKind === 'audio' ? audioFile : videoFile;
@@ -724,7 +728,7 @@ export function NewMeetingFormPanel({
         uploadProgressRef.current = null;
         submittingRef.current = false;
       }
-      if (isCurrent()) {
+      if (live()) {
         setUploadProgress(null);
         setSubmitting(false);
       }
@@ -867,7 +871,7 @@ export function NewMeetingFormPanel({
           retryable={uploadFailedKind === 'audio'}
           onRetry={() => void submitMeeting()}
           describedBy="meeting-audio-hint"
-          resetKey={orgSlug ?? undefined}
+          resetKey={`${orgSlug ?? ''}:${mediaResetCount}`}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
@@ -939,7 +943,7 @@ export function NewMeetingFormPanel({
               cancelled={uploadCancelledKind === 'video'}
               retryable={uploadFailedKind === 'video'}
               onRetry={() => void submitMeeting()}
-              resetKey={orgSlug ?? undefined}
+              resetKey={`${orgSlug ?? ''}:${mediaResetCount}`}
             />
           </div>
         )}

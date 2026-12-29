@@ -179,4 +179,22 @@ describe('uploadMeetingMedia XHR transport (#13870)', () => {
     expect(events.some((e) => e.percent === 50)).toBe(true);
     expect(events.at(-1)?.percent).toBe(100);
   });
+
+  it('rejects a 200 non-JSON or missing-fileId response in direct mode so recordings are never deleted prematurely', async () => {
+    const file = new File([new Uint8Array(100)], 'a.mp3', { type: 'audio/mpeg' });
+    const htmlPromise = uploadMeetingMedia('m-3', 'audio', file, undefined, undefined, { orgSlug: 'org-a' });
+    await vi.waitFor(() => expect(FakeXHR.instances).toHaveLength(1));
+    FakeXHR.instances[0]!.status = 200;
+    FakeXHR.instances[0]!.responseText = '<html>captive portal</html>';
+    FakeXHR.instances[0]!.onload?.();
+    await expect(htmlPromise).rejects.toThrow();
+
+    FakeXHR.instances = [];
+    const emptyPromise = uploadMeetingMedia('m-3', 'audio', file, undefined, undefined, { orgSlug: 'org-a' });
+    await vi.waitFor(() => expect(FakeXHR.instances).toHaveLength(1));
+    FakeXHR.instances[0]!.status = 200;
+    FakeXHR.instances[0]!.responseText = '{}';
+    FakeXHR.instances[0]!.onload?.();
+    await expect(emptyPromise).rejects.toThrow();
+  });
 });

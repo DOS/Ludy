@@ -571,7 +571,11 @@ export async function uploadMeetingMedia(
       if (!out.ok) {
         throw await apiErrorFromResponse(out.response ?? new Response(null, { status: out.status || 500 }));
       }
-      return out.json as { fileId: string };
+      const payload = out.json as { fileId?: unknown } | null;
+      if (!payload || typeof payload !== 'object' || typeof payload.fileId !== 'string' || payload.fileId.length === 0) {
+        throw new ClientError('common.error', (t) => t('common.error'));
+      }
+      return { fileId: payload.fileId };
     },
     undefined,
     (ms) => abortableSleep(ms, signal),
