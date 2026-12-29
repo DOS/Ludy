@@ -423,6 +423,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const lastSyncedThreadIdRef = useRef<string | null>(activeThreadId);
   const lastSyncedDraftNewRef = useRef<boolean>(draftNewThread);
   const lastSyncedNewNonceRef = useRef<number>(newThreadNonce);
+  const lastSyncedChannelIdRef = useRef<string | null>(channelId ?? null);
   const programmaticFocusRef = useRef(false);
   const notifiedExistingThreadsRef = useRef(false);
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
@@ -692,17 +693,19 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isStreaming, isControlledThread, activeChannelId]);
 
-  // Synchronize external controlled thread selection / new-thread triggers from VyLeftSidebar.
+  // Synchronize external controlled thread selection, channel switches, and new-thread triggers from VyLeftSidebar.
   useEffect(() => {
     if (controlledActiveThreadId === undefined) return;
     const threadChanged = controlledActiveThreadId !== lastSyncedThreadIdRef.current;
     const draftChanged = draftNewThread !== lastSyncedDraftNewRef.current;
     const nonceChanged = newThreadNonce !== lastSyncedNewNonceRef.current;
-    if (!threadChanged && !draftChanged && !nonceChanged) return;
+    const channelChanged = activeChannelId !== lastSyncedChannelIdRef.current;
+    if (!threadChanged && !draftChanged && !nonceChanged && !channelChanged) return;
 
     lastSyncedThreadIdRef.current = controlledActiveThreadId;
     lastSyncedDraftNewRef.current = draftNewThread;
     lastSyncedNewNonceRef.current = newThreadNonce;
+    lastSyncedChannelIdRef.current = activeChannelId;
 
     scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
@@ -737,6 +740,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     controlledActiveThreadId,
     draftNewThread,
     newThreadNonce,
+    activeChannelId,
     orgId,
     queryClient,
     clearPendingAttachmentsState,
@@ -1123,6 +1127,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             threads: [thread, ...(prev?.threads ?? []).filter((item) => item.id !== thread.id)],
           }),
         );
+      }
+      // If the user switched channels while createThread was in flight, keep the cache updated
+      // without hijacking the newly selected channel's active thread.
+      if ((variables.channelId ?? null) !== activeChannelIdRef.current) {
+        onThreadCreatedRef.current?.(thread);
+        return;
       }
       hydratedThreadRef.current = thread.id;
       minEventsUpdateCountRef.current = null;

@@ -574,9 +574,10 @@ export function VyWorkspacePage() {
       const wasPinned = pinnedThreadIds.includes(threadId);
       const nextPinned = !wasPinned;
       const optimisticPinnedAt = nextPinned ? new Date().toISOString() : null;
+      const existingThread = threadsSnapshot.threads.find((th) => th.id === threadId);
+      const previousPinnedAt = existingThread?.pinnedAt ?? null;
       const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
-      const threadChannelId =
-        selectedChannelId ?? threadsSnapshot.threads.find((th) => th.id === threadId)?.channelId ?? null;
+      const threadChannelId = selectedChannelId ?? existingThread?.channelId ?? null;
       const scopedThreadsKey = threadChannelId
         ? (['coworker-chat', 'threads', requestOrgId, 'gm', threadChannelId] as const)
         : null;
@@ -658,9 +659,13 @@ export function VyWorkspacePage() {
             if (scopedThreadsKey && previousScopedCached) {
               activeQueryClient.setQueryData(scopedThreadsKey, previousScopedCached);
             }
-            const revertSource = previousScopedCached ?? previousCached;
-            if (revertSource && activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
-              setThreadsSnapshot((prev) => ({ ...prev, threads: revertSource.threads }));
+            if (activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
+              setThreadsSnapshot((prev) => ({
+                ...prev,
+                threads: prev.threads.map((th) =>
+                  th.id === threadId ? { ...th, pinnedAt: previousPinnedAt } : th,
+                ),
+              }));
             }
           }
         });
@@ -709,7 +714,7 @@ export function VyWorkspacePage() {
       },
     }),
     staleTime: 30_000,
-    placeholderData: selectedChannelId === null ? keepPreviousOrgData : undefined,
+    ...(selectedChannelId === null ? { placeholderData: keepPreviousOrgData } : {}),
     refetchInterval: every,
     retry: false,
     enabled: Boolean(orgId),
@@ -724,7 +729,7 @@ export function VyWorkspacePage() {
       },
     }),
     staleTime: 30_000,
-    placeholderData: selectedChannelId === null ? keepPreviousOrgData : undefined,
+    ...(selectedChannelId === null ? { placeholderData: keepPreviousOrgData } : {}),
     refetchInterval: every,
     retry: false,
     enabled: Boolean(orgId),
@@ -1142,11 +1147,62 @@ export function VyWorkspacePage() {
   );
 
   const handleOpenOutputThread = useCallback(
-    (threadId: string) => {
-      handleSidebarSelectThread(threadId);
+    async (threadId: string) => {
+      const requestOrgId = orgId;
+      const requestSlug = slug;
+      if (!requestOrgId) return;
+      const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
+      let target = threadsSnapshot.threads.find((th) => th.id === threadId) ?? null;
+
+      if (!target) {
+        try {
+          const fetched = await listThreads({
+            orgId: requestOrgId,
+            orgSlug: requestSlug,
+            coworkerKey: 'gm',
+            includeArchived: true,
+            limit: 50,
+          });
+          target = fetched.threads.find((th) => th.id === threadId) ?? null;
+          if (target) {
+            activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
+              threads: [target!, ...(cur?.threads ?? []).filter((th) => th.id !== target!.id)],
+            }));
+            if (selectedChannelId && target.channelId === selectedChannelId) {
+              const scopedKey = ['coworker-chat', 'threads', requestOrgId, 'gm', selectedChannelId] as const;
+              activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(scopedKey, (cur) => ({
+                threads: [target!, ...(cur?.threads ?? []).filter((th) => th.id !== target!.id)],
+              }));
+            }
+          }
+        } catch {
+          // Fall through and select the requested thread ID even if archived lookup fails.
+        }
+      }
+
+      if (activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) return;
+      if (target) {
+        setThreadsSnapshot((prev) => ({
+          ...prev,
+          threads: [target!, ...prev.threads.filter((th) => th.id !== target!.id)],
+        }));
+      }
+      const needsClearChannel =
+        selectedChannelId !== null && (!target || target.channelId !== selectedChannelId);
+      if (needsClearChannel) {
+        setSelectedChannelId(null);
+      }
+      handleChatActivity();
+      setCenterView('chat');
+      setHighlightedRoutineId(null);
+      if (!selectedChannelId || needsClearChannel) {
+        writeLastActiveVyThreadId(requestOrgId, threadId);
+      }
+      setDraftNewThread(false);
+      setActiveThreadId(threadId);
       setMobileRailOpen(false);
     },
-    [handleSidebarSelectThread],
+    [orgId, slug, threadsSnapshot.threads, activeQueryClient, selectedChannelId, handleChatActivity],
   );
 
   const handleQuickCreateTask = useCallback(
@@ -1167,7 +1223,9 @@ export function VyWorkspacePage() {
         return;
       }
 
-      if (canUseVy && threadsSnapshot.canCreate && chatPanelRef.current?.canSendNow()) {
+      const canSendChat = Boolean(chatPanelRef.current?.canSendNow());
+      let linkedToSelectedChannel = false;
+      if (canUseVy && threadsSnapshot.canCreate && (canSendChat || selectedChannelId !== null)) {
         try {
           const { thread } = await createThread({
             orgId: requestOrgId,
@@ -1177,6 +1235,7 @@ export function VyWorkspacePage() {
             taskId: created.taskId,
             ...(selectedChannelId ? { channelId: selectedChannelId } : {}),
           });
+          linkedToSelectedChannel = Boolean(selectedChannelId && thread.channelId === selectedChannelId);
           const threadsKey = ['coworker-chat', 'threads', requestOrgId, 'gm'] as const;
           activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) => ({
             threads: [thread, ...(cur?.threads ?? []).filter((th) => th.id !== thread.id)],
@@ -1196,16 +1255,29 @@ export function VyWorkspacePage() {
             ...prev,
             threads: [thread, ...prev.threads.filter((th) => th.id !== thread.id)],
           }));
-          handleChatActivity();
-          if (!selectedChannelId) {
-            writeLastActiveVyThreadId(requestOrgId, thread.id);
+          if (canSendChat) {
+            handleChatActivity();
+            if (!selectedChannelId) {
+              writeLastActiveVyThreadId(requestOrgId, thread.id);
+            }
+            setDraftNewThread(false);
+            setActiveThreadId(thread.id);
+            await chatPanelRef.current?.sendToThread(thread.id, title);
           }
-          setDraftNewThread(false);
-          setActiveThreadId(thread.id);
-          await chatPanelRef.current?.sendToThread(thread.id, title);
         } catch {
           // Task is already persisted deterministically; ignore best-effort chat dispatch failure.
         }
+      }
+
+      // If the user quick-created a task while filtered to a channel and AI/chat could not bind
+      // a channel thread for it, clear the channel filter so the new task appears immediately.
+      if (
+        selectedChannelId !== null &&
+        !linkedToSelectedChannel &&
+        activeOrgIdRef.current === requestOrgId &&
+        activeSlugRef.current === requestSlug
+      ) {
+        setSelectedChannelId(null);
       }
     },
     [activeQueryClient, t, canUseVy, threadsSnapshot.canCreate, orgId, slug, selectedChannelId, handleChatActivity],
@@ -1442,7 +1514,6 @@ export function VyWorkspacePage() {
 
       {/* Column 1: Collapsible Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
       <VyLeftSidebar
-        key={orgId || slug}
         slug={slug}
         gmName={coworkers.gm}
         threads={threadsSnapshot.threads}

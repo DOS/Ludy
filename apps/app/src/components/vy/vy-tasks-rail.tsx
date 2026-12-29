@@ -16,7 +16,6 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { isImeComposing } from '../../lib/ime.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
-import { ErrorText } from '../ui.tsx';
 import {
   VY_RAIL_FILTERS,
   groupVyRailItems,
@@ -474,7 +473,9 @@ export function VyTasksRail({
           </div>
         ) : isError ? (
           <div data-testid="vy-rail-error" className="space-y-2 p-4">
-            <ErrorText>{formatRailError(error)}</ErrorText>
+            <p role="alert" className="text-xs text-destructive">
+              {formatRailError(error)}
+            </p>
             {onRetry ? (
               <Button type="button" size="sm" variant="outline" onClick={onRetry} className={cn(PHONE_TARGET)}>
                 {t('retry')}

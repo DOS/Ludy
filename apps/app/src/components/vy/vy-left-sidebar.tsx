@@ -139,6 +139,12 @@ function VyLeftSidebarContent({
   const [searchQuery, setSearchQuery] = useState('');
   const [assigningThreadId, setAssigningThreadId] = useState<string | null>(null);
   const [assignBusyThreadId, setAssignBusyThreadId] = useState<string | null>(null);
+  const [prevSlug, setPrevSlug] = useState(slug);
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setSearchQuery('');
+    setAssigningThreadId(null);
+  }
   const threadListContainerRef = useRef<HTMLDivElement>(null);
   const channelListContainerRef = useRef<HTMLDivElement>(null);
 
@@ -260,6 +266,23 @@ function VyLeftSidebarContent({
     try {
       await onAssignThreadChannel(threadId, nextValue || null);
       setAssigningThreadId(null);
+      globalThis.setTimeout(() => {
+        const trigger = threadListContainerRef.current?.querySelector<HTMLButtonElement>(
+          `[data-testid="vy-sidebar-assign-channel-${threadId}"]`,
+        );
+        if (trigger) {
+          trigger.focus();
+          return;
+        }
+        const fallbackChannelBtn = activeChannelId
+          ? channelListContainerRef.current?.querySelector<HTMLButtonElement>(
+              `[data-testid="vy-sidebar-channel-${activeChannelId}"]`,
+            )
+          : channelListContainerRef.current?.querySelector<HTMLButtonElement>(
+              '[data-testid="vy-channel-reset-all"]',
+            );
+        fallbackChannelBtn?.focus();
+      }, 0);
     } finally {
       setAssignBusyThreadId((cur) => (cur === threadId ? null : cur));
     }

@@ -475,6 +475,7 @@ const { clearShellChromeCache } = await import('../src/lib/shell-cache.ts');
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -692,6 +693,7 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     viewportWidth = 1440,
   ): Promise<{ body: FakeDomNode; container: FakeDomNode; rerender: () => Promise<void> }> {
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.window as unknown as { innerWidth: number }).innerWidth = viewportWidth;
     setActiveLocale(locale);
     const container = new FakeDomNode(1, 'div');
