@@ -4174,7 +4174,7 @@ export interface CampaignRenderContextLink {
 
 export interface CampaignRenderContextResult {
   sendable: boolean;
-  skipReason?: 'cancelled' | 'paused' | 'erased' | 'unsubscribed' | 'domain_failing';
+  skipReason?: 'cancelled' | 'paused' | 'erased' | 'unsubscribed' | 'domain_failing' | 'content_changed';
   subject: string;
   html: string;
   text: string;
@@ -4307,6 +4307,7 @@ export const emailCampaignRenderContext = defineQuery({
           countryCode: orgLocale.countryCode,
           legalAddress: orgLocale.address,
           publicUrl: resolvedPublicUrl,
+          isTestEmail: true,
         },
       );
       return {

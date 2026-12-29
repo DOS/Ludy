@@ -381,6 +381,7 @@ export function EmailSequencesPanel({
   const [stepPreviewViewport, setStepPreviewViewport] = useState<PreviewViewport>('desktop');
   const [templateLengthWarning, setTemplateLengthWarning] = useState(false);
   const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
+  const stepEditEpochRef = useRef(0);
   const [aiGoal, setAiGoal] = useState('');
   const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
@@ -1400,6 +1401,8 @@ export function EmailSequencesPanel({
                       locale={activeStep.locale}
                       canLoadOrgTemplates={canApprove}
                       active={active && sheetOpen}
+                      resetKey={activeStep.id}
+                      getApplyEpoch={() => stepEditEpochRef.current}
                       idPrefix="email-sequence-template-picker"
                       testIdPrefix="email-sequence-template-picker"
                       onApplyTemplate={(seed) => {
@@ -1430,6 +1433,7 @@ export function EmailSequencesPanel({
                             onFocus={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
                             onSelect={(e) => mergeTrackerRef.current?.('subject', e.currentTarget)}
                             onChange={(e) => {
+                              stepEditEpochRef.current += 1;
                               mergeTrackerRef.current?.('subject', e.currentTarget);
                               if (e.target.value.length <= 200 && activeStep.preheader.length <= 200) {
                                 setTemplateLengthWarning(false);
@@ -1450,6 +1454,7 @@ export function EmailSequencesPanel({
                             onFocus={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
                             onSelect={(e) => mergeTrackerRef.current?.('preheader', e.currentTarget)}
                             onChange={(e) => {
+                              stepEditEpochRef.current += 1;
                               mergeTrackerRef.current?.('preheader', e.currentTarget);
                               if (activeStep.subject.length <= 200 && e.target.value.length <= 200) {
                                 setTemplateLengthWarning(false);
@@ -1462,10 +1467,12 @@ export function EmailSequencesPanel({
                     </div>
 
                     <EmailBlockComposer
+                      key={activeStep.id}
                       kind="campaign"
                       locale={activeStep.locale}
                       localizationPack={effectivePack}
-                      subject={
+                      subject={activeStep.subject}
+                      previewSubject={
                         qcLabelEnabled && activeStep.subject.trim()
                           ? `[QC] ${stripQcPrefix(activeStep.subject)}`
                           : activeStep.subject
@@ -1477,11 +1484,18 @@ export function EmailSequencesPanel({
                       idPrefix="email-sequence-block"
                       hideHeaderFields
                       mergeTrackerRef={mergeTrackerRef}
-                      onSubjectChange={(next) =>
-                        updateActiveStep({ subject: qcLabelEnabled ? stripQcPrefix(next) : next })
-                      }
-                      onPreheaderChange={(next) => updateActiveStep({ preheader: next })}
-                      onBlocksChange={(next) => updateActiveStep({ blocks: next })}
+                      onSubjectChange={(next) => {
+                        stepEditEpochRef.current += 1;
+                        updateActiveStep({ subject: next });
+                      }}
+                      onPreheaderChange={(next) => {
+                        stepEditEpochRef.current += 1;
+                        updateActiveStep({ preheader: next });
+                      }}
+                      onBlocksChange={(next) => {
+                        stepEditEpochRef.current += 1;
+                        updateActiveStep({ blocks: next });
+                      }}
                     />
 
                     <EmailLintChecklist issues={activeStepLint} />

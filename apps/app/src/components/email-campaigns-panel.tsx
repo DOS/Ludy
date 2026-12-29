@@ -1326,7 +1326,13 @@ export function EmailCampaignsPanel({
         )}
       </div>
 
-      <Sheet open={active && composerOpen} onOpenChange={setComposerOpen}>
+      <Sheet
+        open={active && composerOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) composerEpochRef.current += 1;
+          setComposerOpen(nextOpen);
+        }}
+      >
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-5xl" data-testid="email-campaign-composer-sheet">
           <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
@@ -1732,6 +1738,8 @@ export function EmailCampaignsPanel({
                 locale={locale}
                 canLoadOrgTemplates={canManage}
                 active={active && composerOpen}
+                resetKey={editingId}
+                getApplyEpoch={() => composerEpochRef.current}
                 idPrefix="email-campaign-template-picker"
                 testIdPrefix="email-campaign-template-picker"
                 onApplyTemplate={(seed) => applyTemplateSeed(seed, { setNameIfEmpty: true })}
@@ -2005,7 +2013,8 @@ export function EmailCampaignsPanel({
                 kind="campaign"
                 locale={locale}
                 localizationPack={effectivePack}
-                subject={qcLabelEnabled && subject.trim() ? `[QC] ${stripQcPrefixUi(subject)}` : subject}
+                subject={subject}
+                previewSubject={qcLabelEnabled && subject.trim() ? `[QC] ${stripQcPrefixUi(subject)}` : subject}
                 preheader={preheader}
                 blocks={composerBlocks}
                 allowedFields={EMAIL_CAMPAIGN_MERGE_FIELDS}
@@ -2015,7 +2024,7 @@ export function EmailCampaignsPanel({
                 mergeTrackerRef={mergeTrackerRef}
                 onSubjectChange={(next) => {
                   composerEpochRef.current += 1;
-                  setSubject(qcLabelEnabled ? stripQcPrefixUi(next) : next);
+                  setSubject(next);
                 }}
                 onPreheaderChange={(next) => {
                   composerEpochRef.current += 1;

@@ -2,7 +2,7 @@
 // Compact template picker shared by Campaign and Sequence composers (#13810):
 // loads immutable published org campaign template versions (managers only) and starter templates.
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -25,6 +25,8 @@ export function EmailTemplatePicker({
   canLoadOrgTemplates,
   active,
   onApplyTemplate,
+  getApplyEpoch,
+  resetKey,
   idPrefix = 'email-template-picker',
   testIdPrefix = 'email-template-picker',
 }: {
@@ -32,6 +34,8 @@ export function EmailTemplatePicker({
   canLoadOrgTemplates: boolean;
   active: boolean;
   onApplyTemplate: (seed: EmailTemplateSeed) => void;
+  getApplyEpoch?: (() => number) | undefined;
+  resetKey?: string | number | null | undefined;
   idPrefix?: string;
   testIdPrefix?: string;
 }) {
@@ -39,6 +43,27 @@ export function EmailTemplatePicker({
   const [selectedKey, setSelectedKey] = useState('');
   const [loadingVersion, setLoadingVersion] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const requestEpochRef = useRef(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestEpochRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    requestEpochRef.current += 1;
+    setLoadingVersion(false);
+    if (!active) {
+      setLoadError(null);
+      setSelectedKey('');
+    }
+  }, [active, resetKey]);
 
   const orgTemplatesQuery = useQuery({
     ...orpc.email.templates.queryOptions(),
@@ -62,12 +87,24 @@ export function EmailTemplatePicker({
       const id = selectedKey.slice(4);
       const tpl = publishedTemplates.find((item) => item.id === id);
       if (!tpl || tpl.publishedVersion === null) return;
+      const myEpoch = requestEpochRef.current + 1;
+      requestEpochRef.current = myEpoch;
+      const callerEpoch = getApplyEpoch ? getApplyEpoch() : null;
       setLoadingVersion(true);
       try {
         // Fetch the immutable published version instead of reading mutable draft fields from template.list.
         const detail = await queryClient.fetchQuery(
           orpc.email.template.queryOptions({ input: { id: tpl.id } }),
         );
+        // Drop stale result if sheet closed, draft switched, or user edited while fetching.
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          requestEpochRef.current !== myEpoch ||
+          (getApplyEpoch && callerEpoch !== null && getApplyEpoch() !== callerEpoch)
+        ) {
+          return;
+        }
         const published = detail.versions.find((v) => v.version === tpl.publishedVersion);
         if (!published) {
           setLoadError(t('pickerLoadError'));
@@ -83,9 +120,13 @@ export function EmailTemplatePicker({
         });
         setSelectedKey('');
       } catch {
-        setLoadError(t('pickerLoadError'));
+        if (mountedRef.current && activeRef.current && requestEpochRef.current === myEpoch) {
+          setLoadError(t('pickerLoadError'));
+        }
       } finally {
-        setLoadingVersion(false);
+        if (mountedRef.current && requestEpochRef.current === myEpoch) {
+          setLoadingVersion(false);
+        }
       }
       return;
     }

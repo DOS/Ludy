@@ -451,6 +451,7 @@ export interface EmailBlockComposerProps {
   locale: EmailTemplateLocale;
   localizationPack?: LocalizationPack | undefined;
   subject: string;
+  previewSubject?: string | undefined;
   preheader: string;
   blocks: EmailBlock[];
   allowedFields: readonly string[];
@@ -473,6 +474,7 @@ export function EmailBlockComposer({
   locale,
   localizationPack,
   subject,
+  previewSubject,
   preheader,
   blocks,
   allowedFields,
@@ -1250,7 +1252,7 @@ export function EmailBlockComposer({
             kind={kind}
             locale={locale}
             localizationPack={localizationPack}
-            subject={subject}
+            subject={previewSubject ?? subject}
             preheader={preheader}
             blocks={blocks}
             viewport={viewport}

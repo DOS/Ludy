@@ -471,4 +471,79 @@ describe('Email composer, template picker, preview toggle, and external test-sen
       client.current.clear();
     }
   });
+
+  it('inserts merge fields at visible caret without corrupting [QC] when qcLabelEnabled is true', async () => {
+    const domHarness = createScopedDomHarness();
+    const qcMarketingStatus = {
+      ...sampleMarketingStatus,
+      setting: { ...sampleMarketingStatus.setting, qcLabelEnabled: true },
+    };
+    try {
+      client.onQuery = async (path) => {
+        if (path[1] === 'campaigns') return { campaigns: [sampleCampaign] };
+        if (path[1] === 'audiences') return { audiences: [] };
+        if (path[1] === 'templates') return { templates: [], builtins: [] };
+        if (path[1] === 'templateStarters') return { starters: [] };
+        if (path[1] === 'domains') return { domains: [] };
+        if (path[1] === 'marketingStatus') return qcMarketingStatus;
+        return {};
+      };
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      setActiveLocale('vi');
+      const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+                <EmailCampaignsPanel
+                  topics={[sampleTopic]}
+                  role="owner"
+                  localizationPack="vn"
+                  initialTemplateSeed={{
+                    key: 'qc-seed-1',
+                    name: 'QC Test',
+                    locale: 'vi',
+                    subject: 'Hello',
+                    preheader: '',
+                    blocks: [{ type: 'text', text: 'Body' }],
+                    aiDrafted: false,
+                  }}
+                />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+
+      const subjectInput = container.querySelector('#email-campaign-subject')!;
+      await act(async () => {
+        valueSetter.call(subjectInput, 'Hello');
+        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionStart = 5;
+        (subjectInput as unknown as { selectionStart: number; selectionEnd: number }).selectionEnd = 5;
+        subjectInput.dispatchEvent({ type: 'focus', bubbles: true, cancelable: true });
+        subjectInput.dispatchEvent({ type: 'select', bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+
+      const chip = container.querySelector('[data-testid="merge-chip-recipient_name"]')!;
+      await act(async () => {
+        chip.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+
+      expect((subjectInput as unknown as { value: string }).value).toBe('Hello{{recipient_name}}');
+      expect((subjectInput as unknown as { value: string }).value).not.toContain('[QC');
+    } finally {
+      client.onQuery = null;
+      await domHarness.teardownScopedDom();
+      client.current.clear();
+    }
+  });
 });
