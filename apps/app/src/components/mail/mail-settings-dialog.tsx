@@ -30,7 +30,12 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { rememberOAuthAttempt } from '../../lib/oauth.ts';
-import { MailboxPreferencesForm, canEditMailboxPreferences } from './mail-mailbox-preferences.tsx';
+import {
+  MailboxPreferencesForm,
+  canEditMailboxPreferences,
+  isCurrentMailboxEditSession,
+  type MailboxEditSession,
+} from './mail-mailbox-preferences.tsx';
 import { canDisconnectMailbox } from './mail-mappers.ts';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
@@ -284,9 +289,10 @@ export function MailSettingsDialog({
   const [imapPassword, setImapPassword] = useState('');
   const [signatureMarkdown, setSignatureMarkdown] = useState('');
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const editingIdRef = useRef(editingId);
-  editingIdRef.current = editingId;
+  const [editSession, setEditSession] = useState<MailboxEditSession | null>(null);
+  const editSessionRef = useRef(editSession);
+  editSessionRef.current = editSession;
+  const editSessionSeqRef = useRef(0);
   const [savedId, setSavedId] = useState<string | null>(null);
   const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const [oauthRedirectError, setOauthRedirectError] = useState<string | null>(null);
@@ -374,12 +380,20 @@ export function MailSettingsDialog({
   });
 
   // Closing the form puts the keyboard back on the button that opened it.
-  const closePreferences = (mailboxId: string, saved: boolean) => {
-    setSavedId(saved ? mailboxId : null);
-    if (saved) onStatusAnnouncement?.(t('prefsSaved'));
-    // The person may have opened another mailbox's form while this one was saving: leave that one alone.
-    if (editingIdRef.current !== mailboxId) return;
-    setEditingId(null);
+  // Each open gets a monotonic token so an earlier in-flight save cannot close a reopened form for the same mailbox.
+  const closePreferences = (mailboxId: string, token: number, saved: boolean) => {
+    const active = editSessionRef.current;
+    const matchesCurrent = isCurrentMailboxEditSession(active, mailboxId, token);
+    if (saved) {
+      onStatusAnnouncement?.(t('prefsSaved'));
+      if (matchesCurrent || active?.mailboxId !== mailboxId) {
+        setSavedId(mailboxId);
+      }
+    } else if (matchesCurrent) {
+      setSavedId(null);
+    }
+    if (!matchesCurrent) return;
+    setEditSession(null);
     editButtonRefs.current.get(mailboxId)?.focus();
   };
 
@@ -398,10 +412,13 @@ export function MailSettingsDialog({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEditSession(null);
+      return;
+    }
     setTab(initialTab);
     setDisconnectingId(null);
-    setEditingId(null);
+    setEditSession(null);
     setSavedId(null);
     setOauthRedirectError(null);
     startOAuthMutation.reset();
@@ -462,7 +479,10 @@ export function MailSettingsDialog({
                 size="sm"
                 aria-selected={active}
                 variant={active ? 'secondary' : 'ghost'}
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  setEditSession(null);
+                }}
                 data-testid={`mail-settings-tab-${item.id}`}
                 className="max-md:min-h-11"
               >
@@ -770,7 +790,7 @@ export function MailSettingsDialog({
                     mailbox.status === 'disconnecting' ? 'disconnected' : mailbox.status;
                   const canDisconnect = canDisconnectMailbox(mailbox, canManageShared, canConnect);
                   const canEdit = canEditMailboxPreferences(mailbox, canManageShared, canConnect);
-                  const editing = canEdit && editingId === mailbox.id;
+                  const editing = canEdit && editSession?.mailboxId === mailbox.id;
                   return (
                     <li
                       key={mailbox.id}
@@ -811,7 +831,9 @@ export function MailSettingsDialog({
                                 aria-expanded={editing}
                                 onClick={() => {
                                   setSavedId(null);
-                                  setEditingId(editing ? null : mailbox.id);
+                                  setEditSession(
+                                    editing ? null : { mailboxId: mailbox.id, token: ++editSessionSeqRef.current },
+                                  );
                                 }}
                                 data-testid={`mail-prefs-edit-${mailbox.id}`}
                                 className="max-md:min-h-11"
@@ -858,11 +880,12 @@ export function MailSettingsDialog({
                         )}
                       </div>
 
-                      {editing && (
+                      {editing && editSession && (
                         <MailboxPreferencesForm
+                          key={`${mailbox.id}:${editSession.token}`}
                           mailbox={mailbox}
-                          onSaved={() => closePreferences(mailbox.id, true)}
-                          onCancel={() => closePreferences(mailbox.id, false)}
+                          onSaved={() => closePreferences(mailbox.id, editSession.token, true)}
+                          onCancel={() => closePreferences(mailbox.id, editSession.token, false)}
                         />
                       )}
                       {savedId === mailbox.id && (

@@ -23,16 +23,31 @@ export function canEditMailboxPreferences(
   return canManageShared || mailbox.callerRole === 'manager';
 }
 
+export interface MailboxEditSession {
+  mailboxId: string;
+  token: number;
+}
+
+/** True only when the active edit form is the exact open session that started an async save. */
+export function isCurrentMailboxEditSession(
+  active: MailboxEditSession | null,
+  mailboxId: string,
+  token: number,
+): boolean {
+  return active !== null && active.mailboxId === mailboxId && active.token === token;
+}
+
 /** Only the settings the person changed, so saving one never overwrites what a co-manager changed in another. Null when nothing changed. */
 export function mailboxPreferenceChanges(
   mailbox: Pick<MailMailboxView, 'id' | 'displayName' | 'signatureMarkdown' | 'autoAiTriageEnabled'>,
   form: { displayName: string; signature: string; autoTriage: boolean },
 ): MailMailboxUpdateInput | null {
   const displayName = form.displayName.trim();
-  const signature = form.signature.trim();
+  const signature = form.signature.replace(/\r\n?/g, '\n');
+  const currentSignature = mailbox.signatureMarkdown.replace(/\r\n?/g, '\n');
   const changes = {
     ...(displayName !== mailbox.displayName ? { displayName } : {}),
-    ...(signature !== mailbox.signatureMarkdown.trim() ? { signatureMarkdown: signature } : {}),
+    ...(signature !== currentSignature ? { signatureMarkdown: signature } : {}),
     ...(form.autoTriage !== mailbox.autoAiTriageEnabled ? { autoAiTriageEnabled: form.autoTriage } : {}),
   };
   return Object.keys(changes).length > 0 ? { mailboxId: mailbox.id, ...changes } : null;
