@@ -112,6 +112,200 @@ export function insertNoteImageMarkdown(
   return { value: nextValue, caret: from + snippet.length };
 }
 
+export interface PendingNoteImageInsert {
+  markdown: string;
+  range?: NoteImageInsertRange | undefined;
+}
+
+export type NoteImageFocusAction = 'focus-and-select' | 'select-only' | 'skip';
+
+/**
+ * Determines whether focus and caret should be updated after inserting image Markdown.
+ * Async paste completions never steal focus back if the user moved to another field mid-upload.
+ */
+export function resolveNoteImageFocusAction(fromPaste: boolean, editorFocused: boolean): NoteImageFocusAction {
+  if (!fromPaste) return 'focus-and-select';
+  return editorFocused ? 'select-only' : 'skip';
+}
+
+/**
+ * Chooses the live selection for image insertion.
+ * In Preview mode (`hasEditorElement === false`), returns `null` so manual inserts append safely.
+ * Manual inserts in Write mode read the textarea's DOM selection directly (never stale React state).
+ * Async pastes only use the DOM selection when the textarea is focused.
+ */
+export function resolveManualImageSelection(
+  hasEditorElement: boolean,
+  hasLiveDomSelection: boolean,
+  domSelection: { start: number; end: number } | null,
+  fromPaste: boolean,
+): { start: number; end: number } | null {
+  if (!hasEditorElement || !domSelection) return null;
+  if (!fromPaste || hasLiveDomSelection) return domSelection;
+  return null;
+}
+
+export interface AppliedNoteImageEdit {
+  origStart: number;
+  origEnd: number;
+  curStart: number;
+  curEnd: number;
+  removed: number;
+}
+
+export interface NoteImageInsertHistory {
+  baseBody: string;
+  resultBody: string;
+  applied: AppliedNoteImageEdit[];
+  lastAppliedIdx: number;
+  lastCaret: number;
+  selectionChanged: boolean;
+}
+
+function shiftRangePastAppliedEdits(
+  range: { start: number; end: number },
+  origLen: number,
+  currentLen: number,
+  applied: readonly AppliedNoteImageEdit[],
+): { start: number; end: number; trackedOrig: { start: number; end: number } } {
+  const clampOrig = (n: number) => Math.max(0, Math.min(n, origLen));
+  const rStart = clampOrig(Math.min(range.start, range.end));
+  const rEnd = clampOrig(Math.max(range.start, range.end));
+  let chainedEnd: number | null = null;
+  let shift = 0;
+  for (let j = applied.length - 1; j >= 0; j--) {
+    const prev = applied[j]!;
+    const overlaps = !(rEnd < prev.origStart || rStart > prev.origEnd);
+    if (overlaps) {
+      chainedEnd = prev.curEnd;
+      break;
+    }
+    if (rStart > prev.origEnd) {
+      shift += prev.curEnd - prev.curStart - prev.removed;
+    }
+  }
+  if (chainedEnd !== null) {
+    return { start: chainedEnd, end: chainedEnd, trackedOrig: { start: rStart, end: rEnd } };
+  }
+  const atStart = Math.max(0, Math.min(rStart + shift, currentLen));
+  const atEnd = Math.max(atStart, Math.min(rEnd + shift, currentLen));
+  return { start: atStart, end: atEnd, trackedOrig: { start: rStart, end: rEnd } };
+}
+
+/**
+ * Inserts one or more queued image Markdown snippets atomically in FIFO order.
+ * Tracks the actual removed length per edit so coinciding non-collapsed selections never double-subtract text.
+ * Passing `priorHistory` lets sequential unfocused paste completions shift cleanly past earlier image inserts.
+ */
+export function insertNoteImageMarkdownBatch(
+  body: string,
+  items: readonly PendingNoteImageInsert[],
+  liveSelection: { start: number; end: number } | null,
+  maxLength?: number,
+  priorHistory?: NoteImageInsertHistory | null,
+): {
+  value: string;
+  caret: number;
+  inserted: boolean;
+  overflowed: boolean;
+  history: NoteImageInsertHistory | null;
+} {
+  if (items.length === 0) {
+    return {
+      value: body,
+      caret: liveSelection?.end ?? body.length,
+      inserted: false,
+      overflowed: false,
+      history: priorHistory ?? null,
+    };
+  }
+  const selectionMatchesPriorCaret =
+    liveSelection === null ||
+    (liveSelection.start === priorHistory?.lastCaret && liveSelection.end === priorHistory?.lastCaret);
+  const usePrior =
+    priorHistory != null &&
+    priorHistory.resultBody === body &&
+    items[0]?.range?.sourceBody !== body &&
+    selectionMatchesPriorCaret;
+  const baseBody = usePrior ? priorHistory.baseBody : body;
+  const applied: AppliedNoteImageEdit[] = usePrior ? priorHistory.applied.map((e) => ({ ...e })) : [];
+  let lastAppliedIdx = usePrior ? priorHistory.lastAppliedIdx : -1;
+  let selectionChanged = usePrior ? priorHistory.selectionChanged : false;
+  let currentValue = body;
+  let caret = usePrior ? priorHistory.lastCaret : (liveSelection?.end ?? body.length);
+  let inserted = false;
+  let overflowed = false;
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx]!;
+    let atStart: number;
+    let atEnd: number;
+    let trackedOrig: { start: number; end: number } | null = null;
+
+    if (!usePrior && idx === 0) {
+      const resolved = resolveNoteImageInsertRange(currentValue, item.range, liveSelection);
+      if (item.range) {
+        const len = currentValue.length;
+        const pStart = Math.max(0, Math.min(Math.min(item.range.start, item.range.end), len));
+        const pEnd = Math.max(0, Math.min(Math.max(item.range.start, item.range.end), len));
+        if (resolved.start !== pStart || resolved.end !== pEnd) {
+          selectionChanged = true;
+        }
+      }
+      atStart = resolved.start;
+      atEnd = resolved.end;
+      trackedOrig = resolved;
+    } else if (
+      !selectionChanged &&
+      item.range &&
+      (item.range.sourceBody === undefined || item.range.sourceBody === baseBody)
+    ) {
+      const shifted = shiftRangePastAppliedEdits(item.range, baseBody.length, currentValue.length, applied);
+      atStart = shifted.start;
+      atEnd = shifted.end;
+      trackedOrig = shifted.trackedOrig;
+    } else {
+      atStart = caret;
+      atEnd = caret;
+    }
+
+    const next = insertNoteImageMarkdown(currentValue, atStart, atEnd, item.markdown);
+    if (maxLength !== undefined && next.value.length > maxLength) {
+      overflowed = true;
+      break;
+    }
+    const delta = next.value.length - currentValue.length;
+    const removed = atEnd - atStart;
+    for (let j = 0; j < applied.length; j++) {
+      if (trackedOrig === null && j === lastAppliedIdx) continue;
+      const prev = applied[j]!;
+      if (prev.curStart >= atEnd && !(trackedOrig !== null && prev.curEnd <= atStart)) {
+        prev.curStart += delta;
+        prev.curEnd += delta;
+      }
+    }
+    if (trackedOrig !== null) {
+      applied.push({
+        origStart: trackedOrig.start,
+        origEnd: trackedOrig.end,
+        curStart: atStart,
+        curEnd: next.caret,
+        removed,
+      });
+      lastAppliedIdx = applied.length - 1;
+    } else if (lastAppliedIdx >= 0) {
+      applied[lastAppliedIdx]!.curEnd = next.caret;
+    }
+    currentValue = next.value;
+    caret = next.caret;
+    inserted = true;
+  }
+  const history: NoteImageInsertHistory | null = inserted
+    ? { baseBody, resultBody: currentValue, applied, lastAppliedIdx, lastCaret: caret, selectionChanged }
+    : (priorHistory ?? null);
+  return { value: currentValue, caret, inserted, overflowed, history };
+}
+
 function renderFormattedSpan(text: string, keyPrefix: string, startIndex: number): { nodes: ReactNode[]; nextIndex: number } {
   const nodes: ReactNode[] = [];
   let last = 0;
@@ -803,13 +997,31 @@ export function Markdown({
           return <hr key={i} data-testid="note-divider" className="my-4 border-0 border-t border-border" />;
         }
         if (block.kind === 'blockquote') {
+          if (!onMakeTodo) {
+            return (
+              <blockquote
+                key={i}
+                data-testid="note-blockquote"
+                className="whitespace-pre-line border-l-4 border-border py-1 pl-4 text-muted-foreground"
+              >
+                {renderInline(block.lines.join('\n'), `bq${i}`, resolveWikiLink, renderImage)}
+              </blockquote>
+            );
+          }
           return (
             <blockquote
               key={i}
               data-testid="note-blockquote"
-              className="whitespace-pre-line border-l-4 border-border py-1 pl-4 text-muted-foreground"
+              className="space-y-1 border-l-4 border-border py-1 pl-4 text-muted-foreground"
             >
-              {renderInline(block.lines.join('\n'), `bq${i}`, resolveWikiLink, renderImage)}
+              {block.lines.map((line, j) => (
+                <div key={j} className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1">
+                    {line.trim() === '' ? '\u00a0' : renderInline(line, `bq${i}-${j}`, resolveWikiLink, renderImage)}
+                  </p>
+                  <MakeTodoButton raw={line} onMakeTodo={onMakeTodo} label={makeTodoLabel} ariaLabel={makeTodoAriaLabel} disabled={makeTodoDisabled} />
+                </div>
+              ))}
             </blockquote>
           );
         }

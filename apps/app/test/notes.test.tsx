@@ -6,8 +6,11 @@ import {
   Markdown,
   formatNoteImageMarkdown,
   insertNoteImageMarkdown,
+  insertNoteImageMarkdownBatch,
   parseBlocks,
   parseSafeNoteImageUrl,
+  resolveManualImageSelection,
+  resolveNoteImageFocusAction,
   resolveNoteImageInsertRange,
   type MarkdownImage,
 } from '../src/lib/markdown.tsx';
@@ -130,6 +133,34 @@ describe('note Markdown (#1671)', () => {
     expect(out).toContain('data-testid="note-callout"');
     expect(out).toContain('data-callout-variant="note"');
     expect(out).toContain('data-callout-variant="warning"');
+  });
+
+  it('renders per-line MakeTodoButton parity inside plain blockquotes while skipping empty lines and callouts (#13881)', () => {
+    const md = [
+      '> Dòng trích dẫn 1',
+      '>',
+      '> **Dòng trích dẫn 2**',
+      '> [!NOTE]',
+      '> Nội dung lưu ý',
+    ].join('\n');
+
+    const withoutAction = html(md);
+    expect(withoutAction).not.toContain('data-testid="note-line-make-todo"');
+
+    const withAction = renderToStaticMarkup(
+      <Markdown
+        text={md}
+        onMakeTodo={() => undefined}
+        makeTodoLabel="Tạo việc"
+        makeTodoAriaLabel={(title) => `Tạo việc: ${title}`}
+      />,
+    );
+    expect(withAction).toContain('data-testid="note-blockquote"');
+    expect(withAction.match(/data-testid="note-line-make-todo"/g)).toHaveLength(2);
+    expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 1"');
+    expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 2"');
+    expect(withAction).not.toContain('aria-label="Tạo việc: Nội dung lưu ý"');
+    expect(withAction).toContain('\u00a0');
   });
 
   it('renders h4, h5, and h6 cleanly while keeping ToC heading anchors aligned with h1-h3 (#13800)', () => {
@@ -310,6 +341,196 @@ describe('note Markdown (#1671)', () => {
 
     // Manual insert with no preferred range uses live selection.
     expect(resolveNoteImageInsertRange('abc def', undefined, { start: 4, end: 7 })).toEqual({ start: 4, end: 7 });
+  });
+
+  it('does not steal focus on async paste completion when the editor lost focus mid-upload (#13881)', () => {
+    expect(resolveNoteImageFocusAction(true, false)).toBe('skip');
+    expect(resolveNoteImageFocusAction(true, true)).toBe('select-only');
+    expect(resolveNoteImageFocusAction(false, false)).toBe('focus-and-select');
+    expect(resolveNoteImageFocusAction(false, true)).toBe('focus-and-select');
+
+    // Manual insert in Preview mode (no mounted textarea) returns null so inserts append safely.
+    expect(resolveManualImageSelection(false, false, null, false)).toBeNull();
+    // Manual insert in unfocused Write mode uses the textarea DOM selection rather than stale React state.
+    expect(resolveManualImageSelection(true, false, { start: 4, end: 4 }, false)).toEqual({ start: 4, end: 4 });
+    // Focused editor uses live DOM selection.
+    expect(resolveManualImageSelection(true, true, { start: 1, end: 3 }, false)).toEqual({
+      start: 1,
+      end: 3,
+    });
+    // Async paste never uses DOM selection when unfocused.
+    expect(resolveManualImageSelection(true, false, { start: 4, end: 8 }, true)).toBeNull();
+
+    const previewInsert = insertNoteImageMarkdownBatch(
+      'alpha beta',
+      [{ markdown: '![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)' }],
+      resolveManualImageSelection(false, false, null, false),
+      500,
+    );
+    expect(previewInsert.value).toBe('alpha beta\n![x.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)');
+  });
+
+  it('drains queued pending image pastes atomically in FIFO order and stops cleanly on overflow (#13881)', () => {
+    const firstMd = '![one.png](/api/notes/attachments/11111111-1111-4111-8111-111111111111)';
+    const secondMd = '![two.png](/api/notes/attachments/22222222-2222-4222-8222-222222222222)';
+    const empty = insertNoteImageMarkdownBatch('hello world', [], { start: 5, end: 5 }, 500);
+    expect(empty).toEqual({ value: 'hello world', caret: 5, inserted: false, overflowed: false, history: null });
+
+    const ordered = insertNoteImageMarkdownBatch(
+      'hello world',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'hello world' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'hello world' } },
+      ],
+      null,
+      500,
+    );
+    expect(ordered.inserted).toBe(true);
+    expect(ordered.overflowed).toBe(false);
+    expect(ordered.value).toBe(`hello\n${firstMd}\n${secondMd}\n world`);
+    expect(ordered.value.indexOf(firstMd)).toBeLessThan(ordered.value.indexOf(secondMd));
+
+    // Distinct non-overlapping offsets shift cleanly past earlier inserts instead of collapsing onto the first caret.
+    const distinct = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(distinct.inserted).toBe(true);
+    expect(distinct.overflowed).toBe(false);
+    expect(distinct.value).toBe(`alpha\n${firstMd}\n beta gamma\n${secondMd}`);
+
+    // Out-of-order distinct offsets (later offset first, earlier offset second) keep both anchors intact.
+    const reverseOffsets = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(reverseOffsets.value).toBe(`alpha\n${secondMd}\n beta gamma\n${firstMd}`);
+
+    // Mixed sourceBody values: fallback item's inserted length extends the previous tracked entry so item 3 stays uncorrupted.
+    const thirdMd = '![three.png](/api/notes/attachments/33333333-3333-4333-8333-333333333333)';
+    const mixedSource = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha' } },
+        { markdown: thirdMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(mixedSource.inserted).toBe(true);
+    expect(mixedSource.overflowed).toBe(false);
+    expect(mixedSource.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma\n${thirdMd}`);
+
+    // Overlapping non-collapsed selections only subtract text actually removed (never double-subtract).
+    const overlappingSelected = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: thirdMd, range: { start: 11, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(overlappingSelected.value).toBe(`${firstMd}\n${secondMd}\n beta \n${thirdMd}`);
+
+    // Two sequential unfocused paste completions at different offsets shift cleanly via history without splitting image 1.
+    const seq1 = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [{ markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+    );
+    const seq2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seq2.value).toBe(`alpha\n${firstMd}\n beta gamma\n${secondMd}`);
+
+    // Two sequential unfocused paste completions at the same offset preserve FIFO order.
+    const seqSame2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seqSame2.value).toBe(`alpha\n${firstMd}\n${secondMd}\n beta gamma`);
+
+    // Paste 2 captured directly against seq1.value at the end must ignore stale priorHistory and insert at the end.
+    const seqFresh2 = insertNoteImageMarkdownBatch(
+      seq1.value,
+      [{ markdown: secondMd, range: { start: seq1.value.length, end: seq1.value.length, sourceBody: seq1.value } }],
+      null,
+      500,
+      seq1.history,
+    );
+    expect(seqFresh2.value).toBe(`${seq1.value}\n${secondMd}`);
+
+    // Codex review regression: when user selects [0, 5], pastes two images, then moves caret to end before uploads finish,
+    // neither completion may delete the old selection range.
+    const moved1 = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [{ markdown: firstMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: 16, end: 16 },
+      500,
+    );
+    expect(moved1.value).toBe(`alpha beta gamma\n${firstMd}`);
+    const moved2 = insertNoteImageMarkdownBatch(
+      moved1.value,
+      [{ markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: moved1.caret, end: moved1.caret },
+      500,
+      moved1.history,
+    );
+    expect(moved2.value).toBe(`alpha beta gamma\n${firstMd}\n${secondMd}`);
+
+    // If user moves the caret again after moved1, moved2 must insert at the new live caret without deleting [0, 5].
+    const movedAgain2 = insertNoteImageMarkdownBatch(
+      moved1.value,
+      [{ markdown: secondMd, range: { start: 0, end: 5, sourceBody: 'alpha beta gamma' } }],
+      { start: 10, end: 10 },
+      500,
+      moved1.history,
+    );
+    expect(movedAgain2.value).toBe(`alpha beta\n${secondMd}\n gamma\n${firstMd}`);
+
+    // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
+    const partial = insertNoteImageMarkdownBatch(
+      'hi',
+      [
+        { markdown: firstMd, range: { start: 2, end: 2, sourceBody: 'hi' } },
+        { markdown: secondMd, range: { start: 2, end: 2, sourceBody: 'hi' } },
+      ],
+      null,
+      2 + 1 + firstMd.length,
+    );
+    expect(partial.inserted).toBe(true);
+    expect(partial.overflowed).toBe(true);
+    expect(partial.value).toBe(`hi\n${firstMd}`);
+
+    // When the first item itself exceeds maxLength, nothing is inserted.
+    const none = insertNoteImageMarkdownBatch(
+      'hi',
+      [{ markdown: firstMd, range: { start: 2, end: 2, sourceBody: 'hi' } }],
+      null,
+      10,
+    );
+    expect(none).toMatchObject({ value: 'hi', caret: 2, inserted: false, overflowed: true });
   });
 
   it('caps table columns and total padded cells to prevent quadratic expansion (#13800)', () => {

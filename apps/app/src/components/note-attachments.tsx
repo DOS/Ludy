@@ -237,11 +237,30 @@ function pruneInlineImageCache(): void {
   }
 }
 
+/** Drops optimistic upload entries once the server attachment list includes them, so cross-tab deletes stay deleted. */
+export function evictSyncedUploadedAttachments(
+  uploaded: Readonly<Record<string, NoteAttachment>>,
+  serverAttachments: readonly NoteAttachment[] | undefined,
+): Readonly<Record<string, NoteAttachment>> {
+  const uploadedIds = Object.keys(uploaded);
+  if (uploadedIds.length === 0 || !serverAttachments || serverAttachments.length === 0) return uploaded;
+  const serverIds = new Set(serverAttachments.map((att) => att.id.toLowerCase()));
+  let next: Record<string, NoteAttachment> | null = null;
+  for (const id of uploadedIds) {
+    if (serverIds.has(id.toLowerCase())) {
+      next ??= { ...uploaded };
+      delete next[id];
+    }
+  }
+  return next ?? uploaded;
+}
+
 export function evictInlineImageCacheEntry(slug: string, attachmentId: string): void {
   const key = inlineImageCacheKey(slug, attachmentId);
   const entry = inlineImageCache.get(key);
   if (!entry) return;
   entry.deleted = true;
+  entry.failed = true;
   entry.permanentFailure = true;
   if (entry.refCount === 0 && entry.promise === null) {
     if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
