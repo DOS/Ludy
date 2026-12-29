@@ -11,8 +11,10 @@ import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
+  hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
@@ -313,6 +315,8 @@ function verifySummaryLine(
   if (!cleaned || cleaned.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
   if (hasInvisibleFormat(rawNormalized)) return null;
   if (hasPromptMarkupLeak(rawNormalized)) return null;
+  if (hasNegativeNumberSign(rawNormalized)) return null;
+  if (hasUngroundedMoneyOrIdToken(rawNormalized)) return null;
   if (hasUngroundedMoneyOrScaleWords(rawNormalized)) return null;
   if (hasMarkdownNoise(cleaned)) return null;
   if (hasObfuscatedContactOrLink(cleaned)) return null;

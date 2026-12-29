@@ -248,7 +248,7 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       );
       expect(Number(sensitiveRows.rows[0]?.cnt ?? 0)).toBe(0);
       const visibleRows = await rlsClient.query<{ cnt: string }>(
-        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2`,
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND journey_kind = 'onboarding'`,
         [o.orgId, o.employeeId],
       );
       expect(Number(visibleRows.rows[0]?.cnt ?? 0)).toBe(selfOnb.total);
