@@ -1481,6 +1481,46 @@ describe('AppRail', () => {
     expect(body.querySelector('[data-testid="rail-app-transient-link-finance"]')?.getAttribute('aria-label')).toBe(
       'apps.finance (4, workplace.transientSlotLabel)',
     );
+
+    // Mixed string + numeric badges sum properly (Messenger '5' + Finance 4 -> 9) and preserve '99+' overflow.
+    const appsWithMessenger: InstalledApp[] = [
+      ...appsWithSuites,
+      {
+        id: 'messenger' as AppId,
+        home: '/$slug/messenger' as NavItem['to'],
+        groups: [{ id: 'messenger' as AppGroupId, items: [{ to: '/$slug/messenger', label: 'messenger' as any, module: 'messenger' } as NavItem] }],
+      },
+    ];
+    await act(async () => {
+      store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'messenger']));
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '5' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (9)');
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '99+' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (99+)');
   });
 
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {

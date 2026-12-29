@@ -467,6 +467,32 @@ describe('app-rail-prefs', () => {
     expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(true);
     resetAppRailB1Preset();
     expect(store.has(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}slice1-member`)).toBe(false);
+
+    // If writing hiddenKey throws (e.g. quota exceeded), presetKey must NOT be persisted to storage
+    // so the next reload can retry seeding cleanly.
+    const quotaStore = new Map<string, string>();
+    const quotaStorage = {
+      get length() {
+        return quotaStore.size;
+      },
+      key: (i: number) => Array.from(quotaStore.keys())[i] ?? null,
+      getItem: (k: string) => quotaStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) throw new Error('QuotaExceededError');
+        quotaStore.set(k, v);
+      },
+      removeItem: (k: string) => void quotaStore.delete(k),
+    };
+    ensureAppRailB1Preset(
+      'quota-org',
+      { role: 'owner', installedModules: teamModules },
+      { storage: quotaStorage, hasLegacyPins: false },
+    );
+    expect(quotaStore.has(appRailB1PresetStorageKey('quota-org')!)).toBe(false);
+
+    // Passive reads after clear do not rewrite ludy-app-rail-v2-migrated:*.
+    expect(readAppRailHidden('fresh-clean-org')).toEqual([]);
+    expect(store.has(appRailV2MigratedStorageKey('fresh-clean-org')!)).toBe(false);
   });
 
   it('builds org-scoped hidden-app storage keys safely and fails closed on empty/null orgKey (#13302)', () => {

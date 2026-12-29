@@ -448,6 +448,7 @@ export function ensureAppRailB1Preset(
 
   const shouldSkipSeeding = hasExistingOrder || hasExistingHidden || hasExistingPins;
   let appliedPreset = false;
+  let hiddenWriteFailed = false;
   if (!shouldSkipSeeding) {
     const defaultHidden = computeDefaultHiddenSuites(context);
     try {
@@ -462,6 +463,7 @@ export function ensureAppRailB1Preset(
         appliedPreset = true;
       }
     } catch {
+      hiddenWriteFailed = true;
       if (useBrowserStore && defaultHidden.length > 0) {
         hiddenWriteFailedKeys.add(hiddenKey);
         memoryHiddenByKey.set(hiddenKey, Object.freeze(defaultHidden));
@@ -471,10 +473,12 @@ export function ensureAppRailB1Preset(
   }
 
   if (useBrowserStore) b1PresetMemoryKeys.add(presetKey);
-  try {
-    store.setItem(presetKey, '1');
-  } catch {
-    // Keep marker in memory for this session if storage writes are blocked.
+  if (!hiddenWriteFailed) {
+    try {
+      store.setItem(presetKey, '1');
+    } catch {
+      // Keep marker in memory for this session if storage writes are blocked.
+    }
   }
 
   if (useBrowserStore && options?.notify && appliedPreset) {
@@ -758,7 +762,13 @@ export function migrateAppRailPrefsV2(
     }
   }
 
-  if (!waitingForOrgScopedPins) {
+  // Persist the v2 marker only on explicit migration calls (with legacyPinnedPaths) or when a
+  // legacy value was actually migrated, so passive read-path calls during logout navigation
+  // never rewrite ludy-app-rail-v2-migrated:* right after clearShellChromeCache() wipes it.
+  const shouldPersistMarker =
+    !waitingForOrgScopedPins &&
+    (migratedOrder || migratedHidden || options?.legacyPinnedPaths !== undefined);
+  if (shouldPersistMarker) {
     if (useBrowserStore) v2MigratedMemoryKeys.add(markerKey);
     try {
       store.setItem(markerKey, '1');

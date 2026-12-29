@@ -1180,21 +1180,39 @@ export function AppRail({
     [workspaceApps, hiddenSet, transientActiveApp],
   );
   const appsHubBadge = useMemo(() => {
-    const base = aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false };
-    let showDot = base.showDot;
-    let numericTotal = typeof base.badgeCount === 'number' ? base.badgeCount : 0;
-    let nonNumericBadge: string | null = typeof base.badgeCount === 'string' ? base.badgeCount : null;
-    for (const hiddenApp of hiddenWorkspaceApps) {
-      const summary = resolveWorkplaceAppBadge(hiddenApp, badges, appDots);
-      if (summary.showDot) showDot = true;
-      if (typeof summary.badgeCount === 'number') {
-        numericTotal += summary.badgeCount;
-      } else if (typeof summary.badgeCount === 'string' && !nonNumericBadge) {
-        nonNumericBadge = summary.badgeCount;
+    const parseBadgeValue = (value: number | string | null) => {
+      if (typeof value === 'number') {
+        return { count: Number.isFinite(value) && value > 0 ? value : 0, overflow: false, other: null as string | null };
       }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (/^\d+\+$/.test(trimmed)) return { count: 0, overflow: true, other: null as string | null };
+        if (/^\d+$/.test(trimmed)) return { count: Number(trimmed), overflow: false, other: null as string | null };
+        if (trimmed.length > 0) return { count: 0, overflow: false, other: trimmed };
+      }
+      return { count: 0, overflow: false, other: null as string | null };
+    };
+    const summaries = [
+      aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false },
+      ...hiddenWorkspaceApps.map((hiddenApp) => resolveWorkplaceAppBadge(hiddenApp, badges, appDots)),
+    ];
+    let showDot = false;
+    let numericTotal = 0;
+    let hasOverflow = false;
+    let otherStringBadge: string | null = null;
+    for (const summary of summaries) {
+      if (summary.showDot) showDot = true;
+      const parsed = parseBadgeValue(summary.badgeCount);
+      numericTotal += parsed.count;
+      if (parsed.overflow) hasOverflow = true;
+      if (parsed.other && !otherStringBadge) otherStringBadge = parsed.other;
     }
     const badgeCount: number | string | null =
-      nonNumericBadge !== null ? nonNumericBadge : numericTotal > 0 ? numericTotal : null;
+      hasOverflow || numericTotal > 99
+        ? '99+'
+        : numericTotal > 0
+          ? numericTotal
+          : otherStringBadge;
     return { badgeCount, showDot };
   }, [aiApp, hiddenWorkspaceApps, badges, appDots]);
   const appsHubAriaLabel = appsHubBadge.badgeCount
