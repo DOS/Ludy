@@ -40964,6 +40964,7 @@ export const vi = {
       channel: 'Kênh gửi',
       payToId: 'Tài khoản ngân hàng nhận tiền',
       invoiceKey: 'Mã đối chiếu danh sách hóa đơn',
+      expectedRecipientEmail: 'Email nhận nhắc nợ đã khóa',
     },
     issueCard: 'Hóa đơn sẽ được phát hành',
     issueSeller: 'Người bán: {name}',

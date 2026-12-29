@@ -2015,15 +2015,28 @@ async function financePaymentReminderAbout(
 ): Promise<About> {
   const partyId = idOf(p.partyId);
   if (!partyId) return [];
-  const row = await trx
-    .selectFrom('ludy_kernel.party')
-    .select(['name', 'email'])
-    .where('org_id', '=', orgId)
-    .where('id', '=', partyId)
-    .executeTakeFirst();
+  const { rows } = await sql<{ name: string | null; email: string | null }>`
+    SELECT pt.name, pt.email
+    FROM ludy_kernel.party pt0
+    JOIN ludy_kernel.party pt
+      ON pt.org_id = pt0.org_id
+     AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+    WHERE pt0.org_id = ${orgId}::uuid
+      AND pt0.id = ${partyId}::uuid
+    LIMIT 1
+  `.execute(trx);
+  const row = rows[0];
   if (!row) return [];
   const out: About = [];
   push(out, 'party', row.name);
-  push(out, 'partyEmail', row.email);
+  const pinnedEmail =
+    typeof p.expectedRecipientEmail === 'string' && p.expectedRecipientEmail.trim() !== ''
+      ? p.expectedRecipientEmail.trim().toLowerCase()
+      : null;
+  const liveEmail = row.email?.trim() || null;
+  push(out, 'partyEmail', liveEmail ?? pinnedEmail);
+  if (pinnedEmail !== null && (liveEmail === null || liveEmail.toLowerCase() !== pinnedEmail)) {
+    push(out, 'recipientMismatch', 'yes');
+  }
   return out;
 }

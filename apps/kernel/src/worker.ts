@@ -4461,6 +4461,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           } satisfies AutomationFlowAiJob,
           {
             singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowAi, `${pending.runId}:${pending.stepIndex}`),
+            // automation-flow-ai uses pg-boss 'standard' queue policy: pair singletonSeconds with singletonKey
+            // so duplicate waiting_ai re-emits coalesce inside the 120s claim lease window (#13631).
+            singletonSeconds: 120,
             retryLimit: 2,
             retryDelay: 30,
             retryBackoff: true,

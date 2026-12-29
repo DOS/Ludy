@@ -1021,6 +1021,16 @@ async function sendPaymentReminderCore(
     throw new DomainError('STALE_REMINDER', 409, 'Sổ sách đã thay đổi từ lúc bạn mở bản nháp (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác); hãy mở lại bản nháp để xem số liệu mới');
   }
   const email = customer.email?.trim() ?? '';
+  if (channel === 'email' && input.expectedRecipientEmail !== undefined) {
+    const expectedEmail = input.expectedRecipientEmail.trim().toLowerCase();
+    if (!email || email.toLowerCase() !== expectedEmail) {
+      throw new DomainError(
+        'REMINDER_RECIPIENT_CHANGED',
+        409,
+        'Địa chỉ email của khách hàng đã thay đổi kể từ lúc tạo đề xuất; hãy tạo lại đề xuất mới trước khi duyệt gửi',
+      );
+    }
+  }
   if (channel === 'email' && !PLAIN_ADDRESS.test(email)) {
     throw new DomainError('CUSTOMER_EMAIL_REQUIRED', 409, 'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại');
   }
@@ -1294,6 +1304,7 @@ export const paymentReminderSend = defineCommand({
 
 const zPaymentReminderSendApprovedPayload = zPaymentReminderSend.extend({
   legalEntityId: zId,
+  expectedRecipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(320)),
 });
 
 // Proposal-only twin for sending a payment reminder queued by Ludy Flows (#13534, Refs #13365).
@@ -1358,6 +1369,15 @@ export const flowPreparePaymentReminder = defineCommand({
     const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
+    const recipientEmail = customer.email?.trim() ?? '';
+    if (!PLAIN_ADDRESS.test(recipientEmail)) {
+      throw new DomainError(
+        'CUSTOMER_EMAIL_REQUIRED',
+        409,
+        'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại',
+      );
+    }
+    const expectedRecipientEmail = recipientEmail.toLowerCase();
 
     const locale = await orgLocale(ctx);
     // Proposal-approved reminders execute asynchronously via the outbox mail worker; keep channel on email.
@@ -1417,6 +1437,7 @@ export const flowPreparePaymentReminder = defineCommand({
       payToId,
       stage,
       channel,
+      expectedRecipientEmail,
       ...(input.aiLead && leadOk ? { aiLead: true } : {}),
       ...(input.aiClosing && closingOk ? { aiClosing: true } : {}),
     };
@@ -1599,6 +1620,7 @@ export const flowOverdueCandidates = defineCommand({
       readonly invoiceSource: 'purchase_document' | 'opening_invoice';
       readonly overdueDays: number;
       readonly amountDue: string;
+      readonly customerTotalDue: string;
       readonly currency: string;
     }>
   > => {
@@ -1630,6 +1652,7 @@ export const flowOverdueCandidates = defineCommand({
       readonly invoiceSource: 'purchase_document' | 'opening_invoice';
       readonly overdueDays: number;
       readonly amountDue: string;
+      readonly customerTotalDue: string;
       readonly currency: string;
     }> = [];
 
@@ -1662,7 +1685,7 @@ export const flowOverdueCandidates = defineCommand({
           const pairKey = `${customer.partyId.toLowerCase()}:${entityLower}`;
           if (excluded.has(pairKey)) continue;
           const overdueInvoices = invoicesForStage(customer.receivable, 'overdue', orgSetting.preDueDays).filter(
-            (inv) => inv.daysOverdue >= input.minOverdueDays,
+            (inv) => inv.daysOverdue >= input.minOverdueDays && money(inv.amountDue).gt(0),
           );
           if (overdueInvoices.length === 0) continue;
           const oldest = overdueInvoices.reduce((best, cur) =>
@@ -1674,15 +1697,18 @@ export const flowOverdueCandidates = defineCommand({
           const runKey = `${compactUuid(customer.partyId)}:${compactUuid(entity)}:${compactUuid(oldest.id)}:${overdueBucket}`;
           if (excludedRunKeys.has(runKey)) continue;
           const totalDue = totalOf(overdueInvoices);
-          if (!money(totalDue).gt(0)) continue;
+          if (!money(oldest.amountDue).gt(0) || !money(totalDue).gt(0)) continue;
           results.push({
             partyId: customer.partyId,
             legalEntityId: entity,
             invoiceId: oldest.id,
             invoiceSource: oldest.opening === true ? 'opening_invoice' : 'purchase_document',
             overdueDays: oldest.daysOverdue,
-            amountDue: totalDue,
-            // totalOf(overdueInvoices) always sums OpenInvoice.amountDue in the org's book currency.
+            // Pair invoiceId: oldest.id with oldest.amountDue (invoice-level due in book currency),
+            // exposing customerTotalDue separately so multi-invoice customers never mismatch record.total (#13631).
+            amountDue: oldest.amountDue,
+            customerTotalDue: totalDue,
+            // Both oldest.amountDue and totalOf(overdueInvoices) are in the org's book currency.
             currency: bookCur,
           });
         }

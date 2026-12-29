@@ -40937,6 +40937,7 @@ export const en = {
       channel: 'Delivery channel',
       payToId: 'Receiving bank account',
       invoiceKey: 'Overdue invoice set digest',
+      expectedRecipientEmail: 'Pinned recipient email',
     },
     issueCard: 'The invoice to be issued',
     issueSeller: 'Seller: {name}',
