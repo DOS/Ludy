@@ -294,6 +294,11 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(metricAggregationMode('average_order_value')).toBe('latest');
       expect(metricAggregationMode('avg_session_duration')).toBe('latest');
       expect(metricAggregationMode('profit_margin')).toBe('latest');
+      expect(metricAggregationMode('discount_percent')).toBe('latest');
+      expect(metricAggregationMode('tax_percentage')).toBe('latest');
+      expect(metricAggregationMode('cost_per_click')).toBe('latest');
+      expect(metricAggregationMode('cost_per_lead')).toBe('latest');
+      expect(metricAggregationMode('cost_per_order')).toBe('latest');
       expect(metricAggregationMode('retention_d7')).toBe('latest');
       expect(metricAggregationMode('custom_bounce_pct')).toBe('latest');
       expect(metricAggregationMode('revenue')).toBe('sum');

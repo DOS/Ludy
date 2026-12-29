@@ -220,6 +220,7 @@ export function AnalyticsSeriesChart({
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [rovingIndex, setRovingIndex] = useState<number>(Math.max(0, points.length - 1));
   const [containerWidth, setContainerWidth] = useState<number>(DEFAULT_CHART_WIDTH);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -371,7 +372,7 @@ export function AnalyticsSeriesChart({
           width={chartDims.width}
           height={chartDims.height}
           className="block h-[188px] w-full select-none"
-          onMouseLeave={() => setActiveIndex(null)}
+          onMouseLeave={() => setActiveIndex(focusedIndex)}
         >
           {/* Horizontal grid lines and Y-axis ticks (1 SVG unit == 1 CSS pixel) */}
           {yTicks.map((tick, idx) => (
@@ -434,9 +435,13 @@ export function AnalyticsSeriesChart({
                   onMouseEnter={() => setActiveIndex(coord.index)}
                   onFocus={() => {
                     setRovingIndex(coord.index);
+                    setFocusedIndex(coord.index);
                     setActiveIndex(coord.index);
                   }}
-                  onBlur={() => setActiveIndex((prev) => (prev === coord.index ? null : prev))}
+                  onBlur={() => {
+                    setFocusedIndex((prev) => (prev === coord.index ? null : prev));
+                    setActiveIndex((prev) => (prev === coord.index ? null : prev));
+                  }}
                   onClick={() => {
                     setRovingIndex(coord.index);
                     setActiveIndex(coord.index);
@@ -595,6 +600,7 @@ export function AnalyticsMetricCard({
   label,
   delta,
   hasPreviousBaseline = false,
+  showCurrencyBadge = false,
   comparisonLabel,
   chartKind,
   extra,
@@ -603,6 +609,7 @@ export function AnalyticsMetricCard({
   label: string;
   delta: PeriodDelta;
   hasPreviousBaseline?: boolean | undefined;
+  showCurrencyBadge?: boolean | undefined;
   comparisonLabel?: string | undefined;
   chartKind: AnalyticsChartKind;
   extra?: ReactNode;
@@ -630,7 +637,9 @@ export function AnalyticsMetricCard({
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle className="text-base">{label}</CardTitle>
-            {group.isMonetary && <Badge variant="outline">{group.currencyCode}</Badge>}
+            {(group.isMonetary || showCurrencyBadge) && (
+              <Badge variant="outline">{group.currencyCode}</Badge>
+            )}
           </div>
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">

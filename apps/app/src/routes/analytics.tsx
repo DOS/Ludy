@@ -5,7 +5,7 @@
 // Sources + CSV metric import, and progressive-disclosure 4-tab navigation.
 // Zero separate coworker chat drawer (Vy-only conversational model, DESIGN.md section 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -152,6 +152,13 @@ export function AnalyticsOverviewPanel({
   );
 
   const seriesGroups = useMemo(() => groupSeriesByMetric(filteredSeries), [filteredSeries]);
+  const metricCurrencyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of seriesGroups) {
+      counts.set(group.metricKey, (counts.get(group.metricKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [seriesGroups]);
 
   const hasPrevious = previousData !== null;
   const previousComparisonLabel = hasPrevious
@@ -470,6 +477,7 @@ export function AnalyticsOverviewPanel({
                     label={metricLabel(group.metricKey)}
                     delta={delta}
                     hasPreviousBaseline={hasPrevious}
+                    showCurrencyBadge={(metricCurrencyCounts.get(group.metricKey) ?? 0) > 1}
                     comparisonLabel={previousComparisonLabel}
                     chartKind={chartKind}
                   />
@@ -859,9 +867,11 @@ export function AnalyticsSavedViewsEmpty({ onOpenOverview }: { onOpenOverview: (
 export function AnalyticsPage() {
   const t = useTranslations('analyticsPage');
   const { slug } = useParams({ strict: false }) as { slug?: string };
+  const location = useLocation();
   const analyticsPathnameRef = useRef<string | null>(
     typeof window !== 'undefined' ? window.location.pathname : null,
   );
+  const lastWrittenSearchRef = useRef<string | null>(null);
 
   const initialUrlState = useMemo(
     () => readAnalyticsUrlState(typeof window !== 'undefined' ? window.location.search : ''),
@@ -912,6 +922,7 @@ export function AnalyticsPage() {
       },
       window.location.search,
     );
+    lastWrittenSearchRef.current = nextSearch;
     if (nextSearch !== window.location.search) {
       window.history.replaceState(
         window.history.state,
@@ -921,6 +932,25 @@ export function AnalyticsPage() {
     }
   }, [activeTab, rangePreset, range.from, range.to, metricKeyFilter, viewMode]);
 
+  // Reconcile state when in-app navigation links point back to this route with a different query string.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!shouldSyncAnalyticsUrl(analyticsPathnameRef.current, location.pathname)) {
+      return;
+    }
+    const searchStr = location.searchStr ?? '';
+    if (lastWrittenSearchRef.current !== null && searchStr === lastWrittenSearchRef.current) {
+      return;
+    }
+    const next = readAnalyticsUrlState(searchStr, vietnamToday(new Date()));
+    lastWrittenSearchRef.current = searchStr;
+    setActiveTab(next.tab);
+    setRangePreset(next.preset);
+    setCustomRange({ from: next.from, to: next.to });
+    setMetricKeyFilter(next.metric);
+    setViewMode(next.view);
+  }, [location.pathname, location.searchStr]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
@@ -928,6 +958,7 @@ export function AnalyticsPage() {
         return;
       }
       const next = readAnalyticsUrlState(window.location.search, vietnamToday(new Date()));
+      lastWrittenSearchRef.current = window.location.search;
       setActiveTab(next.tab);
       setRangePreset(next.preset);
       setCustomRange({ from: next.from, to: next.to });
