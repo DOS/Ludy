@@ -1737,7 +1737,7 @@ export function InboxScreen({
                 {tn('budget')}
               </p>
             )}
-            {canWrite && showListContent && items.length > 0 && (
+            {canWrite && showListContent && items.length > 0 && selectedIds.size > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs" data-testid="inbox-selection-bar">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
@@ -1753,27 +1753,20 @@ export function InboxScreen({
                       setSelectedIds((prev) => selectVisibleIds(prev, items));
                     }}
                   >
-                    {selectedIds.size > 0
-                      ? ti('bulk.selectAll')
-                      : ti('bulk.selectVisible', { count: String(Math.min(items.length, CONVERSATION_BULK_MAX)) })}
+                    {ti('bulk.selectAll')}
                   </Button>
-                  {selectedIds.size > 0 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={bulkBusy}
-                      data-testid="inbox-bulk-clear-top"
-                      className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
-                      onClick={() => setSelectedIds(new Set())}
-                    >
-                      {ti('bulk.clear')}
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={bulkBusy}
+                    data-testid="inbox-bulk-clear-top"
+                    className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    {ti('bulk.clear')}
+                  </Button>
                 </div>
-                <span className="hidden text-subtle-foreground xl:inline" data-testid="inbox-shortcuts-hint">
-                  {ti('shortcutsHint')}
-                </span>
               </div>
             )}
           </div>

@@ -158,6 +158,10 @@ import {
   CONVERSATION_DRAFT_MESSAGES,
   CONVERSATION_OTHERS_MAX,
   CONVERSATION_OTHER_PREVIEW_CHARS,
+  clipConversationPostExcerpt,
+  resolveConversationPostPermalink,
+  safeConversationPostPermalink,
+  type ConversationPostContext,
   CONVERSATION_COMPOSING_EVERY_SECONDS,
   CONVERSATION_COMPOSING_SECONDS,
   zConversationComposing,
@@ -4658,6 +4662,79 @@ async function loadSavedReplyContext(
       };
 }
 
+// Loads optional original post excerpt and safe https: permalink for a comment_thread (#13677).
+// Strictly scoped by org_id + channel_connection_id + external_post_id; falls back safely for facebook_page when no canonical permalink is stored.
+async function loadConversationPostContext(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
+  args: {
+    kind: string;
+    provider: string;
+    channelConnectionId: string;
+    postId: string | null;
+  },
+): Promise<ConversationPostContext | null> {
+  if (args.kind !== 'comment_thread' || !args.postId) return null;
+  const postId = args.postId.trim();
+  if (postId === '') return null;
+
+  let excerpt: string | undefined;
+  let storedPermalink: string | null = null;
+
+  if (ctx.installed('social')) {
+    const variantRes = await sql<{ excerpt: string | null; external_url: string | null }>`
+      SELECT
+        pg_catalog.left(
+          CASE
+            WHEN v.content_frozen THEN COALESCE(NULLIF(pg_catalog.btrim(v.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(v.title, E' \t\r\n'), ''))
+            ELSE COALESCE(NULLIF(pg_catalog.btrim(v.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(p.body, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(v.title, E' \t\r\n'), ''), NULLIF(pg_catalog.btrim(p.title, E' \t\r\n'), ''))
+          END,
+          2000
+        ) AS excerpt,
+        v.external_url
+      FROM ludy_social.post_variant v
+      JOIN ludy_social.post p ON p.org_id = v.org_id AND p.id = v.post_id
+      WHERE v.org_id = ${ctx.orgId}::uuid
+        AND v.channel_connection_id = ${args.channelConnectionId}::uuid
+        AND v.external_post_id = ${postId}
+      ORDER BY (v.status = 'published') DESC, v.published_at DESC NULLS LAST, v.updated_at DESC, v.id DESC
+      LIMIT 1`.execute(ctx.trx);
+    const variant = variantRes.rows[0];
+    if (variant) {
+      excerpt = clipConversationPostExcerpt(variant.excerpt);
+      storedPermalink = safeConversationPostPermalink(variant.external_url);
+    }
+
+    if (!excerpt || !storedPermalink) {
+      const externalRes = await sql<{ excerpt: string | null; permalink: string | null }>`
+        SELECT
+          pg_catalog.left(pg_catalog.btrim(e.excerpt, E' \t\r\n'), 2000) AS excerpt,
+          e.permalink
+        FROM ludy_social.external_post e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.channel_connection_id = ${args.channelConnectionId}::uuid
+          AND e.external_post_id = ${postId}
+        LIMIT 1`.execute(ctx.trx);
+      const ext = externalRes.rows[0];
+      if (ext) {
+        if (!excerpt) excerpt = clipConversationPostExcerpt(ext.excerpt);
+        if (!storedPermalink) storedPermalink = safeConversationPostPermalink(ext.permalink);
+      }
+    }
+  }
+
+  const permalink = resolveConversationPostPermalink({
+    provider: args.provider,
+    postId,
+    storedPermalink,
+  });
+
+  if (!excerpt && !permalink) return null;
+  return {
+    ...(excerpt ? { excerpt } : {}),
+    ...(permalink ? { permalink } : {}),
+  };
+}
+
 export const conversationGet = defineQuery({
   name: 'kernel.conversation.get',
   input: zConversationGet,
@@ -4974,8 +5051,15 @@ export const conversationGet = defineQuery({
         authorAvatars[id] = info.avatarDataUrl;
       }
     }
+    const postContext = await loadConversationPostContext(ctx, {
+      kind: row.kind,
+      provider: row.provider,
+      channelConnectionId: row.channel_connection_id,
+      postId: row.external_post_id,
+    });
     return {
       conversation,
+      ...(postContext !== null ? { postContext } : {}),
       ...(Object.keys(authorAvatars).length > 0 ? { authorAvatars } : {}),
       ...(suppressionProposal !== null ? { suppressionProposal } : {}),
       others: otherRows.map((o) => ({
@@ -10820,6 +10904,8 @@ export interface DraftSource {
   messages: Array<{ from: 'customer' | 'business'; text: string }>;
   // The org's saved replies that answer the customer's last message, best first.
   savedReplies: Array<{ title: string; body: string }>;
+  // Optional read-only original post context for comment threads (#13677), treated as untrusted by ConversationWriter.
+  postContext?: ConversationPostContext | null;
 }
 
 // What the draft job reads for a requested draft: the end of its thread and the saved replies that fit. Null when there is nothing to draft (the draft was
@@ -10850,7 +10936,7 @@ export const conversationDraftSource = defineQuery({
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation as c')
       .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'c.org_id').onRef('i.id', '=', 'c.identity_id'))
-      .select(['c.last_seq', 'c.kind', 'i.display_name as customer_name'])
+      .select(['c.last_seq', 'c.kind', 'c.external_post_id', 'i.display_name as customer_name'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.id', '=', draft.conversation_id)
       .executeTakeFirst();
@@ -10877,6 +10963,12 @@ export const conversationDraftSource = defineQuery({
         : (rules?.replyMax ?? CONVERSATION_DRAFT_MAX);
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirst();
     const matched = lastCustomer ? matchSavedReplies(lastCustomer.text, await savedRepliesOf(ctx), 5) : [];
+    const postContext = await loadConversationPostContext(ctx, {
+      kind: conversation.kind,
+      provider: connection.provider,
+      channelConnectionId: draft.channel_connection_id,
+      postId: conversation.external_post_id,
+    });
     return {
       conversationId: draft.conversation_id,
       provider: connection.provider,
@@ -10885,6 +10977,7 @@ export const conversationDraftSource = defineQuery({
       orgName: tenant?.name ?? null,
       messages,
       savedReplies: matched.map((r) => ({ title: r.title, body: r.body })),
+      ...(postContext !== null ? { postContext } : {}),
     };
   },
 });
