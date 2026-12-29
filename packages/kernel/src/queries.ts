@@ -1549,14 +1549,6 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
     if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     if (!(await canReadUserAvatarFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
-  // Messenger attachments (#13802 Slice 2): never served via generic /api/files/:id or kernel.file.get;
-  // reads go exclusively through the channel-membership-gated /api/messenger/channels/:channelId/attachments/:fileId route.
-  if (file.source === 'messenger_attachment') {
-    const { rows: actorRows } = await sql<{ actor_type: string | null }>`SELECT ludy_kernel.ctx_actor_type() AS actor_type`.execute(ctx.trx);
-    if (actorRows[0]?.actor_type !== 'system' || file.erased_at !== null) {
-      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
-    }
-  }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
   const { original_deleted_at: _deleted, erased_at: _erased, ...rest } = file;

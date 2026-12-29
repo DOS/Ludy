@@ -505,6 +505,12 @@ export function projectTaskAttachmentKey(orgId: string, attachmentId: string): s
   return `projects/${orgId}/${attachmentId}`;
 }
 
+// Isolated Messenger attachment (#13802 Slice 2): bound 1:1 under messenger/<org_id>/<attachment_id>,
+// never content-addressed and never stored in ludy_kernel.file, avoiding cross-user/cross-module sha256 collisions.
+export function messengerAttachmentKey(orgId: string, attachmentId: string): string {
+  return `messenger/${orgId}/${attachmentId}`;
+}
+
 // Per-member Vy chat attachment (#13114, docs/plan/vy-chat-attachments.md): content-addressed under a dedicated
 // org-scoped prefix coworker/<org_id>/<sha256> so uploads never collide with ludy_kernel.file source isolation
 // (FILE_SOURCE_CONFLICT) and are never swept prematurely by sweepTmpBlobs().
@@ -542,7 +548,7 @@ export function isStagingKey(key: string): boolean {
   return /^staging\/[0-9a-f]{64}$/.test(key);
 }
 
-const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|coworker|mail|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
+const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|coworker|mail|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects|messenger)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
 // The keys a listing of each sweepable prefix returns.
 const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,

@@ -17,6 +17,7 @@ import {
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
+  type MessengerMessageView,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
   type PartnerDocumentRequestFulfillResult,
@@ -24475,7 +24476,25 @@ export function createRpcHandler(
         }),
       ),
       messageEdit: os.messenger.messageEdit.handler(messengerCommand('messenger.message.edit')),
-      messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
+      messageDelete: os.messenger.messageDelete.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const keysToDelete = await runtime
+            .query<string[]>('messenger.attachment.message_keys', { messageId: rest.messageId }, { actor, orgId })
+            .catch(() => [] as string[]);
+          const deleted = await runtime.execute<MessengerMessageView>('messenger.message.delete', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          if (deleted.deletedAt !== null && keysToDelete.length > 0 && store) {
+            for (const key of keysToDelete) {
+              await store.delete(key).catch(() => {});
+            }
+          }
+          return deleted;
+        }),
+      ),
       reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
       readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
       incomingWebhookList: os.messenger.incomingWebhookList.handler(messengerQuery('messenger.incoming_webhook.list')),

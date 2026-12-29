@@ -57,7 +57,7 @@ export const EXPORT_TABLES = {
   // Files of attendees-only meeting_minutes eSign envelopes and unattached member sign_document uploads stay out too (#3811).
   // PDPL-erased hr_evidence rows stay out permanently so filenames, hashes, and storage keys never leak in org exports (#13285).
   'kernel.file': {
-    from: "(SELECT f.* FROM ludy_kernel.file f WHERE f.source NOT IN ('meeting_audio', 'meeting_video', 'messenger_attachment') AND (f.source <> 'hr_evidence' OR f.erased_at IS NULL) AND ludy_sign.is_exportable_sign_file(f.org_id, f.id, f.source))",
+    from: "(SELECT f.* FROM ludy_kernel.file f WHERE f.source NOT IN ('meeting_audio', 'meeting_video') AND (f.source <> 'hr_evidence' OR f.erased_at IS NULL) AND ludy_sign.is_exportable_sign_file(f.org_id, f.id, f.source))",
     omit: [],
   },
   'kernel.inbound_message': { from: 'ludy_kernel.inbound_message', omit: [] },

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Self-contained PostgreSQL 17 security invariant suite for Messenger file/image attachments (#13802 Slice 2):
-// - Safe raster upload (EXIF stripped on JPEG) + attachment-only message + inline download headers
-// - Safe document upload (PDF) + attachment disposition + strict sandbox CSP, nosniff, private, no-store
-// - Blocks SVG, HTML, XHTML, XML, JS, CSS, spoofed MIME/extension payloads, and random binary (415)
+// Self-contained PostgreSQL 17 security invariant suite for isolated Messenger attachments (#13802 Slice 2):
+// - Uses ludy_messenger.message_attachment and messenger/<org_id>/<id> BlobStore namespace
+//   (never touches ludy_kernel.file: zero cross-user/cross-module sha256 collisions)
+// - Posting a PDF in chat first does NOT block/swallow the exact same PDF uploaded to Finance (ludy_kernel.file)
+// - Two different users can independently upload the exact same bytes in chat
+// - EXIF/APP1 metadata stripped on JPEG before hashing & storing
+// - Safe document upload (PDF) served as attachment disposition with CSP: default-src 'none'; sandbox, nosniff, private no-store
+// - Blocks SVG, HTML, XHTML, XML, JS, CSS, .vbs, .html\x00, .html., spoofed MIME, and random binary (415)
 // - Blocks oversized image (> 10 MiB) with JSON 413
-// - Enforces cross-org isolation (404), non-member private channel isolation (404),
-//   cross-channel attachment IDOR denial (404), and direct /api/files/:id bypass denial (404)
-// - Blocks viewer upload (403) and archived channel upload (409)
-// - Blocks cross-user file theft via messenger.message.send (403) and raw SQL trigger
-// - Message delete clears attachments (download returns 404 and Files tab no longer lists it)
+// - Enforces cross-org isolation (404), non-member private channel isolation (404), draft privacy (404),
+//   cross-channel attachment IDOR denial (404), viewer upload denial (403), and archived channel denial (409)
+// - Blocks cross-user draft theft (422 when hidden by RLS, 403 when visible) and raw SQL trigger tamper
+// - Deleting a draft removes both row & blob; deleting a message removes attachment rows & blobs and hides from Files tab
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -136,7 +139,7 @@ interface Account {
 
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
 
-suite('messenger attachments security invariants (#13802 Slice 2)', () => {
+suite('messenger isolated attachments security invariants (#13802 Slice 2)', () => {
   const dbName = `ludy_test_msg_att_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -262,6 +265,16 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     return { status: res.status, body, headers: res.headers };
   }
 
+  async function deleteDraftFromChannel(who: Account, slug: string, channelId: string, fileId: string) {
+    return app.request(`/api/messenger/channels/${channelId}/attachments/${fileId}`, {
+      method: 'DELETE',
+      headers: {
+        authorization: `Bearer ${await tokenFor(who)}`,
+        'x-ludy-org': slug,
+      },
+    });
+  }
+
   async function downloadFromChannel(who: Account, slug: string, channelId: string, fileId: string) {
     return app.request(`/api/messenger/channels/${channelId}/attachments/${fileId}`, {
       method: 'GET',
@@ -334,7 +347,7 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     }
   });
 
-  it('enforces upload validation, metadata stripping, membership/cross-org isolation, direct-read blocks, and delete cleanup', async () => {
+  it('isolates attachments from ludy_kernel.file, enforces RLS/MIME/EXIF/IDOR, and cleans blobs on draft/message delete', async () => {
     const owner = await signIn('owner');
     const member = await signIn('member');
     const viewer = await signIn('viewer');
@@ -349,7 +362,6 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     const ownerTok = await tokenFor(owner);
     const memberTok = await tokenFor(member);
     const viewerTok = await tokenFor(viewer);
-    const outsiderTok = await tokenFor(outsider);
 
     const pubRes = await rpc('messenger/channelCreate', ownerTok, { kind: 'public', name: 'General' }, orgA.slug);
     expect(pubRes.status).toBe(200);
@@ -364,13 +376,13 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     const archivedChannelId = String(archRes.body?.id);
     expect((await rpc('messenger/channelArchive', ownerTok, { channelId: archivedChannelId, archived: true }, orgA.slug)).status).toBe(200);
 
-    // 1. Viewer cannot upload (403); archived channel refuses upload (409); non-member cannot upload to private (404).
+    // 1. Viewer cannot upload (403); archived channel refuses upload (409); non-member private / cross-org denied (404).
     expect((await uploadToChannel(viewer, orgA.slug, publicChannelId, PNG_1X1, 'v.png', 'image/png')).status).toBe(403);
     expect((await uploadToChannel(owner, orgA.slug, archivedChannelId, PNG_1X1, 'a.png', 'image/png')).status).toBe(409);
     expect((await uploadToChannel(member, orgA.slug, privateChannelId, PNG_1X1, 'p.png', 'image/png')).status).toBe(404);
     expect((await uploadToChannel(outsider, orgB.slug, publicChannelId, PNG_1X1, 'o.png', 'image/png')).status).toBe(404);
 
-    // 2. Reject active/spoofed payloads (SVG, HTML, XHTML, XML, JS, CSS, spoofed .png with HTML) with 415.
+    // 2. Reject active/spoofed payloads (including .vbs, .html\x00, .html.) with 415.
     const badUploads: Array<[Uint8Array, string, string]> = [
       [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'x.svg', 'image/svg+xml'],
       [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'spoof.png', 'image/png'],
@@ -392,15 +404,20 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     // 3. Reject oversized raster image (> 10 MiB) with JSON 413.
     const bigImg = Buffer.alloc(MESSENGER_IMAGE_MAX_BYTES + 1024);
     PNG_1X1.copy(bigImg, 0);
-    const bigRes = await uploadToChannel(owner, orgA.slug, publicChannelId, bigImg, 'big.png', 'image/png');
-    expect(bigRes.status).toBe(413);
+    expect((await uploadToChannel(owner, orgA.slug, publicChannelId, bigImg, 'big.png', 'image/png')).status).toBe(413);
 
-    // 4. Upload JPEG with EXIF marker to private channel and attach as attachment-only message.
+    // 4. Draft upload to private channel, EXIF stripped, hidden from non-member until bound and after bound.
     const jpegRes = await uploadToChannel(owner, orgA.slug, privateChannelId, jpegWithExifMarker(), 'photo.jpg', 'image/jpeg');
     expect(jpegRes.status).toBe(201);
     const jpegFileId = String(jpegRes.body?.attachment?.fileId);
-    expect(jpegRes.body?.attachment?.contentType).toBe('image/jpeg');
+    const jpegKey = `messenger/${orgA.orgId}/${jpegFileId}`;
+    expect(blobs.has(jpegKey)).toBe(true);
+    expect(Buffer.from(blobs.get(jpegKey)!).includes(Buffer.from('MSG_EXIF_SECRET'))).toBe(false);
 
+    // Unattached draft is not downloadable yet (404).
+    expect((await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);
+
+    // Send attachment-only message in private channel.
     const sendPriv = await rpc(
       'messenger/messageSend',
       ownerTok,
@@ -410,26 +427,37 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
     expect(sendPriv.status).toBe(200);
     const privateMessageId = String(sendPriv.body?.message?.id);
 
-    // Stored bytes must not retain the EXIF marker (look up the exact stored file row by id).
-    const storedKey = await admin(async (client) => {
-      const { rows } = await client.query<{ storage_key: string }>(
-        'SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
-        [orgA.orgId, jpegFileId],
-      );
-      return rows[0]?.storage_key ?? '';
-    });
-    const storedBytes = blobs.get(storedKey);
-    expect(storedBytes).toBeDefined();
-    expect(Buffer.from(storedBytes!).includes(Buffer.from('MSG_EXIF_SECRET'))).toBe(false);
+    // Verify inline headers + strict sandbox CSP.
+    const dlPrivOwner = await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId);
+    expect(dlPrivOwner.status).toBe(200);
+    expect(dlPrivOwner.headers.get('content-type')).toBe('image/jpeg');
+    expect(dlPrivOwner.headers.get('content-disposition')).toMatch(/^inline;/);
+    expect(dlPrivOwner.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(dlPrivOwner.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(dlPrivOwner.headers.get('cache-control')).toBe('private, no-store');
 
-    // Direct SQL RLS check: non-member of private channel cannot read metadata from ludy_kernel.file.
-    const hiddenFileRows = await admin(async (client) => {
+    // Non-member, cross-org outsider, and cross-channel IDOR all return 404.
+    expect((await downloadFromChannel(member, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);
+    expect((await downloadFromChannel(outsider, orgB.slug, privateChannelId, jpegFileId)).status).toBe(404);
+    expect((await downloadFromChannel(owner, orgA.slug, publicChannelId, jpegFileId)).status).toBe(404);
+
+    // Hidden private-channel attachment cannot be stolen via messenger.message.send (422 under RLS).
+    const stealPrivate = await rpc(
+      'messenger/messageSend',
+      memberTok,
+      { channelId: publicChannelId, body: 'steal', attachmentFileIds: [jpegFileId] },
+      orgA.slug,
+    );
+    expect(stealPrivate.status).toBe(422);
+
+    // Direct SQL RLS check: non-member cannot read private-channel row in ludy_messenger.message_attachment.
+    const hiddenRows = await admin(async (client) => {
       await client.query('BEGIN');
       try {
         await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
         await enterUser(client, member.userId, orgA.orgId);
         const { rows } = await client.query(
-          'SELECT id FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+          'SELECT id FROM ludy_messenger.message_attachment WHERE org_id = $1::uuid AND id = $2::uuid',
           [orgA.orgId, jpegFileId],
         );
         await client.query('COMMIT');
@@ -439,90 +467,54 @@ suite('messenger attachments security invariants (#13802 Slice 2)', () => {
         throw err;
       }
     });
-    expect(hiddenFileRows).toEqual([]);
+    expect(hiddenRows).toEqual([]);
 
-    // Owner downloads inline JPEG with strict sandbox CSP + nosniff + private, no-store.
-    const dlPrivOwner = await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId);
-    expect(dlPrivOwner.status).toBe(200);
-    expect(dlPrivOwner.headers.get('content-type')).toBe('image/jpeg');
-    expect(dlPrivOwner.headers.get('content-disposition')).toMatch(/^inline;/);
-    expect(dlPrivOwner.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
-    expect(dlPrivOwner.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(dlPrivOwner.headers.get('cache-control')).toBe('private, no-store');
+    // 5. Same PDF uploaded independently by BOTH owner and member succeeds with zero sha256 collision,
+    //    AND ludy_kernel.file remains completely untouched (chat never swallows Finance/email documents).
+    const pdfOwner = await uploadToChannel(owner, orgA.slug, publicChannelId, PDF_BYTES, 'invoice-a.pdf', 'application/pdf');
+    expect(pdfOwner.status).toBe(201);
+    const pdfMember = await uploadToChannel(member, orgA.slug, publicChannelId, PDF_BYTES, 'invoice-b.pdf', 'application/pdf');
+    expect(pdfMember.status).toBe(201);
+    const pdfOwnerId = String(pdfOwner.body?.attachment?.fileId);
+    const pdfMemberId = String(pdfMember.body?.attachment?.fileId);
+    expect(pdfOwnerId).not.toBe(pdfMemberId);
 
-    // Non-member, cross-org outsider, cross-channel IDOR, and direct /api/files/:id bypass all return 404.
-    expect((await downloadFromChannel(member, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);
-    expect((await downloadFromChannel(outsider, orgB.slug, privateChannelId, jpegFileId)).status).toBe(404);
-    expect((await downloadFromChannel(owner, orgA.slug, publicChannelId, jpegFileId)).status).toBe(404);
-    expect(
-      (
-        await app.request(`/api/files/${jpegFileId}`, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${ownerTok}`, 'x-ludy-org': orgA.slug },
-        })
-      ).status,
-    ).toBe(404);
+    const kernelFileCount = await admin(async (client) => {
+      const { rows } = await client.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1::uuid',
+        [orgA.orgId],
+      );
+      return Number(rows[0]?.n ?? 0);
+    });
+    expect(kernelFileCount).toBe(0);
 
-    // Member cannot steal owner's fileId to attach into public channel (403).
-    const stealAttempt = await rpc(
-      'messenger/messageSend',
-      memberTok,
-      { channelId: publicChannelId, body: 'steal', attachmentFileIds: [jpegFileId] },
-      orgA.slug,
-    );
-    expect(stealAttempt.status).toBe(403);
-
-    // Direct SQL attack as ludy_app -> enterUser -> ludy_tenant RLS: member tries inserting a message referencing owner's fileId -> blocked by trigger.
-    await expect(
-      admin(async (client) => {
-        await client.query('BEGIN');
-        try {
-          await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
-          await enterUser(client, member.userId, orgA.orgId);
-          await client.query(
-            `INSERT INTO ludy_messenger.message (org_id, channel_id, sender_kind, author_user_id, body, attachments)
-             VALUES ($1::uuid, $2::uuid, 'user', $3::uuid, 'sql spoof', $4::jsonb)`,
-            [
-              orgA.orgId,
-              publicChannelId,
-              member.userId,
-              JSON.stringify([{ fileId: jpegFileId, filename: 'photo.jpg', contentType: 'image/jpeg', sizeBytes: 100 }]),
-            ],
-          );
-          await client.query('COMMIT');
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        }
-      }),
-    ).rejects.toThrow(/MESSENGER_ATTACHMENT_FORBIDDEN|MESSENGER_ATTACHMENT_INVALID/);
-
-    // 5. Upload PDF to public channel -> viewer can read it as attachment disposition; Files tab lists it.
-    const pdfRes = await uploadToChannel(member, orgA.slug, publicChannelId, PDF_BYTES, 'report.pdf', 'application/pdf');
-    expect(pdfRes.status).toBe(201);
-    const pdfFileId = String(pdfRes.body?.attachment?.fileId);
+    // Send owner's PDF to public channel, verify attachment disposition + Files tab listing.
     const sendPub = await rpc(
       'messenger/messageSend',
-      memberTok,
-      { channelId: publicChannelId, body: 'Report', attachmentFileIds: [pdfFileId] },
+      ownerTok,
+      { channelId: publicChannelId, body: 'Invoice', attachmentFileIds: [pdfOwnerId] },
       orgA.slug,
     );
     expect(sendPub.status).toBe(200);
-
-    const dlPubViewer = await downloadFromChannel(viewer, orgA.slug, publicChannelId, pdfFileId);
+    const dlPubViewer = await downloadFromChannel(viewer, orgA.slug, publicChannelId, pdfOwnerId);
     expect(dlPubViewer.status).toBe(200);
     expect(dlPubViewer.headers.get('content-disposition')).toMatch(/^attachment;/);
     expect(dlPubViewer.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
 
     const listPub = await rpc('messenger/attachmentList', viewerTok, { channelId: publicChannelId, limit: 20 }, orgA.slug);
     expect(listPub.status).toBe(200);
-    expect((listPub.body?.items as Array<any>).some((item) => item.fileId === pdfFileId)).toBe(true);
+    expect((listPub.body?.items as Array<any>).some((item) => item.fileId === pdfOwnerId)).toBe(true);
+    expect((await rpc('messenger/attachmentList', memberTok, { channelId: privateChannelId, limit: 20 }, orgA.slug)).status).toBe(404);
 
-    const listPrivAsMember = await rpc('messenger/attachmentList', memberTok, { channelId: privateChannelId, limit: 20 }, orgA.slug);
-    expect(listPrivAsMember.status).toBe(404);
+    // 6. Deleting an unattached draft removes both DB row and blob.
+    const memberDraftKey = `messenger/${orgA.orgId}/${pdfMemberId}`;
+    expect(blobs.has(memberDraftKey)).toBe(true);
+    expect((await deleteDraftFromChannel(member, orgA.slug, publicChannelId, pdfMemberId)).status).toBe(200);
+    expect(blobs.has(memberDraftKey)).toBe(false);
 
-    // 6. Deleting the private message clears attachments -> download returns 404 and Files tab is empty.
+    // 7. Deleting the private message removes attachment row, blob, download access, and Files tab entry.
     expect((await rpc('messenger/messageDelete', ownerTok, { messageId: privateMessageId }, orgA.slug)).status).toBe(200);
+    expect(blobs.has(jpegKey)).toBe(false);
     expect((await downloadFromChannel(owner, orgA.slug, privateChannelId, jpegFileId)).status).toBe(404);
     const listPrivAfter = await rpc('messenger/attachmentList', ownerTok, { channelId: privateChannelId, limit: 20 }, orgA.slug);
     expect(listPrivAfter.status).toBe(200);

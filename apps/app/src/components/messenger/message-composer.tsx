@@ -32,7 +32,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@ludy/
 import { cn } from '@ludy/ui/lib/utils';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import { errorMessage } from '../../lib/api.ts';
-import { extractClipboardFiles, uploadMessengerAttachment } from '../../lib/attachments.ts';
+import {
+  deleteMessengerDraftAttachment,
+  extractClipboardFiles,
+  uploadMessengerAttachment,
+} from '../../lib/attachments.ts';
 import { resolveMessengerVyStatus } from '../../lib/messenger.ts';
 import { toast } from '../../lib/toast.ts';
 import {
@@ -385,15 +389,22 @@ export function MessengerComposer({
 
   const handleRemoveDraftAttachment = useCallback(
     (id: string) => {
+      let draftToDelete: string | null = null;
       setDraftAttachments((prev) => {
         const target = prev.find((entry) => entry.id === id);
         if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
+        if (target?.status === 'ready' && target.uploaded) {
+          draftToDelete = target.uploaded.fileId;
+        }
         const next = prev.filter((entry) => entry.id !== id);
         reservedCountRef.current = next.length;
         return next;
       });
+      if (draftToDelete && channelId) {
+        void deleteMessengerDraftAttachment(channelId, draftToDelete, orgSlug).catch(() => {});
+      }
     },
-    [revokePreviewUrl],
+    [channelId, orgSlug, revokePreviewUrl],
   );
 
   const handlePaste = useCallback(

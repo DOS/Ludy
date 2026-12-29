@@ -818,6 +818,7 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/messenger/attachmentList'],
       ['POST', `/api/messenger/channels/${UUID}/attachments`],
       ['GET', `/api/messenger/channels/${UUID}/attachments/${UUID}`],
+      ['DELETE', `/api/messenger/channels/${UUID}/attachments/${UUID}`],
       ['POST', '/api/rpc/projects/comms/bookmarks/list'],
       ['POST', '/api/rpc/projects/comms/bookmarks/add'],
       ['POST', '/api/rpc/projects/comms/bookmarks/remove'],

@@ -52,7 +52,7 @@ import {
   type MessengerReadCursorView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { parseMessageAttachments } from './attachments.ts';
+import { loadMessageAttachmentsByMessageIds } from './attachments.ts';
 import {
   MESSENGER_COWORKER_ROLE_TITLES,
   detectCoworkerMentions,
@@ -230,7 +230,7 @@ interface MessageRow {
   body: string;
   mentions: unknown;
   mentions_vy: boolean;
-  attachments: unknown;
+  has_attachments: boolean;
   object_type: MessengerObjectType | null;
   object_id: string | null;
   approval_id: string | null;
@@ -252,7 +252,7 @@ const MESSAGE_COLUMNS = [
   'body',
   'mentions',
   'mentions_vy',
-  'attachments',
+  'has_attachments',
   'object_type',
   'object_id',
   'approval_id',
@@ -278,6 +278,7 @@ function toMessageView(
   row: MessageRow,
   reactions: MessengerReactionSummary[],
   approvalCard: MessengerApprovalCardView | null,
+  attachments: MessengerAttachmentView[] = [],
 ): MessengerMessageView {
   const coworkerKey = decodeCoworkerKey(row.sender_kind, row.app_name);
   return {
@@ -292,7 +293,7 @@ function toMessageView(
     body: row.body,
     mentions: parseMentions(row.mentions),
     mentionsVy: row.mentions_vy,
-    attachments: row.deleted_at ? [] : parseMessageAttachments(row.attachments),
+    attachments: row.deleted_at ? [] : attachments,
     objectType: row.object_type,
     objectId: row.object_id,
     approvalId: row.approval_id,
@@ -369,9 +370,10 @@ export const messengerMessageList = defineQuery({
     }
 
     const messageIds = pageRows.map((r) => r.id);
+    const attachmentMessageIds = pageRows.filter((r) => r.has_attachments && r.deleted_at === null).map((r) => r.id);
     const approvalIds = [...new Set(pageRows.map((r) => r.approval_id).filter((id): id is string => id !== null))];
 
-    const [reactionRows, proposalRows] = await Promise.all([
+    const [reactionRows, proposalRows, attachmentsByMessage] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_messenger.message_reaction')
         .select([
@@ -392,6 +394,7 @@ export const messengerMessageList = defineQuery({
             .where('id', 'in', approvalIds)
             .execute()
         : Promise.resolve([]),
+      loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, attachmentMessageIds),
     ]);
 
     const reactionsByMessage = new Map<string, MessengerReactionSummary[]>();
@@ -422,7 +425,7 @@ export const messengerMessageList = defineQuery({
     const items = pageRows.map((row) => {
       const reactions = reactionsByMessage.get(row.id) ?? [];
       const approvalCard = row.approval_id ? (approvalById.get(row.approval_id) ?? null) : null;
-      return toMessageView(row, reactions, approvalCard);
+      return toMessageView(row, reactions, approvalCard, attachmentsByMessage.get(row.id) ?? []);
     });
 
     return { items, nextCursor, hasMore };
@@ -460,7 +463,7 @@ export const messengerMessageGet = defineQuery({
       throw new DomainError('NOT_FOUND', 404, 'Message not found');
     }
 
-    const [reactionRows, proposalRow] = await Promise.all([
+    const [reactionRows, proposalRow, attachmentsByMessage] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_messenger.message_reaction')
         .select([
@@ -480,6 +483,9 @@ export const messengerMessageGet = defineQuery({
             .where('id', '=', row.approval_id)
             .executeTakeFirst()
         : Promise.resolve(undefined),
+      row.has_attachments && row.deleted_at === null
+        ? loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [row.id])
+        : Promise.resolve(new Map<string, MessengerAttachmentView[]>()),
     ]);
 
     const reactions: MessengerReactionSummary[] = reactionRows.map((r) => ({
@@ -497,7 +503,7 @@ export const messengerMessageGet = defineQuery({
         }
       : null;
 
-    return toMessageView(row, reactions, approvalCard);
+    return toMessageView(row, reactions, approvalCard, attachmentsByMessage.get(row.id) ?? []);
   },
 });
 
@@ -918,11 +924,14 @@ export const messengerMessageSend = defineCommand({
       'body',
       'mentions',
       'mentions_vy',
-      'attachments',
+      'has_attachments',
       'object_type',
       'object_id',
       'approval_id',
       'client_idempotency_key',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment', [
+      'message_id',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerMessageSendResult> => {
@@ -1025,41 +1034,41 @@ export const messengerMessageSend = defineCommand({
     }
     const attachments: MessengerAttachmentView[] = [];
     if (attachmentFileIds.length > 0) {
-      const fileRows = await ctx.trx
-        .selectFrom('ludy_kernel.file')
-        .select(['id', 'filename', 'content_type', 'size_bytes', 'source', 'created_by', 'erased_at', 'image_width', 'image_height'])
+      const attRows = await ctx.trx
+        .selectFrom('ludy_messenger.message_attachment')
+        .select(['id', 'channel_id', 'message_id', 'author_user_id', 'filename', 'content_type', 'size_bytes', 'image_width', 'image_height'])
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', attachmentFileIds)
+        .forUpdate()
         .execute();
-      if (fileRows.length !== attachmentFileIds.length) {
-        throw new DomainError('VALIDATION', 422, 'One or more attachments could not be found in this organization');
+      if (attRows.length !== attachmentFileIds.length) {
+        throw new DomainError('VALIDATION', 422, 'One or more draft attachments could not be found in this channel');
       }
-      const fileById = new Map(fileRows.map((row) => [row.id.toLowerCase(), row]));
+      const attById = new Map(attRows.map((r) => [r.id.toLowerCase(), r]));
       for (const fileId of attachmentFileIds) {
-        const file = fileById.get(fileId);
-        if (!file || file.source !== 'messenger_attachment' || file.erased_at !== null) {
-          throw new DomainError('VALIDATION', 422, 'One or more attachments are invalid for Messenger');
+        const att = attById.get(fileId);
+        if (!att || att.channel_id !== channel.id || att.message_id !== null) {
+          throw new DomainError('VALIDATION', 422, 'One or more attachments are already attached or belong to another channel');
         }
-        if (file.created_by !== userId) {
+        if (att.author_user_id !== userId) {
           throw new DomainError('FORBIDDEN', 403, 'You can only attach files that you uploaded');
         }
-        if (!(MESSENGER_ALLOWED_ATTACHMENT_TYPES as readonly string[]).includes(file.content_type)) {
+        if (!(MESSENGER_ALLOWED_ATTACHMENT_TYPES as readonly string[]).includes(att.content_type)) {
           throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'One or more attachments have an unsupported file type');
         }
-        const sizeBytes = Number(file.size_bytes);
-        const maxBytes = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(file.content_type)
+        const maxBytes = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(att.content_type)
           ? MESSENGER_IMAGE_MAX_BYTES
           : MESSENGER_DOC_MAX_BYTES;
-        if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxBytes) {
+        if (!Number.isSafeInteger(att.size_bytes) || att.size_bytes < 1 || att.size_bytes > maxBytes) {
           throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'One or more attachments exceed the size limit');
         }
         attachments.push({
-          fileId: file.id,
-          filename: file.filename,
-          contentType: file.content_type,
-          sizeBytes,
-          ...(file.image_width !== null && file.image_height !== null
-            ? { imageWidth: file.image_width, imageHeight: file.image_height }
+          fileId: att.id,
+          filename: att.filename,
+          contentType: att.content_type,
+          sizeBytes: att.size_bytes,
+          ...(att.image_width !== null && att.image_height !== null
+            ? { imageWidth: att.image_width, imageHeight: att.image_height }
             : {}),
         });
       }
@@ -1135,7 +1144,7 @@ export const messengerMessageSend = defineCommand({
         body: input.body,
         mentions: JSON.stringify(mentions),
         mentions_vy: mentionsVy,
-        attachments: JSON.stringify(attachments),
+        has_attachments: attachments.length > 0,
         object_type: input.objectType ?? null,
         object_id: input.objectId ?? null,
         approval_id: input.approvalId ?? null,
@@ -1157,6 +1166,22 @@ export const messengerMessageSend = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Message could not be recorded due to a concurrent write');
     }
     const row = inserted;
+
+    if (attachmentFileIds.length > 0) {
+      const bound = await ctx.trx
+        .updateTable('ludy_messenger.message_attachment')
+        .set({ message_id: row.id })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', attachmentFileIds)
+        .where('channel_id', '=', channel.id)
+        .where('message_id', 'is', null)
+        .where('author_user_id', '=', userId)
+        .returning('id')
+        .execute();
+      if (bound.length !== attachmentFileIds.length) {
+        throw new DomainError('CONFLICT', 409, 'One or more attachments could not be bound to this message');
+      }
+    }
 
     const selfUserIdLower = userId.toLowerCase();
     const notifyTargets = mentions.filter((mentionedUserId) => mentionedUserId !== selfUserIdLower);
@@ -1212,7 +1237,7 @@ export const messengerMessageSend = defineCommand({
     });
 
     return {
-      message: toMessageView(row, [], approvalCard),
+      message: toMessageView(row, [], approvalCard, attachments),
       deduplicated: false,
       vyDispatch: {
         status: vyStatus,
@@ -1367,6 +1392,22 @@ export const messengerMessageVyReply = defineCommand({
     }
     const row = inserted;
 
+    if (attachmentFileIds.length > 0) {
+      const bound = await ctx.trx
+        .updateTable('ludy_messenger.message_attachment')
+        .set({ message_id: row.id })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', attachmentFileIds)
+        .where('channel_id', '=', channel.id)
+        .where('message_id', 'is', null)
+        .where('author_user_id', '=', userId)
+        .returning('id')
+        .execute();
+      if (bound.length !== attachmentFileIds.length) {
+        throw new DomainError('CONFLICT', 409, 'One or more attachments could not be bound to this message');
+      }
+    }
+
     ctx.audit({
       channelId: channel.id,
       messageId: row.id,
@@ -1450,9 +1491,12 @@ export const messengerMessageDelete = defineCommand({
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'body',
       'app_card',
-      'attachments',
+      'has_attachments',
       'deleted_at',
       'updated_at',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message_attachment', [
+      'id',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerMessageView> => {
@@ -1489,12 +1533,17 @@ export const messengerMessageDelete = defineCommand({
     }
 
     const now = new Date();
+    await ctx.trx
+      .deleteFrom('ludy_messenger.message_attachment')
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', existing.id)
+      .execute();
     const updated = (await ctx.trx
       .updateTable('ludy_messenger.message')
       .set({
         body: '',
         app_card: null,
-        attachments: '[]',
+        has_attachments: false,
         deleted_at: now,
         updated_at: now,
       })
@@ -1686,7 +1735,6 @@ export const messengerMessageSystemPost = defineCommand({
       'body',
       'mentions',
       'mentions_vy',
-      'attachments',
       'object_type',
       'object_id',
       'client_idempotency_key',

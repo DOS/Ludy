@@ -210,3 +210,17 @@ export async function fetchMessengerAttachmentBlob(
   );
   return response.blob();
 }
+
+export async function deleteMessengerDraftAttachment(
+  channelId: string,
+  fileId: string,
+  orgSlug?: string | null,
+): Promise<void> {
+  await apiFetch(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      ...(orgSlug === undefined ? {} : { orgSlug }),
+    },
+  );
+}

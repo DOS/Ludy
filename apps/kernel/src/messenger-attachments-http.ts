@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Authenticated HTTP routes for Ludy Messenger file & image attachments (#13802 Slice 2):
-// - POST /api/messenger/channels/:channelId/attachments: participant-only upload scoped to a
-//   non-archived channel the caller can access. Enforces bodyLimit (JSON 413), magic-byte MIME
-//   sniffing + strict safe allowlist (blocks SVG/HTML/XML/XHTML/JS/CSS/spoofed payloads), EXIF/GPS/XMP
-//   metadata stripping on JPEG/PNG/WebP, 10 MiB image / 20 MiB document caps, and stores as isolated
-//   source 'messenger_attachment' in ludy_kernel.file.
+// Authenticated HTTP routes for isolated Ludy Messenger file & image attachments (#13802 Slice 2):
+// - POST /api/messenger/channels/:channelId/attachments: participant-only draft upload scoped to a
+//   non-archived channel the caller can access. Stores blobs under messenger/<org_id>/<attachmentId>
+//   (never touching ludy_kernel.file). Enforces bodyLimit (JSON 413), magic-byte MIME sniffing + strict
+//   allowlist, dangerous extension blocking, canonical safe extensions, and EXIF/GPS/XMP stripping.
+// - DELETE /api/messenger/channels/:channelId/attachments/:fileId: removes an unattached draft owned by caller.
 // - GET /api/messenger/channels/:channelId/attachments/:fileId: active-org + channel-membership-gated
-//   read verified to belong to a non-deleted message inside that exact channel, served with
-//   CSP default-src 'none'; sandbox, X-Content-Type-Options: nosniff, Cache-Control: private, no-store,
-//   and inline disposition strictly for verified safe raster images.
+//   read verified to belong to a message inside that exact channel, served with strict sandbox CSP,
+//   nosniff, private no-store, and inline disposition strictly for verified safe raster images.
+import { randomUUID } from 'node:crypto';
 import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import {
@@ -24,7 +24,7 @@ import type { MessengerAttachmentDownloadMeta } from '@ludy/mod-messenger';
 import {
   BlobNotFoundError,
   DomainError,
-  fileKey,
+  messengerAttachmentKey,
   sha256Hex,
   type BlobStore,
   type Runtime,
@@ -143,7 +143,6 @@ export function mountMessengerAttachmentRoutes(
     resolveOrg,
     assertUploadOrigin,
     admitUploadBytes,
-    putFile,
     readVerified,
     problem,
   } = deps;
@@ -245,40 +244,38 @@ export function mountMessengerAttachmentRoutes(
         const sanitizedFilename = forceCanonicalSafeFilename(rawName, contentType);
         const dims = isImage && contentType !== 'image/gif' ? imageSize(finalBytes, contentType) : null;
         const sha256 = sha256Hex(finalBytes);
-        const storageKey = fileKey(orgId, sha256);
+        const attachmentId = randomUUID();
+        const storageKey = messengerAttachmentKey(orgId, attachmentId);
 
-        await admitUploadBytes(user, orgId, finalBytes.byteLength, sha256);
-        const generation = await putFile(store, storageKey, finalBytes, contentType, sha256);
-        const ingested = await runtime.execute<{ fileId: string; duplicate: boolean }>(
-          'kernel.file.ingest',
-          {
-            filename: sanitizedFilename,
-            contentType,
-            sizeBytes: finalBytes.byteLength,
-            sha256,
-            storageKey,
-            generation,
-            source: 'messenger_attachment',
-            ...(dims ? { imageWidth: dims.width, imageHeight: dims.height } : {}),
-          },
-          { actor: actorOf(user), orgId },
-        );
+        // Per-org daily upload cap (no sha256: isolated table, not in ludy_kernel.file).
+        await admitUploadBytes(user, orgId, finalBytes.byteLength);
+        await store.put(storageKey, finalBytes, contentType);
 
-        // Return the authoritative stored metadata on duplicate re-uploads so the draft chip matches
-        // exactly what messengerMessageSend will persist in the message.
-        const attachment: MessengerAttachmentView = ingested.duplicate
-          ? await runtime.query<MessengerAttachmentView>(
-              'messenger.attachment.file_meta',
-              { fileId: ingested.fileId },
-              { actor: actorOf(user), orgId },
-            )
-          : {
-              fileId: ingested.fileId,
+        let attachment: MessengerAttachmentView;
+        try {
+          attachment = await runtime.execute<MessengerAttachmentView>(
+            'messenger.attachment.create',
+            {
+              attachmentId,
+              channelId,
               filename: sanitizedFilename,
               contentType,
               sizeBytes: finalBytes.byteLength,
+              sha256,
+              storageKey,
               ...(dims ? { imageWidth: dims.width, imageHeight: dims.height } : {}),
-            };
+            },
+            { actor: actorOf(user), orgId },
+          );
+        } catch (error) {
+          await store.delete(storageKey).catch((cleanupErr: unknown) => {
+            console.error(
+              '[messenger-attachments] failed to roll back uploaded blob',
+              cleanupErr instanceof Error ? cleanupErr.name : 'error',
+            );
+          });
+          throw error;
+        }
 
         c.header('cache-control', 'private, no-store');
         return c.json({ attachment }, 201);
@@ -289,6 +286,47 @@ export function mountMessengerAttachmentRoutes(
       }
     },
   );
+
+  app.delete('/api/messenger/channels/:channelId/attachments/:fileId', async (c) => {
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+          rule: 'extension_scope',
+        });
+      }
+      assertUploadOrigin(c);
+      if (!runtime.installed('messenger')) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Tin nhắn chưa được bật');
+      }
+      const parsedChannelId = zId.safeParse(c.req.param('channelId'));
+      const parsedFileId = zId.safeParse(c.req.param('fileId'));
+      if (!parsedChannelId.success || !parsedFileId.success) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp nháp');
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const result = await runtime.execute<{ deleted: boolean; storageKey: string | null }>(
+        'messenger.attachment.delete_draft',
+        {
+          channelId: parsedChannelId.data.toLowerCase(),
+          fileId: parsedFileId.data.toLowerCase(),
+        },
+        { actor: actorOf(user), orgId },
+      );
+      if (result.deleted && result.storageKey) {
+        await store.delete(result.storageKey).catch((cleanupErr: unknown) => {
+          console.error(
+            '[messenger-attachments] failed to delete draft blob',
+            cleanupErr instanceof Error ? cleanupErr.name : 'error',
+          );
+        });
+      }
+      c.header('cache-control', 'private, no-store');
+      return c.json({ deleted: result.deleted });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
 
   app.get('/api/messenger/channels/:channelId/attachments/:fileId', async (c) => {
     try {
@@ -328,7 +366,7 @@ export function mountMessengerAttachmentRoutes(
           store,
           {
             key: meta.storageKey,
-            generation: meta.generation,
+            generation: null,
             sha256: meta.sha256,
           },
           maxBytes,

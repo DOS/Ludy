@@ -2,7 +2,7 @@
 // kernel.file.archive.record (the entries of a ZIP, #314).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ACCEPTED_ARCHIVE_TYPES, MESSENGER_ALLOWED_ATTACHMENT_TYPES, MESSENGER_DOC_MAX_BYTES, MESSENGER_IMAGE_MAX_BYTES, MESSENGER_INLINE_IMAGE_TYPES, zId } from '@ludy/kernel-contract';
+import { ACCEPTED_ARCHIVE_TYPES, zId } from '@ludy/kernel-contract';
 import { DomainError, GENERATION_PATTERN, contentGeneration, fileKey, type CommandContext } from '@ludy/kernel-runtime';
 import { releaseOrgStorageReservation } from './billing-quotas.ts';
 
@@ -22,8 +22,7 @@ export const zIngestFile = z.object({
   // agreement: the signed agreement of an e-invoice correction (#2504), an evidence file, never sent to extraction.
   // expense_receipt: a standalone receipt attached to a TK 141 expense claim (#13193), never sent to extraction.
   // hr_evidence: HR certificate, training, and skill evidence (#13235), never sent to extraction.
-  // messenger_attachment: Messenger chat file/image attachment (#13802 Slice 2), never sent to extraction or direct /api/files/:id.
-  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence', 'messenger_attachment']),
+  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence']),
   // A video's duration, read by the server from the file (#409).
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
   // An image's size as shown, read by the server from its header (#636); both or neither.
@@ -44,7 +43,7 @@ const isDocumentSource = (source: string) => source === 'upload' || source === '
 const SIGN_FILE_SOURCES: readonly IngestFile['source'][] = ['sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx'];
 // Sources whose files are kept apart from every other use of the same bytes: eSign artifacts, the signed agreement of an invoice correction (#2504),
 // and HR evidence (#13235), which must never be an Inbox document (nor collide with agreements or other sources).
-const ISOLATED_FILE_SOURCES: readonly IngestFile['source'][] = [...SIGN_FILE_SOURCES, 'agreement', 'hr_evidence', 'messenger_attachment'];
+const ISOLATED_FILE_SOURCES: readonly IngestFile['source'][] = [...SIGN_FILE_SOURCES, 'agreement', 'hr_evidence'];
 const isIsolatedSource = (source: string): boolean => (ISOLATED_FILE_SOURCES as readonly string[]).includes(source);
 
 // A ZIP archive (#314): stored and recorded like a document, then opened by the worker instead of being read.
@@ -90,31 +89,6 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
     }
   }
-  if (input.source === 'messenger_attachment') {
-    if (ctx.actor.type === 'user' && ctx.actor.extension) {
-      throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
-    }
-    if (!(MESSENGER_ALLOWED_ATTACHMENT_TYPES as readonly string[]).includes(input.contentType)) {
-      throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'Loại tệp không được hỗ trợ trong Tin nhắn');
-    }
-    const maxBytes = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(input.contentType)
-      ? MESSENGER_IMAGE_MAX_BYTES
-      : MESSENGER_DOC_MAX_BYTES;
-    if (input.sizeBytes < 1 || input.sizeBytes > maxBytes) {
-      throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp đính kèm vượt quá dung lượng cho phép');
-    }
-    if (ctx.actor.type === 'user') {
-      const memberRow = await ctx.trx
-        .selectFrom('ludy_kernel.tenant_member')
-        .select('role')
-        .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', ctx.actor.userId)
-        .executeTakeFirst();
-      if (!memberRow || memberRow.role === 'viewer') {
-        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gửi tệp trong Tin nhắn');
-      }
-    }
-  }
   // The link to a mail is the receive path's alone: a member could otherwise name any mail of the org as the source of
   // their upload, and the Inbox would show that mail's sender next to it.
   if (input.inboundMessageId !== undefined && (ctx.actor.type !== 'system' || input.source !== 'email')) {
@@ -158,7 +132,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'created_by', 'original_deleted_at', 'erased_at', 'upload_entity_id', 'promoted_at'])
+      .select(['id', 'source', 'original_deleted_at', 'erased_at', 'upload_entity_id', 'promoted_at'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
@@ -171,10 +145,6 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // Isolated user_avatar files (#13783) never collide with direct uploads, social media, imports, or other purposes.
     if (existing.source === 'user_avatar' && input.source !== 'email') {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
-    }
-    // Isolated messenger_attachment files (#13802 Slice 2): never allow cross-user hijack or erased reuse.
-    if (input.source === 'messenger_attachment' && (existing.source !== 'messenger_attachment' || existing.erased_at !== null || existing.created_by !== createdBy)) {
-      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác hoặc thuộc người dùng khác; hãy dùng tệp khác');
     }
     // The original of a marketplace report deleted after 90 days (#2516, ADR-0045 point 8): the same bytes arriving again were stored under the same content-addressed key, so the original
     // is back. The marker is cleared so the file reads and downloads again, and the nightly run deletes this copy again; left set, the copy would be kept for ever.
