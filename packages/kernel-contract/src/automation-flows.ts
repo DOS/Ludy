@@ -75,6 +75,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'crm.deal.stale',
   'sign.envelope.expiring_soon',
   'sign.obligation.renewal_due',
+  'sign.installment.due',
   'finance.invoice.overdue',
   'finance.expense_budget.threshold_crossed',
   'finance.recurring_expense.due',

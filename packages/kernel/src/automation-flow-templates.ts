@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (21 one-click templates)
-// for Ludy Flows (#13534, #13754, #13796, #13795, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (22 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -689,6 +689,44 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: true },
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_installment_due_followup',
+    titleVi: 'Đợt thanh toán eSign đến hạn/quá hạn -> Tạo việc rà soát thu hồi',
+    titleEn: 'eSign installment due/overdue -> Create collection review task',
+    descriptionVi:
+      'Quét các đợt thanh toán hợp đồng eSign đến hạn trong 7 ngày hoặc quá hạn (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư) và tự động tạo đầu việc rà soát nội bộ (R1) kèm số tiền chính xác. Không bao giờ tự gửi email hoặc tin nhắn.',
+    descriptionEn:
+      'Scan pending or overdue eSign contract installments due within 7 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes) and create an R1 internal collection review task with exact decimal amounts. Never auto-sends emails or messages.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.installment.due',
+    triggerConfig: { withinDays: 7 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_collection_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát đợt thanh toán #{{trigger.installment.seq}} ({{trigger.installment.bucket}}, hạn {{trigger.installment.dueDate}})',
+          description:
+            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
         config: {
           kind: 'kernel.flow_notice',
         },

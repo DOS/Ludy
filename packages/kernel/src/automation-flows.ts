@@ -400,6 +400,28 @@ function contractDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd15' | 
   return 'd30';
 }
 
+function formatSignInstallmentAmount(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '0';
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite() || dec.lte(0)) return '0';
+    const fixed = dec.toFixed(4);
+    if (!fixed.includes('.')) return fixed;
+    return fixed.replace(/\.?0+$/, '') || '0';
+  } catch {
+    return '0';
+  }
+}
+
+function signInstallmentBucketOf(daysUntilDue: number): 'overdue' | 'd0' | 'd3' | 'd7' | 'd30' {
+  if (daysUntilDue < 0) return 'overdue';
+  if (daysUntilDue === 0) return 'd0';
+  if (daysUntilDue <= 3) return 'd3';
+  if (daysUntilDue <= 7) return 'd7';
+  return 'd30';
+}
+
 interface HrLifecycleSnapshotRow {
   employee_id: string;
   employment_id: string;
@@ -2790,6 +2812,81 @@ async function hydrateTriggerSnapshot(
       values['envelope.sourceKind'] = row.source_kind;
       values['envelope.confidential'] = false;
       values['envelope.isMultiDocument'] = docRows.length > 1;
+      return {
+        ok: true,
+        values,
+        recordEntityId: null,
+        confidential: false,
+      };
+    }
+
+    case 'sign.installment.due': {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for branch-scoped
+      // actors or entity-scoped flows (matching sign_ops_pulse).
+      if (!actorCtx.wholeOrg || flowLegalEntityId !== null) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const installmentId = ref.ids.installmentId ?? ref.recordId;
+      if (!installmentId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_sign.envelope_installment as ei')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+        )
+        .select([
+          'ei.id',
+          'ei.envelope_id',
+          'ei.seq',
+          'ei.amount',
+          'ei.currency',
+          'ei.due_date',
+          'ei.status',
+          'e.status as envelope_status',
+          'e.source_kind',
+          'e.retained_org_visible',
+        ])
+        .where('ei.org_id', '=', orgId)
+        .where('ei.id', '=', installmentId)
+        .executeTakeFirst();
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (
+        row.status !== 'pending' ||
+        !row.due_date ||
+        (row.envelope_status !== 'sent' &&
+          row.envelope_status !== 'in_progress' &&
+          row.envelope_status !== 'completed')
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly exclude confidential HR contracts, meeting minutes, private retained envelopes,
+      // and source kinds unsupported by sign.flow.propose_draft.
+      if (
+        row.source_kind === 'hr_contract' ||
+        row.source_kind === 'meeting_minutes' ||
+        row.retained_org_visible === false ||
+        !(SIGN_FLOW_ALLOWED_SOURCE_KINDS as readonly string[]).includes(row.source_kind)
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dueDateIso = normalizeSqlDateIso(row.due_date);
+      const todayVn = vietnamDateIso(now);
+      const daysUntilDue = daysBetweenIsoDates(todayVn, dueDateIso);
+      if (daysUntilDue > 30) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const overdueDays = Math.max(0, -daysUntilDue);
+      const bucket = signInstallmentBucketOf(daysUntilDue);
+      values['installment.id'] = row.id;
+      values['installment.seq'] = row.seq;
+      values['installment.amount'] = formatSignInstallmentAmount(row.amount);
+      values['installment.currency'] = row.currency || 'VND';
+      values['installment.dueDate'] = dueDateIso;
+      values['installment.daysUntilDue'] = daysUntilDue;
+      values['installment.overdueDays'] = overdueDays;
+      values['installment.bucket'] = bucket;
+      values['envelope.id'] = row.envelope_id;
+      values['envelope.sourceKind'] = row.source_kind;
+      values['envelope.confidential'] = false;
       return {
         ok: true,
         values,
@@ -6992,6 +7089,87 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'sign.installment.due': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching sign.obligation.renewal_due and sign_ops_pulse).
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const withinDays =
+        typeof triggerConfig?.withinDays === 'number' &&
+        Number.isFinite(triggerConfig.withinDays) &&
+        triggerConfig.withinDays >= 0
+          ? Math.min(Math.floor(triggerConfig.withinDays), 30)
+          : 7;
+      const { rows } = await sql<{
+        id: string;
+        envelope_id: string;
+        seq: number;
+        amount: string;
+        currency: string;
+        due_date_iso: string;
+        days_until_due: number;
+        source_kind: string;
+      }>`
+        SELECT
+          ei.id,
+          ei.envelope_id,
+          ei.seq,
+          ei.amount::text AS amount,
+          ei.currency,
+          pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
+          (ei.due_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
+          e.source_kind
+        FROM ludy_sign.envelope_installment ei
+        JOIN ludy_sign.envelope e
+          ON e.org_id = ei.org_id AND e.id = ei.envelope_id
+        WHERE ei.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.org_app_on(ei.org_id, 'sign')
+          AND ei.status = 'pending'
+          AND ei.due_date IS NOT NULL
+          AND ei.due_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+          AND e.status IN ('sent', 'in_progress', 'completed')
+          AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND e.retained_org_visible IS DISTINCT FROM false
+        ORDER BY ei.due_date ASC, ei.seq ASC, ei.id ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const amount = formatSignInstallmentAmount(r.amount);
+        const currency = r.currency || 'VND';
+        const overdueDays = Math.max(0, -r.days_until_due);
+        const bucket = signInstallmentBucketOf(r.days_until_due);
+        return {
+          recordId: r.id,
+          values: {
+            'installment.id': r.id,
+            'installment.seq': r.seq,
+            'installment.amount': amount,
+            'installment.currency': currency,
+            'installment.dueDate': r.due_date_iso,
+            'installment.daysUntilDue': r.days_until_due,
+            'installment.overdueDays': overdueDays,
+            'installment.bucket': bucket,
+            'envelope.id': r.envelope_id,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+          },
+          summary: {
+            installmentId: r.id,
+            envelopeId: r.envelope_id,
+            seq: r.seq,
+            amount,
+            currency,
+            dueDate: r.due_date_iso,
+            daysUntilDue: r.days_until_due,
+            overdueDays,
+            bucket,
+            sourceKind: r.source_kind,
+          },
+        };
+      });
+    }
+
     default:
       return [];
   }
@@ -7459,6 +7637,32 @@ async function collectTriggerAiContext(
       facts['obligation.renewalNoticeDays'] = hydratedValues['obligation.renewalNoticeDays'];
     }
     sourceText = `Signed contract renewal due (${sourceKind}, bucket ${bucket}, ${String(daysLeft ?? 0)} days remaining).`;
+  } else if (
+    triggerEvent === 'sign.installment.due' &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Strictly sanitized non-confidential installment metadata only (zero counterparty name, email, or memo token).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const seq = hydratedValues['installment.seq'];
+    const amount = String(hydratedValues['installment.amount'] ?? '0');
+    const currency = String(hydratedValues['installment.currency'] ?? 'VND');
+    const dueDate = String(hydratedValues['installment.dueDate'] ?? '');
+    const bucket = String(hydratedValues['installment.bucket'] ?? 'd7');
+    const overdueDays = hydratedValues['installment.overdueDays'];
+    facts['envelope.sourceKind'] = sourceKind;
+    facts['installment.bucket'] = bucket;
+    facts['installment.amount'] = amount;
+    facts['installment.currency'] = currency;
+    if (dueDate) facts['installment.dueDate'] = dueDate;
+    if (typeof seq === 'number' && Number.isFinite(seq)) {
+      facts['installment.seq'] = seq;
+    }
+    if (typeof overdueDays === 'number' && Number.isFinite(overdueDays)) {
+      facts['installment.overdueDays'] = overdueDays;
+    }
+    sourceText = `Signed contract installment #${String(seq ?? 1)} due (${sourceKind}, bucket ${bucket}, amount ${amount} ${currency}, due ${dueDate}, overdue ${String(overdueDays ?? 0)} days).`;
   }
 
   return { sourceText, facts, sourceMessageSeq };
@@ -8771,6 +8975,101 @@ export const flowScheduleCandidates = defineCommand({
               expiryDate: ob.expiry_date_iso,
               daysUntilRenewal,
               bucket: ob.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'sign.installment.due': {
+        // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+        // flows or branch-scoped acting users (matching sign_ops_pulse).
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (!actorCtx || !actorCtx.activeMember || !actorCtx.accountActive || !actorCtx.wholeOrg) {
+          break;
+        }
+        const withinDays =
+          typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 0
+            ? Math.min(Math.floor(cfg.withinDays), 30)
+            : 7;
+        const keyPrefix = `sched:${flow.id}:installment:`;
+        // Scan pending/overdue installments on active or completed non-confidential envelopes.
+        // Deduplicated idempotently per (flow_id, installment_id, due_date, bucket).
+        const { rows: installments } = await sql<{
+          id: string;
+          envelope_id: string;
+          seq: number;
+          amount: string;
+          currency: string;
+          due_date_iso: string;
+          due_key: string;
+          days_until_due: number;
+          bucket: string;
+        }>`
+          WITH eligible AS (
+            SELECT
+              ei.id,
+              ei.envelope_id,
+              ei.seq,
+              ei.amount::text AS amount,
+              ei.currency,
+              pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
+              pg_catalog.to_char(ei.due_date, 'YYYYMMDD') AS due_key,
+              (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
+              CASE
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) < 0 THEN 'overdue'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) = 0 THEN 'd0'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 3 THEN 'd3'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                ELSE 'd30'
+              END AS bucket
+            FROM ludy_sign.envelope_installment ei
+            JOIN ludy_sign.envelope e
+              ON e.org_id = ei.org_id AND e.id = ei.envelope_id
+            WHERE ei.org_id = ${ctx.orgId}::uuid
+              AND ludy_kernel.org_app_on(ei.org_id, 'sign')
+              AND ei.status = 'pending'
+              AND ei.due_date IS NOT NULL
+              AND ei.due_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND e.status IN ('sent', 'in_progress', 'completed')
+              AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+          )
+          SELECT el.id, el.envelope_id, el.seq, el.amount, el.currency, el.due_date_iso, el.due_key, el.days_until_due, el.bucket
+          FROM eligible el
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.due_key || ':' || el.bucket
+          )
+          ORDER BY el.days_until_due ASC, el.seq ASC, el.id ASC
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
+        for (const inst of installments) {
+          const overdueDays = Math.max(0, -inst.days_until_due);
+          const idempotencyKey = `${keyPrefix}${inst.id}:${inst.due_key}:${inst.bucket}`;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.installment.due',
+            idempotencyKey,
+            rawPayload: {
+              installmentId: inst.id,
+              envelopeId: inst.envelope_id,
+              seq: inst.seq,
+              amount: formatSignInstallmentAmount(inst.amount),
+              currency: inst.currency || 'VND',
+              dueDate: inst.due_date_iso,
+              daysUntilDue: inst.days_until_due,
+              overdueDays,
+              bucket: inst.bucket,
             },
           });
         }

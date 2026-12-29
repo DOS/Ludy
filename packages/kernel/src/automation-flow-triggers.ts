@@ -125,6 +125,23 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.isMultiDocument': { kind: 'boolean' },
     },
   },
+  'sign.installment.due': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'installment.id': { kind: 'string' },
+      'installment.seq': { kind: 'number' },
+      'installment.amount': { kind: 'decimal' },
+      'installment.currency': { kind: 'string' },
+      'installment.dueDate': { kind: 'string' },
+      'installment.daysUntilDue': { kind: 'number' },
+      'installment.overdueDays': { kind: 'number' },
+      'installment.bucket': { kind: 'string' },
+      'envelope.id': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+    },
+  },
   'finance.payment_collection.received': {
     module: 'finance',
     confidential: false,
@@ -479,6 +496,23 @@ export function normalizeTriggerEvent(
         recordId: obligationId,
         ids: { obligationId, envelopeId },
         scalars: { expiryDate, bucket, daysUntilRenewal },
+      };
+    }
+    case 'sign.installment.due': {
+      const installmentId = readUuid(rawPayload, 'installmentId', 'installment_id');
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const seq = readNum(rawPayload, 'seq');
+      const amount = readStr(rawPayload, 'amount');
+      const currency = readStr(rawPayload, 'currency');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const bucket = readStr(rawPayload, 'bucket');
+      const daysUntilDue = readNum(rawPayload, 'daysUntilDue', 'days_until_due');
+      const overdueDays = readNum(rawPayload, 'overdueDays', 'overdue_days');
+      return {
+        eventType,
+        recordId: installmentId,
+        ids: { installmentId, envelopeId },
+        scalars: { seq, amount, currency, dueDate, bucket, daysUntilDue, overdueDays },
       };
     }
     case 'finance.payment_collection.received': {

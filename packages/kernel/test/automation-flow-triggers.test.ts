@@ -429,3 +429,74 @@ describe('Wave 38-2 bank import & GDT portal list triggers (#13795)', () => {
     expect(portalTpl!.triggerEvent).toBe('finance.portal_list.recorded');
   });
 });
+
+describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', () => {
+  const INST_ID = '00000000-0000-4000-8000-000000000071';
+  const ENV_ID = '00000000-0000-4000-8000-000000000072';
+
+  it('normalizes sign.installment.due with decimal string amount and zero PII', () => {
+    const res = normalizeTriggerEvent('sign.installment.due', {
+      installment_id: INST_ID,
+      envelope_id: ENV_ID,
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      due_date: '2026-12-25',
+      days_until_due: -4,
+      overdue_days: 4,
+      bucket: 'overdue',
+      signerName: 'SECRET-PII-NAME',
+      memoToken: 'CK-SECRET99',
+    });
+    expect(res.recordId).toBe(INST_ID);
+    expect(res.ids).toEqual({
+      installmentId: INST_ID,
+      envelopeId: ENV_ID,
+    });
+    expect(res.scalars).toEqual({
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      dueDate: '2026-12-25',
+      bucket: 'overdue',
+      daysUntilDue: -4,
+      overdueDays: 4,
+    });
+    expect(typeof res.scalars.amount).toBe('string');
+    expect(JSON.stringify(res)).not.toContain('SECRET-PII-NAME');
+    expect(JSON.stringify(res)).not.toContain('CK-SECRET99');
+  });
+
+  it('declares decimal kind for installment.amount and zero PII fields in FLOW_TRIGGER_SPECS', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.installment.due'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+    expect(spec.fields['installment.amount']).toEqual({ kind: 'decimal' });
+    expect(spec.fields['installment.bucket']).toEqual({ kind: 'string' });
+    expect(spec.fields['installment.overdueDays']).toEqual({ kind: 'number' });
+    expect(spec.fields['envelope.sourceKind']).toEqual({ kind: 'string' });
+    expect(Object.keys(spec.fields).some((k) => /email|name|memo|bank/i.test(k))).toBe(false);
+  });
+
+  it('registers zero-setup R1 AI-off sign_installment_due_followup template without auto-send', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_installment_due_followup');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.installment.due');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+Ly/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.every((s) => s.kind === 'action')).toBe(true);
+  });
+});

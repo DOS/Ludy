@@ -3379,13 +3379,22 @@ async function executeRoutineDomainReadSql(
           counts: {
             sign_upcoming_renewals: 0,
             sign_pending_post_seal: 0,
+            sign_overdue_installments: 0,
+            sign_stuck_viewed_48h: 0,
           },
           summary:
-            'Vận hành ký kết: 0 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 0 hồ sơ sau niêm phong đang chờ xử lý',
+            'Vận hành ký kết: 0 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 0 hồ sơ sau niêm phong đang chờ xử lý, 0 đợt thanh toán quá hạn, 0 hồ sơ đã xem chưa ký quá 48 giờ',
           privateRead: false,
         };
       }
-      const { rows } = await sql<{ upcoming_renewals: string; pending_post_seal: string }>`
+      // Match modules/sign/src/pulse.ts (SIGN_STUCK_VIEWED_HOURS = 48) and modules/sign/src/installments.ts
+      // (pending with due_date < today in Asia/Ho_Chi_Minh on signed contracts).
+      const { rows } = await sql<{
+        upcoming_renewals: string;
+        pending_post_seal: string;
+        overdue_installments: string;
+        stuck_viewed_48h: string;
+      }>`
         SELECT
           (SELECT count(*)::text
              FROM ludy_sign.envelope_obligation o
@@ -3411,16 +3420,49 @@ async function executeRoutineDomainReadSql(
               AND e.seal_status = 'sealed'
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
               AND e.retained_org_visible IS DISTINCT FROM false
-              AND (s.ops_status IS NULL OR s.ops_status = 'pending')) AS pending_post_seal`.execute(trx);
+              AND (s.ops_status IS NULL OR s.ops_status = 'pending')) AS pending_post_seal,
+          (SELECT count(*)::text
+             FROM ludy_sign.envelope_installment ei
+             JOIN ludy_sign.envelope e
+               ON e.org_id = ei.org_id AND e.id = ei.envelope_id
+            WHERE ei.org_id = ${orgId}::uuid
+              AND ludy_kernel.org_app_on(ei.org_id, 'sign')
+              AND ei.status = 'pending'
+              AND ei.due_date IS NOT NULL
+              AND ei.due_date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND e.status = 'completed'
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false) AS overdue_installments,
+          (SELECT count(*)::text
+             FROM ludy_sign.envelope e
+            WHERE e.org_id = ${orgId}::uuid
+              AND ludy_kernel.org_app_on(e.org_id, 'sign')
+              AND e.status IN ('sent', 'in_progress')
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+              AND EXISTS (
+                SELECT 1
+                  FROM ludy_sign.signer st
+                 WHERE st.org_id = e.org_id
+                   AND st.envelope_id = e.id
+                   AND st.signer_role != 'cc'
+                   AND st.status = 'viewed'
+                   AND st.viewed_at IS NOT NULL
+                   AND st.viewed_at <= (pg_catalog.now() - interval '48 hours')
+              )) AS stuck_viewed_48h`.execute(trx);
       const upcomingRenewals = Number(rows[0]?.upcoming_renewals ?? 0);
       const pendingPostSeal = Number(rows[0]?.pending_post_seal ?? 0);
+      const overdueInstallments = Number(rows[0]?.overdue_installments ?? 0);
+      const stuckViewed48h = Number(rows[0]?.stuck_viewed_48h ?? 0);
       return {
-        recordsReadCount: upcomingRenewals + pendingPostSeal,
+        recordsReadCount: upcomingRenewals + pendingPostSeal + overdueInstallments + stuckViewed48h,
         counts: {
           sign_upcoming_renewals: upcomingRenewals,
           sign_pending_post_seal: pendingPostSeal,
+          sign_overdue_installments: overdueInstallments,
+          sign_stuck_viewed_48h: stuckViewed48h,
         },
-        summary: `Vận hành ký kết: ${upcomingRenewals} hợp đồng sắp đến hạn gia hạn (30 ngày tới), ${pendingPostSeal} hồ sơ sau niêm phong đang chờ xử lý`,
+        summary: `Vận hành ký kết: ${upcomingRenewals} hợp đồng sắp đến hạn gia hạn (30 ngày tới), ${pendingPostSeal} hồ sơ sau niêm phong đang chờ xử lý, ${overdueInstallments} đợt thanh toán quá hạn, ${stuckViewed48h} hồ sơ đã xem chưa ký quá 48 giờ`,
         privateRead: false,
       };
     }
