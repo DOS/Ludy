@@ -158,7 +158,7 @@ test('Slice 27: sealed contract 1-click handoff creates Ludy Project and kickoff
       await mobilePage.getByTestId('ceremony-consent-checkbox').click();
       await mobilePage.getByTestId('ceremony-submit-btn').click();
 
-      await expect(mobilePage.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 30_000 });
+      await expect(mobilePage.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 30_000 });
     } finally {
       await mobileCtx.close();
     }
