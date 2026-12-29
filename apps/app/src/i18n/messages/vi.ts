@@ -29068,6 +29068,13 @@ export const vi = {
         orders: 'Đơn hàng',
         deliveries: 'Giao hàng',
         deliveriesDetail: '{delivered} giao · {failed} thất bại',
+        support: 'Chăm sóc khách hàng',
+        supportDetail: '{inquiries} lượt khách nhắn · {answered} đã trả lời',
+        supportWaiting: '{count, number} khách còn chờ trả lời',
+        supportMedian: 'Thường trả lời sau {duration}',
+        supportMinutes: '{minutes, number} phút',
+        supportHours: '{hours, number} giờ',
+        supportHoursMinutes: '{hours, number} giờ {minutes, number} phút',
       },
       sources: {
         facebook_page: 'Facebook',

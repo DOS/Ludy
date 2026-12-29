@@ -287,6 +287,18 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
       { token: '88.000.000', field: 'orders.valueByCurrency', location: 'body' },
     ]);
 
+    // Customer care (#13654): the figures of `support` pass, and a wrong one is refused naming its field.
+    const withSupport = { ...salesSummary, figures: [...salesSummary.figures, '12', '10', '18'] };
+    expect(
+      checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Có 12 lượt khách nhắn, 10 lượt đã trả lời, thường sau 18 phút, còn 2 khách chờ trả lời.', withSupport).mismatched,
+    ).toEqual([]);
+    expect(checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Thường trả lời sau 77 phút.', withSupport).mismatched).toEqual([
+      { token: '77', field: 'support.medianReplyMinutes', location: 'body' },
+    ]);
+    expect(checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Còn 88 khách chờ trả lời.', withSupport).mismatched).toEqual([
+      { token: '88', field: 'support.waiting', location: 'body' },
+    ]);
+
     // B1 regression: bare years, date-shaped money, and unprefixed ratios must never smuggle fabricated numbers.
     for (const smuggled of [
       'Doanh thu 2026.000.000 VND.',

@@ -12,7 +12,9 @@
 //   3. Quotes sent, accepted, declined, and expired in the week (matching CRM Quotes screen definitions).
 //   4. Confirmed sales order count and total value as decimal strings per currency (never JS numbers for money).
 //   5. Non-reversed deliveries recorded in the week and failed shipments in the week.
-//   6. Current open deals grouped by pipeline stage (count + decimal money per currency) and the 5 largest stale
+//   6. Customer care: inquiries that started in the week, how many a person answered, the median minutes to that answer,
+//      and how many still wait (direct and email conversations the caller may read under RLS; counts only, #13654).
+//   7. Current open deals grouped by pipeline stage (count + decimal money per currency) and the 5 largest stale
 //      open deals (IDs, stageId, decimal amount, currency, closed reason enum, and sinceOn date only; zero PII).
 import { sql } from 'kysely';
 import {
@@ -87,6 +89,10 @@ export function collectSalesWeekFigures(summary: Omit<SalesWeekSummary, 'figures
   for (const total of Object.values(summary.orders.valueByCurrency)) add(total);
   add(summary.deliveries.delivered);
   add(summary.deliveries.failed);
+  add(summary.support.inquiries);
+  add(summary.support.answered);
+  add(summary.support.waiting);
+  if (summary.support.medianReplyMinutes !== null) add(summary.support.medianReplyMinutes);
 
   let openTotalCount = 0;
   const openTotalsByCurrency = new Map<string, ReturnType<typeof money>>();
@@ -431,6 +437,64 @@ export async function loadSalesWeekSummary(
     };
   });
 
+  // Query 7: Customer care. An inquiry is a customer message with no customer message between it and the last answer of a person
+  // (by seq, the order the inbox uses). An automatic reply or a failed send is no answer, and a message the customer removed or the
+  // org hid does not wait, as in the wake rules (packages/kernel engage-wake.ts). The times are the platform's (sent_at), so a thread
+  // imported later keeps its real reply time. Read off conversation_recent_idx (org_id, last_message_at), then
+  // conversation_message_seq_uq per thread; RLS on both tables limits a member to the channels they may read.
+  const supportRow = (
+    await sql<{ inquiries: number; answered: number; waiting: number; median_reply_minutes: number | null }>`
+      SELECT
+        pg_catalog.count(*)::int AS inquiries,
+        pg_catalog.count(a.sent_at)::int AS answered,
+        (pg_catalog.count(*) FILTER (WHERE a.sent_at IS NULL AND c.status = 'new'))::int AS waiting,
+        pg_catalog.round(
+          pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (
+            ORDER BY GREATEST(EXTRACT(EPOCH FROM (a.sent_at - m.sent_at))::double precision / 60, 0)
+          ) FILTER (WHERE a.sent_at IS NOT NULL)
+        )::int AS median_reply_minutes
+      FROM ludy_kernel.conversation c
+      JOIN ludy_kernel.conversation_message m
+        ON m.org_id = c.org_id
+       AND m.conversation_id = c.id
+      LEFT JOIN LATERAL (
+        SELECT p.direction
+        FROM ludy_kernel.conversation_message p
+        WHERE p.org_id = m.org_id
+          AND p.conversation_id = m.conversation_id
+          AND p.seq < m.seq
+          AND (
+            (p.direction = 'in' AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
+            OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state <> 'failed')
+          )
+        ORDER BY p.seq DESC
+        LIMIT 1
+      ) prev ON true
+      LEFT JOIN LATERAL (
+        SELECT o.sent_at
+        FROM ludy_kernel.conversation_message o
+        WHERE o.org_id = m.org_id
+          AND o.conversation_id = m.conversation_id
+          AND o.seq > m.seq
+          AND o.direction = 'out'
+          AND NOT o.is_auto_reply
+          AND o.send_state <> 'failed'
+        ORDER BY o.seq ASC
+        LIMIT 1
+      ) a ON true
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.kind IN ('direct', 'email')
+        AND c.intent IS DISTINCT FROM 'spam'
+        AND c.last_message_at >= ${fromInstant}::timestamptz
+        AND m.direction = 'in'
+        AND m.platform_removed_at IS NULL
+        AND m.hidden_at IS NULL
+        AND m.sent_at >= ${fromInstant}::timestamptz
+        AND m.sent_at < ${toInstant}::timestamptz
+        AND prev.direction IS DISTINCT FROM 'in'
+    `.execute(ctx.trx)
+  ).rows[0];
+
   const base: Omit<SalesWeekSummary, 'figures' | 'tainted'> = {
     weekStart,
     weekEnd,
@@ -450,6 +514,12 @@ export async function loadSalesWeekSummary(
     deliveries: {
       delivered: activityRow?.deliveries_done ?? 0,
       failed: activityRow?.deliveries_failed ?? 0,
+    },
+    support: {
+      inquiries: supportRow?.inquiries ?? 0,
+      answered: supportRow?.answered ?? 0,
+      waiting: supportRow?.waiting ?? 0,
+      medianReplyMinutes: supportRow?.median_reply_minutes ?? null,
     },
     openDealsByStage,
     staleDeals,

@@ -29039,6 +29039,13 @@ export const en = {
         orders: 'Orders',
         deliveries: 'Deliveries',
         deliveriesDetail: '{delivered} delivered · {failed} failed',
+        support: 'Customer care',
+        supportDetail: '{inquiries} inquiries · {answered} answered',
+        supportWaiting: '{count, plural, one {# customer} other {# customers}} still waiting for a reply',
+        supportMedian: 'Typical reply after {duration}',
+        supportMinutes: '{minutes, number} min',
+        supportHours: '{hours, number} h',
+        supportHoursMinutes: '{hours, number} h {minutes, number} min',
       },
       sources: {
         facebook_page: 'Facebook',

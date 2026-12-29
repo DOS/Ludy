@@ -137,6 +137,17 @@ export const zSalesWeekStaleDeal = z.strictObject({
 });
 export type SalesWeekStaleDeal = z.infer<typeof zSalesWeekStaleDeal>;
 
+// Customer care in the week (#13654), over the direct and email conversations the caller may read. An inquiry is a customer who
+// started waiting: the first message since a person last answered, so three messages in a row are one inquiry. `waiting` is what
+// nobody has answered yet and is still open in the inbox; `medianReplyMinutes` is null when nothing was answered.
+export const zSalesWeekSupport = z.strictObject({
+  inquiries: z.number().int().min(0),
+  answered: z.number().int().min(0),
+  waiting: z.number().int().min(0),
+  medianReplyMinutes: z.number().int().min(0).nullable(),
+});
+export type SalesWeekSupport = z.infer<typeof zSalesWeekSupport>;
+
 export const zSalesWeekSummary = z.strictObject({
   weekStart: zSalesWeekStart,
   weekEnd: z.string().regex(ISO_DATE_RE),
@@ -160,6 +171,7 @@ export const zSalesWeekSummary = z.strictObject({
     delivered: z.number().int().min(0),
     failed: z.number().int().min(0),
   }),
+  support: zSalesWeekSupport,
   openDealsByStage: z.array(zSalesWeekOpenStage),
   staleDeals: z.array(zSalesWeekStaleDeal).max(SALES_WEEK_STALE_LIMIT),
   figures: z.array(z.string()),

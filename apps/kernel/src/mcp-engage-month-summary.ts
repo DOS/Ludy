@@ -796,6 +796,10 @@ function inferSalesWeekField(
     if (isOrderCountToken && !hasRawMoneyUnit) return 'orders.count';
     return hasTokenMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
   }
+  if (/(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(afterClause)) return 'support.medianReplyMinutes';
+  if (/(?:chờ trả lời|cho tra loi|chưa trả lời|chua tra loi|unanswered|waiting)/iu.test(lower)) return 'support.waiting';
+  if (/(?:đã trả lời|da tra loi|answered|replied)/iu.test(lower)) return 'support.answered';
+  if (/(?:nhắn|nhan tin|hỏi|inquir)/iu.test(lower)) return 'support.inquiries';
   if (/(?:đang mở|dang mo|giai đoạn|giai doan|pipeline|open deal)/iu.test(lower)) return 'openDealsByStage';
   if (/(?:cơ hội mới|co hoi moi|cơ hội|co hoi|new deal|deal)/iu.test(lower)) return 'newDeals';
   if (/(?:liên hệ|lien he|khách mới|khach moi|khách hàng mới|khach hang moi|contact|lead)/iu.test(lower)) {

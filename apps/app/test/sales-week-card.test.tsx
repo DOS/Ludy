@@ -45,6 +45,7 @@ const SEEDED_SUMMARY: SalesWeekSummary = {
   quotes: { sent: 6, accepted: 2, declined: 1, expired: 1 },
   orders: { count: 2, valueByCurrency: { VND: '35000000' } },
   deliveries: { delivered: 3, failed: 1 },
+  support: { inquiries: 12, answered: 10, waiting: 2, medianReplyMinutes: 95 },
   openDealsByStage: [
     { stageId: '00000000-0000-4000-8000-000000000001', stageName: 'Báo giá', position: 3, count: 3, valueByCurrency: { VND: '45000000' } },
   ],
@@ -105,6 +106,7 @@ describe('SalesWeekCard (AI-off CRM "Tuần rồi" block, #8181)', () => {
       quotes: { sent: 0, accepted: 0, declined: 0, expired: 0 },
       orders: { count: 0, valueByCurrency: {} },
       deliveries: { delivered: 0, failed: 0 },
+      support: { inquiries: 0, answered: 0, waiting: 0, medianReplyMinutes: null },
       openDealsByStage: [],
       staleDeals: [],
       figures: ['0'],
@@ -113,6 +115,24 @@ describe('SalesWeekCard (AI-off CRM "Tuần rồi" block, #8181)', () => {
     const html = renderCard(empty, 'vi');
     expect(html).toContain('chưa có hoạt động bán hàng mới');
     expect(html).not.toContain('data-testid="sales-week-contacts"');
+  });
+
+  it('shows customer care: inquiries, answers, the typical reply time and who still waits (#13654)', () => {
+    const vi = renderCard(SEEDED_SUMMARY, 'vi');
+    expect(vi).toContain('Chăm sóc khách hàng');
+    expect(vi).toContain('12 lượt khách nhắn · 10 đã trả lời');
+    expect(vi).toContain('Thường trả lời sau 1 giờ 35 phút · 2 khách còn chờ trả lời');
+    const one = renderCard({ ...SEEDED_SUMMARY, support: { inquiries: 1, answered: 0, waiting: 1, medianReplyMinutes: null } }, 'en');
+    expect(one).toContain('1 customer still waiting for a reply');
+    expect(one).not.toContain('Typical reply after');
+    const exact = renderCard({ ...SEEDED_SUMMARY, support: { inquiries: 1, answered: 1, waiting: 0, medianReplyMinutes: 120 } }, 'en');
+    expect(exact).toContain('Typical reply after 2 h');
+    expect(exact).not.toContain('still waiting');
+  });
+
+  it('leaves customer care out when nobody wrote or the member reads no channel', () => {
+    const html = renderCard({ ...SEEDED_SUMMARY, support: { inquiries: 0, answered: 0, waiting: 0, medianReplyMinutes: null } }, 'vi');
+    expect(html).not.toContain('data-testid="sales-week-support"');
   });
 
   it('uses org baseCurrency for zero-order fallback and USD stage totals in Global Mode (#11193)', () => {
