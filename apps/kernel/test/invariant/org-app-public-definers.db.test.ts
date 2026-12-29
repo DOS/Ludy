@@ -201,42 +201,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
   // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
-  // #13619 (Epic #13392 Slice 3, Step 0, ADR-0049): sealed-context definers for short-lived post-meeting summary email previews (graduated to EXEMPT in Step 1).
-  [
-    'ludy_meetings.is_briefing_morning_mail(uuid,uuid)',
-    'sealed-context boolean RLS helper restricting calendar_agenda member_briefing reads strictly to live meetings.morning mails (so meetings.summary_ready mail renders read zero calendar_agenda rows); returns boolean only (#13619)',
-    { reason: '#13619 (Slice 3 morning-mail guard on calendar_agenda_read RLS, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.is_briefing_summary_preview_reader(uuid,uuid,uuid,uuid,boolean,uuid)',
-    'sealed-context boolean RLS helper for ludy_meetings.summary_mail_preview inside member_briefing (verifies ludy_worker, active org/member, live meetings.summary_ready mail_message bound to meeting/run/recipient, and recorder or opted-in internal meeting_reader membership); returns boolean only (#13619)',
-    { reason: '#13619 (Slice 3 sealed post-meeting summary mail preview RLS helper, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.summary_mail_preview_clear(uuid)',
-    'ADR-0053 keeping duty clearing ludy_meetings.summary_mail_preview rows for ctx_org_id on redaction, draft purge, or delete (requires ctx_org_id and system actor or meeting recorder); returns integer count only (#13619)',
-    { reason: '#13619 (Slice 3 post-meeting summary mail preview clear definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.summary_mail_preview_counts()',
-    'sealed-context PDPL personal-data finder count definer for ludy_meetings.summary_mail_preview (requires ctx_org_id, ctx_user_id, owner/admin); returns per-member counts only, never text (#13619)',
-    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL counts definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.summary_mail_preview_erase(text,text)',
-    'ADR-0053 keeping duty erasing matching ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619)',
-    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL erase definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.summary_mail_preview_erase_for(text,text,uuid[],boolean,uuid[])',
-    'ADR-0053 keeping duty erasing scoped ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619)',
-    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL scoped erase definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_meetings.summary_mail_preview_upsert(uuid,uuid,uuid,uuid,text,boolean,text,jsonb,jsonb,timestamp with time zone)',
-    'sealed-context definer writing bounded 36h post-meeting summary preview rows for active org/meetings app and active non-viewer meeting recorder (refuses member_briefing; requires worker system actor or recorder user actor); returns void (#13619)',
-    { reason: '#13619 (Slice 3 post-meeting summary mail preview upsert definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
+  // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): all 7 ludy_meetings sealed-context summary email preview definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -869,6 +834,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.hooks_drop_all()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.is_agent_meeting_reader(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_briefing_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_briefing_morning_mail(uuid,uuid)', 'sealed-context boolean RLS helper restricting calendar_agenda member_briefing reads strictly to live meetings.morning mails (so meetings.summary_ready mail renders read zero calendar_agenda rows); returns boolean only (#13619, graduated from Step 0 #13629)'],
+  ['ludy_meetings.is_briefing_summary_preview_reader(uuid,uuid,uuid,uuid,boolean,uuid)', 'sealed-context boolean RLS helper for ludy_meetings.summary_mail_preview inside member_briefing (verifies ludy_worker, active org/member, live meetings.summary_ready mail_message bound to meeting/run/recipient, and recorder or opted-in internal meeting_reader membership); returns boolean only (#13619, graduated from Step 0 #13629)'],
   ['ludy_meetings.is_briefing_vy_lines_enabled(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)', 'sealed-context boolean definer for the member catalog (asks ctx_org_id and ctx_mcp_member_id, recorder or attendee of the meeting only); only a read policy of the member catalog reaches it, after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_meetings.is_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -901,6 +868,11 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.procedure_notes_own_count(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); counts the recorder\'s own notes and to-dos made from the meeting, no text; only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact before the delete (#7693)'],
   ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.summary_mail_preview_clear(uuid)', 'ADR-0053 keeping duty clearing ludy_meetings.summary_mail_preview rows for ctx_org_id on redaction, draft purge, or delete (requires ctx_org_id and system actor or meeting recorder); returns integer count only (#13619, graduated from Step 0 #13629)'],
+  ['ludy_meetings.summary_mail_preview_counts()', 'sealed-context PDPL personal-data finder count definer for ludy_meetings.summary_mail_preview (requires ctx_org_id, ctx_user_id, owner/admin); returns per-member counts only, never text (#13619, graduated from Step 0 #13629)'],
+  ['ludy_meetings.summary_mail_preview_erase(text,text)', 'ADR-0053 keeping duty erasing matching ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619, graduated from Step 0 #13629)'],
+  ['ludy_meetings.summary_mail_preview_erase_for(text,text,uuid[],boolean,uuid[])', 'ADR-0053 keeping duty erasing scoped ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619, graduated from Step 0 #13629)'],
+  ['ludy_meetings.summary_mail_preview_upsert(uuid,uuid,uuid,uuid,text,boolean,text,jsonb,jsonb,timestamp with time zone)', 'sealed-context definer writing bounded 36h post-meeting summary preview rows for active org/meetings app and active non-viewer meeting recorder (refuses member_briefing/member_vy/agent; requires worker system actor or recorder user actor); returns boolean (#13619, graduated from Step 0 #13629)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.personal_erase_note_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.personal_erase_notebook_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

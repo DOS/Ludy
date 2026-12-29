@@ -551,7 +551,9 @@ describe('summary-ready.ts hardening (#11425)', () => {
     const payload = h.mailInserts[0]!.payload;
     expect(payload).not.toBeNull();
     expect(zSummaryReadyMail.safeParse(payload).success).toBe(true);
-    expect(Object.keys(payload!).sort()).toEqual(['lang', 'org', 'path']);
+    expect(Object.keys(payload!).sort()).toEqual(['lang', 'org', 'path', 'recipientUserId', 'runId']);
+    expect(payload!.runId).toBe(RUN_LOWER);
+    expect(payload!.recipientUserId).toBe(RECORDER_LOWER);
     expect(payload!.path).toBe(`/acme-vn/meetings/${MEETING_LOWER}`);
     expect(LONE_SURROGATE_RE.test(String(payload!.org))).toBe(false);
     expect(UNSAFE_ORG_RE.test(String(payload!.org))).toBe(false);

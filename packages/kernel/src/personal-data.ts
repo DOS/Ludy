@@ -1618,6 +1618,27 @@ export const PERSONAL_DATA_COLUMNS = {
     privateRows: 'always',
     reason: 'Short-lived Vy daily briefing prep lines of each member (auto-expire within 36 hours): held privately for that member, deleted on meeting delete, member removal, retention purge, archive shred, org purge, or personal-data erasure',
   },
+  // Short-lived 36h post-meeting AI summary email previews (#13619, ADR-0049): held privately for render-time sealed delivery.
+  // No finder reads them; counts per org are reported via summary_mail_preview_counts(), matching rows are erased via
+  // summary_mail_preview_erase_for(), and rows cascade on expiry, redaction, meeting deletion, member removal, draft/text purge, and org purge.
+  'ludy_meetings.summary_mail_preview.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    privateRows: 'always',
+    reason: 'Short-lived post-meeting AI summary preview text held for at most 36 hours for sealed mail rendering: deleted on expiry, redaction, meeting delete, member removal, draft/text purge, org purge, or personal-data erasure',
+  },
+  'ludy_meetings.summary_mail_preview.decisions': {
+    kind: 'free_text',
+    handling: 'erase',
+    privateRows: 'always',
+    reason: 'Short-lived post-meeting AI summary preview decisions held for at most 36 hours for sealed mail rendering: deleted on expiry, redaction, meeting delete, member removal, draft/text purge, org purge, or personal-data erasure',
+  },
+  'ludy_meetings.summary_mail_preview.action_items': {
+    kind: 'free_text',
+    handling: 'erase',
+    privateRows: 'always',
+    reason: 'Short-lived post-meeting AI summary preview action items held for at most 36 hours for sealed mail rendering: deleted on expiry, redaction, meeting delete, member removal, draft/text purge, org purge, or personal-data erasure',
+  },
   // Pre-meeting facts draft of a member for an event or booking tied to a contact (#4991 PM1): held privately for that member alone,
   // erased via ludy_meetings.meeting_brief_draft_erase() when matching the probe text or a matched contact, and cascaded on contact delete,
   // member removal, meeting deletion, and org purge.
@@ -6799,6 +6820,8 @@ export const MEMBER_TRANSLATION_REASON =
   "Machine translations of meetings (the row count is all of the organization's, not this person's) are held privately for the member who asked and cannot be read here; they go with their meeting, and 30 days after that member is removed";
 export const MEMBER_BRIEF_LINES_REASON =
   "Short-lived Vy daily briefing prep lines (the row count is all of the organization's, not this person's) are held privately for the opted-in member and cannot be read here; matching lines were erased, and remaining lines auto-expire within 36 hours, go with their meeting, and go when that member is removed";
+export const MEMBER_SUMMARY_MAIL_PREVIEW_REASON =
+  "Short-lived post-meeting summary email previews (the row count is all of the organization's, not this person's) are held privately for sealed mail rendering and cannot be read here; matching previews were erased, and remaining previews auto-expire within 36 hours, go with their meeting, and go when that recorder is removed";
 export const MEMBER_BRIEF_DRAFT_REASON =
   "Pre-meeting facts drafts (the row count is all of the organization's, not this person's) are held privately for each member and cannot be read here; drafts tied to matched contacts or mentioning the value were erased, and remaining drafts go when their contact or meeting is deleted or the member is removed";
 export function meetingMediaReason(kind: 'audio' | 'video', dates: readonly string[], hidden: number): string {
@@ -9998,6 +10021,21 @@ export const personalDataErase = defineCommand({
       throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
     }
     add('ludy_meetings.morning_brief_lines.lines', briefLinesErased);
+    const summaryPreviewsErased =
+      shortNumber && matchedPartyIds.length === 0
+        ? 0
+        : await meetingScan(ctx.trx, async () =>
+            Number(
+              (
+                await sql<{ erased: string }>`
+                  SELECT ludy_meetings.summary_mail_preview_erase_for(${probe.kind}, ${probeValue(probe)}, ${matchedPartySql}, ${!shortNumber}, ARRAY[]::uuid[])::text AS erased`.execute(ctx.trx)
+              ).rows[0]?.erased ?? 0,
+            ),
+          );
+    if (summaryPreviewsErased === null) {
+      throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Bản xem trước tóm tắt cuộc họp đang được cập nhật; hãy thử lại sau ít phút');
+    }
+    add('ludy_meetings.summary_mail_preview.summary', summaryPreviewsErased);
     const briefDraftsErased =
       shortNumber && matchedPartyIds.length === 0
         ? 0
@@ -10056,6 +10094,18 @@ export const personalDataErase = defineCommand({
         throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
       }
       add('ludy_meetings.morning_brief_lines.lines', meetingBriefLinesErased);
+      const meetingSummaryPreviewsErased = await meetingScan(ctx.trx, async () =>
+        Number(
+          (
+            await sql<{ erased: string }>`
+              SELECT ludy_meetings.summary_mail_preview_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${changedMeetingSql})::text AS erased`.execute(ctx.trx)
+          ).rows[0]?.erased ?? 0,
+        ),
+      );
+      if (meetingSummaryPreviewsErased === null) {
+        throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Bản xem trước tóm tắt cuộc họp đang được cập nhật; hãy thử lại sau ít phút');
+      }
+      add('ludy_meetings.summary_mail_preview.summary', meetingSummaryPreviewsErased);
     }
     // The recorders' rough notes (A5, #3163): the value is redacted in the notes of every recorder of the org (the org is the data controller and the owner's erasure is its authority, as it is for
     // the machine translations), and the changed notes are counted per recorder. A short number is left (as above) and counted below.
@@ -14822,6 +14872,16 @@ export const personalDataErase = defineCommand({
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(brief_lines), 0)::text AS n FROM ludy_meetings.morning_brief_lines_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );
     if (vyBriefLines > 0) kept.set('ludy_meetings.morning_brief_lines.lines', { column: 'ludy_meetings.morning_brief_lines.lines', rows: vyBriefLines, reason: MEMBER_BRIEF_LINES_REASON });
+    const summaryMailPreviews = Number(
+      (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(preview_rows), 0)::text AS n FROM ludy_meetings.summary_mail_preview_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
+    );
+    if (summaryMailPreviews > 0) {
+      kept.set('ludy_meetings.summary_mail_preview.summary', {
+        column: 'ludy_meetings.summary_mail_preview.summary',
+        rows: summaryMailPreviews,
+        reason: MEMBER_SUMMARY_MAIL_PREVIEW_REASON,
+      });
+    }
     const memberBriefDrafts = Number(
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(drafts), 0)::text AS n FROM ludy_meetings.meeting_brief_draft_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );

@@ -199,6 +199,7 @@ import {
   BRIEF_LINES_SWEEP_MAX_BATCHES,
   MEETINGS_BRIEF_DAILY_CRON,
   drainExpiredMorningBriefLines,
+  drainExpiredSummaryMailPreviews,
   runMeetingsBriefDailySweep,
   type MeetingsBriefWriter,
 } from './meetings-brief-daily.ts';
@@ -3807,6 +3808,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
         briefLinesPurged = drain.deleted;
         if (!drain.drained) console.warn(`[meetings-brief-purge] nightly run stopped at ${drain.batches} batches after deleting ${drain.deleted} expired rows: a backlog remains`);
+        const previewDrain = await drainExpiredSummaryMailPreviews(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
+        briefLinesPurged += previewDrain.deleted;
+        if (!previewDrain.drained) console.warn(`[meetings-summary-preview-purge] nightly run stopped at ${previewDrain.batches} batches after deleting ${previewDrain.deleted} expired rows: a backlog remains`);
       } catch (error) {
         failure ??= error;
       }
@@ -4021,6 +4025,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       try {
         const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_SWEEP_MAX_BATCHES });
         if (drain.deleted > 0) console.log(`[meetings-brief-purge] deleted ${drain.deleted} expired rows in ${drain.batches} batches${drain.drained ? '' : ', a backlog remains'}`);
+        const previewDrain = await drainExpiredSummaryMailPreviews(deps.workerDb, { maxBatches: BRIEF_LINES_SWEEP_MAX_BATCHES });
+        if (previewDrain.deleted > 0) {
+          console.log(`[meetings-summary-preview-purge] deleted ${previewDrain.deleted} expired rows in ${previewDrain.batches} batches${previewDrain.drained ? '' : ', a backlog remains'}`);
+        }
       } catch (error) {
         console.warn('[meetings-brief-purge] sweep purge failed', error instanceof Error ? error.name : 'error');
       }

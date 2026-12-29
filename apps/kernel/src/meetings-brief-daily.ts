@@ -173,11 +173,27 @@ export async function drainExpiredMorningBriefLines(workerDb: Db, options: { bat
   });
 }
 
+/** Deletes every expired 36h post-meeting summary email preview row in bounded batches (#13619). */
+export async function drainExpiredSummaryMailPreviews(workerDb: Db, options: { batchSize?: number; maxBatches?: number } = {}): Promise<BriefLinesDrain> {
+  return drainBatches((limit) => purgeExpiredSummaryMailPreviews(workerDb, limit), {
+    batchSize: options.batchSize ?? BRIEF_LINES_PURGE_BATCH,
+    maxBatches: options.maxBatches ?? BRIEF_LINES_NIGHTLY_MAX_BATCHES,
+  });
+}
+
 /** Deletes up to `limit` expired rows from ludy_meetings.morning_brief_lines via the worker-only definer. */
 export async function purgeExpiredMorningBriefLines(workerDb: Db, limit = 500): Promise<number> {
   const capped = Math.max(1, Math.min(Math.trunc(limit), 5000));
   const { rows } = await sql<{ deleted: number }>`
     SELECT ludy_meetings.morning_brief_lines_purge(${capped}::int) AS deleted`.execute(workerDb);
+  return Number(rows[0]?.deleted ?? 0);
+}
+
+/** Deletes up to `limit` expired rows from ludy_meetings.summary_mail_preview via the worker-only definer (#13619). */
+export async function purgeExpiredSummaryMailPreviews(workerDb: Db, limit = 500): Promise<number> {
+  const capped = Math.max(1, Math.min(Math.trunc(limit), 5000));
+  const { rows } = await sql<{ deleted: number }>`
+    SELECT ludy_meetings.summary_mail_preview_purge(${capped}::int) AS deleted`.execute(workerDb);
   return Number(rows[0]?.deleted ?? 0);
 }
 

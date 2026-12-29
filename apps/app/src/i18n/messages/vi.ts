@@ -4942,6 +4942,15 @@ export const vi = {
     },
   },
   notifications: {
+    summaryMail: {
+      title: 'Email tóm tắt sau cuộc họp',
+      hint: 'Mặc định chỉ người ghi nhận email. Bật để gửi đồng nghiệp dùng email tên miền công ty (bỏ qua email cá nhân).',
+      label: 'Tự động gửi email tóm tắt cho đồng nghiệp tham dự trong tổ chức',
+      externalNote: 'Khách ngoài tổ chức và email cá nhân không nhận tự động; bạn luôn duyệt thủ công trước khi gửi.',
+      mutedNote: 'Bạn đang tắt thông báo bản nháp biên bản ở trên. Bật tùy chọn này sẽ bật lại thông báo để bạn không bỏ lỡ tóm tắt.',
+      mailOff: 'Hệ thống đang tắt gửi email ra ngoài, nên cài đặt này chỉ có hiệu lực khi bật email.',
+      saved: 'Đã lưu cài đặt email tóm tắt sau cuộc họp.',
+    },
     morningNotice: {
       title: 'Các cuộc họp hôm nay, vào buổi sáng',
       hint: 'Mỗi ngày một lần, vào giờ bạn chọn, một thông báo trong ứng dụng và qua email cho biết hôm nay bạn có bao nhiêu cuộc họp kèm đường dẫn để xem, cùng thông báo đẩy nếu bạn bật trên thiết bị này. Chỉ có số lượng và đường dẫn (thông báo đẩy chỉ nêu loại việc), không tiêu đề, không tên trừ khi bạn bật Bản tin đầy đủ. Ngày không có cuộc họp thì không gửi gì.',
@@ -22476,6 +22485,24 @@ export const vi = {
       copied: 'Đã sao chép bản nháp cổng khách hàng.',
       copyFailed: 'Không sao chép được. Hãy chọn và sao chép bằng tay.',
       needTitleAndBody: 'Hãy nhập đủ tiêu đề và nội dung cập nhật để lưu bản nháp.',
+    },
+    externalGuestApproval: {
+      title: 'Duyệt gửi tóm tắt cho khách ngoài',
+      badge: 'Cần bạn duyệt',
+      hint: 'AI không tự gửi email cho người ngoài tổ chức. Xem trước nội dung và danh sách dưới rồi bấm duyệt gửi.',
+      listLabel: 'Danh sách khách ngoài chờ duyệt gửi tóm tắt',
+      guestTag: 'Khách ngoài',
+      previewMeta: '{decisions, plural, other {# quyết định}} · {actions, plural, other {# việc cần làm}}',
+      showFullPreview: 'Xem toàn bộ nội dung email sẽ gửi',
+      hideFullPreview: 'Thu gọn nội dung email',
+      confirmUnpublished: 'Tôi xác nhận gửi từ bản nháp chưa xuất bản cho khách ngoài.',
+      staleRefreshed: 'Biên bản vừa được cập nhật. Đã tải lại nội dung mới nhất, hãy xem lại rồi bấm duyệt gửi.',
+      reloadDraft: 'Tải lại nội dung mới nhất',
+      limitReached: 'Cuộc họp đã hết lượt gửi email hôm nay.',
+      approveButton: 'Duyệt và gửi cho {count, plural, other {# khách ngoài}}',
+      sending: 'Đang gửi...',
+      sentToast: 'Đã xếp hàng gửi email tóm tắt cho {count, plural, other {# người nhận}}.',
+      sentStatus: 'Đã duyệt và xếp hàng gửi email tóm tắt cho {count, plural, other {# khách ngoài}}.',
     },
     followup: {
       open: 'Soạn thư cảm ơn',
@@ -67247,6 +67274,7 @@ export const vi = {
       post_call: {
         mark_used: 'Đánh dấu âm thanh cuộc họp đã được dùng cho lần chép lời tự động sau cuộc họp',
         owner: 'Đọc thông tin người ghi và mẫu biên bản để chạy chép lời tự động sau cuộc họp',
+        summary_ready: 'Ghi nhận bản tóm tắt tự động sau cuộc họp đã sẵn sàng để thông báo và gửi email',
       },
       consent_policy: {
         get: 'Xem quy định xác nhận trước khi ghi',
@@ -67412,6 +67440,13 @@ export const vi = {
         status: 'Xem Vy có tóm tắt được cuộc họp không',
         ready: 'Ghi nhận bản nháp biên bản của một cuộc họp đã sẵn sàng',
         ready_notice: 'Báo cho người ghi cuộc họp rằng bản nháp biên bản đã sẵn sàng',
+      },
+      summary_ready: {
+        mail_content: 'Đọc nội dung xem trước bản tóm tắt cuộc họp để kết xuất email theo ngữ cảnh bảo mật',
+      },
+      summary_mail: {
+        get: 'Xem cài đặt gửi email tóm tắt sau cuộc họp cho đồng nghiệp nội bộ',
+        set: 'Đổi cài đặt gửi email tóm tắt sau cuộc họp cho đồng nghiệp nội bộ',
       },
       series: {
         context_history: 'Xem quyết định và việc còn mở từ các buổi họp trước cùng liên kết',

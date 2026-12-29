@@ -69,13 +69,10 @@ const REQUIRED_BRIEFING_TABLES = [
   "ludy_meetings.meeting_result",
   "ludy_meetings.action_item",
   "ludy_meetings.morning_brief_lines",
+  "ludy_meetings.summary_mail_preview",
 ] as const;
 
-const ALLOWED_MEETINGS_TABLES = new Set<string>([
-  ...REQUIRED_BRIEFING_TABLES,
-  // #13619 (ADR-0049 Slice 3, Step 0): 36h short-lived post-meeting summary preview read at mail-render time.
-  "ludy_meetings.summary_mail_preview",
-]);
+const ALLOWED_MEETINGS_TABLES = new Set<string>(REQUIRED_BRIEFING_TABLES);
 
 const ALLOWED_LOOKUP_COLUMNS = new Set([
   "org_id",
@@ -3527,6 +3524,42 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         "PUBLIC and all non-system non-owner roles must hold zero TRUNCATE privileges on summary_mail_preview",
       ).toEqual([]);
 
+      const writePrivs = await c.query<{ role_name: string; priv: string }>(
+        `SELECT r.role_name, p.priv
+         FROM (VALUES ('public'), ('ludy_tenant'), ('ludy_app'), ('ludy_worker')) AS r(role_name)
+         CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE')) AS p(priv)
+         WHERE CASE
+                 WHEN r.role_name = 'public' THEN pg_catalog.has_table_privilege('public', pg_catalog.to_regclass($1), p.priv)
+                 ELSE pg_catalog.has_table_privilege(r.role_name, pg_catalog.to_regclass($1), p.priv)
+               END
+         ORDER BY r.role_name, p.priv`,
+        [idsHelper.table("ludy_meetings.summary_mail_preview")],
+      );
+      expect(
+        writePrivs.rows,
+        "PUBLIC and tenant/login roles must hold zero INSERT/UPDATE/DELETE privileges on summary_mail_preview",
+      ).toEqual([]);
+
+      const colWritePrivs = await c.query<{ role_name: string; col: string; priv: string }>(
+        `SELECT r.role_name, a.attname AS col, p.priv
+         FROM pg_catalog.pg_attribute a
+         CROSS JOIN (VALUES ('public'), ('ludy_tenant'), ('ludy_app'), ('ludy_worker')) AS r(role_name)
+         CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) AS p(priv)
+         WHERE a.attrelid = pg_catalog.to_regclass($1)
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+           AND CASE
+                 WHEN r.role_name = 'public' THEN pg_catalog.has_column_privilege('public', a.attrelid, a.attnum, p.priv)
+                 ELSE pg_catalog.has_column_privilege(r.role_name, a.attrelid, a.attnum, p.priv)
+               END
+         ORDER BY r.role_name, a.attname, p.priv`,
+        [idsHelper.table("ludy_meetings.summary_mail_preview")],
+      );
+      expect(
+        colWritePrivs.rows,
+        "PUBLIC and tenant/login roles must hold zero column-level INSERT/UPDATE privileges on summary_mail_preview",
+      ).toEqual([]);
+
       const cat = (
         await c.query<{ mode: string }>(
           `SELECT mode FROM ludy_kernel.member_briefing_table WHERE table_name = 'ludy_meetings.summary_mail_preview'`,
@@ -3865,6 +3898,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
             users.other,
           ]),
         );
+        await upsertMorningNotice(orgId, users.other, {
+          enabled: true,
+          content: "full",
+          vyLines: true,
+          timeZone: dueTz,
+          sendMinuteSql: "(pg_catalog.date_part('hour', pg_catalog.now() AT TIME ZONE $3)::integer * 60)",
+        });
       }
 
       // meetings app turned off refused.

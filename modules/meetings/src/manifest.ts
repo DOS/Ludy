@@ -157,6 +157,13 @@ export const meetingsManifest = defineModule({
       next_meeting_block: columns(['org_id', 'id', 'meeting_id', 'calendar_event_id', 'user_id', 'language', 'created_at']),
       // A member's own write-once dismissal of the first-use sample meeting (#6178): one row per member who removed it; no meeting text or contacts.
       sample_dismissal: columns(['org_id', 'id', 'user_id', 'dismissed_at']),
+      // Short-lived 36h post-meeting AI summary email preview (#13619, ADR-0049): readable only in recorder user and sealed member_briefing contexts.
+      summary_mail_preview: columns(
+        ['org_id', 'id', 'meeting_id', 'run_id', 'recorder_user_id', 'language', 'include_internal_attendees', 'expires_at', 'created_at'],
+        { summary: 'pii', decisions: 'pii', action_items: 'pii' },
+      ),
+      // Per-recorder opt-in to auto-email post-meeting summaries to internal org attendees (#13619): defaults OFF; one row per member, no meeting text.
+      summary_mail_setting: columns(['org_id', 'id', 'user_id', 'send_to_internal_attendees', 'created_at', 'updated_at']),
       // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): one row per member, theirs alone, and the language of their mail; no word, meeting or text.
       tracker_alert: columns(['org_id', 'id', 'user_id', 'language', 'created_at']),
       // The words an org tracks across its meetings (#4818): a term an owner chose, plain text, like a glossary term; no meeting text.
