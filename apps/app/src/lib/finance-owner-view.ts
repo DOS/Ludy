@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Simple Owner View of the finance overview (#13865): which view a person last chose, kept per org and user in this browser, and the money that came in and
 // went out over the period, read from the direct cash flow statement the ledger already answers. Amounts stay decimal strings, added in exact ledger units.
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { FinanceOverview } from '@ludy/kernel-contract';
 import { fromUnits, toUnits } from './decimal.ts';
 
@@ -33,22 +33,20 @@ export function readOverviewView(key: string | null): OverviewView {
 
 export function keepOverviewView(key: string | null, view: OverviewView): void {
   if (key === null) return;
-  memory.set(key, view);
   try {
     window.localStorage.setItem(key, view);
+    memory.delete(key);
   } catch {
-    // Kept in memory only.
+    memory.set(key, view);
   }
   for (const listener of listeners) listener();
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  // Another tab changed the choice: its value replaces the one kept in this page.
+  // Another tab changed the choice.
   const onStorage = (event: StorageEvent) => {
     if (event.key !== null && !event.key.startsWith(KEY_PREFIX)) return;
-    if (event.key === null) memory.clear();
-    else memory.delete(event.key);
     listener();
   };
   if (typeof window !== 'undefined') window.addEventListener?.('storage', onStorage);
@@ -68,6 +66,27 @@ export function useOverviewView(orgId: string | undefined, userId: string | unde
   );
   const setView = useCallback((next: OverviewView) => keepOverviewView(key, next), [key]);
   return [view, setView] as const;
+}
+
+// The view the overview shows. A link to one of the accountant's tabs opens the detailed view whatever was kept, and it stays while the person moves between the
+// tabs (the Overview tab too) until they use the view toggle.
+export function useOverviewScreenView<T extends string>(
+  scope: { orgId: string | undefined; userId: string | undefined },
+  tab: T,
+  firstTab: T,
+  setTab: (next: T) => void,
+): readonly [OverviewView, (next: OverviewView) => void] {
+  const [kept, keep] = useOverviewView(scope.orgId, scope.userId);
+  const [pinned, setPinned] = useState(false);
+  const onOtherTab = tab !== firstTab;
+  if (onOtherTab && !pinned) setPinned(true);
+  const choose = (next: OverviewView) => {
+    keep(next);
+    if (next !== 'simple') return;
+    setPinned(false);
+    if (onOtherTab) setTab(firstTab);
+  };
+  return [pinned || onOtherTab ? 'detailed' : kept, choose] as const;
 }
 
 // The ledger period (a month, a quarter or a fiscal year) of an overview range, or null for the last 30 days, which no statement covers. A fiscal year is named

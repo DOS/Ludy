@@ -2,14 +2,15 @@
 // The Simple Owner View of the finance overview and the receipt camera (#13865).
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FinanceOverview } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
-import { keepOverviewView, overviewViewKey, ownerFlowPeriod, ownerFlows, readOverviewView } from '../src/lib/finance-owner-view.ts';
+import { keepOverviewView, overviewViewKey, ownerFlowPeriod, ownerFlows, readOverviewView, useOverviewScreenView, type OverviewView } from '../src/lib/finance-owner-view.ts';
 import { sendReceiptToIntake, type ReceiptIntakeApi } from '../src/lib/receipt-capture.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
 
@@ -26,6 +27,11 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), client: node([]), queryClient: cache.current, uploadDocument: vi.fn(), errorMessage: String };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { SimpleOwnerView } = await import('../src/components/finance/simple-owner-view.tsx');
 const { ReceiptCaptureCard } = await import('../src/components/finance/receipt-capture.tsx');
@@ -126,6 +132,42 @@ describe('the kept view', () => {
     expect(readOverviewView(key)).toBe('simple');
     vi.stubGlobal('window', { localStorage: { getItem: () => 'other', setItem: () => undefined } });
     expect(readOverviewView(overviewViewKey('org-odd', 'user-1'))).toBe('detailed');
+  });
+});
+
+describe('the view on screen', () => {
+  let harness: ReturnType<typeof createScopedDomHarness>;
+  let body: FakeDomNode;
+  beforeEach(() => {
+    harness = createScopedDomHarness();
+    body = harness.installScopedDom();
+  });
+  afterEach(() => harness.teardownScopedDom());
+
+  it('stays detailed after a link to a tab, also on the Overview tab, until the toggle is used', async () => {
+    const scope = { orgId: 'org-tabs', userId: 'user-1' };
+    keepOverviewView(overviewViewKey(scope.orgId, scope.userId), 'simple');
+    const setTab = vi.fn();
+    const seen: { view: OverviewView; choose: (next: OverviewView) => void } = { view: 'detailed', choose: () => undefined };
+    function Probe({ tab }: { tab: 'overview' | 'books' }) {
+      const [view, choose] = useOverviewScreenView(scope, tab, 'overview', setTab);
+      seen.view = view;
+      seen.choose = choose;
+      return null;
+    }
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    await act(async () => root.render(<Probe tab="overview" />));
+    expect(seen.view).toBe('simple');
+    await act(async () => root.render(<Probe tab="books" />));
+    expect(seen.view).toBe('detailed');
+    await act(async () => root.render(<Probe tab="overview" />));
+    expect(seen.view).toBe('detailed');
+    await act(async () => seen.choose('simple'));
+    expect(seen.view).toBe('simple');
+    expect(setTab).not.toHaveBeenCalled();
   });
 });
 

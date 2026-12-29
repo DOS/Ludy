@@ -51,7 +51,7 @@ export function ReceiptCaptureCard({ slug, legalEntityId }: { slug: string; lega
   };
 
   return (
-    <Card className="mt-4 hidden gap-3 p-4 pointer-coarse:flex" data-testid="receipt-capture">
+    <Card className="my-4 hidden gap-3 p-4 pointer-coarse:flex" data-testid="receipt-capture">
       <div>
         <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
         <p className="mt-1 text-xs text-muted-foreground">{t('hint')}</p>

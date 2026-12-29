@@ -66,7 +66,7 @@ import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, OVERVIEW_TABS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard, type OverviewTab } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
-import { useOverviewView, type OverviewView } from '../lib/finance-owner-view.ts';
+import { useOverviewScreenView, type OverviewView } from '../lib/finance-owner-view.ts';
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -507,13 +507,7 @@ export function AccountingOverviewPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
-  const [keptView, setKeptView] = useOverviewView(orgMatchesSlug ? org.data?.id : undefined, me.data?.userId);
-  // A link to one of the accountant's tabs opens that tab, whatever view was kept.
-  const view: OverviewView = activeTab === 'overview' ? keptView : 'detailed';
-  const chooseView = (next: OverviewView) => {
-    setKeptView(next);
-    if (next === 'simple' && activeTab !== 'overview') setActiveTab('overview');
-  };
+  const [view, chooseView] = useOverviewScreenView({ orgId: orgMatchesSlug ? org.data?.id : undefined, userId: me.data?.userId }, activeTab, 'overview', setActiveTab);
   // Money in and out exist for a calendar period only, so the simple view starts on this month.
   const range = rangeChoice ?? (view === 'simple' ? 'this_month' : 'last_30_days');
   const input = { range, basis: view === 'simple' ? 'accrual' as const : basis, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
@@ -537,8 +531,13 @@ export function AccountingOverviewPage() {
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 
+  // Who may add documents to intake: the same roles as the intake screen, hidden until the role is known.
+  const role = orgMatchesSlug ? org.data?.role : undefined;
+  const receiptCapture = entity.ready && (role === 'owner' || role === 'admin' || role === 'member') && (
+    <ReceiptCaptureCard key={`${slug}:${entity.legalEntityId ?? 'default'}`} slug={slug} legalEntityId={entity.legalEntityId} />
+  );
+
   if (view === 'simple') {
-    const role = orgMatchesSlug ? org.data?.role : undefined;
     return (
       <PageCanvas>
         <PageHeader
@@ -560,10 +559,7 @@ export function AccountingOverviewPage() {
           </div>
         )}
         {data && (data.empty ? <FirstSteps slug={slug} /> : <SimpleOwnerView data={data} slug={slug} legalEntityId={entity.legalEntityId} />)}
-        {entity.ready && (role === 'owner' || role === 'admin' || role === 'member') && (
-          <ReceiptCaptureCard key={`${slug}:${entity.legalEntityId ?? 'default'}`} slug={slug} legalEntityId={entity.legalEntityId} />
-        )}
-        {data && !data.empty && <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />}
+        {receiptCapture}
       </PageCanvas>
     );
   }
@@ -604,6 +600,7 @@ export function AccountingOverviewPage() {
           </div>
         }
       />
+      {receiptCapture}
       <BooksHealthCard slug={slug} isGlobalPack={isGlobalOrg} />
       {isGlobalOrg && !activeIntlRegime && <GlobalFinanceInfoNote className="mb-4" />}
       {activeIntlRegime && booksEffective.data && (
