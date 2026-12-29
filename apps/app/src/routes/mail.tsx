@@ -1726,11 +1726,13 @@ export function MailPage() {
     onSuccess: (res) => {
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftDiscarded') });
-      if (res?.threadEmptied) {
+      const draftsFolderOpen = rawFolders.some((f) => f.id === activeFolderId && f.kind === 'drafts');
+      if (res && (res.threadEmptied || (draftsFolderOpen && !res.stillInDrafts))) {
+        // Rows held on the client are not refetched.
         setExtraThreads((prev) => prev.filter((item) => item.id !== res.threadId));
         setKeptThreads((prev) => prev.filter((item) => item.id !== res.threadId));
-        if (search.thread === res.threadId && !search.view) closeOpened();
       }
+      if (res?.threadEmptied && search.thread === res.threadId && !search.view) closeOpened();
       invalidateMailQueries();
     },
     onError: (err) => {

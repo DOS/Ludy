@@ -558,6 +558,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       messageId: mine.message.id,
       threadId: seed.threadId,
       threadEmptied: false,
+      stillInDrafts: false,
     });
     const detail = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: seed.threadId }, { actor: asUser(owner.id), orgId });
     expect(detail.messages.map((m) => m.id)).toEqual([seed.messageId]);

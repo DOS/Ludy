@@ -1581,7 +1581,7 @@ export const mailDraftDiscard = defineCommand({
       threadEmptied,
     });
 
-    return zMailDraftDiscardResult.parse({ messageId: draft.id, threadId: draft.thread_id, threadEmptied });
+    return zMailDraftDiscardResult.parse({ messageId: draft.id, threadId: draft.thread_id, threadEmptied, stillInDrafts: left.in_drafts > 0 });
   },
 });
 

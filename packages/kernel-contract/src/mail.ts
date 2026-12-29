@@ -468,6 +468,8 @@ export const zMailDraftDiscardResult = z.strictObject({
   threadId: zId,
   /** True when the caller has nothing left to read in the conversation: it held only this draft. */
   threadEmptied: z.boolean(),
+  /** True when the caller can still read another message kept in Drafts there, so the conversation stays listed. */
+  stillInDrafts: z.boolean(),
 });
 export type MailDraftDiscardResult = z.infer<typeof zMailDraftDiscardResult>;
 
