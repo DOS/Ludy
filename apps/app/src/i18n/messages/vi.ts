@@ -84402,7 +84402,7 @@ export const vi = {
   },
   financeVarianceMemo: {
     title: 'Bản giải trình chênh lệch thuế & sổ cái',
-    subtitle: 'Đối chiếu thuế GTGT, doanh thu, TNCN, TNDN, ngân hàng và biến động MoM/YoY bằng số thập phân chính xác.',
+    subtitle: 'Đối chiếu thuế GTGT, doanh thu, TNDN (cuối quý), ngân hàng và biến động MoM/YoY bằng số thập phân chính xác.',
     status: {
       noData: 'Chưa có dữ liệu',
     },

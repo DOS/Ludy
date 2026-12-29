@@ -219,6 +219,7 @@ export const zCloseSummaryDraftOut = z.object({
   dataCompleteness: z.enum(['complete', 'partial', 'no_data']),
   financials: z.object({
     revenueTotal: zNullableMoney,
+    otherIncomeTotal: zNullableMoney.optional(),
     cogsOrExpenseTotal: zNullableMoney,
     interimProfitLoss: zNullableMoney,
     vatPayable: zNullableMoney,

@@ -84396,7 +84396,7 @@ export const en = {
   },
   financeVarianceMemo: {
     title: 'Tax & GL Variance Explanation Memo',
-    subtitle: 'Reconciles VAT, revenue, PIT, CIT, bank balances, and MoM/YoY shifts using exact decimal strings.',
+    subtitle: 'Reconciles VAT, revenue, CIT (quarter-end), bank balances, and MoM/YoY shifts using exact decimal strings.',
     status: {
       noData: 'No data yet',
     },

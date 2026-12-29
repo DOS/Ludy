@@ -202,9 +202,9 @@ function formatSignedPct(raw: string | null, locale: 'vi' | 'en'): string {
 function computeDeltaAndPct(
   baseline: string | null,
   current: string | null,
-  materialDelta: DecimalValue,
+  materialDelta: DecimalValue | null,
   materialPct: DecimalValue,
-  moderateDelta: DecimalValue,
+  moderateDelta: DecimalValue | null,
 ): {
   deltaAmount: string | null;
   deltaPct: string | null;
@@ -247,7 +247,7 @@ function computeDeltaAndPct(
   const absPct = pctDec.abs();
   const deltaPct = canonical(pctDec);
 
-  if (absDelta.greaterThanOrEqualTo(materialDelta) || absPct.greaterThanOrEqualTo(materialPct)) {
+  if ((materialDelta !== null && absDelta.greaterThanOrEqualTo(materialDelta)) || absPct.greaterThanOrEqualTo(materialPct)) {
     return {
       deltaAmount,
       deltaPct,
@@ -255,7 +255,7 @@ function computeDeltaAndPct(
       sourceStatus: 'compared',
     };
   }
-  if (absDelta.greaterThanOrEqualTo(moderateDelta)) {
+  if ((moderateDelta !== null && absDelta.greaterThanOrEqualTo(moderateDelta)) || absPct.greaterThanOrEqualTo(new VarianceDecimal(2))) {
     return {
       deltaAmount,
       deltaPct,
@@ -337,9 +337,18 @@ function materialityRank(m: VarianceMemoMateriality): number {
 export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoResult {
   const currency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
   const entityLabel = sanitizeText(input.entityName?.trim() || '', 120);
-  const materialDelta = toDec(input.thresholds?.materialDeltaAmount ?? DEFAULT_VARIANCE_MATERIAL_DELTA_VND);
+  const isVnd = currency === 'VND';
+  const materialDelta = input.thresholds?.materialDeltaAmount
+    ? toDec(input.thresholds.materialDeltaAmount)
+    : isVnd
+      ? toDec(DEFAULT_VARIANCE_MATERIAL_DELTA_VND)
+      : null;
   const materialPct = toDec(input.thresholds?.materialDeltaPct ?? DEFAULT_VARIANCE_MATERIAL_PCT);
-  const moderateDelta = toDec(input.thresholds?.moderateDeltaAmount ?? DEFAULT_VARIANCE_MODERATE_DELTA_VND);
+  const moderateDelta = input.thresholds?.moderateDeltaAmount
+    ? toDec(input.thresholds.moderateDeltaAmount)
+    : isVnd
+      ? toDec(DEFAULT_VARIANCE_MODERATE_DELTA_VND)
+      : null;
   const sp = input.sourcesPresent;
 
   const hasAnyData =
@@ -421,15 +430,6 @@ export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoRe
       reasonEn: 'No bank statement with an ending balance imported for this period.',
     });
   }
-  if (!sp.hasPitData) {
-    missingSources.push({
-      key: 'pit_data',
-      labelVi: 'Dữ liệu thuế TNCN (3335)',
-      labelEn: 'PIT data (3335)',
-      reasonVi: 'Chưa có dữ liệu tờ khai 05/KK-TNCN đối chiếu với TK 3335.',
-      reasonEn: 'No PIT return data available to compare against account 3335.',
-    });
-  }
   if (!sp.hasCitData) {
     missingSources.push({
       key: 'cit_data',
@@ -490,14 +490,18 @@ export function buildVarianceMemo(input: BuildVarianceMemoInput): VarianceMemoRe
       baseline: normOrNull(input.taxGl.revenueVatReturn),
       current: normOrNull(input.taxGl.revenueLedger511),
     },
-    {
-      id: 'pit_3335',
-      category: 'pit',
-      labelVi: 'Thuế TNCN phải nộp (Tờ khai vs TK 3335)',
-      labelEn: 'PIT Payable (Return vs GL 3335)',
-      baseline: normOrNull(input.taxGl.pitWithheldReturn),
-      current: normOrNull(input.taxGl.pitLedger3335),
-    },
+    ...(sp.hasPitData
+      ? [
+          {
+            id: 'pit_3335',
+            category: 'pit' as VarianceMemoCategory,
+            labelVi: 'Thuế TNCN phải nộp (Tờ khai vs TK 3335)',
+            labelEn: 'PIT Payable (Return vs GL 3335)',
+            baseline: normOrNull(input.taxGl.pitWithheldReturn),
+            current: normOrNull(input.taxGl.pitLedger3335),
+          },
+        ]
+      : []),
     {
       id: 'cit_3334',
       category: 'cit',

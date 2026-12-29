@@ -243,13 +243,14 @@ export function analyzeCashflowTaxTrends(input: {
     byPeriod.set(p.period, p);
   }
 
+  const isVnd = currency === 'VND';
   const opts = {
     negStreakMedium: input.options?.negativeStreakMediumMonths ?? 2,
     negStreakHigh: input.options?.negativeStreakHighMonths ?? 3,
     vatSpikePct: toDec(input.options?.vatSpikePct ?? '30'),
-    vatSpikeMin: toDec(input.options?.vatSpikeMinAmount ?? '2000000'),
+    vatSpikeMin: toDec(input.options?.vatSpikeMinAmount ?? (isVnd ? '2000000' : '0')),
     vatHighSpikePct: toDec(input.options?.vatHighSpikePct ?? '60'),
-    vatHighSpikeMin: toDec(input.options?.vatHighSpikeMinAmount ?? '10000000'),
+    vatHighSpikeMin: toDec(input.options?.vatHighSpikeMinAmount ?? (isVnd ? '10000000' : '0')),
     ioHighPct: toDec(input.options?.inputToOutputHighPct ?? '120'),
     ioLowPct: toDec(input.options?.inputToOutputLowPct ?? '20'),
     effRateShiftPts: toDec(input.options?.effectiveVatRateShiftPts ?? '2'),
@@ -394,11 +395,15 @@ export function analyzeCashflowTaxTrends(input: {
   // 2. Negative cashflow streaks & negative ending cash.
   let runNeg = 0;
   let maxNegStreak = 0;
+  let maxNegStreakEndPeriod = windowEndPeriod;
   let currentNegStreak = 0;
   for (const s of series) {
     if (s.netCashflow !== null && toDec(s.netCashflow).isNegative() && !toDec(s.netCashflow).isZero()) {
       runNeg += 1;
-      if (runNeg > maxNegStreak) maxNegStreak = runNeg;
+      if (runNeg > maxNegStreak) {
+        maxNegStreak = runNeg;
+        maxNegStreakEndPeriod = s.period;
+      }
     } else {
       runNeg = 0;
     }
@@ -412,18 +417,32 @@ export function analyzeCashflowTaxTrends(input: {
       break;
     }
   }
-  if (maxNegStreak >= opts.negStreakMedium) {
-    const sev: CashflowTaxAlertSeverity = maxNegStreak >= opts.negStreakHigh ? 'high' : 'medium';
+  if (currentNegStreak >= opts.negStreakMedium) {
+    const sev: CashflowTaxAlertSeverity = currentNegStreak >= opts.negStreakHigh ? 'high' : 'medium';
     alerts.push({
       id: `neg_cf_streak_${windowEndPeriod}`,
       code: 'NEGATIVE_CASHFLOW_STREAK',
       category: 'cashflow',
       severity: sev,
       period: windowEndPeriod,
-      titleVi: `Dòng tiền thuần âm ${maxNegStreak} tháng liên tiếp`,
-      titleEn: `Negative net cashflow streak (${maxNegStreak} consecutive months)`,
-      detailVi: `Cửa sổ ${input.lookbackMonths} tháng ghi nhận chuỗi âm dài nhất ${maxNegStreak} tháng (hiện tại: ${currentNegStreak} tháng). Nên rà soát thu hồi công nợ và lịch chi.`,
-      detailEn: `Longest negative net cashflow streak in the ${input.lookbackMonths}-month window is ${maxNegStreak} months (current: ${currentNegStreak}). Review collections and payment timing.`,
+      titleVi: `Dòng tiền thuần âm ${currentNegStreak} tháng liên tiếp`,
+      titleEn: `Negative net cashflow streak (${currentNegStreak} consecutive months)`,
+      detailVi: `Đang có ${currentNegStreak} tháng liên tiếp dòng tiền thuần âm tính đến kỳ ${windowEndPeriod}. Nên rà soát thu hồi công nợ và lịch chi.`,
+      detailEn: `Current negative net cashflow streak spans ${currentNegStreak} consecutive months ending ${windowEndPeriod}. Review collections and payment timing.`,
+      metricValue: String(currentNegStreak),
+      baselineValue: String(opts.negStreakMedium),
+    });
+  } else if (maxNegStreak >= opts.negStreakMedium) {
+    alerts.push({
+      id: `neg_cf_streak_past_${maxNegStreakEndPeriod}`,
+      code: 'NEGATIVE_CASHFLOW_STREAK',
+      category: 'cashflow',
+      severity: 'low',
+      period: maxNegStreakEndPeriod,
+      titleVi: `Chuỗi dòng tiền thuần âm trước đó (${maxNegStreak} tháng, đã hồi phục)`,
+      titleEn: `Prior negative net cashflow streak (${maxNegStreak} months, recovered)`,
+      detailVi: `Ghi nhận chuỗi âm ${maxNegStreak} tháng kết thúc tại kỳ ${maxNegStreakEndPeriod}; dòng tiền kỳ gần nhất đã cải thiện.`,
+      detailEn: `A prior negative net cashflow streak of ${maxNegStreak} months ended in ${maxNegStreakEndPeriod}; recent cashflow has recovered.`,
       metricValue: String(maxNegStreak),
       baselineValue: String(opts.negStreakMedium),
     });

@@ -32,7 +32,8 @@ import {
 } from './domain/close-summary-draft.ts';
 import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
-import { computeVatPayable, computeVatTaxableBase, positivePayable, quarterOfMonth } from './domain/owner-tax-brief.ts';
+import { cfoFlashAccountPrefixes } from './domain/cfo-flash-report.ts';
+import { computeVatPayable, positivePayable, quarterOfMonth } from './domain/owner-tax-brief.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import {
   buildVarianceMemo,
@@ -75,6 +76,7 @@ function anyPrefixSql(column: RawBuilder<unknown>, prefixes: readonly string[]):
 interface CloseIntelAccountMap {
   readonly revenue: readonly string[];
   readonly deductions: readonly string[];
+  readonly otherIncome: readonly string[];
   readonly cogsAndExpense: readonly string[];
   readonly cash: readonly string[];
   readonly bank: readonly string[];
@@ -88,22 +90,17 @@ interface CloseIntelAccountMap {
 }
 
 function accountMapFor(regime: Parameters<typeof cashFlowPrefixesFor>[0]): CloseIntelAccountMap {
+  const cfo = cfoFlashAccountPrefixes(regime);
   if (isInternationalRegime(regime)) {
     return {
-      revenue: [accountFor(regime, 'operating_revenue')],
-      deductions: [accountFor(regime, 'sales_deductions')],
-      cogsAndExpense: [
-        accountFor(regime, 'cost_of_goods_sold'),
-        accountFor(regime, 'selling_expense'),
-        accountFor(regime, 'admin_expense'),
-        accountFor(regime, 'operating_expense'),
-        accountFor(regime, 'finance_expense'),
-        accountFor(regime, 'other_expense'),
-      ],
-      cash: [...cashFlowPrefixesFor(regime)],
+      revenue: cfo.revenue,
+      deductions: cfo.deductions,
+      otherIncome: cfo.otherIncome,
+      cogsAndExpense: cfo.expenses,
+      cash: cfo.cash,
       bank: [accountFor(regime, 'bank_account')],
-      ar: [accountFor(regime, 'accounts_receivable')],
-      ap: [accountFor(regime, 'accounts_payable')],
+      ar: cfo.receivables,
+      ap: cfo.payables,
       vatInput: [accountFor(regime, 'vat_input')],
       vatOutput: [accountFor(regime, 'vat_output')],
       pit: [],
@@ -112,13 +109,14 @@ function accountMapFor(regime: Parameters<typeof cashFlowPrefixesFor>[0]): Close
     };
   }
   return {
-    revenue: [accountFor(regime, 'operating_revenue'), '512'],
-    deductions: ['521'],
-    cogsAndExpense: ['632', '641', '642', '635', '811'],
-    cash: [...cashFlowPrefixesFor(regime)],
+    revenue: cfo.revenue,
+    deductions: cfo.deductions,
+    otherIncome: cfo.otherIncome,
+    cogsAndExpense: cfo.expenses,
+    cash: cfo.cash,
     bank: ['112'],
-    ar: ['131'],
-    ap: ['331'],
+    ar: cfo.receivables,
+    ap: cfo.payables,
     vatInput: ['133'],
     vatOutput: ['3331'],
     pit: ['3335'],
@@ -132,6 +130,7 @@ interface PeriodMovementRow {
   entry_count: string;
   revenue: string;
   deductions: string;
+  other_income: string;
   cogs_expense: string;
   vat_input: string;
   vat_output: string;
@@ -175,6 +174,7 @@ async function readPeriodMovements(
   const col = sql.ref('l.account_code');
   const revCond = anyPrefixSql(col, map.revenue);
   const dedCond = anyPrefixSql(col, map.deductions);
+  const otherIncCond = anyPrefixSql(col, map.otherIncome);
   const expCond = anyPrefixSql(col, map.cogsAndExpense);
   const vatInCond = anyPrefixSql(col, map.vatInput);
   const vatOutCond = anyPrefixSql(col, map.vatOutput);
@@ -186,6 +186,7 @@ async function readPeriodMovements(
       pg_catalog.count(DISTINCT e.id)::text AS entry_count,
       COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${revCond}), 0)::text AS revenue,
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${dedCond}), 0)::text AS deductions,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${otherIncCond}), 0)::text AS other_income,
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${expCond}), 0)::text AS cogs_expense,
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${vatInCond}), 0)::text AS vat_input,
       COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${vatOutCond}), 0)::text AS vat_output
@@ -545,6 +546,8 @@ export async function computeVarianceMemo(
   const map = accountMapFor(effBooks.regime);
   const entityKind: 'company' | 'household' = entityRow.kind === 'household' ? 'household' : 'company';
 
+  // Only compare quarterly CIT estimate against 3334 credits at quarter-end months (03, 06, 09, 12).
+  const isQuarterEndMonth = Number(input.period.slice(5, 7)) % 3 === 0;
   const [movements, closing, vatReport, vatTurnover, allBankChecks, citEstimate, citStandingCredit3334] = await Promise.all([
     readPeriodMovements(ctx, entity, [input.period, priorMonth, priorYear], map),
     readClosingBalances(ctx, entity, bounds.last, map),
@@ -553,8 +556,12 @@ export async function computeVarianceMemo(
       ? Promise.resolve(null)
       : ledgerVatTurnover(ctx, entity, bounds.from, bounds.last),
     bankBalanceChecks(ctx, entity, input.period, { diagnose: false }),
-    safeCitEstimatePayable(ctx, entity, input.period, entityKind, bounds.last),
-    readStandingCredits3334(ctx, entity, input.period, map.cit),
+    isQuarterEndMonth
+      ? safeCitEstimatePayable(ctx, entity, input.period, entityKind, bounds.last)
+      : Promise.resolve(null),
+    isQuarterEndMonth
+      ? readStandingCredits3334(ctx, entity, input.period, map.cit)
+      : Promise.resolve(null),
   ]);
 
   const currMov = movements.get(input.period);
@@ -598,8 +605,11 @@ export async function computeVarianceMemo(
   const expTotal = (r: PeriodMovementRow | undefined): string | null =>
     r && Number(r.entry_count) > 0 ? canonical(money(r.cogs_expense)) : null;
 
+  // Include ALL rate buckets (including KCT and other) so return sales match total 511/512 - 521 without false variances.
   const revenueVatReturn = hasVatOutputSide
-    ? computeVatTaxableBase(vatReport.output.totals.byRate, vatReport.output.available)
+    ? canonical(
+        vatReport.output.totals.byRate.reduce((acc, row) => acc.plus(money(row.taxable)), money('0')),
+      )
     : null;
 
   const flux: VarianceMemoFluxInput[] = [];
@@ -673,8 +683,8 @@ export async function computeVarianceMemo(
         : null,
       pitWithheldReturn: null,
       pitLedger3335: hasAnyEntries ? canonical(money(closing.pit_closing)) : null,
-      citEstimatedPayable: citEstimate,
-      citLedger3334: hasAnyEntries ? citStandingCredit3334 : null,
+      citEstimatedPayable: isQuarterEndMonth ? citEstimate : null,
+      citLedger3334: isQuarterEndMonth && hasAnyEntries ? citStandingCredit3334 : null,
       bankStatementEnding,
       bankLedger112Closing: bankLedgerMatchedClosing,
     },
@@ -697,14 +707,23 @@ export async function computeCashflowTaxTrends(
   ]);
   const map = accountMapFor(effBooks.regime);
 
-  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover] = await Promise.all([
+  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover, seedVatReport] = await Promise.all([
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
     readMonthlyClosingBalances(ctx, entity, windowPeriods, map),
     isInternationalRegime(effBooks.regime)
       ? Promise.resolve(null)
       : readMonthlyVatTurnover(ctx, entity, windowPeriods),
+    isInternationalRegime(effBooks.regime)
+      ? Promise.resolve(null)
+      : loadVatReport(ctx, windowPeriods[0]!, entity),
   ]);
+
+  // Roll excess input VAT credit forward month-to-month across the window, seeded with credit brought into period 0.
+  let runningVatCredit =
+    seedVatReport && money(seedVatReport.carryForward.amount).greaterThan(0)
+      ? money(seedVatReport.carryForward.amount)
+      : money('0');
 
   const points: CashflowTaxPeriodPointInput[] = windowPeriods.map((period) => {
     const mov = movements.get(period);
@@ -718,13 +737,17 @@ export async function computeCashflowTaxTrends(
     const hasVat =
       hasEntries &&
       ((vatIn !== null && !money(vatIn).isZero()) || (vatOut !== null && !money(vatOut).isZero()));
-    const vatPayable = hasVat
-      ? canonical(
-          money(vatOut ?? '0').minus(money(vatIn ?? '0')).greaterThan(0)
-            ? money(vatOut ?? '0').minus(money(vatIn ?? '0'))
-            : money('0'),
-        )
-      : null;
+    let vatPayable: string | null = null;
+    if (hasVat) {
+      const net = money(vatOut ?? '0').minus(money(vatIn ?? '0')).minus(runningVatCredit);
+      if (net.greaterThan(0)) {
+        vatPayable = canonical(net);
+        runningVatCredit = money('0');
+      } else {
+        vatPayable = '0';
+        runningVatCredit = net.abs();
+      }
+    }
 
     return {
       period,
@@ -797,10 +820,17 @@ export async function computeCloseSummaryDraft(
   const revenueTotal = hasPeriodMovements
     ? canonical(money(currMov.revenue).minus(money(currMov.deductions)))
     : null;
+  const otherIncomeTotal = hasPeriodMovements
+    ? canonical(money(currMov.other_income))
+    : null;
   const cogsOrExpenseTotal = hasPeriodMovements ? canonical(money(currMov.cogs_expense)) : null;
   const interimProfitLoss =
     revenueTotal !== null && cogsOrExpenseTotal !== null
-      ? canonical(money(revenueTotal).minus(money(cogsOrExpenseTotal)))
+      ? canonical(
+          money(revenueTotal)
+            .plus(money(otherIncomeTotal ?? '0'))
+            .minus(money(cogsOrExpenseTotal)),
+        )
       : null;
 
   const hasReturnBothSides =
@@ -891,6 +921,7 @@ export async function computeCloseSummaryDraft(
     hasData,
     financials: {
       revenueTotal,
+      otherIncomeTotal,
       cogsOrExpenseTotal,
       interimProfitLoss,
       vatPayable,

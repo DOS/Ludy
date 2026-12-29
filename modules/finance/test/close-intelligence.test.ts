@@ -102,7 +102,7 @@ describe('variance-memo domain', () => {
     expect(byId.get('vat_input_133')?.deltaAmount).toBe('6000000');
     expect(byId.get('vat_output_3331')?.materiality).toBe('aligned');
     expect(byId.get('revenue_511')?.materiality).toBe('moderate');
-    expect(byId.get('pit_3335')?.materiality).toBe('missing_source');
+    expect(byId.get('pit_3335')).toBeUndefined();
     expect(byId.get('cit_3334')?.materiality).toBe('zero_baseline');
     expect(byId.get('bank_cash_112')?.deltaAmount).toBe('0.2');
     expect(byId.get('bank_cash_112')?.materiality).toBe('aligned');
@@ -110,6 +110,39 @@ describe('variance-memo domain', () => {
     expect(res.allowedNumericTokens).toContain('6000000');
     expect(res.payloadSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(formatAmountPlain('1234567.5', 'VND', 'vi')).toBe('1.234.567,5 VND');
+  });
+
+  it('uses percentage-only bands for non-VND currencies instead of VND floors', () => {
+    const res = buildVarianceMemo({
+      period: '2026-11',
+      legalEntityId: ENTITY,
+      currency: 'USD',
+      sourcesPresent: {
+        hasJournalEntries: true,
+        hasVatReturn: false,
+        hasBankStatement: true,
+        hasPitData: false,
+        hasCitData: false,
+        hasPriorMonth: false,
+        hasPriorYear: false,
+      },
+      taxGl: {
+        inputVatReturn: null,
+        inputVatLedger133: null,
+        outputVatReturn: null,
+        outputVatLedger3331: null,
+        revenueVatReturn: null,
+        revenueLedger511: null,
+        pitWithheldReturn: null,
+        pitLedger3335: null,
+        citEstimatedPayable: null,
+        citLedger3334: null,
+        bankStatementEnding: '1000000',
+        bankLedger112Closing: '1090000', // +9% -> moderate, NOT aligned under VND floors!
+      },
+    });
+    const bank = res.items.find((i) => i.id === 'bank_cash_112');
+    expect(bank?.materiality).toBe('moderate');
   });
 });
 

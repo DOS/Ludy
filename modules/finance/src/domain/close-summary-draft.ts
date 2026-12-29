@@ -23,6 +23,7 @@ export type CloseSummaryDataCompleteness = (typeof CLOSE_SUMMARY_DATA_COMPLETENE
 
 export interface CloseSummaryFinancialInput {
   readonly revenueTotal: string | null;
+  readonly otherIncomeTotal?: string | null;
   readonly cogsOrExpenseTotal: string | null;
   readonly interimProfitLoss: string | null;
   readonly vatPayable: string | null;
@@ -160,6 +161,7 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
   const financials: CloseSummaryFinancialInput = input.hasData
     ? {
         revenueTotal: normOrNull(input.financials.revenueTotal),
+        otherIncomeTotal: normOrNull(input.financials.otherIncomeTotal),
         cogsOrExpenseTotal: normOrNull(input.financials.cogsOrExpenseTotal),
         interimProfitLoss: normOrNull(input.financials.interimProfitLoss),
         vatPayable: normOrNull(input.financials.vatPayable),
@@ -171,6 +173,7 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
       }
     : {
         revenueTotal: null,
+        otherIncomeTotal: null,
         cogsOrExpenseTotal: null,
         interimProfitLoss: null,
         vatPayable: null,
@@ -291,6 +294,10 @@ export function buildCloseSummaryDraft(input: BuildCloseSummaryDraftInput): Clos
   if (financials.revenueTotal !== null) {
     pnlVi.push(`- Doanh thu thuần: ${fmtVi(financials.revenueTotal)}`);
     pnlEn.push(`- Net revenue: ${fmtEn(financials.revenueTotal)}`);
+  }
+  if (financials.otherIncomeTotal !== null && financials.otherIncomeTotal !== '0') {
+    pnlVi.push(`- Thu nhập tài chính & khác (515/711): ${fmtVi(financials.otherIncomeTotal)}`);
+    pnlEn.push(`- Financial & other income (515/711): ${fmtEn(financials.otherIncomeTotal)}`);
   }
   if (financials.cogsOrExpenseTotal !== null) {
     pnlVi.push(`- Giá vốn & chi phí: ${fmtVi(financials.cogsOrExpenseTotal)}`);
