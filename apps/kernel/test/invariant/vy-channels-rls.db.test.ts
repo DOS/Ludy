@@ -687,6 +687,17 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
     );
     expect(erased.erased.find((e) => e.column === 'ludy_kernel.member_vy_channel.name')?.rows).toBe(2);
 
+    // Audit event for personal_data.erase records only ownerA's visible channel count (1), never memberA's private channel count.
+    const eraseEmailAudit = await admin((c) =>
+      c.query<{ detail: { erased?: Record<string, number> } }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'kernel.personal_data.erase'
+          ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA],
+      ),
+    );
+    expect(eraseEmailAudit.rows[0]?.detail.erased?.['ludy_kernel.member_vy_channel.name']).toBe(1);
+
     const afterErase = await admin((c) =>
       c.query<{ id: string; name: string }>(
         'SELECT id, name FROM ludy_kernel.member_vy_channel WHERE id = ANY($1::uuid[])',
@@ -709,6 +720,15 @@ suite('Vy Workspace v2 Slice 4 member_vy_channel RLS, composite FK, private proj
       { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(erasedLong.erased.find((e) => e.column === 'ludy_kernel.member_vy_channel.name')?.rows).toBe(1);
+    const eraseLongAudit = await admin((c) =>
+      c.query<{ detail: { erased?: Record<string, number> } }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'kernel.personal_data.erase'
+          ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA],
+      ),
+    );
+    expect(eraseLongAudit.rows[0]?.detail.erased?.['ludy_kernel.member_vy_channel.name']).toBeUndefined();
     const afterLong = await admin((c) =>
       c.query<{ name: string }>('SELECT name FROM ludy_kernel.member_vy_channel WHERE id = $1', [chanMemberLong.id]),
     );

@@ -10304,6 +10304,7 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.portal_notification.zns_params_json', portalNotifStructuredRows.filter((r) => r.zns_params_json).length);
     }
 
+    let otherVyChannelErasedCount = 0;
     // A number of 8 or 9 digits may as well be an amount or a voucher number in a line, and a redaction cannot be
     // undone: those lines are left as they are and listed with ACTIVITY_SHORT_NUMBER_REASON (the definer refuses them
     // too).
@@ -10465,6 +10466,12 @@ export const personalDataErase = defineCommand({
          RETURNING s.id`.execute(ctx.trx);
       add('ludy_kernel.vy_activity_step.summary', vySteps.length);
 
+      otherVyChannelErasedCount = Number(
+        (
+          await sql<{ rows: number }>`
+            SELECT ludy_kernel.personal_data_count_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx)
+        ).rows[0]?.rows ?? 0,
+      );
       const { rows: vyChannelsErased } = await sql<{ rows: number }>`
         SELECT ludy_kernel.personal_data_redact_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
       add('ludy_kernel.member_vy_channel.name', Number(vyChannelsErased[0]?.rows ?? 0));
@@ -14903,10 +14910,17 @@ export const personalDataErase = defineCommand({
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
       ...(sealedExports ? { sealedExports } : {}),
     };
-    // Counts and ids only: the value and the text never reach the audit log.
+    const auditedErased = new Map(erased);
+    if (otherVyChannelErasedCount > 0) {
+      const col = 'ludy_kernel.member_vy_channel.name';
+      const remaining = Math.max(0, (auditedErased.get(col) ?? 0) - otherVyChannelErasedCount);
+      if (remaining > 0) auditedErased.set(col, remaining);
+      else auditedErased.delete(col);
+    }
+    // Counts and ids only: the value and the text never reach the audit log, nor do other members' private Vy channel counts (#13588).
     ctx.audit({
       kind: probe.kind,
-      erased: Object.fromEntries(erased),
+      erased: Object.fromEntries(auditedErased),
       kept: Object.fromEntries(keptRows),
       kept_parties: keptParties,
       follow_up_mails: followupMails,
