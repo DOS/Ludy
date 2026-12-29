@@ -49,6 +49,9 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   mergeComposerFieldChange,
+  mergeThreadPages,
+  quickFilterToThreadListInput,
+  resolveActiveThreadId,
   resolveDraftReloadThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
@@ -66,6 +69,7 @@ import type {
   MailComposerDraft,
   MailComposerSendPayload,
   MailDraftConflict,
+  MailQuickFilter,
   MailSyncStatus,
 } from '../components/mail/types.ts';
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -88,6 +92,7 @@ export interface MailRouteSearch {
   mailbox?: string | undefined;
   folder?: string | undefined;
   thread?: string | undefined;
+  filter?: Exclude<MailQuickFilter, 'all'> | undefined;
   view?: 'attachments' | undefined;
 }
 
@@ -141,6 +146,7 @@ export function MailPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
   const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
+  const [keptThread, setKeptThread] = useState<ContractMailThreadSummaryView | null>(null);
   const [cursorOverride, setCursorOverride] = useState<MailThreadCursor | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
@@ -279,22 +285,25 @@ export function MailPage() {
 
   const activeFolderId = activeFolder?.id ?? null;
   const attachmentsViewActive = search.view === 'attachments';
+  const quickFilter: MailQuickFilter = search.filter ?? 'all';
 
-  // Reset pagination when mailbox, folder, or server search changes.
+  // Reset pagination when mailbox, folder, quick filter, or server search changes.
   useEffect(() => {
     setExtraThreads([]);
+    setKeptThread(null);
     setCursorOverride(undefined);
     setLoadingMore(false);
-  }, [activeMailboxId, activeFolderId, debouncedSearch]);
+  }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter]);
 
   const threadListInput = useMemo(
     () => ({
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
       ...(activeFolderId ? { folderId: activeFolderId } : {}),
       ...(debouncedSearch ? { search: debouncedSearch } : {}),
+      ...quickFilterToThreadListInput(quickFilter),
       limit: 30,
     }),
-    [activeFolderId, activeMailboxId, debouncedSearch],
+    [activeFolderId, activeMailboxId, debouncedSearch, quickFilter],
   );
 
   const threadsQuery = useQuery({
@@ -304,19 +313,26 @@ export function MailPage() {
     refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 10_000,
   });
 
-  const mergedContractThreads = useMemo(() => {
-    const base = threadsQuery.data?.items ?? [];
-    if (extraThreads.length === 0) return base;
-    const seen = new Set(base.map((item) => item.id));
-    const combined = [...base];
-    for (const item of extraThreads) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
-        combined.push(item);
-      }
-    }
-    return combined;
-  }, [extraThreads, threadsQuery.data?.items]);
+  const mergedContractThreads = useMemo(
+    () =>
+      mergeThreadPages({
+        firstPage: threadsQuery.data?.items ?? [],
+        laterPages: extraThreads,
+        quickFilter,
+        keptThread,
+      }),
+    [extraThreads, keptThread, quickFilter, threadsQuery.data?.items],
+  );
+
+  // Rows held on the client (later pages and the kept row) are not refetched, so mutations patch them here.
+  const patchHeldThreads = useCallback(
+    (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged'>>) => {
+      const ids = new Set(threadIds);
+      setExtraThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
+      setKeptThread((prev) => (prev && ids.has(prev.id) ? { ...prev, ...patch } : prev));
+    },
+    [],
+  );
 
   const uiThreads = useMemo(
     () => mergedContractThreads.map(mapThreadSummaryToUi),
@@ -327,26 +343,20 @@ export function MailPage() {
 
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
-    if (search.thread) {
-      if (
-        search.thread === directOpenThreadId ||
-        mergedContractThreads.some((item) => item.id === search.thread)
-      ) {
-        return search.thread;
-      }
-      // Keep deep-linked thread while still loading, paginated, or filtered by search;
-      // otherwise avoid querying foreign/nonexistent thread IDs and fall back to the first thread.
-      if (!threadsQuery.isSuccess || nextCursor !== null || debouncedSearch.length > 0) {
-        return search.thread;
-      }
-    }
-    return mergedContractThreads[0]?.id ?? null;
+    return resolveActiveThreadId({
+      requestedThreadId: search.thread,
+      directOpenThreadId,
+      threads: mergedContractThreads,
+      listSettled: threadsQuery.isSuccess && nextCursor === null && debouncedSearch.length === 0,
+      quickFilter,
+    });
   }, [
     attachmentsViewActive,
     debouncedSearch.length,
     directOpenThreadId,
     mergedContractThreads,
     nextCursor,
+    quickFilter,
     search.thread,
     threadsQuery.isSuccess,
   ]);
@@ -586,6 +596,7 @@ export function MailPage() {
       const nextMailbox = 'mailbox' in patch ? patch.mailbox : (activeMailboxId ?? undefined);
       const nextFolder = 'folder' in patch ? patch.folder : search.folder;
       const nextThread = 'thread' in patch ? patch.thread : search.thread;
+      const nextFilter = 'filter' in patch ? patch.filter : search.filter;
       const nextView = 'view' in patch ? patch.view : search.view;
       void navigate({
         to: '/$slug/mail',
@@ -594,12 +605,13 @@ export function MailPage() {
           ...(nextMailbox ? { mailbox: nextMailbox } : {}),
           ...(nextFolder ? { folder: nextFolder } : {}),
           ...(nextThread ? { thread: nextThread } : {}),
+          ...(nextFilter ? { filter: nextFilter } : {}),
           ...(nextView ? { view: nextView } : {}),
         },
         replace: true,
       });
     },
-    [activeMailboxId, navigate, search.folder, search.thread, search.view, slug],
+    [activeMailboxId, navigate, search.filter, search.folder, search.thread, search.view, slug],
   );
 
   const invalidateMailQueries = useCallback(() => {
@@ -646,9 +658,7 @@ export function MailPage() {
     mutationFn: ({ threadId, flagged }: { threadId: string; flagged: boolean }) =>
       client.mail.threadSetFlagged({ threadId, flagged }),
     onSuccess: (_, { threadId, flagged }) => {
-      setExtraThreads((prev) =>
-        prev.map((item) => (item.id === threadId ? { ...item, isFlagged: flagged } : item)),
-      );
+      patchHeldThreads([threadId], { isFlagged: flagged });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -659,10 +669,7 @@ export function MailPage() {
       await Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: true })));
     },
     onSuccess: (_, threadIds) => {
-      const idSet = new Set(threadIds);
-      setExtraThreads((prev) =>
-        prev.map((item) => (idSet.has(item.id) ? { ...item, unreadCount: 0 } : item)),
-      );
+      patchHeldThreads(threadIds, { unreadCount: 0 });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -675,6 +682,8 @@ export function MailPage() {
     onSuccess: (_, { threadIds }) => {
       const idSet = new Set(threadIds);
       setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
+      setKeptThread((prev) => (prev && idSet.has(prev.id) ? null : prev));
+      if (search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -847,9 +856,7 @@ export function MailPage() {
     void client.mail
       .threadMarkRead({ threadId: thread.id, read: true })
       .then(() => {
-        setExtraThreads((prev) =>
-          prev.map((item) => (item.id === thread.id ? { ...item, unreadCount: 0 } : item)),
-        );
+        patchHeldThreads([thread.id], { unreadCount: 0 });
         invalidateMailQueries();
       })
       .catch(() => {
@@ -857,7 +864,7 @@ export function MailPage() {
           autoMarkedReadRef.current.delete(thread.id);
         }
       });
-  }, [activeMailbox, invalidateMailQueries, search.thread, threadDetailQuery.data?.thread]);
+  }, [activeMailbox, invalidateMailQueries, patchHeldThreads, search.thread, threadDetailQuery.data?.thread]);
 
   const recordSessionDraftState = useCallback(
     (
@@ -1514,7 +1521,7 @@ export function MailPage() {
     [t],
   );
 
-  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${debouncedSearch}`;
+  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${quickFilter}:${debouncedSearch}`;
 
   const handleLoadMoreThreads = useCallback(async () => {
     if (!nextCursor || loadingMore || !activeMailboxId) return;
@@ -1796,6 +1803,17 @@ export function MailPage() {
             flushComposerDraftEdits();
             setSearchInput(query);
           }}
+          quickFilter={quickFilter}
+          onQuickFilterChange={(filter) => {
+            flushComposerDraftEdits();
+            const replyThreadId =
+              composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
+            updateSearch({
+              filter: filter === 'all' ? undefined : filter,
+              thread: search.thread ?? replyThreadId,
+            });
+          }}
+          threadsLoading={Boolean(activeMailboxId) && threadsQuery.isPending}
           hasMoreThreads={Boolean(nextCursor)}
           loadingMoreThreads={loadingMore}
           onLoadMoreThreads={() => void handleLoadMoreThreads()}
@@ -1837,6 +1855,9 @@ export function MailPage() {
           onSelectThread={(threadId) => {
             flushComposerDraftEdits();
             setDirectOpenThreadId(null);
+            setKeptThread(
+              quickFilter === 'all' ? null : (mergedContractThreads.find((item) => item.id === threadId) ?? null),
+            );
             updateSearch({ thread: threadId, view: undefined });
           }}
           onToggleStar={(threadId, nextFlagged) => {
@@ -2054,7 +2075,13 @@ export function MailPage() {
         onOpenChange={setSettingsOpen}
         onMailboxConnected={(mailbox) => {
           setSyncBanner({ state: 'syncing', message: t('syncing') });
-          updateSearch({ mailbox: mailbox.id, folder: undefined, thread: undefined, view: undefined });
+          updateSearch({
+            mailbox: mailbox.id,
+            folder: undefined,
+            thread: undefined,
+            filter: undefined,
+            view: undefined,
+          });
           setTimeout(() => invalidateMailQueries(), 1200);
         }}
         onMailboxDisconnected={(mailboxId) => {

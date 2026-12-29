@@ -8,6 +8,7 @@ import type {
   MailFolderView as ContractMailFolderView,
   MailMailboxView,
   MailMessageView as ContractMailMessageView,
+  MailThreadListInput,
   MailThreadDetailView as ContractMailThreadDetailView,
   MailThreadSummaryView as ContractMailThreadSummaryView,
 } from '@ludy/kernel-contract';
@@ -25,6 +26,7 @@ import type {
   MailFolderView,
   MailMemberRole,
   MailMessageView,
+  MailQuickFilter,
   MailSignatureOption,
   MailThreadDetailView,
   MailThreadSummaryView,
@@ -514,6 +516,86 @@ export function canDisconnectMailbox(
     canManageShared ||
     (canConnect && (mailbox.callerRole === 'manager' || mailbox.callerRole === 'org_admin'))
   );
+}
+
+/** Server-side `mail.thread.list` flags for a quick filter, so a filter covers every page and not only the loaded one. */
+export function quickFilterToThreadListInput(
+  filter: MailQuickFilter,
+): Pick<MailThreadListInput, 'unreadOnly' | 'flaggedOnly' | 'importantOnly' | 'attachmentsOnly'> {
+  switch (filter) {
+    case 'unread':
+      return { unreadOnly: true };
+    case 'flagged':
+      return { flaggedOnly: true };
+    case 'important':
+      return { importantOnly: true };
+    case 'attachments':
+      return { attachmentsOnly: true };
+    default:
+      return {};
+  }
+}
+
+export function threadMatchesQuickFilter(
+  thread: Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged' | 'isImportant' | 'hasAttachments'>,
+  filter: MailQuickFilter,
+): boolean {
+  if (filter === 'unread') return thread.unreadCount > 0;
+  if (filter === 'flagged') return thread.isFlagged;
+  if (filter === 'important') return thread.isImportant;
+  if (filter === 'attachments') return thread.hasAttachments;
+  return true;
+}
+
+/**
+ * Merges the polled first page with later pages. Later pages are not refetched, so rows that stopped matching the
+ * filter are dropped. `keptThread` is the row the user opened from a filtered list: it stays in place after opening
+ * it made it stop matching (an unread thread becomes read).
+ */
+export function mergeThreadPages(input: {
+  firstPage: ContractMailThreadSummaryView[];
+  laterPages: ContractMailThreadSummaryView[];
+  quickFilter: MailQuickFilter;
+  keptThread: ContractMailThreadSummaryView | null;
+}): ContractMailThreadSummaryView[] {
+  const { firstPage, laterPages, quickFilter, keptThread } = input;
+  const seen = new Set(firstPage.map((item) => item.id));
+  const merged = [...firstPage];
+  for (const item of laterPages) {
+    if (seen.has(item.id) || !threadMatchesQuickFilter(item, quickFilter)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  if (keptThread && quickFilter !== 'all' && !seen.has(keptThread.id)) {
+    const keptAt = Date.parse(keptThread.lastMessageAt);
+    const index = merged.findIndex((item) => Date.parse(item.lastMessageAt) < keptAt);
+    merged.splice(index === -1 ? merged.length : index, 0, keptThread);
+  }
+  return merged;
+}
+
+/**
+ * Thread shown in the reader. An unfiltered list opens its first thread by default. A filtered list never does:
+ * opening marks a thread read, which removes it from `Unread` and would open, and mark read, the next one in turn.
+ */
+export function resolveActiveThreadId(input: {
+  requestedThreadId: string | undefined;
+  directOpenThreadId: string | null;
+  threads: ReadonlyArray<{ id: string }>;
+  listSettled: boolean;
+  quickFilter: MailQuickFilter;
+}): string | null {
+  const { requestedThreadId, directOpenThreadId, threads, listSettled, quickFilter } = input;
+  if (requestedThreadId) {
+    if (requestedThreadId === directOpenThreadId || threads.some((item) => item.id === requestedThreadId)) {
+      return requestedThreadId;
+    }
+    // Keep a deep-linked thread while the list is still loading, paginated, searched or filtered;
+    // otherwise avoid querying foreign or nonexistent thread IDs and fall back to the first thread.
+    if (!listSettled || quickFilter !== 'all') return requestedThreadId;
+  }
+  if (quickFilter !== 'all') return null;
+  return threads[0]?.id ?? null;
 }
 
 export function buildAutoMarkReadKey(

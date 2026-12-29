@@ -3,7 +3,7 @@
 // - Desktop 1440px: 3-pane grid (MailFolderRail + MailThreadList + MailThreadReader/MailComposer).
 // - Mobile 375px: single-pane drill-down (Folders -> Thread List -> Thread Reader / Composer) with >= 44px touch targets.
 // - Strict mailbox isolation: folders, threads, detail, and drafts stay scoped to the active mailbox.
-// - Keyboard navigation (j/k/r/c/Escape/?//) auto-suppressed inside editable fields & IME + WCAG 2.1 SC 2.1.4 toggle.
+// - Keyboard navigation (j/k/r/a/f/e/s/#/c/Escape/?//) auto-suppressed inside editable fields & IME + WCAG 2.1 SC 2.1.4 toggle.
 // - aria-live="polite" region announcing navigation, sync, remote-image, and composer state changes.
 // - 100% functional with AI off; zero coworker chatbots or separate AI chat drawers.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -11,7 +11,9 @@ import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
+import { hasOpenModalDialog } from '../../lib/quick-add.ts';
 import { MailFolderRail } from './mail-folder-rail.tsx';
+import { threadMatchesQuickFilter } from './mail-mappers.ts';
 import { MailThreadList } from './mail-thread-list.tsx';
 import { MailThreadReader } from './mail-thread-reader.tsx';
 import {
@@ -89,6 +91,10 @@ export interface MailWorkspaceProps {
   onOpenSettings?: (() => void) | undefined;
   searchQuery?: string | undefined;
   onSearchChange?: ((query: string) => void) | undefined;
+  /** Set together with onQuickFilterChange when the parent filters on the server: `threads` is then shown as given. */
+  quickFilter?: MailQuickFilter | undefined;
+  onQuickFilterChange?: ((filter: MailQuickFilter) => void) | undefined;
+  threadsLoading?: boolean | undefined;
   hasMoreThreads?: boolean | undefined;
   loadingMoreThreads?: boolean | undefined;
   onLoadMoreThreads?: (() => void) | undefined;
@@ -266,6 +272,9 @@ export function MailWorkspace({
   onOpenSettings,
   searchQuery: controlledSearchQuery,
   onSearchChange,
+  quickFilter: controlledQuickFilter,
+  onQuickFilterChange,
+  threadsLoading = false,
   hasMoreThreads = false,
   loadingMoreThreads = false,
   onLoadMoreThreads,
@@ -294,7 +303,8 @@ export function MailWorkspace({
     },
     [controlledSearchQuery, onSearchChange],
   );
-  const [quickFilter, setQuickFilter] = useState<MailQuickFilter>('all');
+  const [internalQuickFilter, setInternalQuickFilter] = useState<MailQuickFilter>('all');
+  const quickFilter = controlledQuickFilter ?? internalQuickFilter;
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
   const [internalDraft, setInternalDraft] = useState<{
     mailboxId: string | null;
@@ -337,10 +347,9 @@ export function MailWorkspace({
 
   const filteredThreads = useMemo(() => {
     const query = onSearchChange ? '' : searchQuery.trim().toLowerCase();
+    const localFilter = controlledQuickFilter === undefined ? quickFilter : 'all';
     return mailboxThreads.filter((thread) => {
-      if (quickFilter === 'unread' && thread.unreadCount === 0) return false;
-      if (quickFilter === 'flagged' && !thread.isFlagged) return false;
-      if (quickFilter === 'attachments' && !thread.hasAttachments) return false;
+      if (!threadMatchesQuickFilter(thread, localFilter)) return false;
       if (!query) return true;
       const hay = [
         thread.subject,
@@ -351,7 +360,7 @@ export function MailWorkspace({
         .toLowerCase();
       return hay.includes(query);
     });
-  }, [mailboxThreads, onSearchChange, quickFilter, searchQuery]);
+  }, [controlledQuickFilter, mailboxThreads, onSearchChange, quickFilter, searchQuery]);
 
   const visibleSelectedBulkIds = useMemo(() => {
     if (selectedBulkIds.length === 0) return [];
@@ -362,7 +371,11 @@ export function MailWorkspace({
   const selectedThreadSummary =
     (activeThreadId
       ? filteredThreads.find((t) => t.id === activeThreadId) ??
-        mailboxThreads.find((t) => t.id === activeThreadId)
+        mailboxThreads.find((t) => t.id === activeThreadId) ??
+        // A thread opened before a filter or search hid its row can still be answered, starred and moved.
+        (activeThreadDetail?.id === activeThreadId && activeThreadDetail.mailboxId === effectiveMailboxId
+          ? activeThreadDetail
+          : null)
       : null) ?? null;
 
   // Bind internal draft strictly to the mailbox (and thread for replies/forwards) that created it so
@@ -573,6 +586,26 @@ export function MailWorkspace({
     });
   }, []);
 
+  const handleArchive = useCallback(
+    (ids: string[]) => {
+      if (!canSend || !onArchiveThreads || ids.length === 0) return;
+      onArchiveThreads(ids);
+      setSelectedBulkIds([]);
+      setAnnouncement(`Đã lưu trữ ${ids.length} hội thoại.`);
+    },
+    [canSend, onArchiveThreads],
+  );
+
+  const handleTrash = useCallback(
+    (ids: string[]) => {
+      if (!canSend || !onTrashThreads || ids.length === 0) return;
+      onTrashThreads(ids);
+      setSelectedBulkIds([]);
+      setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thùng rác.`);
+    },
+    [canSend, onTrashThreads],
+  );
+
   const handleSend = useCallback(
     (payload: MailComposerSendPayload) => {
       onSendEmail?.(payload);
@@ -596,6 +629,8 @@ export function MailWorkspace({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // Settings, send confirmation and cross-app dialogs own the keyboard while they are open.
+      if (hasOpenModalDialog(document)) return;
 
       if (event.key === 'Escape') {
         if (showShortcutsHelp) {
@@ -636,9 +671,36 @@ export function MailWorkspace({
         return;
       }
 
-      if (event.key === 'r' && selectedThreadSummary && canSend && !activeDraft) {
+      const replyMode =
+        event.key === 'r' ? 'reply' : event.key === 'a' ? 'reply_all' : event.key === 'f' ? 'forward' : null;
+      if (replyMode && selectedThreadSummary && canSend && !activeDraft) {
         event.preventDefault();
-        handleStartReply('reply');
+        handleStartReply(replyMode);
+        return;
+      }
+
+      if ((event.key === 'e' || event.key === '#') && canSend && !activeDraft) {
+        const targetIds =
+          visibleSelectedBulkIds.length > 0
+            ? visibleSelectedBulkIds
+            : selectedThreadSummary
+              ? [selectedThreadSummary.id]
+              : [];
+        if (targetIds.length === 0) return;
+        event.preventDefault();
+        // Holding the key would move one thread after another as the next one opens.
+        if (event.repeat) return;
+        if (event.key === 'e') handleArchive(targetIds);
+        else handleTrash(targetIds);
+        return;
+      }
+
+      if (event.key === 's' && selectedThreadSummary && canSend && onToggleStar && !activeDraft) {
+        event.preventDefault();
+        if (event.repeat) return;
+        const nextFlagged = !selectedThreadSummary.isFlagged;
+        onToggleStar(selectedThreadSummary.id, nextFlagged);
+        setAnnouncement(nextFlagged ? 'Đã gắn sao hội thoại.' : 'Đã bỏ gắn sao hội thoại.');
         return;
       }
 
@@ -667,14 +729,18 @@ export function MailWorkspace({
     activeThreadId,
     canSend,
     filteredThreads,
+    handleArchive,
     handleCloseComposer,
     handleSelectThread,
     handleStartCompose,
     handleStartReply,
+    handleTrash,
     mobilePane,
+    onToggleStar,
     selectedThreadSummary,
     shortcutsEnabled,
     showShortcutsHelp,
+    visibleSelectedBulkIds,
   ]);
 
   const showFoldersPane = mobilePane === 'folders';
@@ -743,31 +809,19 @@ export function MailWorkspace({
           searchInputRef={searchInputRef}
           canCompose={canSend}
           onSearchChange={handleSearchChange}
-          onQuickFilterChange={setQuickFilter}
+          onQuickFilterChange={(filter) => {
+            if (controlledQuickFilter === undefined) setInternalQuickFilter(filter);
+            onQuickFilterChange?.(filter);
+          }}
+          loading={threadsLoading}
           onSelectThread={handleSelectThread}
           onToggleStar={canSend ? onToggleStar : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}
           hasMore={hasMoreThreads}
           loadingMore={loadingMoreThreads}
           onLoadMore={onLoadMoreThreads}
-          onBulkArchive={
-            canSend && onArchiveThreads
-              ? (ids) => {
-                  onArchiveThreads(ids);
-                  setSelectedBulkIds([]);
-                  setAnnouncement(`Đã lưu trữ ${ids.length} hội thoại.`);
-                }
-              : undefined
-          }
-          onBulkTrash={
-            canSend && onTrashThreads
-              ? (ids) => {
-                  onTrashThreads(ids);
-                  setSelectedBulkIds([]);
-                  setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thùng rác.`);
-                }
-              : undefined
-          }
+          onBulkArchive={canSend && onArchiveThreads ? handleArchive : undefined}
+          onBulkTrash={canSend && onTrashThreads ? handleTrash : undefined}
           onBulkMarkRead={
             canSend && onMarkThreadsRead
               ? (ids) => {
