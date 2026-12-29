@@ -152,6 +152,30 @@ describe('6-Pair Cross-Audit evaluator (#7911)', () => {
     expect(report.pairs).toHaveLength(7);
     expect(report.pairs.find((p) => p.key === 'stock_ledger')?.status).toBe('not_applicable');
     expect(report.pairs.filter((p) => p.key !== 'stock_ledger').every((p) => p.status === 'clean')).toBe(true);
+    expect(report.hasData).toBe(true);
+  });
+
+  it('returns no_data with score 0, empty findings, and all 7 pairs not_applicable when hasData is false', () => {
+    const report = evaluateTaxRiskAudit(
+      cleanFacts({
+        hasData: false,
+        pair1InvoicesVat: {
+          portalListUploaded: false,
+          missingPortalCount: 0,
+          amountMismatchCount: 0,
+          supplementarySalesCount: 0,
+          salesNumberGapCount: 0,
+          rateSplitWarningCount: 0,
+        },
+      }),
+    );
+    expect(report.hasData).toBe(false);
+    expect(report.score).toBe(0);
+    expect(report.riskBand).toBe('no_data');
+    expect(report.findings).toEqual([]);
+    expect(report.counts).toEqual({ high: 0, medium: 0, low: 0, hardBlockers: 0 });
+    expect(report.pairs).toHaveLength(7);
+    expect(report.pairs.every((p) => p.status === 'not_applicable' && p.highestSeverity === null && p.findings.length === 0)).toBe(true);
   });
 
   it('evaluates Pair 1 (Invoices <-> VAT Return) severities accurately', () => {

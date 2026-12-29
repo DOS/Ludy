@@ -2777,6 +2777,7 @@ export const vi = {
       low_risk: 'Rủi ro thấp',
       needs_review: 'Cần rà soát',
       high_risk: 'Rủi ro cao',
+      no_data: 'Chưa có dữ liệu',
     },
     severity: {
       high: 'Cao',
@@ -2809,6 +2810,13 @@ export const vi = {
       openRemediation: 'Kiểm tra & xử lý',
       emptyCleanTitle: 'Không có cảnh báo tuân thủ',
       emptyCleanHint: 'Cả 7 cặp đối chiếu thuế đều sạch trong kỳ này.',
+      emptyNoDataTitle: 'Chưa có dữ liệu kế toán',
+      emptyNoDataHint: 'Nhập sao kê ngân hàng, ghi nhận hóa đơn hoặc duyệt chứng từ để chạy kiểm tra tuân thủ thuế.',
+      onboarding: {
+        inbox: 'Mở hộp chờ duyệt',
+        bank: 'Nhập sao kê ngân hàng',
+        portalInvoices: 'Tải hóa đơn cổng thuế',
+      },
       emptyFilteredTitle: 'Không có cảnh báo khớp bộ lọc',
       emptyFilteredHint: 'Xóa từ khóa tìm kiếm hoặc chọn mức độ khác.',
     },
@@ -78258,6 +78266,7 @@ export const vi = {
       riskScore: 'Điểm rủi ro thuế',
       riskScoreValue: '{score}/100',
       riskCounts: '{high} cao, {medium} trung bình, {low} thấp',
+      riskNoDataHint: 'Chưa có dữ liệu kế toán.',
       managerialMargin: 'Biên lãi gộp',
       netRevenueLabel: 'Doanh thu thuần: {amount}',
       marginPct: '{pct}%',
@@ -78271,6 +78280,7 @@ export const vi = {
       low_risk: 'Rủi ro thấp',
       needs_review: 'Cần rà soát',
       high_risk: 'Rủi ro cao',
+      no_data: 'Chưa có dữ liệu',
     },
     filingStatus: {
       not_filed: 'Chưa nộp tờ khai',
@@ -78292,6 +78302,7 @@ export const vi = {
       aiOffNote: 'Toàn bộ câu hỏi soát xét, chỉ số sẵn sàng và xác nhận kỳ đều chạy trực tiếp từ dữ liệu sổ sách, hoạt động đầy đủ ngay cả khi tắt AI.',
       kpi: {
         booksHealth: 'Sức khỏe sổ sách',
+        noDataBadge: 'Chưa có dữ liệu',
         taxRisk: 'Điểm nghẽn rủi ro thuế',
         taxRiskDetail: '{high} mức cao, {medium} mức trung bình',
         taxRiskGlobal: 'Không áp dụng cho chế độ kế toán quốc tế',
@@ -78572,6 +78583,13 @@ export const vi = {
       statusPartialScan: 'Quét chưa đủ',
       statusFinding: 'Có chênh lệch',
       statusNotApplicable: 'Không phát sinh',
+      noDataTitle: 'Chưa có dữ liệu kế toán',
+      noDataBody: 'Ghi nhận hóa đơn, nhập sao kê ngân hàng hoặc tải bảng kê cổng thuế để chạy đối chiếu 7 cặp.',
+      onboarding: {
+        inbox: 'Mở hộp chờ duyệt',
+        bank: 'Nhập sao kê ngân hàng',
+        portalInvoices: 'Tải hóa đơn cổng thuế',
+      },
       severityHigh: 'Cao',
       severityMedium: 'Trung bình',
       severityLow: 'Thấp',
@@ -79521,6 +79539,7 @@ export const vi = {
       low_risk: 'Rủi ro thấp',
       needs_review: 'Cần rà soát',
       high_risk: 'Rủi ro cao',
+      no_data: 'Chưa có dữ liệu',
     },
     severity: {
       high: 'Cao',
@@ -79568,6 +79587,13 @@ export const vi = {
         cleanPair: 'Khớp',
         notApplicablePair: 'Không áp dụng',
         noFindings: 'Không phát hiện chênh lệch trong kỳ.',
+        noDataTitle: 'Chưa có dữ liệu kế toán',
+        noDataBody: 'Ghi nhận hóa đơn, nhập sao kê ngân hàng hoặc tải bảng kê cổng thuế để chạy đối chiếu 7 cặp.',
+        onboarding: {
+          inbox: 'Mở hộp chờ duyệt',
+          bank: 'Nhập sao kê ngân hàng',
+          portalInvoices: 'Tải hóa đơn cổng thuế',
+        },
         findingsSummary: 'Phát hiện {count} điểm cần kiểm tra.',
         vatScopeBadge: 'Khấu trừ thuế GTGT đầu vào',
         decree441VerifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
@@ -80854,6 +80880,7 @@ export const vi = {
       healthy: "Tốt",
       attention: "Cần chú ý",
       critical: "Cần xử lý gấp",
+      no_data: "Chưa có dữ liệu",
     },
     items: {
       unmatched_bank_lines: "Khớp sổ phụ ngân hàng",
@@ -80867,6 +80894,7 @@ export const vi = {
     },
     priorityHints: {
       healthy: "Mọi chỉ số đều tốt.",
+      no_data: "Chưa có dữ liệu kế toán.",
       missing_purchase_invoices: "Cần ưu tiên bổ sung hóa đơn đầu vào.",
       unmatched_bank_lines: "Cần ưu tiên khớp sổ phụ ngân hàng.",
       tax_risk_blockers: "Cần giải quyết rủi ro thuế.",
@@ -80881,6 +80909,7 @@ export const vi = {
     recoverablePointsBadge: "+{points} điểm",
     blockerCountLabel: "{count} mục tồn đọng",
     liveStatusHealthy: "Điểm sức khỏe sổ sách là {score} trên 100. Tất cả kiểm tra khóa sổ liên tục đều đạt.",
+    liveStatusNoData: "Chưa có dữ liệu kế toán. Điểm sức khỏe sổ sách sẽ hiển thị khi có chứng từ đầu tiên.",
     liveStatusBlockers: "Điểm sức khỏe sổ sách là {score} trên 100 với {blockers} điểm nghẽn đang mở. Xử lý xong có thể khôi phục tối đa {recoverable} điểm.",
     toggleBlockersShow: "Xem điểm nghẽn ({count}) · +{points} điểm",
     toggleBlockersHide: "Ẩn điểm nghẽn ({count})",
@@ -80889,6 +80918,12 @@ export const vi = {
     fixActionAria: "{action}: {item} (+{points} điểm)",
     fixActionAriaNoPoints: "{action}: {item}",
     allClear: "Tất cả kiểm tra khóa sổ liên tục tháng {month} đều đạt.",
+    emptyBody: "Ghi nhận chứng từ đầu tiên, nhập sao kê ngân hàng hoặc tải hóa đơn cổng thuế để bắt đầu theo dõi sức khỏe sổ sách.",
+    onboarding: {
+      inbox: "Mở hộp chờ duyệt",
+      bank: "Nhập sao kê ngân hàng",
+      portalInvoices: "Tải hóa đơn cổng thuế",
+    },
   },
   documentRequestPanel: {
     title: 'Theo dõi yêu cầu chứng từ',
@@ -84026,6 +84061,7 @@ export const vi = {
       low_risk: 'Rủi ro thấp',
       needs_review: 'Cần rà soát',
       high_risk: 'Rủi ro cao',
+      no_data: 'Chưa có dữ liệu',
     },
     unlocked: {
       title: 'Kỳ {period} chưa được khóa sổ',

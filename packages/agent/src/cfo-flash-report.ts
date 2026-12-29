@@ -21,7 +21,7 @@ export interface CfoFlashPolishFacts {
   readonly hasPayables: boolean;
   readonly hasTaxPayable: boolean;
   readonly missingSourceCount: number;
-  readonly riskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'unknown';
+  readonly riskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'no_data' | 'unknown';
   readonly hasHardBlockers: boolean;
 }
 

@@ -2747,6 +2747,7 @@ export const en = {
       low_risk: 'Low risk',
       needs_review: 'Needs review',
       high_risk: 'High risk',
+      no_data: 'No data yet',
     },
     severity: {
       high: 'High',
@@ -2779,6 +2780,13 @@ export const en = {
       openRemediation: 'Inspect & fix',
       emptyCleanTitle: 'No compliance alerts',
       emptyCleanHint: 'All 7 cross-audit checks are clean for this period.',
+      emptyNoDataTitle: 'No accounting data yet',
+      emptyNoDataHint: 'Import bank statements, record invoices, or approve pending items to run tax compliance checks.',
+      onboarding: {
+        inbox: 'Open Inbox',
+        bank: 'Import bank statements',
+        portalInvoices: 'Import portal invoices',
+      },
       emptyFilteredTitle: 'No matching alerts',
       emptyFilteredHint: 'Clear the search box or pick another severity filter.',
     },
@@ -78225,6 +78233,7 @@ export const en = {
       riskScore: 'Tax risk score',
       riskScoreValue: '{score}/100',
       riskCounts: '{high} high, {medium} medium, {low} low',
+      riskNoDataHint: 'No accounting data yet.',
       managerialMargin: 'Managerial gross margin',
       netRevenueLabel: 'Net revenue: {amount}',
       marginPct: '{pct}%',
@@ -78238,6 +78247,7 @@ export const en = {
       low_risk: 'Low risk',
       needs_review: 'Needs review',
       high_risk: 'High risk',
+      no_data: 'No data yet',
     },
     filingStatus: {
       not_filed: 'Not filed',
@@ -78259,6 +78269,7 @@ export const en = {
       aiOffNote: 'All period review queries, readiness metrics, and sign-off records run deterministically with AI off.',
       kpi: {
         booksHealth: 'Books Health',
+        noDataBadge: 'No data yet',
         taxRisk: 'Tax risk blockers',
         taxRiskDetail: '{high} high, {medium} medium findings',
         taxRiskGlobal: 'Not applicable to Global pack',
@@ -78539,6 +78550,13 @@ export const en = {
       statusPartialScan: 'Partial scan',
       statusFinding: 'Needs attention',
       statusNotApplicable: 'Not applicable',
+      noDataTitle: 'No accounting data yet',
+      noDataBody: 'Record invoices, import bank statements, or upload tax portal lists to run the 7-pair cross-audit.',
+      onboarding: {
+        inbox: 'Open Inbox',
+        bank: 'Import bank statements',
+        portalInvoices: 'Import portal invoices',
+      },
       severityHigh: 'High',
       severityMedium: 'Medium',
       severityLow: 'Low',
@@ -79488,6 +79506,7 @@ export const en = {
       low_risk: 'Low risk',
       needs_review: 'Needs review',
       high_risk: 'High risk',
+      no_data: 'No data yet',
     },
     severity: {
       high: 'High',
@@ -79535,6 +79554,13 @@ export const en = {
         cleanPair: 'Clean',
         notApplicablePair: 'Not applicable',
         noFindings: 'No discrepancies found in this period.',
+        noDataTitle: 'No accounting data yet',
+        noDataBody: 'Record invoices, import bank statements, or upload tax portal lists to run the 7-pair cross-audit.',
+        onboarding: {
+          inbox: 'Open Inbox',
+          bank: 'Import bank statements',
+          portalInvoices: 'Import portal invoices',
+        },
         findingsSummary: '{count} items need review.',
         vatScopeBadge: 'Input VAT deduction',
         decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
@@ -80848,6 +80874,7 @@ export const en = {
       healthy: "Healthy",
       attention: "Needs attention",
       critical: "Critical",
+      no_data: "No data yet",
     },
     items: {
       unmatched_bank_lines: "Bank Match",
@@ -80861,6 +80888,7 @@ export const en = {
     },
     priorityHints: {
       healthy: "All indicators are healthy.",
+      no_data: "No accounting data yet.",
       missing_purchase_invoices: "Prioritize adding missing purchase invoices.",
       unmatched_bank_lines: "Prioritize matching bank statements.",
       tax_risk_blockers: "Prioritize resolving tax risks.",
@@ -80875,6 +80903,7 @@ export const en = {
     recoverablePointsBadge: "+{points} pts",
     blockerCountLabel: "{count} open",
     liveStatusHealthy: "Books health score is {score} out of 100. All continuous-close checks are clear.",
+    liveStatusNoData: "No accounting data yet. Books health score is not available until transactions are recorded.",
     liveStatusBlockers: "Books health score is {score} out of 100 with {blockers} open blockers. Resolving them recovers up to {recoverable} points.",
     toggleBlockersShow: "Show blockers ({count}) · +{points} pts",
     toggleBlockersHide: "Hide blockers ({count})",
@@ -80883,6 +80912,12 @@ export const en = {
     fixActionAria: "{action}: {item} (+{points} pts)",
     fixActionAriaNoPoints: "{action}: {item}",
     allClear: "All continuous-close checks are clear for {month}.",
+    emptyBody: "Record your first voucher, import a bank statement, or upload tax portal invoices to start tracking books health.",
+    onboarding: {
+      inbox: "Open Inbox",
+      bank: "Import bank statements",
+      portalInvoices: "Import portal invoices",
+    },
   },
   documentRequestPanel: {
     title: 'Document request tracking',
@@ -84020,6 +84055,7 @@ export const en = {
       low_risk: 'Low risk',
       needs_review: 'Needs review',
       high_risk: 'High risk',
+      no_data: 'No data yet',
     },
     unlocked: {
       title: 'Period {period} is not locked yet',

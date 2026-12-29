@@ -172,6 +172,7 @@ function pillColorFor(severity: FinanceBooksHealthItem['severity']): string {
 function isKnownHintCode(value: string | null | undefined): value is BooksHealthHintCode {
   return (
     value === 'healthy' ||
+    value === 'no_data' ||
     value === 'unmatched_bank_lines' ||
     value === 'missing_purchase_invoices' ||
     value === 'pending_proposals' ||
@@ -264,18 +265,21 @@ export function BooksHealthCard({
     isGlobalPackProp || isGlobalPack(org.data) || data.localizationPack === 'global';
 
   const { score, band, priorityHint, items, receivedPendingReview, overdueCount } = data;
-  const clampedScore = Math.max(0, Math.min(100, score));
+  const isNoData = data.hasData === false || band === 'no_data';
+  const clampedScore = isNoData ? 0 : Math.max(0, Math.min(100, score));
   const visibleItems = effectiveIsGlobal
     ? items.filter((item) => !VN_ONLY_HEALTH_KEYS.has(item.key))
     : items;
 
-  const activeBlockers = [...visibleItems]
-    .filter((item) => item.count > 0)
-    .sort((a, b) => {
-      const ptsDiff = itemRecoverablePoints(b) - itemRecoverablePoints(a);
-      if (ptsDiff !== 0) return ptsDiff;
-      return b.count - a.count;
-    });
+  const activeBlockers = isNoData
+    ? []
+    : [...visibleItems]
+        .filter((item) => item.count > 0)
+        .sort((a, b) => {
+          const ptsDiff = itemRecoverablePoints(b) - itemRecoverablePoints(a);
+          if (ptsDiff !== 0) return ptsDiff;
+          return b.count - a.count;
+        });
 
   const totalRecoverablePoints = activeBlockers.reduce(
     (sum, item) => sum + itemRecoverablePoints(item),
@@ -286,12 +290,15 @@ export function BooksHealthCard({
     (item) => item.key === 'overdue_doc_requests' && item.count > 0,
   );
 
-  let resolvedHintCode: BooksHealthHintCode = 'healthy';
-  if (priorityHint.kind === 'deterministic') {
+  let resolvedHintCode: BooksHealthHintCode = isNoData ? 'no_data' : 'healthy';
+  if (!isNoData && priorityHint.kind === 'deterministic') {
     const candidate = priorityHint.hintCode ?? priorityHint.topKey;
     if (
       isKnownHintCode(candidate) &&
-      (!effectiveIsGlobal || candidate === 'healthy' || !VN_ONLY_HEALTH_KEYS.has(candidate))
+      (!effectiveIsGlobal ||
+        candidate === 'healthy' ||
+        candidate === 'no_data' ||
+        !VN_ONLY_HEALTH_KEYS.has(candidate))
     ) {
       resolvedHintCode = candidate;
     } else if (activeBlockers[0]) {
@@ -299,12 +306,23 @@ export function BooksHealthCard({
     }
   }
 
-  const bandColor =
-    band === 'healthy' ? 'bg-primary' : band === 'attention' ? 'bg-warning' : 'bg-destructive';
-  const bandText =
-    band === 'healthy' ? 'text-primary' : band === 'attention' ? 'text-warning' : 'text-destructive';
-  const bandBadgeColor =
-    band === 'healthy'
+  const bandColor = isNoData
+    ? 'bg-muted-foreground/30'
+    : band === 'healthy'
+      ? 'bg-primary'
+      : band === 'attention'
+        ? 'bg-warning'
+        : 'bg-destructive';
+  const bandText = isNoData
+    ? 'text-muted-foreground'
+    : band === 'healthy'
+      ? 'text-primary'
+      : band === 'attention'
+        ? 'text-warning'
+        : 'text-destructive';
+  const bandBadgeColor = isNoData
+    ? 'border-border bg-muted text-muted-foreground'
+    : band === 'healthy'
       ? 'border-primary/30 bg-primary/10 text-primary dark:border-primary/40 dark:bg-primary/15 dark:text-foreground'
       : band === 'attention'
         ? 'border-warning/30 bg-warning/10 text-warning dark:border-warning/40 dark:bg-warning/15 dark:text-foreground'
@@ -340,7 +358,7 @@ export function BooksHealthCard({
               {t(`bands.${band}`)}
             </span>
             <div className={cn('text-2xl font-bold tabular-nums', bandText)} data-testid="books-health-score">
-              {t('scoreLabel', { score: String(clampedScore) })}
+              {t('scoreLabel', { score: isNoData ? '--' : String(clampedScore) })}
             </div>
           </div>
         </div>
@@ -350,6 +368,7 @@ export function BooksHealthCard({
           aria-valuenow={clampedScore}
           aria-valuemin={0}
           aria-valuemax={100}
+          aria-valuetext={isNoData ? t('bands.no_data') : undefined}
           aria-labelledby={headingId}
           className="h-2 w-full overflow-hidden rounded-full bg-muted"
           data-testid="books-health-progress"
@@ -366,15 +385,65 @@ export function BooksHealthCard({
           className="text-xs text-muted-foreground"
           data-testid="books-health-live-status"
         >
-          {activeBlockers.length === 0
-            ? t('liveStatusHealthy', { score: String(clampedScore) })
-            : t('liveStatusBlockers', {
-                score: String(clampedScore),
-                blockers: String(activeBlockers.length),
-                recoverable: String(totalRecoverablePoints),
-              })}
+          {isNoData
+            ? t('liveStatusNoData')
+            : activeBlockers.length === 0
+              ? t('liveStatusHealthy', { score: String(clampedScore) })
+              : t('liveStatusBlockers', {
+                  score: String(clampedScore),
+                  blockers: String(activeBlockers.length),
+                  recoverable: String(totalRecoverablePoints),
+                })}
         </p>
 
+        {isNoData ? (
+          <div
+            className="space-y-3 rounded-lg border border-border bg-muted/30 p-3.5"
+            data-testid="books-health-empty-state"
+          >
+            <p className="text-sm text-muted-foreground">{t('emptyBody')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/$slug/inbox"
+                params={{ slug }}
+                data-testid="books-health-cta-inbox"
+                className={cn(
+                  'inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted',
+                  FOCUS_RING_CLASS,
+                )}
+              >
+                {t('onboarding.inbox')}
+              </Link>
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month: data.month }}
+                data-testid="books-health-cta-bank"
+                className={cn(
+                  'inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted',
+                  FOCUS_RING_CLASS,
+                )}
+              >
+                {t('onboarding.bank')}
+              </Link>
+              {!effectiveIsGlobal && (
+                <Link
+                  to="/$slug/portal-invoices"
+                  params={{ slug }}
+                  search={{ period: data.purchasePeriod ?? data.month }}
+                  data-testid="books-health-cta-portal-invoices"
+                  className={cn(
+                    'inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted',
+                    FOCUS_RING_CLASS,
+                  )}
+                >
+                  {t('onboarding.portalInvoices')}
+                </Link>
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
         <div className="flex flex-wrap gap-2">
           {visibleItems.map((item) => {
             const target = drilldownTargetFor(item.key, data);
@@ -554,6 +623,8 @@ export function BooksHealthCard({
           <p className="border-t border-border pt-3 text-sm text-muted-foreground" data-testid="books-health-all-clear">
             {t('allClear', { month: data.month })}
           </p>
+        )}
+        </>
         )}
       </div>
     </Card>

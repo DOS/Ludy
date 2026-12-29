@@ -69,7 +69,7 @@ export interface MonthEndSummaryFacts {
   language: 'vi' | 'en';
   regime: MonthEndSummaryRegime;
   currency?: string | undefined;
-  riskBand: 'low_risk' | 'needs_review' | 'high_risk';
+  riskBand: 'low_risk' | 'needs_review' | 'high_risk' | 'no_data';
   riskScore: number;
   severityCounts: {
     high: number;
@@ -280,15 +280,19 @@ function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
 
 export function monthEndSummaryFactsText(facts: MonthEndSummaryFacts): string {
   const openLines =
-    facts.openPairs.length === 0
-      ? [`- none (all ${MONTH_END_PAIR_CODES.length} cross-audit pairs are clean)`]
-      : facts.openPairs.map(
-          (p) => `- ${p.code}: severity=${p.severity}, hardBlocker=${p.hardBlocker ? 'yes' : 'no'}`,
-        );
+    facts.riskBand === 'no_data'
+      ? ['- no accounting data yet for this period']
+      : facts.openPairs.length === 0
+        ? [`- none (all ${MONTH_END_PAIR_CODES.length} cross-audit pairs are clean)`]
+        : facts.openPairs.map(
+            (p) => `- ${p.code}: severity=${p.severity}, hardBlocker=${p.hardBlocker ? 'yes' : 'no'}`,
+          );
 
   return [
     `Regime: ${facts.regime}`,
-    `Tax Risk Score: ${facts.riskScore}/100 (band: ${facts.riskBand})`,
+    facts.riskBand === 'no_data'
+      ? 'Tax Risk Score: no data yet (band: no_data)'
+      : `Tax Risk Score: ${facts.riskScore}/100 (band: ${facts.riskBand})`,
     `Findings: high=${facts.severityCounts.high}, medium=${facts.severityCounts.medium}, low=${facts.severityCounts.low}, hardBlockers=${facts.severityCounts.hardBlockers}`,
     `Filing status: ${facts.filingStatus}`,
     `P&L ratios: netRevenueChangePct=${facts.pnlSummary.netRevenueChangePct ?? 'n/a'}, grossMarginPct=${facts.pnlSummary.grossMarginPct ?? 'n/a'}, grossMarginDeltaBps=${facts.pnlSummary.grossMarginDeltaBps ?? 'n/a'}, topChannel=${facts.pnlSummary.topChannelCode ?? 'n/a'}, topChannelSharePct=${facts.pnlSummary.topChannelSharePct ?? 'n/a'}`,
@@ -452,8 +456,13 @@ export function deterministicMonthEndSummaryFallback(facts: MonthEndSummaryFacts
     });
   }
 
-  const summary = isIntl
-    ? facts.language === 'vi'
+  const summary =
+    facts.riskBand === 'no_data'
+      ? facts.language === 'vi'
+        ? 'Chưa có dữ liệu kế toán trong kỳ này nên chưa thể tính điểm rà soát cuối kỳ. Nên bắt đầu ghi nhận hóa đơn, chứng từ hoặc sao kê ngân hàng.'
+        : 'No accounting data is recorded for this period yet, so a month-end review score is not available. Start by recording invoices, vouchers, or bank statements.'
+      : isIntl
+        ? facts.language === 'vi'
       ? facts.severityCounts.hardBlockers > 0
         ? `Điểm rà soát cuối kỳ đạt ${facts.riskScore}/100 với ${facts.severityCounts.hardBlockers} điểm chặn cần xử lý trước khi khóa sổ. Nên ưu tiên rà soát các mục mức cao trước.`
         : facts.openPairs.length > 0

@@ -373,4 +373,28 @@ suite('tax risk audit Pair 6 cash threshold and exact unusual-entry counts (#835
       count: 7,
     });
   });
+
+  it('returns no_data with zero findings and all 7 pairs not_applicable on an empty legal entity', async () => {
+    const emptyEntityId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhanh Rong', 'company', $3)`,
+        [orgId, emptyEntityId, owner],
+      );
+    });
+
+    const emptyReport = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-07', legalEntityId: emptyEntityId },
+      { actor: asUser(member), orgId },
+    );
+
+    expect(emptyReport.hasData).toBe(false);
+    expect(emptyReport.score).toBe(0);
+    expect(emptyReport.riskBand).toBe('no_data');
+    expect(emptyReport.findings).toEqual([]);
+    expect(emptyReport.counts).toEqual({ high: 0, medium: 0, low: 0, hardBlockers: 0 });
+    expect(emptyReport.pairs).toHaveLength(7);
+    expect(emptyReport.pairs.every((p) => p.status === 'not_applicable')).toBe(true);
+  });
 });

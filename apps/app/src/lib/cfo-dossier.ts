@@ -6,7 +6,7 @@ import type {
   FinanceClosingDossierPreviewOut,
 } from '@ludy/kernel-contract';
 
-export type ClosingDossierRiskBand = 'low_risk' | 'needs_review' | 'high_risk';
+export type ClosingDossierRiskBand = 'low_risk' | 'needs_review' | 'high_risk' | 'no_data';
 
 export function readApiErrorCode(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
@@ -64,6 +64,7 @@ export function normalizeCfoRiskBand(
   line5: string,
 ): ClosingDossierRiskBand | 'unknown' {
   const normalized = line5.toLocaleLowerCase('vi');
+  if (normalized.includes('chưa có dữ liệu')) return 'no_data';
   if (normalized.includes('rủi ro cao')) return 'high_risk';
   if (normalized.includes('cần rà soát')) return 'needs_review';
   if (normalized.includes('rủi ro thấp')) return 'low_risk';

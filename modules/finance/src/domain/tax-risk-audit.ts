@@ -46,7 +46,7 @@ export type TaxRiskPairKey = (typeof TAX_RISK_PAIR_KEYS)[number];
 export const TAX_RISK_SEVERITIES = ['high', 'medium', 'low'] as const;
 export type TaxRiskSeverity = (typeof TAX_RISK_SEVERITIES)[number];
 
-export const TAX_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk'] as const;
+export const TAX_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk', 'no_data'] as const;
 export type TaxRiskBand = (typeof TAX_RISK_BANDS)[number];
 
 export const TAX_RISK_PAIR_STATUSES = ['clean', 'finding', 'not_applicable'] as const;
@@ -125,6 +125,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   month: string;
   legalEntityId: string;
   regime: StatementsRegime;
+  hasData?: boolean | undefined;
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
   supplierRisk?: SupplierRiskScanResult | undefined;
@@ -533,6 +534,7 @@ export interface TaxRiskAuditFacts {
   month: string;
   legalEntityId: string;
   regime: StatementsRegime;
+  hasData?: boolean | undefined;
   pair1InvoicesVat: {
     portalListUploaded: boolean;
     missingPortalCount: number;
@@ -607,6 +609,25 @@ function summarizePair(key: TaxRiskPairKey, findings: TaxRiskFinding[], notAppli
 }
 
 export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditReport {
+  if (facts.hasData === false) {
+    return {
+      month: facts.month,
+      legalEntityId: facts.legalEntityId,
+      regime: facts.regime,
+      hasData: false,
+      score: 0,
+      riskBand: 'no_data',
+      counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+      pairs: TAX_RISK_PAIR_KEYS.map((key) => ({
+        key,
+        status: 'not_applicable' as const,
+        highestSeverity: null,
+        findings: [],
+      })),
+      findings: [],
+    };
+  }
+
   // Pair 1: Invoices <-> VAT Return (01/GTGT)
   const p1: TaxRiskFinding[] = [];
   const portalMismatchTotal = facts.pair1InvoicesVat.missingPortalCount + facts.pair1InvoicesVat.amountMismatchCount;
@@ -1160,6 +1181,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     month: facts.month,
     legalEntityId: facts.legalEntityId,
     regime: facts.regime,
+    hasData: true,
     ...scored,
     pairs,
     findings,

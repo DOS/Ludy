@@ -223,7 +223,7 @@ export const TAX_RISK_SEVERITY_VALUES = ['high', 'medium', 'low'] as const;
 export const zTaxRiskSeverity = z.enum(TAX_RISK_SEVERITY_VALUES);
 export type TaxRiskSeverityContract = z.infer<typeof zTaxRiskSeverity>;
 
-export const TAX_RISK_BAND_VALUES = ['low_risk', 'needs_review', 'high_risk'] as const;
+export const TAX_RISK_BAND_VALUES = ['low_risk', 'needs_review', 'high_risk', 'no_data'] as const;
 export const zTaxRiskBand = z.enum(TAX_RISK_BAND_VALUES);
 export type TaxRiskBandContract = z.infer<typeof zTaxRiskBand>;
 
@@ -419,6 +419,7 @@ export const zTaxRiskAuditOut = z.object({
   month: zMonth,
   legalEntityId: zId,
   regime: z.enum(['tt133', 'tt99']),
+  hasData: z.boolean().optional(),
   score: z.number().int().min(0).max(100),
   riskBand: zTaxRiskBand,
   counts: z.object({

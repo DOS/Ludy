@@ -8,7 +8,7 @@ import type { QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
-import { openBankLine } from './bank-open-line.ts';
+import { notFeedRemovedBankLine, openBankLine } from './bank-open-line.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { accountFor } from './domain/account-map.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
@@ -128,6 +128,52 @@ export async function readSharedOpenStaffAdvances(
     JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = g.party_id
     WHERE g.party_id IS NOT NULL AND g.balance > 0`.execute(ctx.trx);
   return Number(rows[0]?.n ?? 0);
+}
+
+export async function hasEntityAccountingActivity(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entity: string,
+  bounds: MonthBounds,
+  options: { includePortalLists: boolean },
+): Promise<boolean> {
+  const { rows } = await sql<{ has_data: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${entity}::uuid
+          AND e.entry_date <= ${bounds.last}::date
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_finance.bank_line l
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.legal_entity_id = ${entity}::uuid
+          AND l.value_date >= ${bounds.from}::date
+          AND l.value_date < ${bounds.next}::date
+          AND ${notFeedRemovedBankLine('l')}
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.legal_entity_id = ${entity}::uuid
+          AND d.invoice_date <= ${bounds.last}::date
+      )
+      OR (
+        ${options.includePortalLists}::boolean
+        AND EXISTS (
+          SELECT 1 FROM ludy_finance.portal_invoice_list p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.legal_entity_id = ${entity}::uuid
+            AND p.removed_at IS NULL
+        )
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_finance.document_request r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.legal_entity_id = ${entity}::uuid
+      )
+    ) AS has_data`.execute(ctx.trx);
+  return rows[0]?.has_data === true;
 }
 
 export async function readSharedPeriodReads(

@@ -10,6 +10,7 @@ import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PERIOD_REVIEW_SIGNOFF_STATUS_VALUES,
+  type BooksHealthBand,
   type PeriodReviewQueryStatusContract,
   type PeriodReviewSignoffStatusContract,
 } from '@ludy/kernel-contract';
@@ -35,7 +36,7 @@ import { CardSkeleton, Empty, ErrorText, LoadError, RowsSkeleton } from '../ui.t
 const LINK_CLASS =
   'inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-link transition-colors hover:bg-muted/60 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
-function healthDeltaTone(band: 'healthy' | 'attention' | 'critical'): 'positive' | 'negative' | 'neutral' {
+function healthDeltaTone(band: BooksHealthBand): 'positive' | 'negative' | 'neutral' {
   if (band === 'healthy') return 'positive';
   if (band === 'critical') return 'negative';
   return 'neutral';
@@ -316,9 +317,16 @@ export function ExternalAccountantReviewHub({
           <StatCard
             label={t('kpi.booksHealth')}
             value={
-              <span className="tabular-nums">
-                {summary.booksHealth.score}/100
-              </span>
+              summary.booksHealth.hasData === false || summary.booksHealth.band === 'no_data' ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="tabular-nums text-muted-foreground">--/100</span>
+                  <Badge variant="secondary">{t('kpi.noDataBadge')}</Badge>
+                </span>
+              ) : (
+                <span className="tabular-nums">
+                  {summary.booksHealth.score}/100
+                </span>
+              )
             }
             deltaTone={healthDeltaTone(summary.booksHealth.band)}
             hint={summary.booksHealth.priorityHintText}
@@ -327,23 +335,29 @@ export function ExternalAccountantReviewHub({
             label={t('kpi.taxRisk')}
             value={
               <span className="tabular-nums">
-                {summary.taxRisk.applicable ? String(summary.taxRisk.hardBlockerCount) : t('kpi.notApplicable')}
+                {!summary.taxRisk.applicable
+                  ? t('kpi.notApplicable')
+                  : summary.taxRisk.band === 'no_data'
+                    ? '--'
+                    : String(summary.taxRisk.hardBlockerCount)}
               </span>
             }
             deltaTone={
-              !summary.taxRisk.applicable
+              !summary.taxRisk.applicable || summary.taxRisk.band === 'no_data'
                 ? 'neutral'
                 : summary.taxRisk.hardBlockerCount > 0
                   ? 'negative'
                   : 'positive'
             }
             hint={
-              summary.taxRisk.applicable
-                ? t('kpi.taxRiskDetail', {
-                    high: String(summary.taxRisk.highCount),
-                    medium: String(summary.taxRisk.mediumCount),
-                  })
-                : t('kpi.taxRiskGlobal')
+              !summary.taxRisk.applicable
+                ? t('kpi.taxRiskGlobal')
+                : summary.taxRisk.band === 'no_data'
+                  ? t('kpi.noDataBadge')
+                  : t('kpi.taxRiskDetail', {
+                      high: String(summary.taxRisk.highCount),
+                      medium: String(summary.taxRisk.mediumCount),
+                    })
             }
           />
           <StatCard

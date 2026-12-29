@@ -494,6 +494,28 @@ describe('VnComplianceFluxPanel SSR rendering (#13541)', () => {
     expect(emptyHtml).toContain('No compliance alerts');
     expect(emptyHtml).toContain('No material account flux');
     expect(emptyHtml).toContain('No unreviewed unusual entries');
+
+    const noDataHtml = await renderPanel({
+      locale: 'en',
+      audit: {
+        ...SAMPLE_AUDIT,
+        hasData: false,
+        score: 0,
+        riskBand: 'no_data',
+        counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+        findings: [],
+        pairs: SAMPLE_AUDIT.pairs.map((p) => ({ ...p, status: 'not_applicable', highestSeverity: null, findings: [] })),
+      },
+      variance: { ...SAMPLE_VARIANCE, empty: true, lines: [] },
+      unusual: { ...SAMPLE_UNUSUAL, empty: true, hits: [], reviewed: 0 },
+    });
+    expect(noDataHtml).toContain('data-testid="vn-compliance-no-data"');
+    expect(noDataHtml).toContain('--/100');
+    expect(noDataHtml).toContain('No data yet');
+    expect(noDataHtml).not.toContain('All 7 cross-audit checks are clean');
+    expect(noDataHtml).toContain('data-testid="vn-compliance-cta-inbox"');
+    expect(noDataHtml).toContain('data-testid="vn-compliance-cta-bank"');
+    expect(noDataHtml).toContain('data-testid="vn-compliance-cta-portal-invoices"');
   });
 
   it('maintains 1:1 en/vi key parity and zero em dashes in vnComplianceFlux copy', () => {
