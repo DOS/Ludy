@@ -32,7 +32,6 @@ import { DateInput } from '../date-input.tsx';
 import { ErrorText, LoadError } from '../ui.tsx';
 import type { Locale } from '../../i18n/locale.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
@@ -53,7 +52,6 @@ export function HrEmployeeJourneyPanel({
 }: HrEmployeeJourneyPanelProps) {
   const t = useTranslations('hrEmployees.journeyPanel');
   const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
-  const coworkers = useCoworkerNames();
 
   const [journeyKind, setJourneyKind] = useState<HrJourneyKind>('onboarding');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -121,7 +119,7 @@ export function HrEmployeeJourneyPanel({
       setAuditResult(null);
       toast(
         res.insertedCount > 0
-          ? t('toast.templateCreated', { count: res.insertedCount })
+          ? t('toast.templateCreated', { count: String(res.insertedCount) })
           : t('toast.templateAlreadyReady'),
         'success',
       );
@@ -345,21 +343,21 @@ export function HrEmployeeJourneyPanel({
         </Button>
       </div>
 
-      {journeyQuery.isError && <LoadError error={journeyQuery.error} retry={() => journeyQuery.refetch()} />}
+      {journeyQuery.isError && <LoadError error={journeyQuery.error} refetch={() => journeyQuery.refetch()} />}
 
       {data && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">
               {t('progressSummary', {
-                completed: data.completed,
-                total: data.total,
-                pct: data.progressPct,
+                completed: String(data.completed ?? 0),
+                total: String(data.total ?? 0),
+                pct: String(data.progressPct ?? 0),
               })}
             </span>
-            {data.overdue > 0 && (
+            {(data.overdue ?? 0) > 0 && (
               <Badge variant="destructive" data-testid="hr-journey-overdue-badge">
-                {t('overdueCount', { count: data.overdue })}
+                {t('overdueCount', { count: String(data.overdue ?? 0) })}
               </Badge>
             )}
           </div>
@@ -367,19 +365,19 @@ export function HrEmployeeJourneyPanel({
           <div
             className="h-2 w-full overflow-hidden rounded-full bg-muted"
             role="progressbar"
-            aria-valuenow={data.progressPct}
+            aria-valuenow={data.progressPct ?? 0}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label={t('progressBarLabel')}
           >
             <div
               className="h-full rounded-full bg-primary transition-all"
-              style={{ width: `${data.progressPct}%` }}
+              style={{ width: `${data.progressPct ?? 0}%` }}
             />
           </div>
 
           <div className={`grid gap-2 ${journeyKind === 'onboarding' ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2'}`}>
-            {data.milestones.map((ms) => (
+            {(data.milestones ?? []).map((ms) => (
               <div
                 key={ms.milestone}
                 className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs"
@@ -388,7 +386,7 @@ export function HrEmployeeJourneyPanel({
                 <div className="font-medium text-foreground">{t(`milestones.${ms.milestone}`)}</div>
                 <div className="mt-0.5 tabular-nums text-muted-foreground">
                   {ms.completed}/{ms.total}
-                  {ms.overdue > 0 ? ` (${t('overdueShort', { count: ms.overdue })})` : ''}
+                  {ms.overdue > 0 ? ` (${t('overdueShort', { count: String(ms.overdue) })})` : ''}
                 </div>
               </div>
             ))}
@@ -511,10 +509,10 @@ export function HrEmployeeJourneyPanel({
       {auditResult && (
         <Alert data-testid="hr-journey-audit-result">
           <AlertTitle className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-            <span>{t('audit.title', { finance: coworkers.finance })}</span>
+            <span>{t('audit.title')}</span>
             <Badge variant="outline">
               {auditResult.usedAi
-                ? t('audit.aiTag', { finance: coworkers.finance })
+                ? t('audit.aiTag')
                 : t('audit.deterministicTag')}
             </Badge>
           </AlertTitle>
@@ -554,13 +552,13 @@ export function HrEmployeeJourneyPanel({
         </Alert>
       )}
 
-      {data && data.total === 0 && (
+      {data && (data.total ?? 0) === 0 && (
         <p className="text-xs text-muted-foreground" data-testid="hr-journey-empty">
           {t('empty')}
         </p>
       )}
 
-      {data && data.total > 0 && (
+      {data && (data.total ?? 0) > 0 && (
         <div className="space-y-4">
           {milestoneOrder.map((ms) => {
             const list = groupedItems.get(ms) ?? [];

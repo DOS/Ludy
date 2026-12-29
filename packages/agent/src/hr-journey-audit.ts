@@ -13,6 +13,7 @@ import {
   hasInvisibleFormat,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, metered } from './meter.ts';
@@ -181,8 +182,9 @@ const MILESTONE_LABEL_VI: Record<HrJourneyMilestoneFact, string> = {
 };
 
 // Reject AI claims asserting it already added, approved, completed, or deleted checklist steps.
+// Factual progress ratios like "Đã hoàn thành 1/2 bước" are allowed; self-attributed or auto-completion claims are blocked.
 const FORBIDDEN_AUTO_MUTATE_RE =
-  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}(?:tự\s{1,4}động\s{1,4})?(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:auto-?(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?|automatically\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?(?:\s+and\s+(?:approv|add|complet|remov|delet|creat)(?:e|ed|ing)?)?|i\s+(?:have\s+)?(?:approved|added|completed|removed|deleted|created)\b|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa|đánh\s{1,4}dấu)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|hoàn\s{1,4}thành|xóa)|đã\s{1,4}(?:duyệt|phê\s{1,4}duyệt|thêm|tạo|xóa|đánh\s{1,4}dấu\s{1,4}hoàn\s{1,4}thành)|(?:tôi|mình|ly|ai|hệ\s{1,4}thống)\s{1,4}đã\s{1,4}hoàn\s{1,4}thành)(?![\p{L}\p{N}])/iu;
 
 function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2014\u2013]/g, ', ');
@@ -311,6 +313,7 @@ function verifySummaryLine(
   if (!cleaned || cleaned.length > HR_JOURNEY_AUDIT_SUMMARY_MAX_CHARS) return null;
   if (hasInvisibleFormat(rawNormalized)) return null;
   if (hasPromptMarkupLeak(rawNormalized)) return null;
+  if (hasUngroundedMoneyOrScaleWords(rawNormalized)) return null;
   if (hasMarkdownNoise(cleaned)) return null;
   if (hasObfuscatedContactOrLink(cleaned)) return null;
   if (hasRecruitingAddress(cleaned)) return null;
