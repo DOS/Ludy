@@ -586,8 +586,15 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Cần bổ sung bước từ mốc ngày 30.',
       'Cần làm rõ mục tiêu.',
       'Cần làm việc với quản lý.',
+      'Công ty thiếu nhóm việc đào tạo.',
+      'Cần tổ chức các bước đào tạo.',
+      'Trình bày các bước hội nhập.',
       'Đã hoàn thành 1/3 bước và còn lại 2 bước.',
       '1 quá hạn và còn lại 2 bước.',
+      '2/3 bước chưa được hoàn thành.',
+      '2 of 3 steps not yet completed.',
+      'Thiếu mốc ngày 30, ngày 60, ngày 90, 1 bước quá hạn.',
+      'Thiếu mốc ngày 30, 60 và 90, 1 bước quá hạn.',
     ];
     for (const summary of ordinaryViPhrases) {
       const phraseOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
@@ -629,6 +636,8 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       'Day 1: 4 overdue, day 30: 1 overdue.',
       'Completed 1/6 steps, 5 overdue (4 steps overdue on day 1, 1 step overdue on day 30).',
       'Completed 1/6 steps, 5 overdue (4 overdue steps on day 1, 1 overdue step on day 30).',
+      'Ngày 10 quá hạn.',
+      'Ngày 14 có bước quá hạn.',
     ];
     for (const summary of swappedBreakdownCases) {
       const swappedBreakdownOut = await runHrJourneyAudit(
@@ -682,6 +691,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
       '1 bước trễ 30 ngày.',
       '1 step is 30 days late.',
       '1/3 bước chưa hoàn thành.',
+      '1/3 bước chưa được hoàn thành.',
+      '1 of 3 steps not yet completed.',
+      'Đã hoàn tất 3 bước hội nhập.',
+      '3 steps are done.',
       'Đã hoàn thành 2/3 bước và còn lại 2 bước.',
       '1 of 3 steps remain.',
       '3 buoc qua han.',

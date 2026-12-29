@@ -204,29 +204,34 @@ function foldVi(text: string): string {
 // are checked identically without altering the returned summary text.
 const RATIO_RE =
   /(\d+(?:[.,]\d+)?)(?:\s*\/\s*|\s+(?:(?:buoc|muc|viec|steps?|items?|tasks?)\s+)?(?:out\s+of(?:\s+(?:the|all))?|of(?:\s+(?:the|all))?|tren(?:\s+tong(?:\s+so)?)?|trong(?:\s+(?:tong\s+)?so)?)\s+)(\d+(?:[.,]\d+)?)/giu;
-const RATIO_COMPLETED_CTX_RE =
-  /(?<![\p{L}\p{N}])(?<!chua\s)(?<!khong\s)(?<!not\s)(?:da\s+)?(?:hoan\s+thanh|completed)(?![\p{L}\p{N}])/iu;
-const RATIO_REMAINING_CTX_RE =
-  /(?<![\p{L}\p{N}])(?:chua(?:\s+duoc)?\s+hoan\s+thanh|con\s+lai|not(?:\s+yet)?\s+completed|incomplete|uncompleted|remain(?:s|ing)?)(?![\p{L}\p{N}])/iu;
+const DONE_WORDS = '(?:hoan\\s+thanh|hoan\\s+tat|xong|completed|done|finished)';
+const RATIO_COMPLETED_CTX_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!not\\s)(?<!not\\syet\\s)(?:da\\s+)?${DONE_WORDS}(?![\\p{L}\\p{N}])`,
+  'iu',
+);
+const RATIO_REMAINING_CTX_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|con\\s+lai|not(?:\\s+yet)?\\s+${DONE_WORDS}|incomplete|uncompleted|remain(?:s|ing)?)(?![\\p{L}\\p{N}])`,
+  'iu',
+);
 const RATIO_OVERDUE_CTX_RE = /(?<![\p{L}\p{N}])(?:qua\s+han|overdue)(?![\p{L}\p{N}])/iu;
 const RATIO_CONJUNCTION_SPLIT_RE = /(?<![\p{L}\p{N}])(?:va|and|nhung|but|voi|with)(?![\p{L}\p{N}])/iu;
 
 // Reject spelled-out counts in Vietnamese/English next to journey count nouns (0 to 2 intervening words).
-// Run diacritic-sensitive Vietnamese words on NFC text so "làm việc", "từ mốc", and "làm rõ mục" stay allowed;
+// Run diacritic-sensitive Vietnamese words on NFC text so "làm việc", "từ mốc", "công ty", "tổ chức", and "trình bày" stay allowed;
 // run only unambiguous forms on diacritic-folded text.
 const SPELLED_COUNT_NOUN_NFC_RE =
   /(?<![\p{L}\p{N}])(?:một(?!\s+số(?![\p{L}\p{N}]))|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|việc|đề\s+xuất|quá\s+hạn|buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 const SPELLED_COUNT_NOUN_FOLDED_RE =
-  /(?<![\p{L}\p{N}])(?:mot(?!\s+so(?![\p{L}\p{N}]))|hai|ba|bon|bay|chin|muoi|chuc|tram|nghin|ngan|trieu|ty|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:mot(?!\s+so(?![\p{L}\p{N}]))|hai|ba|bon|chin|muoi|tram|nghin|ngan|trieu|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:buoc|muc|nhom|moc|viec|de\s+xuat|qua\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
 
 const ONB_MS = '(?:1|30|60|90)';
 const ONB_MS_RANGE_SEP = '\\s*[-/\u2013]\\s*';
 const ONB_MS_LIST_SEP =
   '(?:\\s*[-/\u2013]\\s*|\\s*,\\s*(?:(?:va|and|or|hoac)\\s+)?|\\s+(?:den|to|va|and|or|hoac)\\s+)';
 // Safe trailing boundary for comma/conjunction milestone lists so "Day 1, 30 tasks are overdue" is never stripped,
-// while "Day 30, 60, and 90 milestones are missing." stays intact without backtracking to a partial list.
+// while "Day 30, 60, and 90 milestones are missing." and "Thieu moc ngay 30, 60 va 90, 1 buoc qua han." stay intact.
 const SAFE_LIST_TAIL =
-  `(?!(?:${ONB_MS_LIST_SEP}${ONB_MS}))(?=$|[,.;:()!?\\]"']|\\s+(?:o|tai|cua|de|cho|in|at|for|to|of|moc\\s+(?:con\\s+)?thieu|milestones?\\s+(?:are\\s+)?missing|milestones?\\s+chua\\s+co|con\\s+thieu|chua\\s+co)(?![\\p{L}\\p{N}]))`;
+  `(?!(?:${ONB_MS_LIST_SEP}${ONB_MS}(?![\\p{L}\\p{N}])(?!\\s*/|\\s+(?:buoc|muc|nhom|viec|de\\s+xuat|qua\\s+han|overdue|steps?|items?|tasks?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))))(?=$|[,.;:()!?\\]"']|\\s+(?:o|tai|cua|de|cho|in|at|for|to|of|moc\\s+(?:con\\s+)?thieu|milestones?\\s+(?:are\\s+)?missing|milestones?\\s+chua\\s+co|con\\s+thieu|chua\\s+co)(?![\\p{L}\\p{N}]))`;
 
 const ONBOARDING_MILESTONE_SINGLE_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|days?)\\s+${ONB_MS}(?![\\p{L}\\p{N}])(?!\\s+(?:buoc|muc|nhom|viec|de\\s+xuat|steps?|items?|tasks?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))`,
@@ -260,11 +265,11 @@ const OVERDUE_BY_MILESTONE_COUNT_FIRST_RE = new RegExp(
   'giu',
 );
 const OVERDUE_BY_MILESTONE_MS_FIRST_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)\\s*(?:[:,]|\\s+(?:co|has|is|are))?\\s*${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:qua\\s+han|overdue)(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:qua\\s+han|overdue)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const OVERDUE_BY_MILESTONE_MS_LATE_FIRST_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)\\s*(?:[:,]|\\s+(?:co|has|is|are))?\\s*(?:qua\\s+han|overdue)(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:moc\\s+ngay|moc|ngay|day)\\s+(1|30|60|90)(?![\\p{L}\\p{N}])\\s*(?:[:]|\\s+(?:co|has|is|are))?\\s*(?:qua\\s+han|overdue)(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 
@@ -315,16 +320,16 @@ const PROPOSAL_AFTER_RE = new RegExp(
   'giu',
 );
 const COMPLETED_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!khong\\s)(?<!not\\s)(?:hoan\\s+thanh|completed)(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?<!chua\\s)(?<!chua\\sduoc\\s)(?<!khong\\s)(?<!not\\s)(?<!not\\syet\\s)${DONE_WORDS}(?:\\s+${GAP_WORD}){0,3}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const COMPLETED_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}((?:\\s+[\\p{L}-]+){0,3})\\s+(?:hoan\\s+thanh|completed)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}((?:\\s+[\\p{L}-]+){0,3})\\s+${DONE_WORDS}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const NEGATION_WORD_RE = /(?<![\p{L}\p{N}])(?:chua|khong|not|no|uncompleted|incomplete)(?![\p{L}\p{N}])/iu;
 const REMAINING_BEFORE_RE = new RegExp(
-  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:chua(?:\\s+duoc)?\\s+hoan\\s+thanh|not(?:\\s+yet)?\\s+completed|incomplete|uncompleted|remaining|remains?|con\\s+lai)(?![\\p{L}\\p{N}])`,
+  `${NUM_TOKEN}(?:\\s+${GAP_WORD}){0,3}\\s+(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|not(?:\\s+yet)?\\s+${DONE_WORDS}|incomplete|uncompleted|remaining|remains?|con\\s+lai)(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const REMAINING_BEFORE_NOUN_RE = new RegExp(
@@ -332,11 +337,11 @@ const REMAINING_BEFORE_NOUN_RE = new RegExp(
   'giu',
 );
 const REMAINING_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])con(?:\\s+lai)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:buoc|muc|viec|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:qua\\s+han|overdue|de\\s+xuat|proposals?|da\\s+hoan\\s+thanh|completed)(?![\\p{L}\\p{N}]))`,
+  `(?<![\\p{L}\\p{N}])con(?:\\s+lai)?\\s+${NUM_TOKEN}(?:\\s+[\\p{L}-]+){0,1}\\s+(?:buoc|muc|viec|steps?|items?|tasks?)(?![\\p{L}\\p{N}])(?!\\s+(?:[\\p{L}-]+\\s+){0,2}(?:qua\\s+han|overdue|de\\s+xuat|proposals?|da\\s+${DONE_WORDS}|${DONE_WORDS})(?![\\p{L}\\p{N}]))`,
   'giu',
 );
 const REMAINING_COMPLETION_AFTER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:chua(?:\\s+duoc)?\\s+hoan\\s+thanh|not(?:\\s+yet)?\\s+completed)(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:chua(?:\\s+duoc)?\\s+${DONE_WORDS}|not(?:\\s+yet)?\\s+${DONE_WORDS})(?:\\s+${GAP_WORD}){0,2}(?:\\s*[:=]\\s*|\\s+)${NUM_TOKEN}(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const MISSING_CATEGORY_AFTER_RE = new RegExp(
@@ -423,11 +428,11 @@ function expectedRatioNumerator(
   const rawAfter = (text.slice(end).match(/^[^,.;:()!?\d]{0,30}/) ?? [''])[0];
   const before = rawBefore.split(RATIO_CONJUNCTION_SPLIT_RE).pop() ?? '';
   const after = rawAfter.split(RATIO_CONJUNCTION_SPLIT_RE)[0] ?? '';
-  if (RATIO_COMPLETED_CTX_RE.test(before) || RATIO_COMPLETED_CTX_RE.test(after)) {
-    return String(grounding.completedItems);
-  }
   if (RATIO_REMAINING_CTX_RE.test(before) || RATIO_REMAINING_CTX_RE.test(after)) {
     return String(grounding.remainingItems);
+  }
+  if (RATIO_COMPLETED_CTX_RE.test(before) || RATIO_COMPLETED_CTX_RE.test(after)) {
+    return String(grounding.completedItems);
   }
   if (RATIO_OVERDUE_CTX_RE.test(before) || RATIO_OVERDUE_CTX_RE.test(after)) {
     return String(grounding.overdueItems);
