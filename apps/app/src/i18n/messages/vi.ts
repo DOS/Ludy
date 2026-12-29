@@ -35585,7 +35585,7 @@ export const vi = {
         template: 'Mẫu có sẵn (không dùng AI)',
       },
       brandColorUsed: 'Ảnh mới sẽ lấy màu thương hiệu {color} của bạn làm chủ đạo.',
-      brandColorMissing: 'Ảnh mới đang dùng màu có sẵn. Chủ sở hữu hoặc quản trị viên có thể đặt màu thương hiệu trong phần cài đặt Ký kết, mục “Thương hiệu trang ký kết”.',
+      brandColorMissing: 'Ảnh mới đang dùng màu có sẵn. Đặt màu thương hiệu tại cài đặt Ký kết, mục “Thương hiệu trang ký kết”.',
       generateButton: 'Tạo mẫu quảng cáo',
       generating: 'Đang tạo mẫu hình ảnh và 3 phương án nội dung…',
       requestQueued: 'Đã gửi yêu cầu tạo mẫu. Kết quả sẽ tự hiện trong giây lát.',

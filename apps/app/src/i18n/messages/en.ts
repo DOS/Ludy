@@ -35558,7 +35558,7 @@ export const en = {
         template: 'Built-in template (no AI)',
       },
       brandColorUsed: 'New pictures are made around your brand color {color}.',
-      brandColorMissing: 'New pictures use a standard color. An owner or admin can set your brand color in eSign settings, under “Custom signing branding”.',
+      brandColorMissing: 'New pictures use a standard color. Set your brand color in eSign settings, “Custom signing branding”.',
       generateButton: 'Generate creative',
       generating: 'Generating visual asset and 3 copy variants…',
       requestQueued: 'Creative request queued. Results will appear shortly.',
