@@ -161,6 +161,9 @@ export function mapMessageToUi(
     replyTo: (msg.replyToAddresses ?? []).map(mapAddressToUi),
     subject: msg.subject,
     sentAt: msg.sentAt ?? msg.createdAt,
+    rfcMessageId: msg.rfcMessageId,
+    inReplyTo: msg.inReplyTo,
+    referencesIds: msg.referencesIds,
     bodyText: msg.bodyText,
     htmlPreviewUrl: isSafePreviewUrl(defaultPreview) ? defaultPreview : null,
     htmlPreviewWithImagesUrl: isSafePreviewUrl(imagesPreview) ? imagesPreview : null,
@@ -713,16 +716,28 @@ export function mergeThreadPages(input: {
   laterPages: ContractMailThreadSummaryView[];
   quickFilter: MailQuickFilter;
   keptThreads: ContractMailThreadSummaryView[];
+  extraFlags?: Pick<MailThreadListInput, 'unreadOnly' | 'flaggedOnly' | 'importantOnly' | 'attachmentsOnly'> | undefined;
 }): ContractMailThreadSummaryView[] {
-  const { firstPage, laterPages, quickFilter, keptThreads } = input;
+  const { firstPage, laterPages, quickFilter, keptThreads, extraFlags } = input;
+  const hasExtraFlags = Boolean(
+    extraFlags?.unreadOnly || extraFlags?.flaggedOnly || extraFlags?.importantOnly || extraFlags?.attachmentsOnly,
+  );
+  const matchesFilter = (item: ContractMailThreadSummaryView) => {
+    if (!threadMatchesQuickFilter(item, quickFilter)) return false;
+    if (extraFlags?.unreadOnly && item.unreadCount <= 0) return false;
+    if (extraFlags?.flaggedOnly && !item.isFlagged) return false;
+    if (extraFlags?.importantOnly && !item.isImportant) return false;
+    if (extraFlags?.attachmentsOnly && !item.hasAttachments) return false;
+    return true;
+  };
   const seen = new Set(firstPage.map((item) => item.id));
   const merged = [...firstPage];
   for (const item of laterPages) {
-    if (seen.has(item.id) || !threadMatchesQuickFilter(item, quickFilter)) continue;
+    if (seen.has(item.id) || !matchesFilter(item)) continue;
     seen.add(item.id);
     merged.push(item);
   }
-  if (quickFilter === 'all') return merged;
+  if (quickFilter === 'all' && !hasExtraFlags) return merged;
   for (const kept of keptThreads) {
     if (seen.has(kept.id)) continue;
     seen.add(kept.id);

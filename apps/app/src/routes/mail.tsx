@@ -39,6 +39,12 @@ import {
   type MailAttachmentPreviewKind,
 } from '../components/mail/mail-attachment-preview.tsx';
 import { buildMailContactSuggestions } from '../components/mail/mail-contact-suggestions.ts';
+import { buildEmlFilename, buildThreadEml, downloadEmlFile } from '../components/mail/mail-export.ts';
+import {
+  composeMailServerSearchQuery,
+  composeMailServerSenderQuery,
+  parseMailSearchQuery,
+} from '../components/mail/mail-search-filters.ts';
 import {
   allocateUndoSendRecordId,
   createUndoSendController,
@@ -439,6 +445,30 @@ export function MailPage() {
   const activeFolderId = activeFolder?.id ?? null;
   const attachmentsViewActive = search.view === 'attachments';
   const quickFilter: MailQuickFilter = search.filter ?? 'all';
+  const parsedSearch = useMemo(() => parseMailSearchQuery(debouncedSearch), [debouncedSearch]);
+  const serverSearchQuery = useMemo(() => composeMailServerSearchQuery(parsedSearch), [parsedSearch]);
+  const serverSenderQuery = useMemo(() => composeMailServerSenderQuery(parsedSearch), [parsedSearch]);
+  const effectiveFilterFlags = useMemo(() => {
+    const base = quickFilterToThreadListInput(quickFilter);
+    return {
+      ...(base.unreadOnly || parsedSearch.unreadOnly ? { unreadOnly: true } : {}),
+      ...(base.flaggedOnly || parsedSearch.flaggedOnly ? { flaggedOnly: true } : {}),
+      ...(base.importantOnly || parsedSearch.importantOnly ? { importantOnly: true } : {}),
+      ...(base.attachmentsOnly || parsedSearch.attachmentsOnly ? { attachmentsOnly: true } : {}),
+    };
+  }, [parsedSearch, quickFilter]);
+  const effectiveQuickFilter: MailQuickFilter =
+    quickFilter !== 'all'
+      ? quickFilter
+      : parsedSearch.unreadOnly
+        ? 'unread'
+        : parsedSearch.flaggedOnly
+          ? 'flagged'
+          : parsedSearch.importantOnly
+            ? 'important'
+            : parsedSearch.attachmentsOnly
+              ? 'attachments'
+              : 'all';
 
   // Reset pagination when mailbox, folder, quick filter, or server search changes.
   useEffect(() => {
@@ -452,11 +482,12 @@ export function MailPage() {
     () => ({
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
       ...(activeFolderId ? { folderId: activeFolderId } : {}),
-      ...(debouncedSearch ? { search: debouncedSearch } : {}),
-      ...quickFilterToThreadListInput(quickFilter),
+      ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
+      ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
+      ...effectiveFilterFlags,
       limit: 30,
     }),
-    [activeFolderId, activeMailboxId, debouncedSearch, quickFilter],
+    [activeFolderId, activeMailboxId, effectiveFilterFlags, serverSearchQuery, serverSenderQuery],
   );
 
   const threadsQuery = useQuery({
@@ -473,8 +504,9 @@ export function MailPage() {
         laterPages: extraThreads,
         quickFilter,
         keptThreads,
+        extraFlags: effectiveFilterFlags,
       }),
-    [extraThreads, keptThreads, quickFilter, threadsQuery.data?.items],
+    [effectiveFilterFlags, extraThreads, keptThreads, quickFilter, threadsQuery.data?.items],
   );
 
   // Rows held on the client (later pages and the kept rows) are not refetched, so mutations patch them here.
@@ -499,17 +531,17 @@ export function MailPage() {
     return resolveActiveThreadId({
       requestedThreadId: search.thread,
       threads: mergedContractThreads,
-      quickFilter,
+      quickFilter: effectiveQuickFilter,
     });
-  }, [attachmentsViewActive, mergedContractThreads, quickFilter, search.thread]);
+  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread]);
   activeThreadIdRef.current = activeThreadId;
 
   const keepOpenedThread = useCallback(
     (row: ContractMailThreadSummaryView | undefined) => {
-      if (!row || quickFilter === 'all') return;
+      if (!row || (quickFilter === 'all' && !effectiveFilterFlags.unreadOnly && !effectiveFilterFlags.flaggedOnly && !effectiveFilterFlags.importantOnly && !effectiveFilterFlags.attachmentsOnly)) return;
       setKeptThreads((prev) => (prev.some((item) => item.id === row.id) ? prev : [...prev, row]));
     },
-    [quickFilter],
+    [effectiveFilterFlags, quickFilter],
   );
 
   // Covers a thread opened by a link or from the attachments view. Reads the current first page only: the merged
@@ -3515,6 +3547,58 @@ export function MailPage() {
               pruneExpiredPreviewKey(`${messageId}:1`);
               void mintPreviewTicket(messageId, true);
             }
+          }}
+          onExportEml={(thread) => {
+            const filename = buildEmlFilename(thread.subject, thread.id);
+            downloadEmlFile(filename, buildThreadEml(thread));
+            const hasAttachments = thread.messages.some((msg) =>
+              msg.attachments.some((att) => !att.isInline),
+            );
+            toast(
+              t(hasAttachments ? 'exportEmlDoneWithAttachments' : 'exportEmlDone', { filename }),
+              'success',
+            );
+          }}
+          listLabels={{
+            fromChip: t('searchFilterFromChip'),
+            fromChipAria: t('searchFilterFromChipAria'),
+            removeFilterAria: (label) => t('searchFilterRemoveAria', { label }),
+            activeFiltersAria: t('searchFilterActiveAria'),
+            tokenHasAttachment: t('searchTokenHasAttachment'),
+            tokenUnread: t('searchTokenUnread'),
+            tokenFlagged: t('searchTokenFlagged'),
+            tokenImportant: t('searchTokenImportant'),
+            tokenFromPrefix: t('searchTokenFromPrefix'),
+          }}
+          readerLabels={{
+            expandAll: t('expandAllMessages'),
+            collapseAll: t('collapseAllMessages'),
+            messagesCount: (count) => t('threadMessagesCount', { count }),
+            printThread: t('printThreadBtn'),
+            printThreadAria: t('printThreadAria'),
+            exportEml: t('exportEmlBtn'),
+            exportEmlAria: t('exportEmlAria'),
+          }}
+          printLabels={{
+            title: t('printDialogTitle'),
+            description: t('printDialogDescription'),
+            printAction: t('printDialogAction'),
+            close: t('printDialogClose'),
+            noSubject: t('printDialogNoSubject'),
+            emptyBody: t('printDialogEmptyBody'),
+            emptyRecipients: t('printDialogEmptyRecipients'),
+            safeNote: t('printDialogSafeNote'),
+            mailboxLabel: t('printDialogMailboxLabel'),
+            messagesCountLabel: t('printDialogMessagesCountLabel'),
+            fromLabel: t('printDialogFromLabel'),
+            toLabel: t('printDialogToLabel'),
+            ccLabel: t('printDialogCcLabel'),
+            replyToLabel: t('printDialogReplyToLabel'),
+            attachmentsLabel: t('printDialogAttachmentsLabel'),
+            invoiceBadge: t('invoiceBadge'),
+            draftBadge: t('printDialogDraftBadge'),
+            failedBadge: t('printDialogFailedBadge'),
+            ambiguousBadge: t('printDialogAmbiguousBadge'),
           }}
           onDownloadAttachment={(att) => void handleDownloadAttachment(att)}
           onPreviewAttachment={(att) => void handlePreviewAttachment(att)}

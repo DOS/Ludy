@@ -281,6 +281,7 @@ export const zMailThreadListInput = z.strictObject({
   flaggedOnly: z.boolean().optional(),
   importantOnly: z.boolean().optional(),
   attachmentsOnly: z.boolean().optional(),
+  sender: z.string().trim().max(200).optional(),
   search: z.string().trim().max(200).optional(),
   cursor: zMailThreadCursor.optional(),
   limit: z.number().int().min(1).max(100).default(50),
