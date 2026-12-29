@@ -159,6 +159,7 @@ describe('note Markdown (#1671)', () => {
     expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 1"');
     expect(withAction).toContain('aria-label="Tạo việc: Dòng trích dẫn 2"');
     expect(withAction).not.toContain('aria-label="Tạo việc: Nội dung lưu ý"');
+    expect(withAction).toContain('\u00a0');
   });
 
   it('renders h4, h5, and h6 cleanly while keeping ToC heading anchors aligned with h1-h3 (#13800)', () => {
@@ -367,6 +368,32 @@ describe('note Markdown (#1671)', () => {
     expect(ordered.overflowed).toBe(false);
     expect(ordered.value).toBe(`hello\n${firstMd}\n${secondMd}\n world`);
     expect(ordered.value.indexOf(firstMd)).toBeLessThan(ordered.value.indexOf(secondMd));
+
+    // Distinct non-overlapping offsets shift cleanly past earlier inserts instead of collapsing onto the first caret.
+    const distinct = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(distinct.inserted).toBe(true);
+    expect(distinct.overflowed).toBe(false);
+    expect(distinct.value).toBe(`alpha\n${firstMd}\n beta gamma\n${secondMd}`);
+
+    // Out-of-order distinct offsets (later offset first, earlier offset second) keep both anchors intact.
+    const reverseOffsets = insertNoteImageMarkdownBatch(
+      'alpha beta gamma',
+      [
+        { markdown: firstMd, range: { start: 16, end: 16, sourceBody: 'alpha beta gamma' } },
+        { markdown: secondMd, range: { start: 5, end: 5, sourceBody: 'alpha beta gamma' } },
+      ],
+      null,
+      500,
+    );
+    expect(reverseOffsets.value).toBe(`alpha\n${secondMd}\n beta gamma\n${firstMd}`);
 
     // When the second item exceeds maxLength, the first stays inserted and overflowed is flagged.
     const partial = insertNoteImageMarkdownBatch(

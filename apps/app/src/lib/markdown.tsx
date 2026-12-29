@@ -130,7 +130,8 @@ export function resolveNoteImageFocusAction(fromPaste: boolean, editorFocused: b
 
 /**
  * Inserts one or more queued image Markdown snippets atomically in FIFO order.
- * The first item honors `resolveNoteImageInsertRange`; each subsequent item inserts right after the previous caret.
+ * The first item honors `resolveNoteImageInsertRange`; subsequent items with matching sourceBody shift past
+ * earlier non-overlapping inserts, while coinciding/overlapping ranges chain right after the previous insert.
  */
 export function insertNoteImageMarkdownBatch(
   body: string,
@@ -141,20 +142,73 @@ export function insertNoteImageMarkdownBatch(
   if (items.length === 0) {
     return { value: body, caret: liveSelection?.end ?? body.length, inserted: false, overflowed: false };
   }
+  const origLen = body.length;
+  const clampOrig = (n: number) => Math.max(0, Math.min(n, origLen));
+  const applied: Array<{ origStart: number; origEnd: number; curStart: number; curEnd: number }> = [];
   let currentValue = body;
   let caret = liveSelection?.end ?? body.length;
   let inserted = false;
   let overflowed = false;
+
   for (let idx = 0; idx < items.length; idx++) {
     const item = items[idx]!;
-    const range =
-      idx === 0
-        ? resolveNoteImageInsertRange(currentValue, item.range, liveSelection)
-        : { start: caret, end: caret };
-    const next = insertNoteImageMarkdown(currentValue, range.start, range.end, item.markdown);
+    let atStart: number;
+    let atEnd: number;
+    let trackedOrig: { start: number; end: number } | null = null;
+
+    if (idx === 0) {
+      const resolved = resolveNoteImageInsertRange(currentValue, item.range, liveSelection);
+      atStart = resolved.start;
+      atEnd = resolved.end;
+      trackedOrig = resolved;
+    } else if (item.range && (item.range.sourceBody === undefined || item.range.sourceBody === body)) {
+      const rStart = clampOrig(Math.min(item.range.start, item.range.end));
+      const rEnd = clampOrig(Math.max(item.range.start, item.range.end));
+      let chainedEnd: number | null = null;
+      let shift = 0;
+      for (let j = applied.length - 1; j >= 0; j--) {
+        const prev = applied[j]!;
+        const overlaps = !(rEnd < prev.origStart || rStart > prev.origEnd);
+        if (overlaps) {
+          chainedEnd = prev.curEnd;
+          break;
+        }
+        if (rStart > prev.origEnd) {
+          shift += prev.curEnd - prev.curStart - (prev.origEnd - prev.origStart);
+        }
+      }
+      if (chainedEnd !== null) {
+        atStart = chainedEnd;
+        atEnd = chainedEnd;
+      } else {
+        atStart = Math.max(0, Math.min(rStart + shift, currentValue.length));
+        atEnd = Math.max(atStart, Math.min(rEnd + shift, currentValue.length));
+      }
+      trackedOrig = { start: rStart, end: rEnd };
+    } else {
+      atStart = caret;
+      atEnd = caret;
+    }
+
+    const next = insertNoteImageMarkdown(currentValue, atStart, atEnd, item.markdown);
     if (maxLength !== undefined && next.value.length > maxLength) {
       overflowed = true;
       break;
+    }
+    const delta = next.value.length - currentValue.length;
+    for (const prev of applied) {
+      if (prev.curStart >= atEnd && !(trackedOrig !== null && prev.curEnd <= atStart)) {
+        prev.curStart += delta;
+        prev.curEnd += delta;
+      }
+    }
+    if (trackedOrig !== null) {
+      applied.push({
+        origStart: trackedOrig.start,
+        origEnd: trackedOrig.end,
+        curStart: atStart,
+        curEnd: next.caret,
+      });
     }
     currentValue = next.value;
     caret = next.caret;
@@ -873,7 +927,9 @@ export function Markdown({
             >
               {block.lines.map((line, j) => (
                 <div key={j} className="flex flex-wrap items-start justify-between gap-2">
-                  <p className="min-w-0 flex-1">{renderInline(line, `bq${i}-${j}`, resolveWikiLink, renderImage)}</p>
+                  <p className="min-w-0 flex-1">
+                    {line.trim() === '' ? '\u00a0' : renderInline(line, `bq${i}-${j}`, resolveWikiLink, renderImage)}
+                  </p>
                   <MakeTodoButton raw={line} onMakeTodo={onMakeTodo} label={makeTodoLabel} ariaLabel={makeTodoAriaLabel} disabled={makeTodoDisabled} />
                 </div>
               ))}

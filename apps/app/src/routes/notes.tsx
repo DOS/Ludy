@@ -822,12 +822,14 @@ function Editor({
     if (!editable || locked || items.length === 0) return;
     const body = latestBodyRef.current;
     const el = bodyRef.current;
-    // Manual inserts keep the textarea's saved caret even after keyboard Tab blurs the field.
-    const useLiveSelection =
-      el !== null && (!fromPaste || typeof document === 'undefined' || document.activeElement === el);
-    const liveSelection = useLiveSelection
+    const hasLiveDomSelection = el !== null && (typeof document === 'undefined' || document.activeElement === el);
+    // When the textarea is unfocused, browsers may reset DOM selectionStart to the end after value changes;
+    // manual inserts fall back to the saved React selection state instead.
+    const liveSelection = hasLiveDomSelection
       ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
-      : null;
+      : !fromPaste
+        ? selection
+        : null;
     const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX);
     if (result.overflowed) {
       toast(t('embeds.bodyTooLong'), 'error');
