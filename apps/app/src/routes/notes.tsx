@@ -663,9 +663,11 @@ function Editor({
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
   const [uploadedImages, setUploadedImages] = useState<Readonly<Record<string, NoteAttachment>>>({});
+  const [pendingPaste, setPendingPaste] = useState<{ markdown: string; range?: NoteImageInsertRange } | null>(null);
   const [loadingPrintImageIds, setLoadingPrintImageIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     setUploadedImages({});
+    setPendingPaste(null);
     setLoadingPrintImageIds(new Set());
   }, [note.id]);
   useEffect(() => {
@@ -847,10 +849,23 @@ function Editor({
       }
       return next;
     });
-    if (source === 'paste' && editable && !locked) {
-      insertImageMarkdownAt(raster.map(formatNoteImageMarkdown).join('\n'), range);
+    if (source === 'paste' && editable) {
+      const markdown = raster.map(formatNoteImageMarkdown).join('\n');
+      if (locked) {
+        setPendingPaste(range ? { markdown, range } : { markdown });
+      } else {
+        insertImageMarkdownAt(markdown, range);
+      }
     }
   };
+  const insertImageMarkdownAtRef = useRef(insertImageMarkdownAt);
+  insertImageMarkdownAtRef.current = insertImageMarkdownAt;
+  useEffect(() => {
+    if (!editable || locked || pendingPaste === null) return;
+    const queued = pendingPaste;
+    setPendingPaste(null);
+    insertImageMarkdownAtRef.current(queued.markdown, queued.range);
+  }, [editable, locked, pendingPaste]);
   const handleInsertAttachmentImage = (attachment: NoteAttachment) => {
     if (!editable || locked || attachment.noteId !== note.id || !isSafeNoteRasterImage(attachment.contentType)) return;
     insertImageMarkdownAt(formatNoteImageMarkdown(attachment));

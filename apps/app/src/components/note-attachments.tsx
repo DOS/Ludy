@@ -154,19 +154,22 @@ export function useNoteAttachmentUploader({
         }
       }
       if (uploadedAny) {
+        if (mountedRef.current) {
+          setUploadingName(null);
+          if (uploadedImages.length > 0 && onImageUploaded) {
+            onImageUploaded(uploadedImages, source, range);
+          }
+          if (!failed) {
+            toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+          }
+        }
         try {
           await refreshNotes();
         } catch {
-          // Upload already succeeded on the server; avoid blocking inline insertion or toast on a transient refetch error.
+          // Upload already succeeded on the server; avoid surfacing noise on a transient refetch error.
         }
-      }
-      if (!mountedRef.current) return;
-      setUploadingName(null);
-      if (uploadedImages.length > 0 && onImageUploaded) {
-        onImageUploaded(uploadedImages, source, range);
-      }
-      if (!failed) {
-        toast(source === 'paste' ? t('pastedToast') : t('uploadedToast'), 'success');
+      } else if (mountedRef.current) {
+        setUploadingName(null);
       }
     },
     [enabled, noteId, onImageUploaded, slug, t],
@@ -197,15 +200,18 @@ export function useNoteAttachmentUploader({
   };
 }
 
-interface InlineImageCacheEntry {
+export interface InlineImageCacheEntry {
   objectUrl: string | null;
   failed: boolean;
+  permanentFailure: boolean;
   deleted: boolean;
+  sizeBytes: number;
   refCount: number;
   promise: Promise<string | null> | null;
 }
 
 const MAX_INLINE_IMAGE_CACHE = 32;
+const MAX_INLINE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const inlineImageCache = new Map<string, InlineImageCacheEntry>();
 
 function inlineImageCacheKey(slug: string, attachmentId: string): string {
@@ -213,39 +219,57 @@ function inlineImageCacheKey(slug: string, attachmentId: string): string {
 }
 
 function pruneInlineImageCache(): void {
-  if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE) return;
+  let totalBytes = 0;
+  for (const entry of inlineImageCache.values()) {
+    totalBytes += entry.sizeBytes;
+  }
+  if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE && totalBytes <= MAX_INLINE_IMAGE_CACHE_BYTES) {
+    return;
+  }
   for (const [key, entry] of inlineImageCache) {
-    if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE) break;
+    if (inlineImageCache.size <= MAX_INLINE_IMAGE_CACHE && totalBytes <= MAX_INLINE_IMAGE_CACHE_BYTES) {
+      break;
+    }
     if (entry.refCount > 0 || entry.promise !== null) continue;
+    totalBytes -= entry.sizeBytes;
     if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
     inlineImageCache.delete(key);
   }
 }
 
-function evictInlineImageCacheEntry(slug: string, attachmentId: string): void {
+export function evictInlineImageCacheEntry(slug: string, attachmentId: string): void {
   const key = inlineImageCacheKey(slug, attachmentId);
   const entry = inlineImageCache.get(key);
   if (!entry) return;
   entry.deleted = true;
+  entry.permanentFailure = true;
   if (entry.refCount === 0 && entry.promise === null) {
     if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
     inlineImageCache.delete(key);
   }
 }
 
-function acquireInlineImageUrl(
+export function acquireInlineImageUrl(
   slug: string,
   attachment: Pick<NoteAttachment, 'id' | 'contentType'>,
 ): { entry: InlineImageCacheEntry; promise: Promise<string | null> | null } {
   const key = inlineImageCacheKey(slug, attachment.id);
   let entry = inlineImageCache.get(key);
-  if (entry && entry.deleted && entry.refCount === 0) {
+  if (entry && entry.deleted && entry.refCount === 0 && entry.promise === null) {
     if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
     inlineImageCache.delete(key);
     entry = undefined;
   }
   if (!entry) {
-    entry = { objectUrl: null, failed: false, deleted: false, refCount: 0, promise: null };
+    entry = {
+      objectUrl: null,
+      failed: false,
+      permanentFailure: false,
+      deleted: false,
+      sizeBytes: 0,
+      refCount: 0,
+      promise: null,
+    };
     inlineImageCache.set(key, entry);
   } else {
     // Refresh insertion order for simple LRU eviction.
@@ -254,11 +278,15 @@ function acquireInlineImageUrl(
   }
   entry.refCount += 1;
 
-  if (entry.objectUrl || entry.failed) {
+  if (entry.objectUrl || entry.permanentFailure) {
     return { entry, promise: null };
   }
   if (entry.promise) {
     return { entry, promise: entry.promise };
+  }
+  // Retry transient network or 5xx failures on remount or new mount (for example opening print preview).
+  if (entry.failed && !entry.deleted) {
+    entry.failed = false;
   }
   const current = entry;
   const promise = fetchNoteAttachmentBlob(attachment.id, slug)
@@ -266,13 +294,16 @@ function acquireInlineImageUrl(
       const actualType = blob.type.trim().toLowerCase();
       if (actualType && !isSafeNoteRasterImage(actualType)) {
         current.failed = true;
+        current.permanentFailure = true;
         return null;
       }
       if (current.deleted) {
         current.failed = true;
+        current.permanentFailure = true;
         return null;
       }
       const typed = new Blob([blob], { type: attachment.contentType });
+      current.sizeBytes = typed.size;
       current.objectUrl = URL.createObjectURL(typed);
       return current.objectUrl;
     })
@@ -293,7 +324,7 @@ function acquireInlineImageUrl(
   return { entry: current, promise };
 }
 
-function releaseInlineImageUrl(slug: string, attachmentId: string, entry: InlineImageCacheEntry): void {
+export function releaseInlineImageUrl(slug: string, attachmentId: string, entry: InlineImageCacheEntry): void {
   entry.refCount = Math.max(0, entry.refCount - 1);
   if (entry.deleted && entry.refCount === 0 && entry.promise === null) {
     if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
@@ -322,7 +353,9 @@ export function NoteInlineAttachmentImage({
   const label = alt.trim() || attachment.filename;
   const cached = safeType ? inlineImageCache.get(inlineImageCacheKey(slug, attachment.id)) : undefined;
   const [objectUrl, setObjectUrl] = useState<string | null>(() => (cached && !cached.deleted ? cached.objectUrl : null));
-  const [failed, setFailed] = useState<boolean>(() => !safeType || Boolean(cached && !cached.deleted && cached.failed));
+  const [failed, setFailed] = useState<boolean>(
+    () => !safeType || Boolean(cached && !cached.deleted && cached.permanentFailure),
+  );
 
   useEffect(() => {
     if (!safeType) {

@@ -40,6 +40,9 @@ const mockRefreshNotes = vi.hoisted(() => vi.fn<() => Promise<void>>(async () =>
 const mockToast = vi.hoisted(() => vi.fn());
 const mockDeleteMutation = vi.hoisted(() => vi.fn(async (_id: string) => ({ deleted: true })));
 const mockUploadNoteAttachment = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<NoteAttachment>>());
+const mockFetchNoteAttachmentBlob = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<Blob>>(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' })),
+);
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
@@ -146,7 +149,7 @@ vi.mock('../src/lib/api.ts', async () => {
     ClientError: MockClientError,
     clientForOrg: () => ({ notes: { attachments: { delete: mockDeleteMutation } } }),
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    fetchNoteAttachmentBlob: vi.fn(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' })),
+    fetchNoteAttachmentBlob: mockFetchNoteAttachmentBlob,
     uploadNoteAttachment: mockUploadNoteAttachment,
   };
 });
@@ -168,12 +171,15 @@ const {
   NOTE_ATTACHMENT_POLL_MAX_ATTEMPTS,
   NOTE_ATTACHMENT_POLL_MAX_MS,
   NoteAttachments,
+  acquireInlineImageUrl,
+  evictInlineImageCacheEntry,
   extractClipboardFiles,
   formatAttachmentBytes,
   isNotePdf,
   isSafeNoteAudio,
   isSafeNoteRasterImage,
   nextNoteAttachmentPollDelayMs,
+  releaseInlineImageUrl,
   useNoteAttachmentUploader,
   validateNoteAttachmentFile,
 } = await import('../src/components/note-attachments.tsx');
@@ -631,5 +637,54 @@ describe('NoteAttachments bounded polling lifecycle and accessible retry recover
     expect(onImageUploaded).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
     expect(hookDriver.states).toEqual(stateSnapshot);
+  });
+
+  it('retries transient fetch failures on remount while keeping disallowed MIME failures permanent (#13800)', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    let urlCounter = 0;
+    URL.createObjectURL = vi.fn(() => `blob:inline-${++urlCounter}`);
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const att = { id: 'att-retry-1', contentType: 'image/png' };
+      mockFetchNoteAttachmentBlob
+        .mockReset()
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockResolvedValueOnce(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+
+      const first = acquireInlineImageUrl('demo-org', att);
+      expect(first.promise).not.toBeNull();
+      expect(await first.promise).toBeNull();
+      expect(first.entry.failed).toBe(true);
+      expect(first.entry.permanentFailure).toBe(false);
+      releaseInlineImageUrl('demo-org', att.id, first.entry);
+
+      // Second acquire after transient error must retry and succeed.
+      const second = acquireInlineImageUrl('demo-org', att);
+      expect(second.promise).not.toBeNull();
+      expect(await second.promise).toBe('blob:inline-1');
+      expect(second.entry.failed).toBe(false);
+      expect(mockFetchNoteAttachmentBlob).toHaveBeenCalledTimes(2);
+      releaseInlineImageUrl('demo-org', att.id, second.entry);
+      evictInlineImageCacheEntry('demo-org', att.id);
+
+      // Disallowed MIME type stays permanently failed without refetching.
+      const badMime = { id: 'att-svg-mime', contentType: 'image/png' };
+      mockFetchNoteAttachmentBlob.mockResolvedValueOnce(new Blob(['<svg/>'], { type: 'image/svg+xml' }));
+      const bad1 = acquireInlineImageUrl('demo-org', badMime);
+      expect(await bad1.promise).toBeNull();
+      expect(bad1.entry.permanentFailure).toBe(true);
+      releaseInlineImageUrl('demo-org', badMime.id, bad1.entry);
+
+      const bad2 = acquireInlineImageUrl('demo-org', badMime);
+      expect(bad2.promise).toBeNull();
+      expect(mockFetchNoteAttachmentBlob).toHaveBeenCalledTimes(3);
+      releaseInlineImageUrl('demo-org', badMime.id, bad2.entry);
+      evictInlineImageCacheEntry('demo-org', badMime.id);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });
