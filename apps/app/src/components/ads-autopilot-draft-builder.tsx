@@ -26,6 +26,7 @@ import {
   type AdsCreativeAssetView,
   type AdsObjective,
   type AdsPolicyLintCode,
+  type QuotePreset,
 } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -46,8 +47,10 @@ import {
   type TextCounterSpec,
 } from '../lib/ads-campaigns.ts';
 import { pictureFields, picturesForBrief, sameAdTexts } from '../lib/ads-autopilot-pictures.ts';
+import { adPrice, briefWithProduct, customerPrice, productBrief } from '../lib/ads-autopilot-product.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { tidyMoneyInput } from '../lib/money-input.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { refreshCampaigns, type PageChoice } from './ads-campaign-builder.tsx';
@@ -222,6 +225,52 @@ export function AutopilotVariantPicture({
   );
 }
 
+// Starts the brief from a product or service template of the org (CRM). Not shown when there is none, so the builder needs no setup.
+export function AutopilotProductPicker({
+  products,
+  productId,
+  full,
+  onPick,
+}: {
+  products: readonly Pick<QuotePreset, 'id' | 'name'>[];
+  productId: string;
+  // The last choice did not fit in the brief.
+  full: boolean;
+  onPick: (productId: string) => void;
+}) {
+  const t = useTranslations('ads');
+  if (products.length === 0) return null;
+  return (
+    <Field
+      label={t('autopilotBuilder.productLabel')}
+      // Not a field error: it does not stop the form, so it must not take the focus from a field that does.
+      hint={
+        <span role="status" className={full ? 'text-warning' : undefined}>
+          {full ? t('autopilotBuilder.productTooLong') : t('autopilotBuilder.productHint')}
+        </span>
+      }
+      className="md:col-span-2"
+    >
+      {(control) => (
+        <NativeSelect
+          {...control}
+          className="w-full"
+          value={productId}
+          onChange={(e) => onPick(e.target.value)}
+          data-testid="autopilot-product-select"
+        >
+          <NativeSelectOption value="">{t('autopilotBuilder.productNone')}</NativeSelectOption>
+          {products.map((p) => (
+            <NativeSelectOption key={p.id} value={p.id}>
+              {p.name}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
+    </Field>
+  );
+}
+
 export function AdsAutopilotDraftBuilder({
   account,
   aiOn,
@@ -244,6 +293,9 @@ export function AdsAutopilotDraftBuilder({
   const rules = adProviderCampaignRules(account.provider);
 
   const [brief, setBrief] = useState('');
+  // The product the brief starts from, and the text it wrote there.
+  const [product, setProduct] = useState({ id: '', text: '' });
+  const [productTooLong, setProductTooLong] = useState(false);
   const [targetAudience, setTargetAudience] = useState('');
   const [objective, setObjective] = useState<AdsObjective>(() => rules.defaultObjective);
   const selectedObjective = rules.objectives.includes(objective) ? objective : rules.defaultObjective;
@@ -299,6 +351,31 @@ export function AdsAutopilotDraftBuilder({
   const pictures = rules.supportsMedia ? (creativeAssets.data ?? []) : [];
   // A picture archived since it was chosen is no longer in the list: the ad text shows, and saves, no picture.
   const pictureOf = (variant: EditableAutopilotVariant) => pictures.find((a) => a.id === variant.pictureId) ?? null;
+
+  useModulesVersion(); // the apps of the org can change while this screen is open
+  const crmOn = installedModules().includes('crm');
+  const productsRead = useQuery({ ...orpc.crm.quotes.presets.list.queryOptions({ input: { includeArchived: false } }), enabled: crmOn });
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: crmOn });
+  // The price is in the org's own currency, so the products wait for it.
+  const products = crmOn && org.data ? (productsRead.data ?? []) : [];
+
+  const pickProduct = (productId: string) => {
+    const chosen = products.find((p) => p.id === productId);
+    let text = '';
+    if (chosen && org.data) {
+      const price = customerPrice(chosen, org.data.baseCurrency);
+      const amount = price && `${adPrice(f.money(price.amount, org.data.baseCurrency), org.data.baseCurrency)}${chosen.unit ? `/${chosen.unit}` : ''}`;
+      text = productBrief(
+        chosen,
+        price && amount ? (price.withVat ? t('autopilotBuilder.productPriceVat', { price: amount }) : t('autopilotBuilder.productPrice', { price: amount })) : null,
+      );
+    }
+    const next = briefWithProduct(brief, product.text, text);
+    setProductTooLong(next === null);
+    if (next === null) return;
+    setBrief(next);
+    setProduct({ id: chosen?.id ?? '', text });
+  };
 
   const generate = useMutation(orpc.ads.generateAutopilotDraft.mutationOptions());
   const saveDraft = useMutation(orpc.ads.saveCampaignDraft.mutationOptions());
@@ -580,6 +657,7 @@ export function AdsAutopilotDraftBuilder({
 
       <form className="space-y-4" onSubmit={handleGenerate} noValidate aria-describedby={sectionId}>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <AutopilotProductPicker products={products} productId={product.id} full={productTooLong} onPick={pickProduct} />
           <Field
             label={t('autopilotBuilder.briefLabel')}
             hint={t('campaigns.briefCount', { count: String(brief.length), max: String(ADS_REQUEST_BRIEF_MAX) })}
@@ -593,7 +671,14 @@ export function AdsAutopilotDraftBuilder({
                 maxLength={ADS_REQUEST_BRIEF_MAX}
                 placeholder={t('autopilotBuilder.briefPlaceholder')}
                 value={brief}
-                onChange={(e) => setBrief(e.target.value)}
+                onChange={(e) => {
+                  setBrief(e.target.value);
+                  setProductTooLong(false);
+                  // The person deleted the product's text: the same product can be chosen again.
+                  if (product.id !== '' && !e.target.value.includes(products.find((p) => p.id === product.id)?.name.replace(/\s+/g, ' ').trim() ?? product.text)) {
+                    setProduct({ id: '', text: '' });
+                  }
+                }}
                 data-testid="autopilot-brief-input"
               />
             )}

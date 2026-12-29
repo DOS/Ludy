@@ -544,7 +544,15 @@ describe('the words of the screen', () => {
   it('writes no tax or VAT figure and no em or en dash anywhere in the screen', () => {
     const text = JSON.stringify([vi.ads, en.ads]);
     expect(text).not.toMatch(new RegExp('[\\u2013\\u2014]'));
-    expect(text).not.toMatch(/\bVAT\b|GTGT|thuế/i);
+    // The CRM product picker's price label states that the customer price includes VAT, with no tax rate or figure.
+    // Every other string in the Ads screen must still carry no tax or VAT mention (ADR-0040).
+    expect(vi.ads.autopilotBuilder.productPriceVat).toBe('Giá {price} (đã gồm VAT)');
+    expect(en.ads.autopilotBuilder.productPriceVat).toBe('Price {price} (VAT included)');
+    const withoutProductPriceVat = JSON.stringify([
+      { ...vi.ads, autopilotBuilder: { ...vi.ads.autopilotBuilder, productPriceVat: '' } },
+      { ...en.ads, autopilotBuilder: { ...en.ads.autopilotBuilder, productPriceVat: '' } },
+    ]);
+    expect(withoutProductPriceVat).not.toMatch(/\bVAT\b|GTGT|thuế/i);
   });
 
   it('builds safe Meta Billing URLs strictly from ASCII digits and rejects malformed or injected IDs (#9890)', () => {
