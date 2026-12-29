@@ -17,7 +17,9 @@ import type { Strings } from './strings.ts';
 export const PRE_RECORD_PROMPT_HOST_ID = 'ludy-pre-record-prompt-host';
 export const PRE_RECORD_PROMPT_ENABLED_KEY = 'ludy-extension-pre-record-prompt';
 export const PRE_RECORD_DISMISSED_KEY = 'ludy-extension-pre-record-dismissed';
+export const PRE_RECORD_PROMPTED_TABS_KEY = 'ludy-extension-pre-record-prompted-tabs';
 const MAX_DISMISSED_ENTRIES = 64;
+const MAX_PROMPTED_TABS = 64;
 const MAX_CALL_KEY_LEN = 512;
 
 export interface PreRecordPromptLabels {
@@ -32,6 +34,7 @@ export interface PreRecordPromptLabels {
 
 export interface PreRecordPromptConfig {
   readonly callKey: string;
+  readonly mountId?: string;
   readonly labels: PreRecordPromptLabels;
 }
 
@@ -105,11 +108,132 @@ export async function savePreRecordPromptEnabled(area: StorageSetter | null | un
   await area.set({ [PRE_RECORD_PROMPT_ENABLED_KEY]: enabled === true });
 }
 
-/** Builds a bounded, deterministic key identifying one call session on a tab (no query/hash/secrets). */
-export function preRecordCallSessionKey(detected: DetectedMeeting): string {
-  const identity = detected.roomCode ?? detected.url;
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/**
+ * Builds a bounded, deterministic key identifying one call session on a tab (no raw query/hash/secrets).
+ * For Teams URLs without a numeric roomCode (e.g. `/v2?meetingjoin=true` or `#/l/meetup-join/...`),
+ * mixes a non-reversible hash of the query/hash so distinct calls in the same tab do not collide.
+ */
+export function preRecordCallSessionKey(detected: DetectedMeeting, rawUrl?: string | null): string {
+  let identity = detected.roomCode ?? detected.url;
+  if (detected.roomCode === null && typeof rawUrl === 'string' && rawUrl.length > 0) {
+    try {
+      const parsed = new URL(rawUrl);
+      const extra = `${parsed.search}${parsed.hash}`;
+      if (extra.length > 0) {
+        identity = `${detected.url}#${fnv1aHex(extra)}`;
+      }
+    } catch {
+      // Fall back to clean detected URL.
+    }
+  }
   const raw = `${detected.platform}:${identity}`;
   return raw.length > MAX_CALL_KEY_LEN ? raw.slice(0, MAX_CALL_KEY_LEN) : raw;
+}
+
+export function readPromptedTabIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const item of raw) {
+    if (typeof item !== 'number' || !Number.isSafeInteger(item) || item < 0 || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length > MAX_PROMPTED_TABS ? out.slice(out.length - MAX_PROMPTED_TABS) : out;
+}
+
+export async function loadPromptedTabIds(
+  sessionArea: SessionLike | null | undefined,
+  fallbackSet: Set<number>,
+): Promise<number[]> {
+  const merged = new Set<number>(fallbackSet);
+  if (sessionArea && typeof sessionArea.get === 'function') {
+    try {
+      const bag = await sessionArea.get(PRE_RECORD_PROMPTED_TABS_KEY);
+      if (isPlainRecord(bag)) {
+        for (const id of readPromptedTabIds(readOwn(bag, PRE_RECORD_PROMPTED_TABS_KEY))) {
+          merged.add(id);
+        }
+      }
+    } catch {
+      // Keep fallback IDs.
+    }
+  }
+  return [...merged];
+}
+
+export async function persistPromptedTabIds(
+  sessionArea: SessionLike | null | undefined,
+  fallbackSet: Set<number>,
+): Promise<void> {
+  while (fallbackSet.size > MAX_PROMPTED_TABS) {
+    const first = fallbackSet.values().next().value;
+    if (typeof first !== 'number') break;
+    fallbackSet.delete(first);
+  }
+  if (!sessionArea || typeof sessionArea.set !== 'function') return;
+  try {
+    await sessionArea.set({ [PRE_RECORD_PROMPTED_TABS_KEY]: [...fallbackSet] });
+  } catch {
+    // Fallback set stays authoritative for this worker lifetime.
+  }
+}
+
+export async function recordPromptedTabId(
+  sessionArea: SessionLike | null | undefined,
+  tabId: number,
+  fallbackSet: Set<number>,
+): Promise<void> {
+  if (sessionArea && typeof sessionArea.get === 'function') {
+    try {
+      const bag = await sessionArea.get(PRE_RECORD_PROMPTED_TABS_KEY);
+      if (isPlainRecord(bag)) {
+        for (const id of readPromptedTabIds(readOwn(bag, PRE_RECORD_PROMPTED_TABS_KEY))) {
+          fallbackSet.add(id);
+        }
+      }
+    } catch {
+      // Continue with in-memory set.
+    }
+  }
+  fallbackSet.delete(tabId);
+  fallbackSet.add(tabId);
+  await persistPromptedTabIds(sessionArea, fallbackSet);
+}
+
+export async function removePromptedTabIds(
+  sessionArea: SessionLike | null | undefined,
+  tabIds: readonly number[] | undefined,
+  fallbackSet: Set<number>,
+): Promise<void> {
+  if (tabIds === undefined) {
+    fallbackSet.clear();
+    await persistPromptedTabIds(sessionArea, fallbackSet);
+    return;
+  }
+  if (sessionArea && typeof sessionArea.get === 'function') {
+    try {
+      const bag = await sessionArea.get(PRE_RECORD_PROMPTED_TABS_KEY);
+      if (isPlainRecord(bag)) {
+        for (const id of readPromptedTabIds(readOwn(bag, PRE_RECORD_PROMPTED_TABS_KEY))) {
+          fallbackSet.add(id);
+        }
+      }
+    } catch {
+      // Continue with in-memory set.
+    }
+  }
+  for (const id of tabIds) fallbackSet.delete(id);
+  await persistPromptedTabIds(sessionArea, fallbackSet);
 }
 
 export function dismissedRecordKey(tabId: number, callKey: string): string {
@@ -214,10 +338,13 @@ export function parsePreRecordPromptMessage(raw: unknown): PreRecordPromptTabAct
 export function buildPreRecordPromptConfig(input: {
   detected: DetectedMeeting;
   strings: Strings;
+  rawUrl?: string | null;
+  mountId?: string;
 }): PreRecordPromptConfig {
   const platformLabel = meetingPlatformLabel(input.detected.platform);
   return {
-    callKey: preRecordCallSessionKey(input.detected),
+    callKey: preRecordCallSessionKey(input.detected, input.rawUrl),
+    ...(typeof input.mountId === 'string' && input.mountId.length > 0 ? { mountId: input.mountId } : {}),
     labels: {
       promptLabel: input.strings.preRecordPromptLabel,
       title: input.strings.preRecordPromptTitle.replace('{platform}', platformLabel),
@@ -242,7 +369,9 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
   const globalBag = globalThis as Record<PropertyKey, unknown>;
 
   const existingHost = document.getElementById(HOST_ID);
-  const existingController = globalBag[CONTROLLER_KEY] as { callKey?: string; unmount?: () => void } | undefined;
+  const existingController = globalBag[CONTROLLER_KEY] as
+    | { callKey?: string; mountId?: string; unmount?: () => void }
+    | undefined;
   if (existingController && existingController.callKey === config.callKey && existingHost?.isConnected) {
     return true;
   }
@@ -492,11 +621,13 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
   startBtn.addEventListener('click', onStart);
   root.addEventListener('keydown', onRootKeyDown);
 
+  const mountId = typeof config.mountId === 'string' ? config.mountId : '';
   const onRuntimeMessage = (raw: unknown): undefined => {
     if (unmounted || !raw || typeof raw !== 'object') return undefined;
     const msg = raw as Record<string, unknown>;
     if (msg.type === 'pre-record-prompt:unmount') {
       if (typeof msg.callKey === 'string' && msg.callKey !== config.callKey) return undefined;
+      if (typeof msg.mountId === 'string' && msg.mountId !== mountId) return undefined;
       unmount();
     }
     return undefined;
@@ -537,18 +668,21 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
     }
   };
 
-  const controller = { callKey: config.callKey, unmount };
+  const controller = { callKey: config.callKey, mountId, unmount };
   globalBag[CONTROLLER_KEY] = controller;
   return true;
 }
 
 /** Self-contained fallback unmount injected into the tab when messaging fails. Zero outer references. */
-export function unmountPreRecordPromptInTab(expectedCallKey?: string): boolean {
+export function unmountPreRecordPromptInTab(expectedCallKey?: string, expectedMountId?: string): boolean {
   const HOST_ID = 'ludy-pre-record-prompt-host';
   const CONTROLLER_KEY = Symbol.for('ludy.preRecordPrompt.v1');
   const globalBag = globalThis as Record<PropertyKey, unknown>;
-  const existing = globalBag[CONTROLLER_KEY] as { callKey?: string; unmount?: () => void } | undefined;
+  const existing = globalBag[CONTROLLER_KEY] as { callKey?: string; mountId?: string; unmount?: () => void } | undefined;
   if (typeof expectedCallKey === 'string' && existing && existing.callKey !== expectedCallKey) {
+    return true;
+  }
+  if (typeof expectedMountId === 'string' && existing && existing.mountId !== expectedMountId) {
     return true;
   }
   if (existing && typeof existing.unmount === 'function') {
@@ -558,7 +692,7 @@ export function unmountPreRecordPromptInTab(expectedCallKey?: string): boolean {
       // Fall through to host DOM removal.
     }
   }
-  if (typeof expectedCallKey !== 'string' && typeof document !== 'undefined') {
+  if (typeof expectedCallKey !== 'string' && typeof expectedMountId !== 'string' && typeof document !== 'undefined') {
     const host = document.getElementById(HOST_ID);
     if (host && typeof host.remove === 'function') {
       host.remove();
@@ -620,14 +754,16 @@ export async function unmountPreRecordPromptFromTab(
   tabId: number | null | undefined,
   apis: PreRecordPromptHostApis | null | undefined,
   expectedCallKey?: string,
+  expectedMountId?: string,
 ): Promise<void> {
   if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || tabId < 0 || !apis) return;
   const sendMessage = apis.tabs?.sendMessage;
   if (typeof sendMessage === 'function') {
-    const payload =
-      typeof expectedCallKey === 'string'
-        ? { type: 'pre-record-prompt:unmount', callKey: expectedCallKey }
-        : { type: 'pre-record-prompt:unmount' };
+    const payload = {
+      type: 'pre-record-prompt:unmount',
+      ...(typeof expectedCallKey === 'string' ? { callKey: expectedCallKey } : {}),
+      ...(typeof expectedMountId === 'string' ? { mountId: expectedMountId } : {}),
+    };
     const messaged = await Promise.resolve(sendMessage(tabId, payload)).then(
       () => true,
       () => false,
@@ -646,11 +782,17 @@ export async function unmountPreRecordPromptFromTab(
   }
   const hasScripting = await Promise.resolve(permissionsApi.contains({ permissions: ['scripting'] })).catch(() => false);
   if (hasScripting !== true) return;
+  const args =
+    typeof expectedMountId === 'string'
+      ? [expectedCallKey, expectedMountId]
+      : typeof expectedCallKey === 'string'
+        ? [expectedCallKey]
+        : [];
   await Promise.resolve(
     scriptingApi.executeScript({
       target: { tabId },
       func: unmountPreRecordPromptInTab,
-      args: typeof expectedCallKey === 'string' ? [expectedCallKey] : [],
+      args,
     }),
   ).catch(() => undefined);
 }

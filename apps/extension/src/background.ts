@@ -31,12 +31,15 @@ import {
   clearPreRecordPromptDismissedForTab,
   isPreRecordPromptDismissed,
   loadPreRecordPromptEnabled,
+  loadPromptedTabIds,
   markPreRecordPromptDismissed,
   mountPreRecordPromptIfPermitted,
   parsePreRecordPromptMessage,
   PRE_RECORD_PROMPT_ENABLED_KEY,
   preRecordCallSessionKey,
   readPreRecordPromptEnabled,
+  recordPromptedTabId,
+  removePromptedTabIds,
   unmountPreRecordPromptFromTab,
   type PreRecordPromptHostApis,
 } from './pre-record-prompt.ts';
@@ -305,8 +308,10 @@ let inFlightStartScope: RecordingScope | null = null;
 let activeRecordingTabId: number | null = null;
 let floatingBarMountGen = 0;
 let preRecordPromptGen = 0;
+let preRecordMountSeq = 0;
 const promptedTabIds = new Set<number>();
 const preRecordDismissedFallback = new Set<string>();
+const preRecordSyncQueues = new Map<number, Promise<void>>();
 const START_NETWORK_TIMEOUT_MS = 3_000;
 
 function extensionLang(): LiveNoteQuickTagLang {
@@ -329,23 +334,38 @@ function preRecordPromptApis(): PreRecordPromptHostApis {
   };
 }
 
+function serializePreRecordSyncForTab(tabId: number, work: () => Promise<void>): Promise<void> {
+  const prev = preRecordSyncQueues.get(tabId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(work);
+  preRecordSyncQueues.set(tabId, next);
+  return next.finally(() => {
+    if (preRecordSyncQueues.get(tabId) === next) {
+      preRecordSyncQueues.delete(tabId);
+    }
+  });
+}
+
 async function unmountPreRecordPrompts(tabIdOverride?: number, forceTabId = false): Promise<void> {
   preRecordPromptGen += 1;
-  const targets = new Set<number>();
   const override = validTabId(tabIdOverride);
+  const targets = new Set<number>();
   if (override !== undefined) {
-    if (forceTabId || promptedTabIds.has(override)) targets.add(override);
-    promptedTabIds.delete(override);
+    const persisted = await loadPromptedTabIds(chrome.storage?.session, promptedTabIds);
+    if (forceTabId || promptedTabIds.has(override) || persisted.includes(override)) {
+      targets.add(override);
+    }
+    await removePromptedTabIds(chrome.storage?.session, [override], promptedTabIds);
   } else {
-    for (const id of promptedTabIds) targets.add(id);
-    promptedTabIds.clear();
+    const allIds = await loadPromptedTabIds(chrome.storage?.session, promptedTabIds);
+    for (const id of allIds) targets.add(id);
+    await removePromptedTabIds(chrome.storage?.session, undefined, promptedTabIds);
   }
   if (targets.size === 0) return;
   const apis = preRecordPromptApis();
   await Promise.all([...targets].map((id) => unmountPreRecordPromptFromTab(id, apis).catch(() => undefined)));
 }
 
-async function syncPreRecordPromptForTab(
+function syncPreRecordPromptForTab(
   tab: chrome.tabs.Tab | undefined,
   baseGen: number,
   seq: number,
@@ -353,53 +373,58 @@ async function syncPreRecordPromptForTab(
 ): Promise<void> {
   const detected = detectActiveMeetingTab(tab);
   const tabId = validTabId(readOwnProp(tab, 'id'));
-  if (!detected || tabId === undefined) return;
-  if (titleOnly && promptedTabIds.has(tabId)) return;
-  const promptGen = preRecordPromptGen;
-  const isStale = (): boolean =>
-    promptGen !== preRecordPromptGen || baseGen !== badgeGeneration || seq !== liveRefreshSeq || stopInFlight !== null;
-  const enabled = await loadPreRecordPromptEnabled(chrome.storage.local);
-  if (!enabled || isStale()) {
-    if (!enabled) await unmountPreRecordPrompts();
-    return;
-  }
-  const callKey = preRecordCallSessionKey(detected);
-  const [dismissed, preMountRecBag] = await Promise.all([
-    isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback),
-    chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
-  ]);
-  if (dismissed || isStale() || readStoredRecording(readStorageProp(preMountRecBag, RECORDING_KEY))) {
-    if (dismissed && promptedTabIds.has(tabId)) await unmountPreRecordPrompts(tabId);
-    return;
-  }
-  const config = buildPreRecordPromptConfig({ detected, strings: T });
-  const apis = preRecordPromptApis();
-  const mounted = await mountPreRecordPromptIfPermitted(tabId, detected.url, config, apis);
-  if (!mounted) return;
-  if (isStale()) {
-    await unmountPreRecordPromptFromTab(tabId, apis, callKey).catch(() => undefined);
-    return;
-  }
-  const [latestRecBag, latestState, latestEnabled, latestDismissed] = await Promise.all([
-    chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
-    loadStateSafe().catch(() => null),
-    loadPreRecordPromptEnabled(chrome.storage.local),
-    isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback),
-  ]);
-  if (
-    isStale() ||
-    readStoredRecording(readStorageProp(latestRecBag, RECORDING_KEY)) ||
-    !latestState ||
-    !isMeetingsEnabled(latestState) ||
-    readActiveAccount(latestState) === null ||
-    !latestEnabled ||
-    latestDismissed
-  ) {
-    promptedTabIds.delete(tabId);
-    await unmountPreRecordPromptFromTab(tabId, apis, callKey).catch(() => undefined);
-    return;
-  }
-  promptedTabIds.add(tabId);
+  if (!detected || tabId === undefined) return Promise.resolve();
+  if (titleOnly && promptedTabIds.has(tabId)) return Promise.resolve();
+  const rawUrl = typeof tab?.url === 'string' ? tab.url : detected.url;
+  return serializePreRecordSyncForTab(tabId, async () => {
+    if (titleOnly && promptedTabIds.has(tabId)) return;
+    const promptGen = preRecordPromptGen;
+    const isStale = (): boolean =>
+      promptGen !== preRecordPromptGen || baseGen !== badgeGeneration || seq !== liveRefreshSeq || stopInFlight !== null;
+    const enabled = await loadPreRecordPromptEnabled(chrome.storage.local);
+    if (!enabled || isStale()) {
+      if (!enabled) await unmountPreRecordPrompts();
+      return;
+    }
+    const callKey = preRecordCallSessionKey(detected, rawUrl);
+    const [dismissed, preMountRecBag] = await Promise.all([
+      isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback),
+      chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+    ]);
+    if (dismissed || isStale() || readStoredRecording(readStorageProp(preMountRecBag, RECORDING_KEY))) {
+      if (dismissed) await unmountPreRecordPrompts(tabId);
+      return;
+    }
+    const mountId = `m${++preRecordMountSeq}`;
+    const config = buildPreRecordPromptConfig({ detected, strings: T, rawUrl, mountId });
+    const apis = preRecordPromptApis();
+    const mounted = await mountPreRecordPromptIfPermitted(tabId, rawUrl, config, apis);
+    if (!mounted) return;
+    if (isStale()) {
+      await unmountPreRecordPromptFromTab(tabId, apis, callKey, mountId).catch(() => undefined);
+      return;
+    }
+    const [latestRecBag, latestState, latestEnabled, latestDismissed] = await Promise.all([
+      chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+      loadStateSafe().catch(() => null),
+      loadPreRecordPromptEnabled(chrome.storage.local),
+      isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback),
+    ]);
+    if (
+      isStale() ||
+      readStoredRecording(readStorageProp(latestRecBag, RECORDING_KEY)) ||
+      !latestState ||
+      !isMeetingsEnabled(latestState) ||
+      readActiveAccount(latestState) === null ||
+      !latestEnabled ||
+      latestDismissed
+    ) {
+      await removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds);
+      await unmountPreRecordPromptFromTab(tabId, apis, callKey, mountId).catch(() => undefined);
+      return;
+    }
+    await recordPromptedTabId(chrome.storage?.session, tabId, promptedTabIds);
+  });
 }
 
 function validTabId(value: unknown): number | undefined {
@@ -1471,6 +1496,22 @@ async function start(request: StartRequest): Promise<StartReply> {
   if (stopInFlight === null) {
     activeRecordingTabId = recording.tabId ?? null;
     await setBadge(recording).catch(() => undefined);
+    if (recording.tabId !== undefined) {
+      let recordedTabUrl: string | undefined = request.joinUrl;
+      if (!recordedTabUrl && typeof chrome.tabs?.get === 'function') {
+        const tab = await chrome.tabs.get(recording.tabId).catch(() => null);
+        recordedTabUrl = typeof tab?.url === 'string' ? tab.url : undefined;
+      }
+      const recordedMeeting = detectActiveMeetingTab(recordedTabUrl ? { url: recordedTabUrl } : null);
+      if (recordedMeeting) {
+        await markPreRecordPromptDismissed(
+          chrome.storage?.session,
+          recording.tabId,
+          preRecordCallSessionKey(recordedMeeting, recordedTabUrl),
+          preRecordDismissedFallback,
+        ).catch(() => undefined);
+      }
+    }
     void unmountPreRecordPrompts().catch(() => undefined);
     void mountActiveFloatingBar(recording, request.joinUrl).catch(() => undefined);
   }
@@ -1968,9 +2009,9 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       if (!detected) {
         return { ok: false, code: 'UNAUTHORIZED' };
       }
-      const callKey = preRecordCallSessionKey(detected);
+      const callKey = preRecordCallSessionKey(detected, tabUrl);
       if (action.type === 'pre-record-prompt:dismiss') {
-        promptedTabIds.delete(senderTabId);
+        await removePromptedTabIds(chrome.storage?.session, [senderTabId], promptedTabIds);
         await markPreRecordPromptDismissed(chrome.storage?.session, senderTabId, callKey, preRecordDismissedFallback);
         return { ok: true };
       }
@@ -1987,19 +2028,10 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
         await unmountPreRecordPrompts(senderTabId, true);
         return { ok: false, opened: false, code: 'UNAUTHORIZED' };
       }
-      // Never start recording directly from a tab message; only open the popup for normal consentful capture.
-      let opened = false;
-      if (typeof chrome.action?.openPopup === 'function') {
-        opened = await Promise.resolve(chrome.action.openPopup()).then(
-          () => true,
-          () => false,
-        );
-      }
-      if (opened) {
-        promptedTabIds.delete(senderTabId);
-        await markPreRecordPromptDismissed(chrome.storage?.session, senderTabId, callKey, preRecordDismissedFallback);
-      }
-      return { ok: true, opened };
+      // Never call chrome.action.openPopup() or start recording from a tab message: in Chromium MV3,
+      // openPopup() does NOT grant activeTab/tabCapture invocation, so tabCapture.getMediaStreamId fails
+      // after consent. Always direct the user to click the Ludy toolbar icon (real user invocation).
+      return { ok: true, opened: false };
     })().then(
       (res) => safeRespond(respond, res),
       () => safeRespond(respond, { ok: false, opened: false, code: 'FAILED' }),
@@ -2133,7 +2165,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
 
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
   const updatedUrl = typeof changeInfo.url === 'string' ? changeInfo.url : undefined;
-  if (updatedUrl !== undefined && promptedTabIds.has(tabId) && !detectActiveMeetingTab({ url: updatedUrl })) {
+  if (updatedUrl !== undefined && !detectActiveMeetingTab({ url: updatedUrl })) {
     void unmountPreRecordPrompts(tabId);
   }
   if (tab?.active !== false && (changeInfo.url !== undefined || changeInfo.status === 'complete' || changeInfo.title !== undefined)) {
@@ -2169,7 +2201,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
-  promptedTabIds.delete(tabId);
+  void removePromptedTabIds(chrome.storage?.session, [tabId], promptedTabIds).catch(() => undefined);
   void clearPreRecordPromptDismissedForTab(chrome.storage?.session, tabId, preRecordDismissedFallback).catch(() => undefined);
   const wasActiveRecordingTab = activeRecordingTabId !== null && tabId === activeRecordingTabId;
   if (wasActiveRecordingTab) {

@@ -16,9 +16,11 @@ import {
   PRE_RECORD_DISMISSED_KEY,
   PRE_RECORD_PROMPT_ENABLED_KEY,
   PRE_RECORD_PROMPT_HOST_ID,
+  PRE_RECORD_PROMPTED_TABS_KEY,
   preRecordCallSessionKey,
   readDismissedEntries,
   readPreRecordPromptEnabled,
+  readPromptedTabIds,
   savePreRecordPromptEnabled,
   unmountPreRecordPromptFromTab,
   unmountPreRecordPromptInTab,
@@ -223,6 +225,20 @@ describe('pre-record-prompt config, preference, and dismissal helpers (#13814)',
     expect(configVi.labels.title).toContain('Google Meet');
     expect(configEn.callKey).toBe('teams:123456');
     expect(configEn.labels.title).toContain('Microsoft Teams');
+    // Distinct Teams /v2?meetingjoin=true or hash calls get distinct hashed keys without leaking raw query/hash.
+    const teamsUrl1 = 'https://teams.microsoft.com/v2/?meetingjoin=true&anon=call-alpha';
+    const teamsUrl2 = 'https://teams.microsoft.com/v2/?meetingjoin=true&anon=call-beta';
+    const teamsKey1 = preRecordCallSessionKey(
+      { platform: 'teams', roomCode: null, url: 'https://teams.microsoft.com/v2/' },
+      teamsUrl1,
+    );
+    const teamsKey2 = preRecordCallSessionKey(
+      { platform: 'teams', roomCode: null, url: 'https://teams.microsoft.com/v2/' },
+      teamsUrl2,
+    );
+    expect(teamsKey1).not.toBe(teamsKey2);
+    expect(teamsKey1).not.toContain('call-alpha');
+    expect(teamsKey2).not.toContain('call-beta');
     const serialized = JSON.stringify({ configVi, configEn });
     expect(serialized).not.toContain('token');
     expect(serialized).not.toContain('orgId');
@@ -566,21 +582,30 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
       await callMsg({ type: 'pre-record-prompt:open-popup' }, { id: EXT_ID, tab: { id: 42, url: 'https://evil.example/' }, frameId: 0 }),
     ).toEqual({ ok: false, code: 'UNAUTHORIZED' });
 
-    // Valid Start click opens popup and suppresses re-prompting for this call session, without recording.
+    // Valid Start click returns opened: false (toolbar-icon guidance, never calls openPopup or writes RECORDING_KEY).
     expect(
       await callMsg({ type: 'pre-record-prompt:open-popup' }, { id: EXT_ID, tab: { id: 42, url: MEET_URL }, frameId: 0 }),
-    ).toEqual({ ok: true, opened: true });
-    expect(openPopup).toHaveBeenCalledTimes(1);
+    ).toEqual({ ok: true, opened: false });
+    expect(openPopup).not.toHaveBeenCalled();
     expect(storageLocal[RECORDING_KEY]).toBeUndefined();
-    expect(readDismissedEntries(storageSession[PRE_RECORD_DISMISSED_KEY])).toHaveLength(1);
+    expect(readPromptedTabIds(storageSession[PRE_RECORD_PROMPTED_TABS_KEY])).toEqual([42]);
 
-    // Toggling off unmounts any active prompt cleanly.
+    // Dismiss persists per-(tabId, callKey) and removes tab from prompted set.
+    expect(
+      await callMsg({ type: 'pre-record-prompt:dismiss' }, { id: EXT_ID, tab: { id: 42, url: MEET_URL }, frameId: 0 }),
+    ).toEqual({ ok: true });
+    expect(readDismissedEntries(storageSession[PRE_RECORD_DISMISSED_KEY])).toHaveLength(1);
+    expect(readPromptedTabIds(storageSession[PRE_RECORD_PROMPTED_TABS_KEY])).toEqual([]);
+
+    // Toggling off unmounts any active prompt cleanly (even across persisted prompted tabs).
+    storageSession[PRE_RECORD_PROMPTED_TABS_KEY] = [42];
     storageLocal[PRE_RECORD_PROMPT_ENABLED_KEY] = false;
     for (const cb of storageListeners) {
       cb({ [PRE_RECORD_PROMPT_ENABLED_KEY]: { oldValue: true, newValue: false } }, 'local');
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(sendTabMessage).toHaveBeenCalledWith(42, { type: 'pre-record-prompt:unmount' });
+    expect(readPromptedTabIds(storageSession[PRE_RECORD_PROMPTED_TABS_KEY])).toEqual([]);
 
     // Closing the tab clears its dismissed session entries.
     for (const cb of tabRemovedListeners) cb(42);
