@@ -443,7 +443,12 @@ export async function discoverFacebookPages(graph: Graph, token: string): Promis
   return pages;
 }
 
-/** Subscribes a Facebook Page to webhook events permitted by the connection's scopes. Returns true only when Meta confirmed the subscription. */
+/**
+ * Subscribes a Facebook Page to webhook events permitted by the connection's scopes.
+ * Returns true only when Meta confirmed every requested field (including `leadgen` when `leads_retrieval` is granted).
+ * If Meta rejects a request that includes `leadgen`, falls back best-effort to non-lead fields so inbox sync continues,
+ * while still returning false so callers do not hide missing Lead Ads sync (#13746).
+ */
 export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<boolean> {
   if (!NUMERIC_ID.test(pageId)) return false;
   const granted = new Set(scopes.map((s) => s.toLowerCase()));
@@ -462,9 +467,9 @@ export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string
     .then(() => null, (err: unknown) => err);
   if (!subErr) return true;
   if (granted.has('leads_retrieval') && baseSubscribedFields.length > 0) {
-    return graph
+    await graph
       .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
-      .then(() => true, () => false);
+      .catch(() => null);
   }
   return false;
 }

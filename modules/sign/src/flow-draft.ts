@@ -159,6 +159,8 @@ function assertNonConfidentialFlowEnvelopeRow(row: {
 
 // Rejects any file (source, document, sealed, or certificate PDF) that belongs to an
 // hr_contract, meeting_minutes, or private retained envelope in the org.
+// Delegates to SECURITY DEFINER ludy_sign.is_confidential_flow_file() so caller RLS
+// (meeting_minutes_select) cannot hide a private envelope link from a non-reader admin.
 async function assertNonConfidentialFlowFile(
   ctx: CommandContext,
   fileId: string | null,
@@ -168,37 +170,10 @@ async function assertNonConfidentialFlowFile(
   const fid = fileId ?? null;
   const key = storageKey ?? null;
   const { rows } = await sql<{ restricted: boolean }>`
-    SELECT (
-      EXISTS (
-        SELECT 1 FROM ludy_sign.envelope e
-        WHERE e.org_id = ${ctx.orgId}::uuid
-          AND (e.source_kind IN ('hr_contract', 'meeting_minutes') OR e.retained_org_visible = false)
-          AND (
-            (${fid}::uuid IS NOT NULL AND (
-              e.source_file_id = ${fid}::uuid
-              OR e.sealed_file_id = ${fid}::uuid
-              OR e.certificate_file_id = ${fid}::uuid
-            ))
-            OR (${key}::text IS NOT NULL AND (
-              e.source_storage_key = ${key}::text
-              OR e.sealed_storage_key = ${key}::text
-              OR e.certificate_storage_key = ${key}::text
-            ))
-          )
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM ludy_sign.envelope_document ed
-        JOIN ludy_sign.envelope e
-          ON e.org_id = ed.org_id
-         AND e.id = ed.envelope_id
-        WHERE ed.org_id = ${ctx.orgId}::uuid
-          AND (
-            (${fid}::uuid IS NOT NULL AND ed.file_id = ${fid}::uuid)
-            OR (${key}::text IS NOT NULL AND ed.storage_key = ${key}::text)
-          )
-          AND (e.source_kind IN ('hr_contract', 'meeting_minutes') OR e.retained_org_visible = false)
-      )
+    SELECT ludy_sign.is_confidential_flow_file(
+      ${ctx.orgId}::uuid,
+      ${fid}::uuid,
+      ${key}::text
     ) AS restricted
   `.execute(ctx.trx);
   if (rows[0]?.restricted) {
@@ -306,15 +281,98 @@ export function buildDeterministicSignFlowDraftPayload(
           ? 'crm_order'
           : 'standalone';
 
+  if (effectiveSourceKind === 'crm_quote') {
+    if (payload.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'salesOrderId cannot be combined with crm_quote draft proposal',
+      );
+    }
+    if (payload.sourceId === null && payload.quoteId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with quoteId for crm_quote draft proposal',
+      );
+    }
+    if (
+      payload.quoteId &&
+      payload.sourceId &&
+      payload.quoteId.toLowerCase() !== payload.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting quoteId and sourceId for crm_quote draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'crm_order') {
+    if (payload.quoteId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'quoteId cannot be combined with crm_order draft proposal',
+      );
+    }
+    if (payload.sourceId === null && payload.salesOrderId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with salesOrderId for crm_order draft proposal',
+      );
+    }
+    if (
+      payload.salesOrderId &&
+      payload.sourceId &&
+      payload.salesOrderId.toLowerCase() !== payload.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting salesOrderId and sourceId for crm_order draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'standalone') {
+    if (
+      payload.sourceId != null ||
+      payload.quoteId != null ||
+      payload.salesOrderId != null
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Standalone draft proposals cannot specify sourceId, quoteId, or salesOrderId',
+      );
+    }
+  } else if (effectiveSourceKind === 'project_acceptance') {
+    if (payload.quoteId != null || payload.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'project_acceptance draft proposals cannot specify quoteId or salesOrderId',
+      );
+    }
+  }
+
   const rawSourceId =
-    payload.sourceId !== undefined
-      ? payload.sourceId
-      : effectiveSourceKind === 'crm_quote' && payload.quoteId
-        ? payload.quoteId
-        : effectiveSourceKind === 'crm_order' && payload.salesOrderId
-          ? payload.salesOrderId
-          : null;
-  const effectiveSourceId = effectiveSourceKind === 'standalone' ? null : (rawSourceId ?? null);
+    effectiveSourceKind === 'crm_quote'
+      ? (payload.quoteId ?? payload.sourceId ?? null)
+      : effectiveSourceKind === 'crm_order'
+        ? (payload.salesOrderId ?? payload.sourceId ?? null)
+        : (payload.sourceId ?? null);
+  const effectiveSourceId =
+    effectiveSourceKind === 'standalone'
+      ? null
+      : (rawSourceId ? rawSourceId.toLowerCase() : null);
+
+  if (!payload.templateId && payload.mergeValues && Object.keys(payload.mergeValues).length > 0) {
+    throw new DomainError(
+      'SIGN_MERGE_NO_SOURCE_DOCX',
+      422,
+      'mergeValues is only supported for template-based draft proposals with a source Word (.docx) document',
+    );
+  }
 
   // Price precedence: (1) explicit quote, (2) explicit deal, (3) inferred quote from source envelope.
   // Always pair currency with whichever record supplied the amount.
@@ -905,6 +963,7 @@ export const signFlowProposeDraft = defineCommand({
           'source_file_id',
           'source_storage_key',
           'source_docx_file_id',
+          'source_docx_storage_key',
           'merge_variables_json',
         ])
         .where('org_id', '=', ctx.orgId)
@@ -920,10 +979,18 @@ export const signFlowProposeDraft = defineCommand({
         throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template PDF failed inspection');
       }
       await assertNonConfidentialFlowFile(ctx, tpl.source_file_id, tpl.source_storage_key);
+      await assertNonConfidentialFlowFile(ctx, tpl.source_docx_file_id, tpl.source_docx_storage_key);
 
       const tdDocs = await ctx.trx
         .selectFrom('ludy_sign.template_document')
-        .select(['file_id', 'storage_key', 'source_docx_file_id', 'merge_variables_json', 'inspect_status'])
+        .select([
+          'file_id',
+          'storage_key',
+          'source_docx_file_id',
+          'source_docx_storage_key',
+          'merge_variables_json',
+          'inspect_status',
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('template_id', '=', tpl.id)
         .execute();
@@ -934,6 +1001,7 @@ export const signFlowProposeDraft = defineCommand({
           throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template document PDF failed inspection');
         }
         await assertNonConfidentialFlowFile(ctx, td.file_id, td.storage_key);
+        await assertNonConfidentialFlowFile(ctx, td.source_docx_file_id, td.source_docx_storage_key);
         if (td.source_docx_file_id !== null) hasSourceDocx = true;
         for (const v of parseMergeVars(td.merge_variables_json)) mergeSet.add(v);
       }
@@ -1065,9 +1133,7 @@ export const signFlowProposeDraft = defineCommand({
 
     // Validate template role bindings strictly at proposal time so broken proposals are never queued.
     if (tplMeta) {
-      if (tplMeta.roles.length > 0) {
-        await resolveTemplateRolesStrict(ctx, tplMeta.roles, preparedPayload.recipients);
-      }
+      await resolveTemplateRolesStrict(ctx, tplMeta.roles, preparedPayload.recipients);
     } else if (!preparedPayload.sourceFileId) {
       throw new DomainError(
         'SIGN_INVALID_SOURCE',
@@ -1284,6 +1350,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
         throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template PDF failed inspection');
       }
       await assertNonConfidentialFlowFile(ctx, tpl.source_file_id, tpl.source_storage_key);
+      await assertNonConfidentialFlowFile(ctx, tpl.source_docx_file_id, tpl.source_docx_storage_key);
 
       const expiresAt =
         p.expiresAt !== undefined
@@ -1344,6 +1411,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template document PDF failed inspection');
         }
         await assertNonConfidentialFlowFile(ctx, d.file_id, d.storage_key);
+        await assertNonConfidentialFlowFile(ctx, d.source_docx_file_id, d.source_docx_storage_key);
       }
 
       const mergeEntries = p.mergeValues ? Object.entries(p.mergeValues) : [];
@@ -1709,6 +1777,13 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
       envelopeCreatedAt: ctx.now,
       allowTemplate: false,
     });
+    if (p.mergeValues && Object.keys(p.mergeValues).length > 0) {
+      throw new DomainError(
+        'SIGN_MERGE_NO_SOURCE_DOCX',
+        422,
+        'mergeValues is only supported for template-based draft proposals with a source Word (.docx) document',
+      );
+    }
 
     const env = await insertEnvelopeGuardingProjectAcceptance(sourceKind, () =>
       ctx.trx

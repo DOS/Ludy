@@ -56,6 +56,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
   let safeTemplateA = '';
   let completedEnvA = '';
   let zeroRoleTemplateA = '';
+  let safeFileA = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -205,6 +206,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     });
 
     const fSafe = await seedPdfFile(orgA, ownerA, 'service-contract');
+    safeFileA = fSafe.id;
 
     await admin(async (c) => {
       safeTemplateA = (
@@ -560,5 +562,219 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
       return r.rows;
     });
     expect(signers).toEqual([{ role_key: 'r1', user_id: ownerA }]);
+  });
+
+  it('rejects conflicting quoteId/salesOrderId vs sourceId during flow dispatch (#13747)', async () => {
+    const quoteA = randomUUID();
+    const quoteB = randomUUID();
+    const orderA = randomUUID();
+    const orderB = randomUUID();
+
+    await admin(async (c) => {
+      let localDealId = dealA;
+      if (!localDealId) {
+        const pipelineId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+             VALUES ($1, 'Sales 13747', false, 99) RETURNING id`,
+            [orgA],
+          )
+        ).rows[0]!.id;
+        const stageId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+             VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+            [orgA, pipelineId],
+          )
+        ).rows[0]!.id;
+        localDealId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+             VALUES ($1, $2, 'Deal 13747', '100000', 'VND', $3, 'z0', $4) RETURNING id`,
+            [orgA, partyA, stageId, ownerA],
+          )
+        ).rows[0]!.id;
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         ) VALUES
+           ($1, $2, $4, $5, '2031-12-31', $6, 'accepted', 'BG-13747-A', now(), 'link', $7, '100000', '10000', '110000', 'VND'),
+           ($1, $3, $4, $5, '2031-12-31', $6, 'accepted', 'BG-13747-B', now(), 'link', $7, '200000', '20000', '220000', 'VND')`,
+        [orgA, quoteA, quoteB, localDealId, partyA, ownerA, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order (
+           org_id, id, party_id, issuer_entity_id, number, order_date, status,
+           buyer_name, currency, subtotal, vat_amount, total, payment_status, confirmed_at, payment_paid_at, created_by
+         ) VALUES
+           ($1, $2, $4, $5, 'DH-13747-A', CURRENT_DATE, 'confirmed', 'Công ty Sao Mai', 'VND', 100000, 0, 100000, 'paid', now(), now(), $6),
+           ($1, $3, $4, $5, 'DH-13747-B', CURRENT_DATE, 'confirmed', 'Công ty Sao Mai', 'VND', 200000, 0, 200000, 'paid', now(), now(), $6)`,
+        [orgA, orderA, orderB, partyA, entityA, ownerA],
+      );
+    });
+
+    for (const [label, payload] of [
+      ['crm_quote conflict', { templateId: safeTemplateA, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: quoteB }],
+      ['crm_order conflict', { templateId: safeTemplateA, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderB }],
+      ['crm_order cross-kind quoteId', { templateId: safeTemplateA, sourceKind: 'crm_order', sourceId: orderA, quoteId: quoteB }],
+      ['crm_quote cross-kind salesOrderId', { templateId: safeTemplateA, sourceKind: 'crm_quote', sourceId: quoteA, salesOrderId: orderB }],
+      ['crm_quote explicit null sourceId', { templateId: safeTemplateA, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: null }],
+      ['standalone with sourceId', { templateId: safeTemplateA, sourceKind: 'standalone', sourceId: quoteA }],
+    ] as const) {
+      const flow = await app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name: `Test ${label}`,
+          triggerType: 'event',
+          triggerEvent: 'sign.envelope.completed',
+          legalEntityId: entityA,
+          steps: [
+            {
+              id: 'propose_conflict',
+              kind: 'action',
+              actionType: SIGN_FLOW_DRAFT_COMMAND,
+              config: { payload },
+            },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      await app.execute(
+        'kernel.flow.enable',
+        { flowId: flow.id },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      const res = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId: orgA,
+          flowId: flow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.completed',
+          rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
+          triggerActorUserId: ownerA,
+        },
+      );
+      expect(res.proposalsEnqueued, label).toHaveLength(0);
+      expect(res.reasonCode, label).toBe('SIGN_INVALID_SOURCE');
+    }
+
+    // Matching quoteId without sourceId resolves and links cleanly to the single validated ID.
+    const validFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Test crm_quote single ID',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose_quote',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                templateId: safeTemplateA,
+                sourceKind: 'crm_quote',
+                quoteId: quoteA,
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: validFlow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const okRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: validFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(okRes.status).toBe('waiting_approval');
+    expect(okRes.proposalsEnqueued).toHaveLength(1);
+    const propPayload = await admin(async (c) => {
+      const r = await c.query<{ payload: { sourceKind: string; sourceId: string | null; contractValue: string | null } }>(
+        'SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+        [orgA, okRes.proposalsEnqueued[0]!],
+      );
+      return r.rows[0]!.payload;
+    });
+    expect(propPayload.sourceKind).toBe('crm_quote');
+    expect(propPayload.sourceId).toBe(quoteA);
+    expect(propPayload.contractValue).toBe('110000');
+
+    // When CRM app is disabled, unverified crm_quote/crm_order proposals fail closed.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'crm') WHERE org_id = $1 AND NOT ('crm' = ANY(apps_off))`,
+        [orgA],
+      );
+    });
+    try {
+      const crmOffRes = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId: orgA,
+          flowId: validFlow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.completed',
+          rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
+          triggerActorUserId: ownerA,
+        },
+      );
+      expect(crmOffRes.proposalsEnqueued).toHaveLength(0);
+      expect(crmOffRes.reasonCode).toBe('MODULE_OFF');
+    } finally {
+      await admin(async (c) => {
+        await c.query(
+          `UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'crm') WHERE org_id = $1`,
+          [orgA],
+        );
+      });
+    }
+  });
+
+  it('rejects zero-role template with auto-generated r1 signer and non-template mergeValues at proposal time (#13747)', async () => {
+    await expect(
+      worker.execute(
+        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+        { actingUserId: ownerA, payload: { templateId: zeroRoleTemplateA, partyId: partyA } },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_UNKNOWN_ROLE_KEY', status: 422 });
+
+    await expect(
+      worker.execute(
+        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+        {
+          actingUserId: ownerA,
+          payload: { sourceEnvelopeId: completedEnvA, mergeValues: { party_name: 'Sao Mai' } },
+        },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGE_NO_SOURCE_DOCX', status: 422 });
+
+    await expect(
+      worker.execute(
+        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+        {
+          actingUserId: ownerA,
+          payload: { sourceFileId: safeFileA, mergeValues: { party_name: 'Sao Mai' } },
+        },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGE_NO_SOURCE_DOCX', status: 422 });
   });
 });
