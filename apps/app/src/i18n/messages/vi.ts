@@ -20785,7 +20785,7 @@ export const vi = {
         startMinutes: 'Ghi biên bản AI',
         noLink: 'Chưa có liên kết họp',
         openBooking: 'Mở lịch hẹn',
-        more: 'Còn {count} cuộc họp nữa hôm nay, xem trong lịch.',
+        more: '{count, plural, other {Còn # cuộc họp nữa}} hôm nay, xem trong lịch.',
       },
       providerLabel: 'Nền tảng tạo phòng họp',
       providersLoading: 'Đang kiểm tra trạng thái kết nối nền tảng...',
