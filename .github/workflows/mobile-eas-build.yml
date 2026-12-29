@@ -4,12 +4,14 @@ name: mobile-eas-build
 # - Triggered strictly by hand (`workflow_dispatch`). No push or pull_request triggers and no store auto-submit.
 # - `mode=validate` (default) is completely secret-free: checks inputs, runs @ludy/mobile typecheck and unit tests,
 #   and validates apps/mobile/eas.json and apps/mobile/app.config.ts. Works on any branch.
-# - `mode=build` runs the same validation first, then triggers an Expo EAS Cloud build (`--non-interactive --no-wait`)
-#   using owner-supplied GitHub Actions secrets (`EXPO_TOKEN`, `EXPO_PUBLIC_EAS_PROJECT_ID`, and optional
-#   `EXPO_PUBLIC_EAS_UPDATES_URL`). Production profile builds are restricted to `refs/heads/main`.
+# - `mode=build` runs the same validation first, then runs `eas-build` inside a protected GitHub Environment:
+#   - `profile=preview`: restricted to `refs/heads/dev` or `refs/heads/main`, environment `mobile-preview`.
+#   - `profile=production`: restricted to `refs/heads/main`, environment `mobile-release`.
+#   Each environment holds owner-supplied `EXPO_TOKEN`, `EXPO_PUBLIC_EAS_PROJECT_ID`, and optional
+#   `EXPO_PUBLIC_EAS_UPDATES_URL` with required reviewers and matching deployment branch policies.
+# - `EXPO_PUBLIC_EAS_PROJECT_ID` and `EXPO_PUBLIC_EAS_UPDATES_URL` must also be set in the matching Expo EAS
+#   Environment so the remote EAS builder preserves `extra.eas.projectId` and `updates.url` (never put `EXPO_TOKEN` there).
 # - Never stores tokens, certificates, keys, or project IDs in this repository, and never calls `eas submit` or `--auto-submit`.
-# - Optional hardening when configuring EXPO_TOKEN: create a protected GitHub Environment named `mobile-release`
-#   (required reviewers + deployment branch policy) and add `environment: mobile-release` to the `eas-build` job.
 
 on:
   workflow_dispatch:
@@ -25,7 +27,7 @@ on:
         options: [android, ios, all]
         default: all
       profile:
-        description: EAS build profile (preview for internal testing, production for store binaries on main only)
+        description: EAS build profile (preview on dev/main, production on main only)
         type: choice
         options: [preview, production]
         default: preview
@@ -83,9 +85,15 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$INPUT_MODE" = 'build' ] && [ "$INPUT_PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
-            echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
-            exit 1
+          if [ "$INPUT_MODE" = 'build' ]; then
+            if [ "$INPUT_PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
+              echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
+              exit 1
+            fi
+            if [ "$INPUT_PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+              echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
+              exit 1
+            fi
           fi
           echo "Validated inputs: mode=$INPUT_MODE platform=$INPUT_PLATFORM profile=$INPUT_PROFILE ref=$REF"
 
@@ -129,8 +137,11 @@ jobs:
               if (cfg.channel !== profile) throw new Error("eas.json channel mismatch for " + profile);
               if (cfg.autoIncrement !== false) throw new Error("eas.json autoIncrement must be false for " + profile);
             }
+            if (eas.build.development.distribution !== "internal") throw new Error("development distribution must be internal");
+            if (eas.build.development.env?.EXPO_PUBLIC_LUDY_CUSTOM_SERVER !== "1") throw new Error("development EXPO_PUBLIC_LUDY_CUSTOM_SERVER mismatch");
             if (eas.build.preview.distribution !== "internal") throw new Error("preview distribution must be internal");
             if (eas.build.production.distribution !== "store") throw new Error("production distribution must be store");
+            if (eas.build.production.android?.buildType !== "app-bundle") throw new Error("production android.buildType must be app-bundle");
             if (eas.build.preview.env?.EXPO_PUBLIC_LUDY_URL !== "https://api.ludy.vn") throw new Error("preview EXPO_PUBLIC_LUDY_URL mismatch");
             if (eas.build.preview.env?.EXPO_PUBLIC_LUDY_APP_URL !== "https://app.ludy.vn") throw new Error("preview EXPO_PUBLIC_LUDY_APP_URL mismatch");
             if (eas.build.production.env?.EXPO_PUBLIC_LUDY_URL !== "https://api.ludy.vn") throw new Error("production EXPO_PUBLIC_LUDY_URL mismatch");
@@ -173,9 +184,14 @@ jobs:
   eas-build:
     name: Trigger Expo EAS cloud build
     needs: validate
-    if: inputs.mode == 'build'
+    if: >-
+      inputs.mode == 'build' && (
+        (inputs.profile == 'production' && github.ref == 'refs/heads/main') ||
+        (inputs.profile == 'preview' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: ${{ inputs.profile == 'production' && 'mobile-release' || 'mobile-preview' }}
     permissions:
       contents: read
     steps:
@@ -217,20 +233,29 @@ jobs:
             echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
             exit 1
           fi
-          if [ -z "${EXPO_TOKEN:-}" ]; then
-            echo "::error::Missing EXPO_TOKEN secret. Configure it in repository or mobile-release environment secrets (see docs/mobile/testflight-play-runbook.md)."
+          if [ "$INPUT_PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
             exit 1
           fi
-          project_id="$(printf '%s' "${EXPO_PUBLIC_EAS_PROJECT_ID:-}" | tr -d '[:space:]')"
+          token_trimmed="${EXPO_TOKEN:-}"
+          token_trimmed="${token_trimmed//[[:space:]]/}"
+          if [ -z "$token_trimmed" ]; then
+            echo "::error::Missing EXPO_TOKEN secret in the selected mobile GitHub Environment (mobile-preview or mobile-release). See docs/mobile/testflight-play-runbook.md."
+            exit 1
+          fi
+          project_id="${EXPO_PUBLIC_EAS_PROJECT_ID:-}"
+          project_id="${project_id//[[:space:]]/}"
           if [ -z "$project_id" ]; then
-            echo "::error::Missing EXPO_PUBLIC_EAS_PROJECT_ID secret. apps/mobile/eas.json intentionally omits projectId (see docs/mobile/testflight-play-runbook.md)."
+            echo "::error::Missing EXPO_PUBLIC_EAS_PROJECT_ID secret in the selected mobile GitHub Environment. apps/mobile/eas.json intentionally omits projectId (see docs/mobile/testflight-play-runbook.md)."
             exit 1
           fi
           if ! [[ "$project_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
             echo "::error::EXPO_PUBLIC_EAS_PROJECT_ID must be a valid UUID."
             exit 1
           fi
-          if [ -n "${EXPO_PUBLIC_EAS_UPDATES_URL:-}" ]; then
+          updates_url_trimmed="${EXPO_PUBLIC_EAS_UPDATES_URL:-}"
+          updates_url_trimmed="${updates_url_trimmed//[[:space:]]/}"
+          if [ -n "$updates_url_trimmed" ]; then
             node -e '
               const parsed = new URL(process.env.EXPO_PUBLIC_EAS_UPDATES_URL.trim());
               if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
@@ -278,6 +303,10 @@ jobs:
           esac
           if [ "$PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
             echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
+            exit 1
+          fi
+          if [ "$PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
             exit 1
           fi
           npx --yes --package=eas-cli@28.5.0 eas build \

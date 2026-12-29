@@ -16,11 +16,21 @@ In the identity provider's OAuth App of the deployment (the one whose client id 
 
 `.github/workflows/mobile-eas-build.yml` (`workflow_dispatch` only) runs secret-free validation and can queue Expo EAS Cloud builds without local Xcode or Android Studio. It never calls `eas submit` or `--auto-submit`.
 
-One-time owner setup in GitHub Settings -> Secrets and variables -> Actions (or inside a protected `mobile-release` GitHub Environment with required reviewers and deployment branch policy restricted to `main`, then add `environment: mobile-release` to the `eas-build` job):
+One-time owner setup uses two **protected GitHub Environments** (do **not** store `EXPO_TOKEN` as an unprotected repository-level secret) in GitHub Settings -> Environments:
+
+- `mobile-preview`: required reviewers enabled; deployment branches restricted to `dev` and `main`.
+- `mobile-release`: required reviewers enabled; deployment branch restricted to `main` only.
+
+Configure these secrets inside **each** environment you enable (`mobile-preview` for `profile=preview`, `mobile-release` for `profile=production`):
 
 1. `EXPO_TOKEN` (required for `mode=build`): Expo Robot / Personal Access Token with build permission on the owner's Expo organization.
 2. `EXPO_PUBLIC_EAS_PROJECT_ID` (required for `mode=build`): the EAS project UUID from Expo dashboard (`apps/mobile/eas.json` and `apps/mobile/app.config.ts` intentionally omit it).
 3. `EXPO_PUBLIC_EAS_UPDATES_URL` (optional): HTTPS EAS Updates endpoint URL (without credentials) if OTA updates are configured.
+
+Important Expo EAS setup before the first `mode=build` run:
+
+- **Remote EAS Environment Variables:** `eas build` reads GitHub Actions env vars only locally when resolving the project to upload; the remote EAS builder re-evaluates `apps/mobile/app.config.ts` using only `eas.json` `env` and Expo EAS Environment Variables. Mirror `EXPO_PUBLIC_EAS_PROJECT_ID` and (if using OTA updates) `EXPO_PUBLIC_EAS_UPDATES_URL` in the matching Expo EAS `preview` and `production` environments so `extra.eas.projectId` and `updates.url` are kept on remote builds. Never copy `EXPO_TOKEN` into EAS Environment Variables.
+- **iOS signing prerequisites for `--non-interactive`:** Because `profile=preview` uses `distribution: internal` and `profile=production` uses `distribution: store`, running `platform=all` or `platform=ios` requires Apple signing credentials and the matching provisioning profile (ad-hoc with registered test device UDIDs for `preview`, App Store distribution for `production`) to already exist in the owner's EAS account. Before iOS credentials are configured, trigger Android only with `-f platform=android`.
 
 Manual workflow commands:
 
@@ -28,14 +38,17 @@ Manual workflow commands:
 # Secret-free validation on any branch (typecheck, unit tests, eas.json and app.config.ts checks)
 gh workflow run mobile-eas-build.yml --ref dev -f mode=validate -f platform=all -f profile=preview
 
-# Internal preview cloud build (queues EAS build with --non-interactive --no-wait)
+# Internal preview Android build only (before iOS ad-hoc credentials are configured on EAS)
+gh workflow run mobile-eas-build.yml --ref dev -f mode=build -f platform=android -f profile=preview
+
+# Internal preview cloud build for iOS and Android (enforced: dev or main, mobile-preview approval)
 gh workflow run mobile-eas-build.yml --ref dev -f mode=build -f platform=all -f profile=preview
 
-# Production cloud build (enforced: refs/heads/main only)
+# Production cloud build (enforced: refs/heads/main only, mobile-release approval)
 gh workflow run mobile-eas-build.yml --ref main -f mode=build -f platform=all -f profile=production
 ```
 
-If `EXPO_TOKEN` or `EXPO_PUBLIC_EAS_PROJECT_ID` is missing, the `eas-build` job fails closed immediately with an error message instead of hanging or retrying.
+If `EXPO_TOKEN` or `EXPO_PUBLIC_EAS_PROJECT_ID` is missing or blank, the `eas-build` job fails closed immediately with an error message instead of hanging or retrying.
 
 ## 3. iPhone (TestFlight)
 
