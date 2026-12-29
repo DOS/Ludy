@@ -1138,7 +1138,7 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
   supplierName: ['ten doi tac', 'nha cung cap', 'nguoi xuat khau', 'supplier', 'exporter'],
   customsOfficeCode: ['ma chi cuc', 'chi cuc hai quan', 'customs office'],
   currencyCode: ['loai tien', 'nguyen te', 'ma nt', 'currency', 'currency code'],
-  customsExchangeRate: ['ty gia', 'ty gia hai quan', 'exchange rate', 'customs rate'],
+  customsExchangeRate: ['ty gia', 'ty gia hai quan', 'exchange rate', 'customs rate', 'customs exchange rate'],
   cifForeign: ['tri gia nguyen te', 'gia cif nguyen te', 'cif foreign', 'cif usd'],
   cifVnd: ['tri gia tinh thue', 'tri gia cif vnd', 'gia tri cif', 'tri gia cif', 'cif vnd'],
   hsCode: ['ma hs', 'hs code', 'ma so hang hoa'],
@@ -1149,7 +1149,7 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
   importDutyRatePct: ['thue suat nk', 'import duty rate'],
   importDutyVnd: ['thue nk', 'thue nhap khau', 'tien thue nk', 'import duty', 'tk 3333'],
   sctRatePct: ['thue suat ttdb', 'sct rate'],
-  sctVnd: ['thue ttdb', 'tien thue ttdb', 'sct', 'tk 3332'],
+  sctVnd: ['thue ttdb', 'tien thue ttdb', 'sct', 'import sct', 'tk 3332'],
   envTaxVnd: ['thue bvmt', 'tien thue bvmt', 'env tax', 'tk 33381'],
   vatRatePct: ['thue suat gtgt', 'thue suat vat', 'vat rate'],
   importVatVnd: [
@@ -1167,10 +1167,11 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
 };
 
 function matchColumn(header: string): CustomsTableCol | undefined {
-  const norm = foldLabel(header).replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
-  if (!norm) return undefined;
+  const exact = foldLabel(header);
+  if (!exact) return undefined;
+  const stripped = exact.replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
   for (const [col, aliases] of Object.entries(COLUMN_SYNONYMS) as Array<[CustomsTableCol, readonly string[]]>) {
-    if (aliases.includes(norm)) return col;
+    if (aliases.includes(exact) || (stripped && stripped !== exact && aliases.includes(stripped))) return col;
   }
   return undefined;
 }
@@ -1231,8 +1232,9 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
   for (let c = 0; c < headerRow.length; c += 1) {
     if (mappedCols.has(c)) continue;
     const rawHeader = headerRow[c]?.text.trim() ?? '';
-    const folded = foldLabel(rawHeader);
-    if (!folded || !/\b(thue|tax|duty|tri gia)\b/.test(folded)) continue;
+    const folded = foldLabel(rawHeader).replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
+    if (!folded || !/\b(thue|tax|duty|tri gia|vat|gtgt|sct|ttdb|bvmt|cif)\b/.test(folded)) continue;
+    if (/^(tong thue|tong tien thue|total tax|total taxes|total taxes vnd)$/.test(folded)) continue;
     const hasData = rows.slice(headerIndex + 1).some((r) => (r[c]?.text.trim() ?? '') !== '');
     if (hasData) unmatchedTaxCols.push(sanitizeCustomsText(rawHeader, 40));
   }
@@ -1337,7 +1339,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
         };
         checkSame('clearanceDate', val(row, 'clearanceDate'));
         checkSame('direction', val(row, 'direction'));
-        checkSame('importerTaxCode', val(row, 'importerTaxCode'));
+        checkSame('importerTaxCode', numStr('importerTaxCode'));
         checkSame('currencyCode', val(row, 'currencyCode'));
         checkSame('customsExchangeRate', numStr('customsExchangeRate'));
       }

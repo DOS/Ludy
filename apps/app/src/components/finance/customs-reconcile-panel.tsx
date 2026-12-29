@@ -469,7 +469,7 @@ export function CustomsReconcilePanel({
             type="button"
             variant="default"
             className="min-h-11 w-full sm:w-auto"
-            disabled={!ready || !orgId || reconcileMutation.isPending}
+            disabled={!ready || !orgId || ct23aInvalid || ct24aInvalid || reconcileMutation.isPending}
             loading={reconcileMutation.isPending}
             onClick={() => reconcileMutation.mutate()}
             data-testid="customs-reconcile-btn"
