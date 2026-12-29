@@ -55,6 +55,7 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
   let lowTaskOrgLevel = '';
   let taskEntityA2 = '';
   let privateTaskId = '';
+  let subIssueTaskId = '';
 
   let eventTypeId = '';
   let personPartyId = '';
@@ -239,6 +240,27 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
         legalEntityId: null,
         assigneePosId: null,
       });
+      // Sub-issue (parent_project_task_id set) emits projects.task.sub_issue.created, not projects.task.created.
+      const parentProjectTaskId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_projects.project_task WHERE org_id = $1 AND task_id = $2`,
+          [orgA, highTaskEntityA1],
+        )
+      ).rows[0]!.id;
+      subIssueTaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (
+             org_id, title, source, created_by_type, created_by_id, status, legal_entity_id, assignee_position_id
+           ) VALUES ($1, 'Sub-issue task', 'human', 'user', $2, 'todo', $3, $4) RETURNING id`,
+          [orgA, ownerA, entityA1, positionId],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (
+           org_id, project_id, task_id, priority, issue_type, parent_project_task_id, added_by
+         ) VALUES ($1, $2, $3, 'high', 'bug', $4, $5)`,
+        [orgA, projectId, subIssueTaskId, parentProjectTaskId, ownerA],
+      );
       // Standalone kernel task (not in project_task) must NOT be included in projects.task.created samples.
       await c.query(
         `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id, status)
@@ -415,6 +437,7 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
     expect(ids.has(lowTaskOrgLevel)).toBe(true);
     expect(ids.has(taskEntityA2)).toBe(true);
     expect(ids.has(privateTaskId)).toBe(true);
+    expect(ids.has(subIssueTaskId)).toBe(false);
 
     // Entity-scoped dry run includes entity A1 + org-level (NULL) tasks, excluding entity A2.
     const scoped = await app.query<FlowDryRunResult>(

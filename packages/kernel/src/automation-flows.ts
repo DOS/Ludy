@@ -5905,9 +5905,11 @@ async function loadDryRunSamples(
     }
 
     case 'projects.task.created': {
-      // Join project_task and project so Postgres project_visibility RLS and private_project_scope
-      // filter out tasks in projects the caller cannot read, and allow org-level tasks (legal_entity_id IS NULL)
-      // matching both ludy_kernel.task le_scope and runtime entityAllowed().
+      // Join project_task and project as defense-in-depth with project_visibility and private_project_scope
+      // RLS (current callers are ADMIN_ROLES, who bypass private project restrictions under ADR-0056).
+      // Exclude sub-issues (parent_project_task_id IS NOT NULL), which emit projects.task.sub_issue.created
+      // rather than projects.task.created, and allow org-level tasks (legal_entity_id IS NULL) matching
+      // both ludy_kernel.task le_scope and runtime entityAllowed().
       let q = ctx.trx
         .selectFrom('ludy_kernel.task as t')
         .innerJoin('ludy_projects.project_task as pt', (join) =>
@@ -5927,7 +5929,9 @@ async function loadDryRunSamples(
           'pt.issue_type',
           'pos.holder_user_id as assignee_user_id',
         ])
-        .where('t.org_id', '=', ctx.orgId);
+        .where('t.org_id', '=', ctx.orgId)
+        .where('p.is_template', '=', false)
+        .where('pt.parent_project_task_id', 'is', null);
       if (effectiveEntityIds !== null) {
         q = q.where((eb) =>
           eb.or([
