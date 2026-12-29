@@ -2096,9 +2096,11 @@ export const mailHostedMailboxAckRevoke = defineCommand({
     const rotatedAt = new Date(input.rotatedAt);
     const ackIds = [...new Set(input.mailboxIds)].sort();
     const manualIds = [...new Set(input.manualActionMailboxIds)].sort();
-    const allIds = [...new Set([...ackIds, ...manualIds])].sort();
+    const suspendIds = [...new Set(input.suspendMailboxIds)].sort();
+    const allIds = [...new Set([...ackIds, ...manualIds, ...suspendIds])].sort();
     const ackSet = new Set(ackIds);
     const manualSet = new Set(manualIds);
+    const suspendSet = new Set(suspendIds);
 
     const locked = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
@@ -2113,30 +2115,35 @@ export const mailHostedMailboxAckRevoke = defineCommand({
       .execute();
 
     let acknowledgedCount = 0;
+    let suspendedCount = 0;
     for (const box of locked) {
-      if (
+      const shouldAck =
         ackSet.has(box.id) &&
         box.hosted_revoke_requested_at !== null &&
-        new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime()
-      ) {
+        new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime();
+      const shouldSuspend = suspendSet.has(box.id) && box.status !== 'suspended';
+      if (shouldAck || shouldSuspend) {
         await ctx.trx
           .updateTable('ludy_mail.mailbox_account')
           .set({
-            hosted_revoke_requested_at: null,
-            hosted_revoke_requested_user_ids: [],
+            ...(shouldSuspend ? { status: 'suspended' } : {}),
+            ...(shouldAck ? { hosted_revoke_requested_at: null, hosted_revoke_requested_user_ids: [] } : {}),
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', box.id)
           .execute();
-        acknowledgedCount += 1;
+        if (shouldAck) acknowledgedCount += 1;
+        if (shouldSuspend) suspendedCount += 1;
       }
     }
 
     let notifiedCount = 0;
     if (input.notifyManagers) {
       const notifyBoxes = locked.filter(
-        (b) => (ackSet.has(b.id) && b.status === 'active') || (manualSet.has(b.id) && b.status !== 'disconnected'),
+        (b) =>
+          (ackSet.has(b.id) && b.status === 'active' && !suspendSet.has(b.id)) ||
+          (manualSet.has(b.id) && b.status !== 'disconnected'),
       );
       if (notifyBoxes.length > 0) {
         const orgAdmins = await ctx.trx
@@ -2194,6 +2201,7 @@ export const mailHostedMailboxAckRevoke = defineCommand({
     ctx.audit({
       mailboxCount: ackIds.length,
       manualActionCount: manualIds.length,
+      suspendedCount,
       acknowledgedCount,
       notifiedCount,
     });

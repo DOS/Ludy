@@ -64,6 +64,7 @@ interface HostedRevokeTargetRow {
   hosted_domain_id: string;
   domain: string;
   domain_status: string;
+  tenant_status: string;
   failing_since: Date | string | null;
   ownership_lost_since: Date | string | null;
   claim_release_started_at: Date | string | null;
@@ -137,7 +138,7 @@ async function listAllRevokeTargets(
   let afterId: string | null = null;
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
     const { rows } = await sql<HostedRevokeTargetRow>`
-      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since, ownership_lost_since,
+      SELECT mailbox_id, hosted_domain_id, domain, domain_status, tenant_status, failing_since, ownership_lost_since,
              claim_release_started_at, claim_release_deleting_at,
              provisioning_provider, email_address, status, hosted_aliases, hosted_revoke_requested_at
       FROM ludy_mail.hosted_mailboxes_for_revoke(${orgId}::uuid, ${hostedDomainId}::uuid, ${mailboxIds}::uuid[], ${afterId}::uuid)
@@ -480,7 +481,7 @@ export async function runMailHostedRevokeJob(
 
   // job.kind === 'org_offboard_suspend'
   const targets = await listAllRevokeTargets(deps.workerDb, job.orgId, null, null);
-  if (targets.length === 0) {
+  if (targets.length === 0 || targets[0]?.tenant_status !== 'offboarding') {
     return {
       kind: job.kind,
       deletedCount: 0,
@@ -502,6 +503,11 @@ export async function runMailHostedRevokeJob(
     if (target.provisioning_provider === 'external_imap') continue;
     if (!adapter || target.provisioning_provider !== adapter.provider) continue;
 
+    // Re-read tenant status immediately before each mailbox so a delayed retry never touches an org reopened to 'active' (#13566).
+    const freshRows = await listAllRevokeTargets(deps.workerDb, job.orgId, null, [target.mailbox_id]);
+    const fresh = freshRows[0];
+    if (!fresh || fresh.tenant_status !== 'offboarding') break;
+
     const rotatedAt = new Date(nowFn()).toISOString();
     let acknowledged = false;
     let operatorManaged = false;
@@ -510,15 +516,15 @@ export async function runMailHostedRevokeJob(
       let res;
       try {
         res = await adapter.rotatePassword({
-          address: target.email_address,
+          address: fresh.email_address,
           newPassword: ephemeral,
           reason: 'Organization offboarding',
         });
       } catch (firstErr) {
         if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
-          await ensureSandboxMailboxForWorker(adapter, target);
+          await ensureSandboxMailboxForWorker(adapter, fresh);
           res = await adapter.rotatePassword({
-            address: target.email_address,
+            address: fresh.email_address,
             newPassword: ephemeral,
             reason: 'Organization offboarding',
           });
@@ -542,19 +548,20 @@ export async function runMailHostedRevokeJob(
       ephemeral = null;
     }
 
+    let suspendedHere = false;
     if (!operatorManaged) {
       try {
         let suspendRes;
         try {
           suspendRes = await adapter.suspendMailbox({
-            address: target.email_address,
+            address: fresh.email_address,
             reason: 'Organization offboarding',
           });
         } catch (firstErr) {
           if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
-            await ensureSandboxMailboxForWorker(adapter, target);
+            await ensureSandboxMailboxForWorker(adapter, fresh);
             suspendRes = await adapter.suspendMailbox({
-              address: target.email_address,
+              address: fresh.email_address,
               reason: 'Organization offboarding',
             });
           } else {
@@ -563,17 +570,20 @@ export async function runMailHostedRevokeJob(
         }
         if (!suspendRes.operatorManaged) {
           suspendedCount += 1;
+          suspendedHere = true;
         }
       } catch (error) {
         if (!(adapter.provider === 'stalwart' && isNotFoundProvisioningError(error))) throw error;
       }
     }
 
-    if (acknowledged && target.hosted_revoke_requested_at !== null) {
+    // Record status='suspended' in DB (runsWhenOff) so if staff later reopen the org, admins can resume & reset cleanly.
+    if (suspendedHere || (acknowledged && fresh.hosted_revoke_requested_at !== null)) {
       await deps.runtime.execute(
         'mail.hosted_mailbox.ack_revoke',
         {
-          mailboxIds: [target.mailbox_id],
+          mailboxIds: acknowledged ? [fresh.mailbox_id] : [],
+          suspendMailboxIds: suspendedHere ? [fresh.mailbox_id] : [],
           rotatedAt,
           notifyManagers: false,
         },

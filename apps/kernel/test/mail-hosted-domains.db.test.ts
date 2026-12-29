@@ -1051,8 +1051,32 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     const listed1B = await listHostedDomainsRpc(localRpcDeps(), orgB, asUser(ownerB));
     expect(listed1B.domains.find((d) => d.id === domain1B.id)?.status).toBe('verified');
 
-    // Item 3c: org offboarding suspends & rotates remaining remotely managed hosted mailboxes even while Mail is OFF
-    // (runsWhenOff), and skips operator-managed external_imap without claiming rotation.
+    // Item 3c: org offboarding suspends & rotates remaining remotely managed hosted mailboxes ONLY while
+    // tenant.status = 'offboarding', records status='suspended' in DB (runsWhenOff) so reopening the org
+    // allows normal resume + password reset, and a delayed retry after reopening is a safe no-op.
+    const setOrgStatus = async (status: 'active' | 'offboarding') => {
+      const c = new pg.Client({ connectionString: adminUrl });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(`UPDATE ludy_kernel.tenant SET status = $2 WHERE org_id = $1`, [orgA, status]);
+        await c.query('COMMIT');
+      } finally {
+        await c.end();
+      }
+    };
+
+    // Active org must be skipped by org_offboard_suspend (safe for delayed retries after reopen).
+    const skippedWhileActive = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      { kind: 'org_offboard_suspend', orgId: orgA },
+    );
+    expect(skippedWhileActive).toMatchObject({ rotatedCount: 0, suspendedCount: 0 });
+    expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('active');
+
+    // Enter offboarding -> org_offboard_suspend rotates & suspends upstream AND records DB status='suspended' while Mail is OFF.
+    await setOrgStatus('offboarding');
     const offboardSuspend = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
       { kind: 'org_offboard_suspend', orgId: orgA },
@@ -1060,7 +1084,32 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(offboardSuspend).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
     expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('suspended');
     expect(localProv.getMailbox(dstBox.emailAddress)?.passwordRotationCount).toBe(1);
+    const dstDbSuspended = await adminQuery<{ status: string }>(
+      'SELECT status FROM ludy_mail.mailbox_account WHERE id = $1',
+      [dstBox.id],
+    );
+    expect(dstDbSuspended[0]?.status).toBe('suspended');
+
+    // Reopen org to 'active' and re-enable Mail -> normal resume + password reset work cleanly, and a delayed retry is skipped.
+    await setOrgStatus('active');
     await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asMfa(ownerA), orgId: orgA });
+    const resumedAfterReopen = await resumeHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      mailboxId: dstBox.id,
+      reason: 'Org reopened from offboarding',
+      operatorManaged: false,
+    });
+    expect(resumedAfterReopen.status).toBe('active');
+    await resetHostedMailboxPasswordRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      mailboxId: dstBox.id,
+      newPassword: 'reopened-org-pass-fixture-1234',
+      reason: 'Re-issue after org reopen',
+    });
+    const retryAfterReopen = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      { kind: 'org_offboard_suspend', orgId: orgA },
+    );
+    expect(retryAfterReopen).toMatchObject({ rotatedCount: 0, suspendedCount: 0 });
+    expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('active');
 
     // Prepare Org A for org_purge (offboarding + aged export >= 30 days).
     const DAY = 86_400_000;

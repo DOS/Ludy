@@ -415,10 +415,11 @@ export const zMailHostedMailboxAckRevokeInput = z
   .strictObject({
     mailboxIds: z.array(zId).max(10_000).default([]),
     manualActionMailboxIds: z.array(zId).max(10_000).default([]),
+    suspendMailboxIds: z.array(zId).max(10_000).default([]),
     rotatedAt: z.iso.datetime(),
     notifyManagers: z.boolean().default(false),
   })
-  .refine((v) => v.mailboxIds.length > 0 || v.manualActionMailboxIds.length > 0, {
+  .refine((v) => v.mailboxIds.length > 0 || v.manualActionMailboxIds.length > 0 || v.suspendMailboxIds.length > 0, {
     message: 'At least one mailbox id must be supplied',
   });
 export type MailHostedMailboxAckRevokeInput = z.infer<typeof zMailHostedMailboxAckRevokeInput>;

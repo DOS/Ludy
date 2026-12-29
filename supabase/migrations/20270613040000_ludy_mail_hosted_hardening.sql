@@ -246,6 +246,7 @@ RETURNS TABLE (
   hosted_domain_id uuid,
   domain text,
   domain_status text,
+  tenant_status text,
   failing_since timestamptz,
   ownership_lost_since timestamptz,
   claim_release_started_at timestamptz,
@@ -265,12 +266,14 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'MAIL_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
+  -- migration-lint: cross-module #13566 read ludy_kernel.tenant.status so org_offboard_suspend aborts if org reopened
   RETURN QUERY
   SELECT
     m.id AS mailbox_id,
     d.id AS hosted_domain_id,
     d.domain,
     d.status AS domain_status,
+    t.status AS tenant_status,
     d.failing_since,
     d.ownership_lost_since,
     d.claim_release_started_at,
@@ -284,6 +287,8 @@ BEGIN
   JOIN ludy_mail.hosted_domain d
     ON d.org_id = m.org_id
    AND d.id = m.hosted_domain_id
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = m.org_id
   WHERE m.org_id = p_org_id
     AND m.scope = 'shared'
     AND m.hosted_domain_id IS NOT NULL
