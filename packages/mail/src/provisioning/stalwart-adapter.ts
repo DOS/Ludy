@@ -16,6 +16,7 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRollbackTransferInput,
   zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
@@ -30,6 +31,7 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RollbackTransferInput,
   type RotateMailboxPasswordInput,
   type RotateMailboxPasswordResult,
   type TransferMailboxInput,
@@ -922,6 +924,36 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       archiveFolderName,
       operatorManaged: false,
     };
+  }
+
+  async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
+    const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    if (parsed.removeAlias) {
+      await this.removeAlias({
+        mailboxAddress: parsed.targetAddress,
+        aliasAddress: parsed.sourceAddress,
+        idempotent: true,
+      });
+    }
+    if (parsed.restoreSourceEmail) {
+      const res = await this.request('PATCH', ['principal', parsed.sourceAddress], [
+        { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
+      ]);
+      if (res.status !== 409 && (res.status < 200 || res.status >= 300)) {
+        throw new ProvisioningError(
+          'UNREACHABLE',
+          this.provider,
+          'Unexpected Stalwart response while restoring source email during transfer rollback',
+          { httpStatus: res.status },
+        );
+      }
+    }
+    if (parsed.resumeSource) {
+      await this.resumeMailbox({
+        address: parsed.sourceAddress,
+        reason: 'Compensating failed mailbox transfer commit',
+      });
+    }
   }
 }
 

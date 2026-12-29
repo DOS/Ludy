@@ -725,7 +725,7 @@ export const mailMailboxRevokeForMember = defineCommand({
             .updateTable('ludy_mail.mailbox_account')
             .set({
               status: 'suspended',
-              hosted_revoke_requested_at: null,
+              hosted_revoke_requested_at: ctx.now,
               updated_at: ctx.now,
             })
             .where('org_id', '=', ctx.orgId)
@@ -735,10 +735,11 @@ export const mailMailboxRevokeForMember = defineCommand({
             hostedSuspendedCount += 1;
           }
         } else {
+          // Keep hosted_revoke_requested_at set until the worker acknowledges upstream credential rotation (#13566).
           await ctx.trx
             .updateTable('ludy_mail.mailbox_account')
             .set({
-              hosted_revoke_requested_at: null,
+              hosted_revoke_requested_at: ctx.now,
               updated_at: ctx.now,
             })
             .where('org_id', '=', ctx.orgId)
@@ -923,7 +924,7 @@ export const mailMailboxMemberRemove = defineCommand({
 
     const lockedMailbox = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id'])
+      .select(['id', 'hosted_domain_id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mailbox.id)
       .forUpdate()
@@ -964,6 +965,25 @@ export const mailMailboxMemberRemove = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+
+    // Removing a member from a hosted company mailbox must durably rotate its Stalwart password
+    // so the removed member cannot retain direct IMAP/JMAP credentials (#13566).
+    if (lockedMailbox.hosted_domain_id !== null && lockedMailbox.status !== 'disconnected') {
+      await ctx.trx
+        .updateTable('ludy_mail.mailbox_account')
+        .set({
+          hosted_revoke_requested_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', mailbox.id)
+        .execute();
+      await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+        userId: input.userId,
+        mailboxIds: [mailbox.id],
+        suspendMailboxIds: [],
+      });
+    }
 
     ctx.audit({ mailboxId: mailbox.id, targetUserId: input.userId, removed: true });
     return { mailboxId: mailbox.id, userId: input.userId, removed: true };

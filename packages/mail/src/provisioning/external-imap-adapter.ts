@@ -14,6 +14,7 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRollbackTransferInput,
   zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
@@ -28,6 +29,7 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RollbackTransferInput,
   type RotateMailboxPasswordInput,
   type RotateMailboxPasswordResult,
   type TransferMailboxInput,
@@ -346,6 +348,23 @@ export class ExternalImapMailboxProvisioningAdapter implements MailboxProvisioni
       operatorManaged: true,
       operatorActionHint: 'external_imap.transfer_mailbox',
     };
+  }
+
+  async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
+    const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    if (parsed.removeAlias) {
+      await this.removeAlias({
+        mailboxAddress: parsed.targetAddress,
+        aliasAddress: parsed.sourceAddress,
+        idempotent: true,
+      });
+    }
+    if (parsed.resumeSource) {
+      await this.resumeMailbox({
+        address: parsed.sourceAddress,
+        reason: 'Compensating failed mailbox transfer commit',
+      });
+    }
   }
 }
 

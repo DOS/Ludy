@@ -362,3 +362,52 @@ export const zMailHostedMailboxTransferResult = z.strictObject({
   transferredAt: z.iso.datetime(),
 });
 export type MailHostedMailboxTransferResult = z.infer<typeof zMailHostedMailboxTransferResult>;
+
+// Admin-only RPC input to reset a hosted company mailbox password on the provisioning server (Stalwart).
+// The secret never enters Runtime, DB, audit, outbox, or response payloads (#13566).
+export const zMailHostedMailboxResetPasswordRpcInput = z.strictObject({
+  mailboxId: zId,
+  newPassword: z
+    .string()
+    .min(12)
+    .max(256)
+    .refine((v) => {
+      for (let i = 0; i < v.length; i += 1) {
+        const code = v.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return false;
+      }
+      return true;
+    }, 'Password must not contain control characters'),
+  reason: z.string().trim().min(1).max(120).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type MailHostedMailboxResetPasswordRpcInput = z.infer<typeof zMailHostedMailboxResetPasswordRpcInput>;
+
+export const zMailHostedMailboxRecordPasswordResetInput = z.strictObject({
+  mailboxId: zId,
+  operatorManaged: z.boolean().default(false),
+  operatorActionHint: z.string().max(120).nullable().optional(),
+});
+export type MailHostedMailboxRecordPasswordResetInput = z.infer<typeof zMailHostedMailboxRecordPasswordResetInput>;
+
+export const zMailHostedMailboxResetPasswordResult = z.strictObject({
+  mailboxId: zId,
+  emailAddress: z.string(),
+  rotatedAt: z.iso.datetime(),
+  operatorManaged: z.boolean(),
+  operatorActionHint: z.string().nullable(),
+});
+export type MailHostedMailboxResetPasswordResult = z.infer<typeof zMailHostedMailboxResetPasswordResult>;
+
+export const zMailHostedMailboxAckRevokeInput = z.strictObject({
+  mailboxIds: z.array(zId).min(1).max(10_000),
+  rotatedAt: z.iso.datetime(),
+  notifyManagers: z.boolean().default(false),
+});
+export type MailHostedMailboxAckRevokeInput = z.infer<typeof zMailHostedMailboxAckRevokeInput>;
+
+export const zMailHostedMailboxAckRevokeResult = z.strictObject({
+  acknowledgedCount: z.number().int().min(0),
+  notifiedCount: z.number().int().min(0),
+});
+export type MailHostedMailboxAckRevokeResult = z.infer<typeof zMailHostedMailboxAckRevokeResult>;

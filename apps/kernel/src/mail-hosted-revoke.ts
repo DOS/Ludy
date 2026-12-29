@@ -288,6 +288,8 @@ export async function runMailHostedRevokeJob(
 
     let rotatedCount = 0;
     let suspendedCount = 0;
+    const rotatedAt = new Date(nowMs).toISOString();
+    const acknowledgedMailboxIds: string[] = [];
     if (adapter) {
       for (const target of targets) {
         if (target.provisioning_provider !== adapter.provider) continue;
@@ -299,8 +301,10 @@ export async function runMailHostedRevokeJob(
             reason: 'Member offboarded',
           });
           rotatedCount += 1;
+          acknowledgedMailboxIds.push(target.mailbox_id);
         } catch (error) {
           if (!isNotFoundProvisioningError(error)) throw error;
+          acknowledgedMailboxIds.push(target.mailbox_id);
         } finally {
           ephemeral = null;
         }
@@ -318,6 +322,18 @@ export async function runMailHostedRevokeJob(
           }
         }
       }
+    }
+
+    if (acknowledgedMailboxIds.length > 0) {
+      await deps.runtime.execute(
+        'mail.hosted_mailbox.ack_revoke',
+        {
+          mailboxIds: acknowledgedMailboxIds,
+          rotatedAt,
+          notifyManagers: true,
+        },
+        { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+      );
     }
 
     return {
@@ -350,6 +366,8 @@ export async function runMailHostedRevokeJob(
 
   let rotatedCount = 0;
   let suspendedCount = 0;
+  const rotatedAt = new Date(nowMs).toISOString();
+  const acknowledgedMailboxIds: string[] = [];
   if (adapter) {
     for (const target of targets) {
       if (target.provisioning_provider !== adapter.provider) continue;
@@ -361,8 +379,10 @@ export async function runMailHostedRevokeJob(
           reason: 'Organization offboarding',
         });
         rotatedCount += 1;
+        acknowledgedMailboxIds.push(target.mailbox_id);
       } catch (error) {
         if (!isNotFoundProvisioningError(error)) throw error;
+        acknowledgedMailboxIds.push(target.mailbox_id);
       } finally {
         ephemeral = null;
       }
@@ -377,6 +397,18 @@ export async function runMailHostedRevokeJob(
         if (!isNotFoundProvisioningError(error)) throw error;
       }
     }
+  }
+
+  if (acknowledgedMailboxIds.length > 0) {
+    await deps.runtime.execute(
+      'mail.hosted_mailbox.ack_revoke',
+      {
+        mailboxIds: acknowledgedMailboxIds,
+        rotatedAt,
+        notifyManagers: false,
+      },
+      { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+    );
   }
 
   return {

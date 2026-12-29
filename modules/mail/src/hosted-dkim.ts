@@ -256,9 +256,8 @@ export function nextHostedDomainStatus(
 ): HostedDomainStatusStep {
   const failingElapsedMs = timing && timing.failingSinceMs !== null ? Math.max(0, timing.nowMs - timing.failingSinceMs) : 0;
   if (evaluation.unavailable) {
-    if (previous === 'failing' && failingElapsedMs >= HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
-      return { status: 'pending', heldElsewhere: false, nextCheckSeconds: HOSTED_NEXT_CHECK_SECONDS.pending };
-    }
+    // Never release a failing domain claim on a transient/prolonged DNS resolver outage;
+    // only a conclusive non-unavailable failed check may expire the 7-day hold (#13566).
     const unavailableElapsedMs =
       timing && timing.unavailableSinceMs !== null ? Math.max(0, timing.nowMs - timing.unavailableSinceMs) : 0;
     if (previous === 'verified' && unavailableElapsedMs >= HOSTED_DNS_UNAVAILABLE_LIMIT_SECONDS * 1000) {

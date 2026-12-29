@@ -17,11 +17,15 @@ import {
   zMailHostedDomainRemoveResult,
   zMailHostedDomainVerifyInput,
   zMailHostedDomainView,
+  zMailHostedMailboxAckRevokeInput,
+  zMailHostedMailboxAckRevokeResult,
   zMailHostedMailboxAliasSetInput,
   zMailHostedMailboxCreateInput,
   zMailHostedMailboxGetInput,
   zMailHostedMailboxGetResult,
   zMailHostedMailboxListInput,
+  zMailHostedMailboxRecordPasswordResetInput,
+  zMailHostedMailboxResetPasswordResult,
   zMailHostedMailboxStatusActionInput,
   zMailHostedMailboxTransferInput,
   zMailHostedMailboxTransferPreflightInput,
@@ -35,8 +39,10 @@ import {
   type MailHostedDomainRemoveResult,
   type MailHostedDomainStatus,
   type MailHostedDomainView,
+  type MailHostedMailboxAckRevokeResult,
   type MailHostedMailboxGetResult,
   type MailHostedMailboxListResult,
+  type MailHostedMailboxResetPasswordResult,
   type MailHostedMailboxTransferPreflightResult,
   type MailHostedMailboxTransferResult,
   type MailHostedMailboxView,
@@ -57,9 +63,11 @@ import {
   normalizeHostedMailDomain,
   normalizeHostedSpfInclude,
 } from './hosted-dkim.ts';
+import { MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT } from './mailboxes.ts';
 import { mailManifest } from './manifest.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
+const STALE_HOSTED_REVOKE_SWEEP_MS = 10 * 60 * 1000;
 
 export const MAIL_HOSTED_DOMAIN_REGISTERED_EVENT = 'mail.hosted_domain.registered';
 export const MAIL_HOSTED_DOMAIN_REMOVED_EVENT = 'mail.hosted_domain.removed';
@@ -70,6 +78,8 @@ export const MAIL_HOSTED_MAILBOX_ALIASES_UPDATED_EVENT = 'mail.hosted_mailbox.al
 export const MAIL_HOSTED_MAILBOX_SUSPENDED_EVENT = 'mail.hosted_mailbox.suspended';
 export const MAIL_HOSTED_MAILBOX_RESUMED_EVENT = 'mail.hosted_mailbox.resumed';
 export const MAIL_HOSTED_MAILBOX_TRANSFERRED_EVENT = 'mail.hosted_mailbox.transferred';
+export const MAIL_HOSTED_MAILBOX_PASSWORD_RESET_EVENT = 'mail.hosted_mailbox.password_reset';
+export const MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE = 'mail.hosted_mailbox_password_rotated';
 
 const DEFAULT_HOSTED_FOLDERS: ReadonlyArray<{ providerFolderId: string; name: string; kind: MailFolderKind; sortOrder: number }> = [
   { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
@@ -525,9 +535,13 @@ export const mailHostedDomainRecordCheck = defineCommand({
       },
     );
 
+    // Resolver outages (input.unavailable) must never start a claim release or delete tenant mail;
+    // and if DNS conclusively verifies again before deletion completes, cancel the pending release (#13566).
     const releaseAlreadyStarted = row.claim_release_started_at !== null;
-    const wantsReleaseHold = releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending');
-    let releaseQueued = releaseAlreadyStarted;
+    const recoveredBeforeDelete = releaseAlreadyStarted && !input.unavailable && step.status === 'verified';
+    const wantsReleaseHold =
+      !input.unavailable && !recoveredBeforeDelete && (releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending'));
+    let releaseQueued = releaseAlreadyStarted && !recoveredBeforeDelete && !input.unavailable;
     if (wantsReleaseHold && !releaseQueued) {
       // Hold the global domain claim until durable worker-side Stalwart revocation removes all principals
       // and cross-domain aliases under this domain (#13566).
@@ -564,13 +578,21 @@ export const mailHostedDomainRecordCheck = defineCommand({
       }
     }
 
-    const effectiveStatus: MailHostedDomainStatus = releaseQueued ? 'failing' : step.status;
+    const effectiveStatus: MailHostedDomainStatus = releaseQueued
+      ? 'failing'
+      : input.unavailable && previous === 'failing'
+        ? 'failing'
+        : step.status;
     const releasedHold = previous === 'failing' && effectiveStatus === 'pending';
-    const nextClaimReleaseStartedAt = releaseQueued
-      ? row.claim_release_started_at
-        ? new Date(row.claim_release_started_at)
-        : ctx.now
-      : null;
+    const nextClaimReleaseStartedAt = recoveredBeforeDelete
+      ? null
+      : releaseQueued
+        ? row.claim_release_started_at
+          ? new Date(row.claim_release_started_at)
+          : ctx.now
+        : input.unavailable && row.claim_release_started_at
+          ? new Date(row.claim_release_started_at)
+          : null;
     const nextCheckAt = new Date(ctx.now.getTime() + step.nextCheckSeconds * 1000);
 
     const nextMx = input.mxChecked === false ? row.mx_verified : input.mxVerified;
@@ -635,6 +657,29 @@ export const mailHostedDomainRecordCheck = defineCommand({
       await ctx.emit(MAIL_HOSTED_DOMAIN_CLAIM_RELEASE_REQUESTED_EVENT, {
         hostedDomainId: row.id,
       });
+    } else if (effectiveStatus !== 'pending') {
+      // Self-healing sweep: re-queue any hosted mailboxes whose member-offboard rotation has stayed unacknowledged
+      // past STALE_HOSTED_REVOKE_SWEEP_MS (e.g. after a long Stalwart outage exhausted initial pg-boss retries, #13566).
+      const staleCutoff = new Date(ctx.now.getTime() - STALE_HOSTED_REVOKE_SWEEP_MS);
+      const staleRevokes = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_account')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('scope', '=', 'shared')
+        .where('hosted_domain_id', '=', row.id)
+        .where('status', '<>', 'disconnected')
+        .where('hosted_revoke_requested_at', 'is not', null)
+        .where('hosted_revoke_requested_at', '<=', staleCutoff)
+        .orderBy('id', 'asc')
+        .limit(200)
+        .execute();
+      if (staleRevokes.length > 0) {
+        await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+          userId: '00000000-0000-0000-0000-000000000000',
+          mailboxIds: staleRevokes.map((m) => m.id),
+          suspendMailboxIds: staleRevokes.filter((m) => m.status === 'suspended').map((m) => m.id),
+        });
+      }
     }
 
     ctx.audit({
@@ -1448,6 +1493,7 @@ export const mailHostedMailboxTransfer = defineCommand({
       'hosted_aliases',
       'hosted_transferred_to_mailbox_id',
       'hosted_transferred_at',
+      'hosted_revoke_requested_at',
       'updated_at',
     ]),
     tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_member', ['mailbox_id', 'user_id', 'role', 'added_by', 'created_at', 'updated_at']),
@@ -1562,13 +1608,27 @@ export const mailHostedMailboxTransfer = defineCommand({
       }
     }
 
+    let departingRemovedFromSource = false;
     if (input.departingUserId) {
-      await ctx.trx
+      const removed = await ctx.trx
         .deleteFrom('ludy_mail.mailbox_member')
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', source.id)
         .where('user_id', '=', input.departingUserId)
+        .returning('id')
         .execute();
+      if (removed.length > 0) {
+        departingRemovedFromSource = true;
+        await ctx.trx
+          .updateTable('ludy_mail.mailbox_account')
+          .set({
+            hosted_revoke_requested_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', source.id)
+          .execute();
+      }
     }
 
     if (input.targetManagerUserId) {
@@ -1646,6 +1706,13 @@ export const mailHostedMailboxTransfer = defineCommand({
       sourceSuspended: shouldSuspend,
       aliasAdded,
     });
+    if (departingRemovedFromSource && input.departingUserId) {
+      await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+        userId: input.departingUserId,
+        mailboxIds: [source.id],
+        suspendMailboxIds: shouldSuspend ? [source.id] : [],
+      });
+    }
     ctx.audit({
       sourceMailboxId: source.id,
       targetMailboxId: target.id,
@@ -1785,6 +1852,185 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
   },
 });
 
+export const mailHostedMailboxRecordPasswordReset = defineCommand({
+  name: 'mail.hosted_mailbox.record_password_reset',
+  input: zMailHostedMailboxRecordPasswordResetInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  writes: [tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', ['hosted_revoke_requested_at', 'updated_at'])],
+  handler: async (ctx, input): Promise<MailHostedMailboxResetPasswordResult> => {
+    requireHumanAdmin(ctx);
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'scope', 'hosted_domain_id', 'email_address', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .forUpdate()
+      .executeTakeFirst()) as
+      | { id: string; scope: string; hosted_domain_id: string | null; email_address: string; status: string }
+      | undefined;
+
+    if (!row || row.status === 'disconnected') {
+      throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+    }
+    if (!row.hosted_domain_id || row.scope !== 'shared') {
+      throw new DomainError('HOSTED_MAILBOX_REQUIRED', 422, 'Chỉ hộp thư công ty được cấp phát mới có thể đặt lại mật khẩu');
+    }
+
+    const domainRow = await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .select(['id', 'status', 'claim_release_started_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.hosted_domain_id)
+      .executeTakeFirst();
+    if (!domainRow) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (domainRow.claim_release_started_at !== null) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
+    }
+    if (domainRow.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_mail.mailbox_account')
+      .set({
+        hosted_revoke_requested_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+
+    const rotatedAt = ctx.now.toISOString();
+    await ctx.emit(MAIL_HOSTED_MAILBOX_PASSWORD_RESET_EVENT, {
+      mailboxId: row.id,
+      hostedDomainId: domainRow.id,
+      operatorManaged: input.operatorManaged,
+    });
+    ctx.audit({
+      mailboxId: row.id,
+      hostedDomainId: domainRow.id,
+      operatorManaged: input.operatorManaged,
+    });
+
+    return zMailHostedMailboxResetPasswordResult.parse({
+      mailboxId: row.id,
+      emailAddress: row.email_address,
+      rotatedAt,
+      operatorManaged: input.operatorManaged,
+      operatorActionHint: input.operatorActionHint ?? null,
+    });
+  },
+});
+
+export const mailHostedMailboxAckRevoke = defineCommand({
+  name: 'mail.hosted_mailbox.ack_revoke',
+  input: zMailHostedMailboxAckRevokeInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailHostedMailboxAckRevokeResult> => {
+    requireSystem(ctx);
+
+    const rotatedAt = new Date(input.rotatedAt);
+    const uniqueIds = [...new Set(input.mailboxIds)].sort();
+    const locked = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'email_address', 'status', 'hosted_revoke_requested_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', uniqueIds)
+      .where('scope', '=', 'shared')
+      .where('hosted_domain_id', 'is not', null)
+      .where('status', '<>', 'disconnected')
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    let acknowledgedCount = 0;
+    for (const box of locked) {
+      if (box.hosted_revoke_requested_at !== null && new Date(box.hosted_revoke_requested_at).getTime() <= rotatedAt.getTime()) {
+        await ctx.trx
+          .updateTable('ludy_mail.mailbox_account')
+          .set({
+            hosted_revoke_requested_at: null,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', box.id)
+          .execute();
+        acknowledgedCount += 1;
+      }
+    }
+
+    let notifiedCount = 0;
+    if (input.notifyManagers) {
+      const activeBoxes = locked.filter((b) => b.status === 'active');
+      if (activeBoxes.length > 0) {
+        const orgAdmins = await ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select(['user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('role', 'in', ['owner', 'admin'])
+          .execute();
+        const fallbackAdminIds = orgAdmins.map((a) => a.user_id);
+
+        for (const box of activeBoxes) {
+          const managerRows = await ctx.trx
+            .selectFrom('ludy_mail.mailbox_member as mm')
+            .innerJoin('ludy_kernel.tenant_member as tm', (join) =>
+              join.onRef('tm.org_id', '=', 'mm.org_id').onRef('tm.user_id', '=', 'mm.user_id'),
+            )
+            .select(['mm.user_id'])
+            .where('mm.org_id', '=', ctx.orgId)
+            .where('mm.mailbox_id', '=', box.id)
+            .where('mm.role', '=', 'manager')
+            .execute();
+          const recipients = [...new Set(managerRows.length > 0 ? managerRows.map((m) => m.user_id) : fallbackAdminIds)];
+          if (recipients.length === 0) continue;
+
+          const dedupeKey = `${MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE}:${box.id}:${input.rotatedAt}`;
+          const inserted = await ctx.trx
+            .insertInto('ludy_kernel.notification')
+            .values(
+              recipients.map((userId) => ({
+                org_id: ctx.orgId,
+                user_id: userId,
+                kind: MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE,
+                dedupe_key: dedupeKey,
+                event_id: null,
+                subject_type: 'mail.mailbox',
+                subject_id: box.id,
+                detail: JSON.stringify({
+                  mailboxId: box.id,
+                  emailAddress: box.email_address,
+                }),
+                created_at: ctx.now,
+              })),
+            )
+            .onConflict((oc) => oc.columns(['org_id', 'user_id', 'dedupe_key']).doNothing())
+            .returning('id')
+            .execute();
+          notifiedCount += inserted.length;
+        }
+      }
+    }
+
+    ctx.audit({
+      mailboxCount: uniqueIds.length,
+      acknowledgedCount,
+      notifiedCount,
+    });
+    return zMailHostedMailboxAckRevokeResult.parse({
+      acknowledgedCount,
+      notifiedCount,
+    });
+  },
+});
+
 export const hostedDomainCommands = [
   mailHostedDomainRegister,
   mailHostedDomainVerify,
@@ -1795,6 +2041,8 @@ export const hostedDomainCommands = [
   mailHostedMailboxAliasSet,
   mailHostedMailboxSuspend,
   mailHostedMailboxResume,
+  mailHostedMailboxRecordPasswordReset,
+  mailHostedMailboxAckRevoke,
   mailHostedMailboxTransferPreflight,
   mailHostedMailboxTransfer,
 ] as const;

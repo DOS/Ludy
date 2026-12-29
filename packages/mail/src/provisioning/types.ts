@@ -409,6 +409,19 @@ export function transferArchiveFolderName(sourceAddress: string): string {
   return `Archive/${localPart}`;
 }
 
+export const zRollbackTransferInput = z
+  .strictObject({
+    sourceAddress: zMailboxAddress,
+    targetAddress: zMailboxAddress,
+    removeAlias: z.boolean(),
+    restoreSourceEmail: z.boolean(),
+    resumeSource: z.boolean(),
+  })
+  .refine((v) => v.sourceAddress !== v.targetAddress, {
+    message: 'Transfer target mailbox must differ from source mailbox',
+  });
+export type RollbackTransferInput = z.input<typeof zRollbackTransferInput>;
+
 export interface MailboxProvisioningAdapter {
   readonly provider: MailboxProvisioningProvider;
   provisionDomain(input: ProvisionDomainInput): Promise<ProvisionDomainResult>;
@@ -420,4 +433,5 @@ export interface MailboxProvisioningAdapter {
   rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult>;
   deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult>;
   transferMailbox(input: TransferMailboxInput): Promise<TransferMailboxResult>;
+  rollbackTransfer?(input: RollbackTransferInput): Promise<void>;
 }

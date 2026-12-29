@@ -74,6 +74,8 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'email.guard_paused',
   'email.api_guard_paused',
   'email.domain_failing',
+  // A hosted shared mailbox password was rotated after a member departed (#13566): told to mailbox managers/admins so they can issue a new password, never muted.
+  'mail.hosted_mailbox_password_rotated',
   // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
   'finance.bank_number_changed',
   // The shared monthly Zalo ZNS VND spend cap was reached (#8178): told to owners once per month, never muted.
@@ -344,6 +346,7 @@ export function notificationTarget(item: {
     case 'email.guard_paused':
     case 'email.api_guard_paused':
     case 'email.domain_failing':
+    case 'mail.hosted_mailbox_password_rotated':
       return { to: 'email' };
     case 'crm.zns_cap_reached':
       return { to: 'channels' };

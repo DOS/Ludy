@@ -8,8 +8,9 @@
 --    so 7-day domain claim release holds an exclusive release state while Stalwart principals & aliases are
 --    durably deleted, preventing concurrent DNS re-verification or alias races.
 -- 3. Adds hosted_revoke_requested_at on ludy_mail.mailbox_account plus an AFTER DELETE trigger on
---    ludy_mail.mailbox_member so ON DELETE CASCADE from kernel.member.remove (and manual member removal)
---    atomically marks affected hosted mailboxes for durable Stalwart credential rotation / suspension.
+--    ludy_mail.mailbox_member so ON DELETE CASCADE from kernel.member.remove atomically marks
+--    affected hosted mailboxes for durable Stalwart credential rotation / suspension (while
+--    mail.mailbox.member_remove and mail.hosted_mailbox.transfer mark and emit rotation directly).
 -- 4. Creates the standard mail-hosted-revoke pg-boss queue and paginated ludy_worker-only read-only definers
 --    for durable worker-side Stalwart principal revocation on 7-day release, member offboarding, and org offboarding.
 

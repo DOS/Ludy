@@ -7121,8 +7121,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     { kind: 'org_offboard_suspend', orgId: row.org_id } satisfies MailHostedRevokeJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, 'org-offboard'),
-                      retryLimit: 5,
-                      retryDelay: 30,
+                      retryLimit: 12,
+                      retryDelay: 60,
                       retryBackoff: true,
                     },
                   );
@@ -7254,8 +7254,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     { kind: 'domain_claim_release', orgId: row.org_id, hostedDomainId } satisfies MailHostedRevokeJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `domain:${hostedDomainId}`),
-                      retryLimit: 5,
-                      retryDelay: 30,
+                      retryLimit: 12,
+                      retryDelay: 60,
                       retryBackoff: true,
                     },
                   );
@@ -7282,8 +7282,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     } satisfies MailHostedRevokeJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `member:${row.event_id}`),
-                      retryLimit: 5,
-                      retryDelay: 30,
+                      retryLimit: 12,
+                      retryDelay: 60,
                       retryBackoff: true,
                     },
                   );

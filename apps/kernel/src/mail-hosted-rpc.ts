@@ -19,6 +19,8 @@ import {
   type MailHostedMailboxGetResult,
   type MailHostedMailboxListInput,
   type MailHostedMailboxListResult,
+  type MailHostedMailboxResetPasswordResult,
+  type MailHostedMailboxResetPasswordRpcInput,
   type MailHostedMailboxStatusActionInput,
   type MailHostedMailboxTransferPreflightResult,
   type MailHostedMailboxTransferResult,
@@ -681,6 +683,9 @@ export async function transferHostedMailboxRpc(
     );
 
     const provisioning = requireProvisioning(deps);
+    const targetAlreadyHadSourceAlias = preflight.target.aliases.some(
+      (a) => a.toLowerCase() === preflight.source.emailAddress.toLowerCase(),
+    );
     let transferResult;
     try {
       await ensureAdapterMailbox(provisioning, preflight.source);
@@ -714,23 +719,40 @@ export async function transferHostedMailboxRpc(
         { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
       );
     } catch (commitError) {
-      // Best-effort upstream compensation if the DB commit rejects under FOR UPDATE (e.g. target became inactive).
-      if (transferResult.aliasAdded) {
-        await provisioning
-          .removeAlias({
-            mailboxAddress: preflight.target.emailAddress,
-            aliasAddress: preflight.source.emailAddress,
-            idempotent: true,
-          })
-          .catch(() => undefined);
-      }
-      if (transferResult.sourceSuspended && preflight.source.status === 'active') {
-        await provisioning
-          .resumeMailbox({
-            address: preflight.source.emailAddress,
-            reason: 'Compensating failed mailbox transfer commit',
-          })
-          .catch(() => undefined);
+      // Best-effort upstream compensation ONLY for changes made by this call:
+      // never strip a pre-existing target alias, and restore sourceAddress onto the source principal's emails on Stalwart (#13566).
+      const shouldUndoAlias = input.addSourceAsAlias && !targetAlreadyHadSourceAlias && transferResult.aliasAdded;
+      const shouldResumeSource = transferResult.sourceSuspended && preflight.source.status === 'active';
+      if (shouldUndoAlias || shouldResumeSource) {
+        if (provisioning.rollbackTransfer) {
+          await provisioning
+            .rollbackTransfer({
+              sourceAddress: preflight.source.emailAddress,
+              targetAddress: preflight.target.emailAddress,
+              removeAlias: shouldUndoAlias,
+              restoreSourceEmail: shouldUndoAlias,
+              resumeSource: shouldResumeSource,
+            })
+            .catch(() => undefined);
+        } else {
+          if (shouldUndoAlias) {
+            await provisioning
+              .removeAlias({
+                mailboxAddress: preflight.target.emailAddress,
+                aliasAddress: preflight.source.emailAddress,
+                idempotent: true,
+              })
+              .catch(() => undefined);
+          }
+          if (shouldResumeSource) {
+            await provisioning
+              .resumeMailbox({
+                address: preflight.source.emailAddress,
+                reason: 'Compensating failed mailbox transfer commit',
+              })
+              .catch(() => undefined);
+          }
+        }
       }
       throw commitError;
     }
@@ -739,4 +761,50 @@ export async function transferHostedMailboxRpc(
   return withMailboxLock(`${orgId}:${firstId}`, () =>
     firstId === secondId ? runTransfer() : withMailboxLock(`${orgId}:${secondId}`, runTransfer),
   );
+}
+
+export async function resetHostedMailboxPasswordRpc(
+  deps: MailHostedRpcDeps,
+  orgId: string,
+  actor: UserActor,
+  input: MailHostedMailboxResetPasswordRpcInput,
+): Promise<MailHostedMailboxResetPasswordResult> {
+  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+    const provisioning = requireProvisioning(deps);
+    const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+      'mail.hosted_mailbox.get',
+      { mailboxId: input.mailboxId },
+      { actor, orgId },
+    );
+    if (domainStatus === 'pending') {
+      throw new DomainError(
+        'HOSTED_DOMAIN_NOT_VERIFIED',
+        409,
+        'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+      );
+    }
+
+    let result;
+    try {
+      await ensureAdapterMailbox(provisioning, mailbox);
+      result = await provisioning.rotatePassword({
+        address: mailbox.emailAddress,
+        newPassword: input.newPassword,
+        reason: input.reason ?? 'Admin password reset',
+      });
+    } catch (error) {
+      throw mapProvisioningError(error, [input.newPassword]);
+    }
+
+    // Never pass newPassword into Runtime, DB, audit, outbox, or response payloads.
+    return deps.runtime.execute<MailHostedMailboxResetPasswordResult>(
+      'mail.hosted_mailbox.record_password_reset',
+      {
+        mailboxId: mailbox.id,
+        operatorManaged: result.operatorManaged,
+        operatorActionHint: result.operatorActionHint ?? null,
+      },
+      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    );
+  });
 }
