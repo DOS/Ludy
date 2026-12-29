@@ -19,6 +19,7 @@ import {
 import {
   DY_HELP_RAG_CITATIONS_MAX,
   DY_HELP_RAG_MATCHES_MAX,
+  DY_HOT_LEAD_INTENTS,
   type DyConversationTriage,
   type DyConversationTriageInput,
   type DyConversationTriageResult,
@@ -29,6 +30,10 @@ import {
   type DyHelpReplyAiState,
   type DyHelpReplyDraftInput,
   type DyHelpReplyDraftResult,
+  type DyHotLead,
+  type DyHotLeadIntent,
+  type DyHotLeadsInput,
+  type DyHotLeadsResult,
   type DyStaleDealsListInput,
   type DyStaleDealsListResult,
   type DyStaleDealsTriageInput,
@@ -40,6 +45,7 @@ import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
   DyHelpRagSource,
+  DyHotLeadsSourceItem,
   DyTriageSource,
 } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -261,6 +267,44 @@ export async function triageConversationForInbox(
     persisted: true,
     triage: saved,
   };
+}
+
+const isHotLeadIntent = (intent: string): intent is DyHotLeadIntent =>
+  (DY_HOT_LEAD_INTENTS as readonly string[]).includes(intent);
+
+/**
+ * The hot buying leads among the conversations of an Inbox list (#13721), so a person sees who to answer first without
+ * opening each thread. Dy's saved triage counts while no newer customer message arrived; otherwise the signal rules score
+ * the newest messages on read. Never calls a model, never writes, never sends: it works the same with AI off.
+ */
+export async function listHotLeadsForInbox(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: DyHotLeadsInput,
+): Promise<DyHotLeadsResult> {
+  const items = await runtime.query<readonly DyHotLeadsSourceItem[]>('crm.dy_cskh.hot_leads_source', input, {
+    actor,
+    orgId,
+  });
+  const leads: DyHotLead[] = [];
+  for (const item of items) {
+    const { intent, score, tier } =
+      item.savedTriage ??
+      computeDeterministicLeadTriage({
+        language: 'vi',
+        channelProvider: item.channelProvider,
+        conversationKind: item.conversationKind,
+        hasLinkedParty: item.hasLinkedParty,
+        // A Help Center match only tells a support question from "other"; neither is a buying lead.
+        hasMatchedHelpArticle: false,
+        inboundMessages: item.inboundMessages,
+      });
+    if (tier === 'hot' && isHotLeadIntent(intent)) {
+      leads.push({ conversationId: item.conversationId, intent, score });
+    }
+  }
+  return { leads };
 }
 
 /**

@@ -146,6 +146,29 @@ export const zDyConversationTriageGetResult = z.strictObject({
 });
 export type DyConversationTriageGetResult = z.infer<typeof zDyConversationTriageGetResult>;
 
+// The hot buying leads among the listed conversations (#13721): a read for the Inbox list, so a person sees who to answer
+// first without opening every thread. No model call, no write; a thread the caller may not read is simply left out.
+export const DY_HOT_LEADS_BATCH_MAX = 50;
+export const DY_HOT_LEAD_INTENTS = ['sales_lead', 'pricing_quote'] as const;
+export type DyHotLeadIntent = (typeof DY_HOT_LEAD_INTENTS)[number];
+
+export const zDyHotLeadsInput = z.strictObject({
+  conversationIds: z.array(zId).min(1).max(DY_HOT_LEADS_BATCH_MAX),
+});
+export type DyHotLeadsInput = z.infer<typeof zDyHotLeadsInput>;
+
+export const zDyHotLead = z.strictObject({
+  conversationId: zId,
+  intent: z.enum(DY_HOT_LEAD_INTENTS),
+  score: z.number().int().min(0).max(100),
+});
+export type DyHotLead = z.infer<typeof zDyHotLead>;
+
+export const zDyHotLeadsResult = z.strictObject({
+  leads: z.array(zDyHotLead).max(DY_HOT_LEADS_BATCH_MAX),
+});
+export type DyHotLeadsResult = z.infer<typeof zDyHotLeadsResult>;
+
 export const zDyConversationTriageSaveInput = z.strictObject({
   conversationId: zId,
   triage: zDyConversationTriage,

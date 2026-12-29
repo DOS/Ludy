@@ -26042,6 +26042,7 @@ export const vi = {
         internalOnlyNote: 'Gắn thẻ và chấm điểm nội bộ tự động; hệ thống không tự gửi tin tới khách.',
         refresh: 'Phân loại lại',
         refreshed: 'Đã cập nhật phân loại hội thoại',
+        hotLead: 'Khách nóng',
         intent: {
           support: 'Hỗ trợ',
           sales_lead: 'Khách tiềm năng',
@@ -63336,6 +63337,7 @@ export const vi = {
         help_rag_source: 'Đọc bài viết trợ giúp đã xuất bản của tổ chức và tin nhắn hội thoại để soạn bản nháp trả lời',
         triage_source: 'Đọc trích đoạn hội thoại và trạng thái AI để phân loại khách tiềm năng nội bộ',
         triage_get: 'Xem thông tin phân loại và chấm điểm tiềm năng nội bộ của hội thoại',
+        hot_leads_source: 'Xem khách tiềm năng nóng trong danh sách hội thoại',
         stale_threshold_get: 'Xem ngưỡng số ngày không có hoạt động của cơ hội chậm',
         stale_threshold_set: 'Cập nhật ngưỡng số ngày không có hoạt động của cơ hội chậm',
         stale_deals_list: 'Xem danh sách cơ hội mở đang chậm đủ điều kiện theo dõi',

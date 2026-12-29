@@ -26013,6 +26013,7 @@ export const en = {
         internalOnlyNote: 'Internal tagging and lead scoring only; no message is ever sent to the customer automatically.',
         refresh: 'Re-run triage',
         refreshed: 'Conversation triage updated',
+        hotLead: 'Hot lead',
         intent: {
           support: 'Support',
           sales_lead: 'Sales lead',
@@ -63303,6 +63304,7 @@ export const en = {
         help_rag_source: 'Read org-scoped published Help Center articles and bounded messages for reply drafting',
         triage_source: 'Read bounded conversation messages and AI state for internal lead triage',
         triage_get: 'Read saved internal conversation triage metadata',
+        hot_leads_source: 'Read the hot leads among the listed conversations',
         stale_threshold_get: 'Read the organization stale-deal follow-up threshold',
         stale_threshold_set: 'Update the organization stale-deal follow-up threshold',
         stale_deals_list: 'List open stale deals eligible for follow-up',

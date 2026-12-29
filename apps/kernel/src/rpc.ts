@@ -818,6 +818,7 @@ import {
   draftDealFollowupForDeal,
   draftHelpCenterReplyForConversation,
   dyCskhAi,
+  listHotLeadsForInbox,
   listStaleDealsForWorkspace,
   triageConversationForInbox,
   triageStaleDealsForWorkspace,
@@ -7855,6 +7856,9 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) =>
             runtime.query('crm.dy_cskh.triage_get', input, { actor, orgId }),
           ),
+        ),
+        hotLeads: os.crm.dyCskh.hotLeads.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => listHotLeadsForInbox(runtime, orgId, actor, input)),
         ),
         staleThresholdGet: os.crm.dyCskh.staleThresholdGet.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
