@@ -133,7 +133,7 @@ export const accountingEn: AccountingCopy = {
       },
       {
         q: 'Where do payroll and employee records live?',
-        a: 'Payroll and HR live in Ludy HR (/nhan-su), keeping individual salaries private and sending only aggregate entries to Finance.',
+        a: 'Draft payroll and HR live in Ludy HR (/nhan-su), keeping individual salaries private; aggregate handoff to Ludy Finance opens once final pay-run approval launches.',
       },
       {
         q: 'How does data export to MISA SME?',
