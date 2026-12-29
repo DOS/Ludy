@@ -83,7 +83,7 @@ export function describeRunReason(run: Pick<FlowRunView, 'status' | 'reasonCode'
   // An AI code ends a run only when its step is set to stop the flow without AI.
   if (AI_REASONS.has(run.reasonCode)) return { text: `${cause} ${t('aiFlowsPage.trace.aiOutcome.stopped')}`, tone: 'note' };
   if (run.status === 'failed' || (run.steps ?? []).some(isRefused)) return { text: cause, tone: 'error' };
-  return { text: cause, tone: run.status === 'blocked' ? 'warning' : 'note' };
+  return { text: cause, tone: run.status === 'blocked' || run.reasonCode === 'MODULE_DISABLED' ? 'warning' : 'note' };
 }
 
 export function describeStepReason(

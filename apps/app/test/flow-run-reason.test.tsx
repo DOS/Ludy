@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The run history of a flow says why a run or a step ended (#13665): a blocked run names its cause, an AI step that used the
-// preset content is no error, a cause stands once, and a raw code is never shown. The sheet is a stand-in: it draws a portal,
+// went on without AI is no error, a cause stands once, and a raw code is never shown. The sheet is a stand-in: it draws a portal,
 // which static markup leaves out.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -165,10 +165,11 @@ describe('why a flow run or step ended (#13665)', () => {
       tone: 'warning',
     });
     expect(describeRunReason(run({ status: 'skipped', reasonCode: 'CONDITIONS_NOT_MET' }), tVi)?.tone).toBe('note');
+    expect(describeRunReason(run({ status: 'skipped', reasonCode: 'MODULE_DISABLED' }), tVi)?.tone).toBe('warning');
     expect(describeRunReason(run(), tVi)).toBeNull();
   });
 
-  it('shows an AI step that used the preset content as a note, not as an error', () => {
+  it('shows an AI step that went on without AI as a note, not as an error', () => {
     const fallback = aiStep({ executionMode: 'ai_fallback', errorCode: 'AI_BUDGET_EXHAUSTED' });
     const html = draw([run({ steps: [fallback] })]);
     expect(html).toContain(`${trace.reasons.AI_BUDGET_EXHAUSTED} ${trace.aiOutcome.fallback}`);
