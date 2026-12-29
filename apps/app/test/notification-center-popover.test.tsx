@@ -259,7 +259,7 @@ describe('notification preference grouping helpers', () => {
     const kinds = notificationKinds(['kernel', 'finance', 'notes', 'projects']);
     const groups = groupNotificationKindsByApp(kinds);
     expect(groups.flatMap((g) => g.kinds).sort()).toEqual([...kinds].sort());
-    expect(groups.map((g) => g.app)).toEqual(['finance', 'teamwork', 'ai']);
+    expect(groups.map((g) => g.app)).toEqual(['finance', 'teamwork', 'crm', 'ai']);
   });
 
   it('applies per-kind mute deltas without clobbering unrelated kinds', () => {

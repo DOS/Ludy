@@ -147,6 +147,11 @@ export function NotificationCenterPopoverContent({
   const mountedRef = useRef(true);
   const lastSlugRef = useRef(slug);
   const prevViewRef = useRef<NotificationPopoverView>(view);
+  const inFlightMutesRef = useRef<{ epoch: number; slug: string; count: number }>({
+    epoch: -1,
+    slug,
+    count: 0,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -166,6 +171,7 @@ export function NotificationCenterPopoverContent({
     setPendingApps(new Set());
     setPrefError(null);
     setReadError(null);
+    inFlightMutesRef.current = { epoch: -1, slug, count: 0 };
   }, [slug, initialView, controlledView, onViewChange]);
 
   // Restore keyboard focus cleanly whenever view transitions between list and prefs (button click or Escape).
@@ -303,6 +309,13 @@ export function NotificationCenterPopoverContent({
     const guard = captureOrgGuard(slug);
     const key = listQueryKey();
     const priorMuted = mutedSet.has(kind);
+    if (
+      inFlightMutesRef.current.epoch !== guard.originEpoch ||
+      inFlightMutesRef.current.slug !== guard.startedSlug
+    ) {
+      inFlightMutesRef.current = { epoch: guard.originEpoch, slug: guard.startedSlug, count: 0 };
+    }
+    inFlightMutesRef.current.count += 1;
 
     setPrefError(null);
     setPendingKinds((prev) => {
@@ -322,9 +335,6 @@ export function NotificationCenterPopoverContent({
       });
 
       await client.notifications.mute({ kind, muted: nextMuted });
-      if (isSameOrgGuard(guard)) {
-        void queryClient.invalidateQueries({ queryKey: key });
-      }
     } catch (err) {
       if (isSameOrgGuard(guard)) {
         queryClient.setQueryData<NotificationsListData>(key, (old) => {
@@ -335,9 +345,17 @@ export function NotificationCenterPopoverContent({
         if (mountedRef.current) {
           setPrefError(t('popover.saveError', { reason: errorMessage(err) }));
         }
-        void queryClient.invalidateQueries({ queryKey: key });
       }
     } finally {
+      if (
+        inFlightMutesRef.current.epoch === guard.originEpoch &&
+        inFlightMutesRef.current.slug === guard.startedSlug
+      ) {
+        inFlightMutesRef.current.count = Math.max(0, inFlightMutesRef.current.count - 1);
+        if (inFlightMutesRef.current.count === 0 && isSameOrgGuard(guard)) {
+          void queryClient.invalidateQueries({ queryKey: key });
+        }
+      }
       // Clear pending even after a same-org cacheEpoch bump so switches never stick disabled.
       if (mountedRef.current && lastSlugRef.current === guard.startedSlug) {
         setPendingKinds((prev) => {
@@ -362,6 +380,13 @@ export function NotificationCenterPopoverContent({
     const key = listQueryKey();
     const priorMap = new Map<string, boolean>(toChange.map((k) => [k, mutedSet.has(k)]));
     const optimisticMap = new Map<string, boolean>(toChange.map((k) => [k, targetMuted]));
+    if (
+      inFlightMutesRef.current.epoch !== guard.originEpoch ||
+      inFlightMutesRef.current.slug !== guard.startedSlug
+    ) {
+      inFlightMutesRef.current = { epoch: guard.originEpoch, slug: guard.startedSlug, count: 0 };
+    }
+    inFlightMutesRef.current.count += 1;
 
     setPrefError(null);
     setPendingApps((prev) => {
@@ -417,9 +442,16 @@ export function NotificationCenterPopoverContent({
           );
         }
       }
-
-      void queryClient.invalidateQueries({ queryKey: key });
     } finally {
+      if (
+        inFlightMutesRef.current.epoch === guard.originEpoch &&
+        inFlightMutesRef.current.slug === guard.startedSlug
+      ) {
+        inFlightMutesRef.current.count = Math.max(0, inFlightMutesRef.current.count - 1);
+        if (inFlightMutesRef.current.count === 0 && isSameOrgGuard(guard)) {
+          void queryClient.invalidateQueries({ queryKey: key });
+        }
+      }
       if (mountedRef.current && lastSlugRef.current === guard.startedSlug) {
         setPendingApps((prev) => {
           const next = new Set(prev);
@@ -498,7 +530,6 @@ export function NotificationCenterPopoverContent({
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        aria-label={t(isExpanded ? 'popover.collapseApp' : 'popover.expandApp', { app: name })}
                         data-testid={`notification-pref-app-expand-${app}`}
                         onClick={() => toggleExpandApp(app)}
                         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"

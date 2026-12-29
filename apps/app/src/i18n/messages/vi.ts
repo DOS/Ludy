@@ -5374,8 +5374,6 @@ export const vi = {
       prefsTitle: 'Cài đặt thông báo',
       viewAll: 'Xem tất cả thông báo',
       advancedSettings: 'Cài đặt nâng cao',
-      expandApp: 'Hiện các loại thông báo của {app}',
-      collapseApp: 'Ẩn các loại thông báo của {app}',
       toggleApp: 'Bật hoặc tắt tất cả thông báo của {app}',
       partialCount: 'Bật {on}/{total}',
       allOn: 'Đang bật',

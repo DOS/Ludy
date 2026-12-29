@@ -5345,8 +5345,6 @@ export const en = {
       prefsTitle: 'Notification preferences',
       viewAll: 'View all notifications',
       advancedSettings: 'More settings',
-      expandApp: 'Show {app} notification types',
-      collapseApp: 'Hide {app} notification types',
       toggleApp: 'Toggle all {app} notifications',
       partialCount: '{on}/{total} on',
       allOn: 'On',
