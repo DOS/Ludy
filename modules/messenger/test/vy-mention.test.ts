@@ -984,20 +984,18 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       'Chuyển khoản 5 triệu cho ABC; nội dung tiền hàng HD123',
     );
 
-    // Adversarial 10,000-char whitespace and punctuation payloads scale linearly without backtracking.
-    for (const [smallPad, largePad] of [
-      [' '.repeat(200) + ',x', ' '.repeat(9900) + ',x'],
-      ['!'.repeat(200) + 'x', '!'.repeat(9900) + 'x'],
+    // Adversarial 10,000-char whitespace, punctuation, and leading-newline payloads scale linearly without backtracking.
+    for (const [smallMsg, largeMsg] of [
+      [`Cập nhật CRM @Vy @Ly cho${' '.repeat(200)},x`, `Cập nhật CRM @Vy @Ly cho${' '.repeat(9900)},x`],
+      [`Cập nhật CRM @Vy @Ly cho${'!'.repeat(200)}x`, `Cập nhật CRM @Vy @Ly cho${'!'.repeat(9900)}x`],
+      [`${'\n'.repeat(200)}x @Vy @Ly tóm tắt`, `${'\n'.repeat(9900)}x @Vy @Ly tóm tắt`],
     ] as const) {
-      const smallAdvMsg = `Cập nhật CRM @Vy @Ly cho${smallPad}`;
-      const largeAdvMsg = `Cập nhật CRM @Vy @Ly cho${largePad}`;
       const smallStart = Date.now();
-      extractCoworkerSegment(smallAdvMsg, 'gm');
+      extractCoworkerSegment(smallMsg, 'gm');
       const smallMs = Math.max(1, Date.now() - smallStart);
       const largeStart = Date.now();
-      const advVy = extractCoworkerSegment(largeAdvMsg, 'gm');
+      extractCoworkerSegment(largeMsg, 'gm');
       const largeMs = Date.now() - largeStart;
-      expect(advVy).toContain('Cập nhật CRM');
       expect(largeMs).toBeLessThan(Math.max(250, smallMs * 100));
     }
 
@@ -1324,6 +1322,16 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       });
     }
 
+    const depositVerbTailMsg = 'Chuyển khoản 5 triệu @Ly và @Dy đặt cọc cho NCC ABC';
+    for (const key of ['finance', 'sales'] as const) {
+      const info = extractCoworkerSegmentInfo(depositVerbTailMsg, key);
+      expect(info.prompt).toBe('Chuyển khoản 5 triệu; đặt cọc cho NCC ABC');
+      expect(detectR2R3ActionIntent(info.classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
     // Date qualifier "tính đến ..." must not be treated as the task verb "tính".
     const asOfDateMsg = 'Tóm tắt doanh thu @Vy và @Ly tính đến hôm nay';
     expect(extractCoworkerSegment(asOfDateMsg, 'gm')).toBe('Tóm tắt doanh thu; tính đến hôm nay');
@@ -1451,20 +1459,36 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       ).toBeNull();
     }
 
-    // Explicit ';' splits an R3 lead from an unlisted second task verb ("làm hợp đồng", "thiết kế").
-    for (const tail of ['làm hợp đồng cho XYZ', 'thiết kế poster']) {
-      const semiUnlistedTailMsg = `Chuyển khoản 5 triệu cho ABC @Ly; @Dy ${tail}`;
-      expect(extractCoworkerSegment(semiUnlistedTailMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
-      expect(extractCoworkerSegment(semiUnlistedTailMsg, 'sales')).toBe(tail);
+    // Explicit ';', '\n', ', ', and ' và ' split an R3 lead from a separate task verb ("làm", "thiết kế", "xử lý").
+    for (const sep of ['; ', '\n', ', ', ' và ']) {
+      for (const tail of ['làm hợp đồng cho XYZ', 'thiết kế poster', 'xử lý hợp đồng XYZ']) {
+        const sepTaskMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy ${tail}`;
+        expect(extractCoworkerSegment(sepTaskMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+        expect(extractCoworkerSegment(sepTaskMsg, 'sales')).toBe(tail);
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(sepTaskMsg, 'finance').classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(sepTaskMsg, 'sales').classificationText),
+        ).toBeNull();
+      }
+    }
+
+    // Dangling connector directly before a mention must NOT defer the R3 transfer to a co-payee.
+    for (const danglingMsg of [
+      'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho An và @Dy',
+      'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC rồi @Dy',
+    ]) {
       expect(
-        detectR2R3ActionIntent(extractCoworkerSegmentInfo(semiUnlistedTailMsg, 'finance').classificationText),
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(danglingMsg, 'finance').classificationText),
       ).toMatchObject({
         risk: 'R3',
         category: 'money',
       });
-      expect(
-        detectR2R3ActionIntent(extractCoworkerSegmentInfo(semiUnlistedTailMsg, 'sales').classificationText),
-      ).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(danglingMsg, 'sales').classificationText)).toBeNull();
     }
 
     // Account-destination phrase directly before a mention must NOT defer the R3 transfer to the payee.

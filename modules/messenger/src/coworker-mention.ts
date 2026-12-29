@@ -364,6 +364,18 @@ function trimOuterEdges(text: string, includeSentencePunct = false): string {
   return start === 0 && end === text.length ? text : text.slice(start, end);
 }
 
+function lastNonWhitespaceIndex(text: string): number {
+  let i = text.length - 1;
+  while (i >= 0) {
+    const ch = text.charCodeAt(i);
+    if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13 && ch !== 160 && !(ch > 127 && /\s/.test(text[i]!))) {
+      return i;
+    }
+    i -= 1;
+  }
+  return -1;
+}
+
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation in O(n) so indentation inside fenced code blocks stays intact.
   return trimOuterEdges(text, false);
@@ -427,7 +439,8 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao(?!\s+dịch(?!\p{L}))|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt(?!\s+cọc(?!\p{L}))|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao(?!\s+dịch(?!\p{L}))|thiết kế|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver|design)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+const GENERIC_DELEGATION_VERB_NFC_RE = /^(?:xử lý|làm|handle|process)(?!\p{L})/iu;
 const QUALIFIER_LEAD_NFC_RE =
   /^(?:cho|của|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|trước khi|tính đến|tính tới|tính từ|đợi|chờ|vào|đến|tới|kèm|vì|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
@@ -459,11 +472,21 @@ function isSeparateTaskTail(text: string): boolean {
   if (norm.length === 0 || isTrivialOrClosingRemark(norm)) return false;
   if (detectR2R3ActionIntent(norm) !== null) return true;
   const noPolite = norm.replace(POLITE_LEAD_IN_NFC_RE, '').trim();
-  return (
+  if (
     SEPARATE_TASK_LEAD_NFC_RE.test(noPolite) ||
     COND_WITH_CONSEQUENT_NFC_RE.test(noPolite) ||
     CHO_PERSON_VERB_NFC_RE.test(noPolite)
-  );
+  ) {
+    return true;
+  }
+  // Treat generic delegation verbs ("xử lý", "làm") as separate tasks ONLY when followed by a non-trivial object
+  // (e.g. "xử lý hợp đồng XYZ"), never when bare or polite-only ("xử lý giúp anh", "làm giúp anh").
+  const genericMatch = noPolite.match(GENERIC_DELEGATION_VERB_NFC_RE);
+  if (genericMatch) {
+    const rest = noPolite.slice(genericMatch[0].length).trim();
+    return rest.length > 0 && !isTrivialOrClosingRemark(rest);
+  }
+  return false;
 }
 
 function isKnownQualifierTail(text: string): boolean {
@@ -602,6 +625,9 @@ function isTrivialOrClosingRemark(cleaned: string): boolean {
   return tokens.length > 0 && tokens.every((tok) => POLITE_TAIL_NFC_TOKEN_SET.has(tok));
 }
 
+const ENDS_WITH_CONNECTOR_NFC_RE =
+  /(?<!\p{L})(?:và|and|hoặc|or|cùng|rồi|sau đó|xong|tiếp theo|đồng thời|then|after that|afterwards)$|[&+/]$/iu;
+
 function endsWithNonInstructionClause(cleanedBetween: string): boolean {
   // Collapse digit separators on NFC text so formatted amounts (5.000.000đ, 5,000,000) stay intact
   // and the pronoun "chị" stays distinct from the verb "chi".
@@ -610,7 +636,9 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     .replace(/(\d)[.,:](?=\d)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed)) return true;
+  if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed) || ENDS_WITH_CONNECTOR_NFC_RE.test(nfcCollapsed)) {
+    return true;
+  }
   // Fail closed when a strict sequencing connector ("rồi", "sau đó", "then") precedes a trailing part
   // that is not itself a full instruction (e.g. "rồi nhắc @Dy", "rồi tag @Dy", "rồi bàn giao @Dy").
   const seqParts = nfcCollapsed.split(STRICT_SEQ_CONNECTOR_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
@@ -733,10 +761,12 @@ export function extractCoworkerSegmentInfo(
 
     if (lastHard >= 0) {
       const hardGap = nfc.slice(allSpans[lastHard]!.end, allSpans[lastHard + 1]!.start);
-      // Split on explicit ';' when leading is non-greeting and tail is either a separate task or not a known qualifier
-      // (preventing R3 bleed onto unlisted verbs like "làm hợp đồng", "thiết kế", "xử lý").
+      const tailStartsSameLine = !/^[ \t\r]*\n/.test(rawTail);
+      // Split on explicit ';' (or '\n' when the tail starts on the same line as the last mention) when leading
+      // is non-greeting and tail is either a separate task or not a known qualifier.
       if (
         (hardGap.includes(';') && (tailIsSeparate || !isKnownQualifierTail(tailText))) ||
+        (runLeadingIsAction && hardGap.includes('\n') && tailStartsSameLine && !isKnownQualifierTail(tailText)) ||
         (tailIsSeparate && (runLeadingIsAction || runLeadingIsTask))
       ) {
         return lastHard;
@@ -805,7 +835,15 @@ export function extractCoworkerSegmentInfo(
       const nextAfter = allSpans[nextEnd + 1];
       // Do not defer across a clause break (",", ";", newline, ".!?") right before the next mention
       // when that mention has its own non-trivial tail (e.g. "chuyển khoản 5 triệu cho ABC; @Dy tư vấn khách XYZ").
-      const rawBetweenEndsWithBreak = /[;,\n.!?]\s*$/.test(rawBetween);
+      const lastBetweenNonWs = lastNonWhitespaceIndex(rawBetween);
+      const lastBetweenChar = lastBetweenNonWs >= 0 ? rawBetween[lastBetweenNonWs]! : '';
+      const rawBetweenEndsWithBreak =
+        rawBetween.slice(lastBetweenNonWs + 1).includes('\n') ||
+        lastBetweenChar === ';' ||
+        lastBetweenChar === ',' ||
+        lastBetweenChar === '.' ||
+        lastBetweenChar === '!' ||
+        lastBetweenChar === '?';
       const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
       const nextHasOwnTask = !isTrivialOrClosingRemark(nextTrailing.replace(/^[.!?\s]+/, ''));
       if (
@@ -836,7 +874,8 @@ export function extractCoworkerSegmentInfo(
     const firstSpan = allSpans[groupStartIdx]!;
     const rawLeadingFull = groupStartIdx === 0 ? nfc.slice(0, firstSpan.start) : '';
     const rawLeading = rawLeadingFull.trim();
-    const leadingFollowedByNewline = groupStartIdx === 0 && /\n\s*$/.test(rawLeadingFull);
+    const leadingFollowedByNewline =
+      groupStartIdx === 0 && rawLeadingFull.slice(lastNonWhitespaceIndex(rawLeadingFull) + 1).includes('\n');
     const leadingText = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
     const hadDeferredLeading = deferredLeading !== null;
     deferredLeading = null;
