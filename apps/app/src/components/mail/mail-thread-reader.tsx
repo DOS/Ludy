@@ -10,6 +10,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/compo
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { MailComposer } from './mail-composer.tsx';
+import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
 import {
   MailAlertIcon,
   MailArchiveIcon,
@@ -61,6 +62,7 @@ export interface MailThreadReaderProps {
   composerSending?: boolean | undefined;
   composerSaving?: boolean | undefined;
   signatures?: MailSignatureOption[] | undefined;
+  contactSuggestions?: readonly MailContactSuggestion[] | undefined;
   attachmentSlot?: ReactNode | undefined;
   threadLinksSlot?: ReactNode | undefined;
   sendingFinanceAttachmentId?: string | null | undefined;
@@ -121,6 +123,7 @@ export function MailThreadReader({
   composerSending = false,
   composerSaving = false,
   signatures = [],
+  contactSuggestions = [],
   attachmentSlot,
   threadLinksSlot,
   sendingFinanceAttachmentId = null,
@@ -887,6 +890,7 @@ export function MailThreadReader({
               key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
               initialDraft={composerDraft}
               signatures={signatures}
+              contactSuggestions={contactSuggestions}
               conflict={composerConflict}
               aiEnabled={aiEnabled}
               aiDraftLoading={aiDraftLoading}
