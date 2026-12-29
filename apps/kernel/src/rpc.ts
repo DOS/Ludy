@@ -909,6 +909,10 @@ import {
   renderClosingDossierPdfWithExtract,
   renderClosingDossierPdfWithRelay,
 } from './finance-cfo-dossier.ts';
+import {
+  enrichVarianceMemoWithAi,
+  varianceMemoAi,
+} from './finance-close-intelligence-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
 import { explainTaxDossierReadiness, taxDossierReadinessAi } from './finance-tax-dossier-ai.ts';
@@ -1962,6 +1966,12 @@ export function createRpcHandler(
   const financeCfoFlashAi = cfoFlashAi(
     conversationReader?.cfoFlashNote
       ? { draftNote: conversationReader.cfoFlashNote.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeVarianceMemoAi = varianceMemoAi(
+    conversationReader?.varianceMemoDraft
+      ? { draftProse: conversationReader.varianceMemoDraft.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -13270,6 +13280,43 @@ export function createRpcHandler(
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeCfoFlashAi);
           return enrichCfoFlashDraftWithAi(ai, orgId, actor.userId, draft, true, Date.now);
         }),
+      ),
+    },
+    financeCloseIntelligence: {
+      varianceMemo: os.financeCloseIntelligence.varianceMemo.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { includeAiDraft, lang, ...queryInput } = input;
+          const memo = await runtime.query<import('@ludy/mod-finance').VarianceMemoResult>(
+            'finance.close_intelligence.variance_memo',
+            queryInput,
+            { actor, orgId },
+          );
+          const resolvedLang = lang ?? 'vi';
+          if (includeAiDraft === false) {
+            return enrichVarianceMemoWithAi(financeVarianceMemoAi, orgId, actor.userId, memo, false, resolvedLang);
+          }
+          // Check kill switch before cache lookup inside enrichVarianceMemoWithAi.
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeVarianceMemoAi);
+          return enrichVarianceMemoWithAi(ai, orgId, actor.userId, memo, true, resolvedLang, Date.now);
+        }),
+      ),
+      cashflowTaxTrends: os.financeCloseIntelligence.cashflowTaxTrends.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<import('@ludy/mod-finance').CashflowTaxTrendResult>(
+            'finance.close_intelligence.cashflow_tax_trends',
+            input,
+            { actor, orgId },
+          ),
+        ),
+      ),
+      closeSummaryDraft: os.financeCloseIntelligence.closeSummaryDraft.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<import('@ludy/mod-finance').CloseSummaryDraftResult>(
+            'finance.close_intelligence.close_summary_draft',
+            input,
+            { actor, orgId },
+          ),
+        ),
       ),
     },
     financeClosingDossier: {

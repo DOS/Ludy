@@ -73,6 +73,7 @@ import { ExternalAccountantReviewHub } from '../components/finance/external-acco
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
+import { CloseSummaryDraftCard } from '../components/finance/close-summary-draft-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
@@ -3409,6 +3410,13 @@ export function MonthEndHubView({
         legalEntityId={entity.legalEntityId}
         ready={entity.ready && orgMatchesSlug && Boolean(orgQuery.data)}
         isOwner={orgMatchesSlug && orgQuery.data ? orgQuery.data.role === 'owner' : true}
+        className="mb-4"
+      />
+
+      <CloseSummaryDraftCard
+        period={month}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready && orgMatchesSlug && Boolean(orgQuery.data)}
         className="mb-4"
       />
 
