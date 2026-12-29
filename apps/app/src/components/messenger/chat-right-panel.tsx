@@ -4,7 +4,7 @@
 // Adaptive layout: Push on >= 1440px (Slack/Lark), Overlay with backdrop on < 1440px (DingTalk).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
@@ -25,11 +25,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import type { Role } from '../../lib/members.ts';
 import {
   extractLinksFromMessages,
   objectRecordPath,
 } from '../../lib/messenger.ts';
+import { captureCurrentOrg } from '../../lib/project-optimistic.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
@@ -276,7 +278,7 @@ function ChannelSettingsPanelBody({
   isOrgAdmin: boolean;
   onOpenProfile: (subject: MessengerProfileSubject) => void;
   onOpenWebhooks?: (() => void) | undefined;
-  onLeftChannel: () => void;
+  onLeftChannel: (channelId: string) => void;
 }) {
   const t = useTranslations('messenger.settings');
   const tCh = useTranslations('messenger.channel');
@@ -329,11 +331,21 @@ function ChannelSettingsPanelBody({
 
   const removeMember = useMutation(
     orpc.messenger.memberRemove.mutationOptions({
-      onSuccess: async (_res, vars) => {
+      onMutate: () => ({
+        originOrg: captureCurrentOrg(),
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
         if (currentUserId && vars.userId.toLowerCase() === currentUserId.toLowerCase()) {
           setConfirmLeave(false);
           toast(t('leftChannel'), 'success');
-          onLeftChannel();
+          onLeftChannel(vars.channelId);
           void queryClient.invalidateQueries({
             predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelList',
           });
@@ -342,7 +354,13 @@ function ChannelSettingsPanelBody({
           toast(t('memberRemoved'), 'success');
         }
       },
-      onError: (err) => {
+      onError: (err, _vars, ctx) => {
+        if (
+          ctx &&
+          (captureCurrentOrg() !== ctx.originOrg || getCacheEpoch(queryClient) !== ctx.originEpoch)
+        ) {
+          return;
+        }
         setConfirmLeave(false);
         toast(errorMessage(err), 'error');
       },
@@ -818,7 +836,7 @@ export interface MessengerChatRightPanelProps {
   onOpenProfile: (subject: MessengerProfileSubject) => void;
   onStartDm: (userId: string) => void;
   onOpenWebhooks?: (() => void) | undefined;
-  onLeftChannel: () => void;
+  onLeftChannel: (channelId: string) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
   onSaveThreadNote?: ((rootMessageId: string) => void) | undefined;
@@ -882,6 +900,9 @@ export function MessengerChatRightPanel({
   const tc = useTranslations('common');
   const tVy = useTranslations('nav.vyDrawer');
   const isWide = useIsWideDesktop();
+  const asideRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const isOverlayOpen = panel !== null && !isWide;
 
   useEffect(() => {
     if (!panel) return;
@@ -896,10 +917,51 @@ export function MessengerChatRightPanel({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [panel, onClose]);
 
+  useEffect(() => {
+    if (!isOverlayOpen || typeof document === 'undefined') return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !asideRef.current?.contains(active)) {
+      openerRef.current = active;
+    }
+    const rafId = requestAnimationFrame(() => {
+      if (asideRef.current && !asideRef.current.contains(document.activeElement)) {
+        const focusTarget =
+          asideRef.current.querySelector<HTMLElement>('[data-testid="messenger-right-panel-close"]') ??
+          asideRef.current;
+        focusTarget.focus({ preventScroll: true });
+      }
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (opener && opener.isConnected) {
+        requestAnimationFrame(() => opener.focus({ preventScroll: true }));
+      }
+    };
+  }, [isOverlayOpen, panel?.kind]);
+
   if (!panel) return null;
 
   const isOverlay = !isWide;
   const panelMode = isOverlay ? 'overlay' : 'push';
+
+  const handleOverlayKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!isOverlay || event.key !== 'Tab' || !asideRef.current) return;
+    const focusables = [...asideRef.current.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   const panelTitle =
     panel.kind === 'profile'
@@ -926,12 +988,17 @@ export function MessengerChatRightPanel({
       ) : null}
 
       <aside
+        ref={asideRef}
+        tabIndex={isOverlay ? -1 : undefined}
+        role={isOverlay ? 'dialog' : undefined}
+        aria-modal={isOverlay ? true : undefined}
         aria-label={panelTitle}
+        onKeyDown={handleOverlayKeyDown}
         data-testid="messenger-right-panel"
         data-panel-kind={panel.kind}
         data-panel-mode={panelMode}
         className={cn(
-          'flex min-h-0 flex-col border-l border-border/70 bg-background',
+          'flex min-h-0 flex-col border-l border-border/70 bg-background outline-none',
           isOverlay
             ? 'absolute top-0 right-0 bottom-0 z-30 w-[340px] max-w-[92vw] shadow-xl'
             : 'relative w-[340px] shrink-0 xl:w-[360px]',

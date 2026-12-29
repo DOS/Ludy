@@ -509,8 +509,26 @@ export interface ExtractedChannelLink {
   readonly createdAt: string;
 }
 
-const HTTP_LINK_RE = /https?:\/\/[^\s<>()[\]"']+/gi;
+const HTTP_LINK_RE = /https?:\/\/[^\s<>"]+/gi;
 const MAX_EXTRACTED_LINKS = 100;
+
+function trimExtractedUrl(raw: string): string {
+  let url = raw.replace(/[.,;:!?'"`]+$/, '');
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (last === ')' || last === ']') {
+      const openChar = last === ')' ? '(' : '[';
+      const opens = url.split(openChar).length - 1;
+      const closes = url.split(last).length - 1;
+      if (closes > opens) {
+        url = url.slice(0, -1).replace(/[.,;:!?'"`]+$/, '');
+        continue;
+      }
+    }
+    break;
+  }
+  return url;
+}
 
 /** Extracts deduplicated safe http(s) URLs from non-deleted messages, newest first. */
 export function extractLinksFromMessages(
@@ -525,7 +543,7 @@ export function extractLinksFromMessages(
     HTTP_LINK_RE.lastIndex = 0;
     let match: RegExpExecArray | null = HTTP_LINK_RE.exec(msg.body);
     while (match !== null) {
-      const cleaned = match[0].replace(/[.,;:!?)'"]+$/, '');
+      const cleaned = trimExtractedUrl(match[0]);
       if (cleaned.length > 0 && !seen.has(cleaned)) {
         try {
           const parsed = new URL(cleaned);

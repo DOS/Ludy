@@ -32,6 +32,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
 import {
   MessengerChatRightPanel,
+  useIsWideDesktop,
   type MessengerRightPanelState,
 } from '../components/messenger/chat-right-panel.tsx';
 import { MoreHorizontalIcon } from '../components/sign/sign-icons.tsx';
@@ -138,6 +139,9 @@ export function MessengerPage() {
   const channels = useMemo(() => channelsQuery.data ?? [], [channelsQuery.data]);
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(search.channel ?? null);
+  const selectedChannelIdRef = useRef<string | null>(selectedChannelId);
+  selectedChannelIdRef.current = selectedChannelId;
+  const isWideDesktop = useIsWideDesktop();
   const [activeThreadId, setActiveThreadId] = useState<string | null>(search.thread ?? null);
   const [rightPanelMode, setRightPanelMode] = useState<Exclude<MessengerRightPanelState, { kind: 'thread' }> | null>(null);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
@@ -880,15 +884,18 @@ export function MessengerPage() {
     openDirectMessage.mutate({ peerUserId: userId });
   };
 
-  const handleLeftChannel = () => {
+  const handleLeftChannel = (leftChannelId: string) => {
+    if (selectedChannelIdRef.current !== leftChannelId) return;
     setRightPanelMode(null);
     setActiveThreadId(null);
-    setSelectedChannelId(null);
-    setMobilePane('channels');
+    const remaining = channels.filter((c) => c.id !== leftChannelId);
+    const fallback = remaining.find((c) => c.isDefault) ?? remaining[0] ?? null;
+    setSelectedChannelId(fallback?.id ?? null);
+    setMobilePane(fallback ? 'chat' : 'channels');
     void navigate({
       to: '/$slug/messenger',
       params: { slug },
-      search: {},
+      search: fallback ? { channel: fallback.id } : {},
       replace: true,
     });
   };
@@ -947,6 +954,7 @@ export function MessengerPage() {
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <section
           aria-label={activeChannel ? activeChannel.name : t('title')}
+          inert={Boolean(activeChannel && activeRightPanel && !isWideDesktop)}
           className={cn(
             'min-h-0 min-w-0 flex-1 flex-col',
             effectiveMobilePane === 'chat' || (effectiveMobilePane === 'thread' && activeRightPanel !== null)

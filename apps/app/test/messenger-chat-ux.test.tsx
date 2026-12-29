@@ -174,8 +174,16 @@ describe('Chat UX Part 1 helpers (#13782)', () => {
         body: 'https://deleted.example.com/hidden',
         deletedAt: '2026-12-29T10:06:00.000Z',
       },
+      {
+        ...BASE_MSG,
+        id: '01950000-0000-7000-8000-000000000024',
+        body: 'Xem (https://en.wikipedia.org/wiki/Business_(disambiguation)) và https://example.com/report?filter[status]=paid.',
+        createdAt: '2026-12-29T10:07:00.000Z',
+      },
     ]);
     expect(links.map((l) => l.url)).toEqual([
+      'https://en.wikipedia.org/wiki/Business_(disambiguation)',
+      'https://example.com/report?filter[status]=paid',
       'https://ludy.vn/docs/bao-gia',
       'https://example.com/spec',
     ]);
