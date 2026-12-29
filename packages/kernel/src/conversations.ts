@@ -2906,22 +2906,34 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
         )
     ) AS found`.execute(ctx.trx);
   const inFlight = probe[0]?.found === true;
-  const message = await ctx.trx
+  // Primary lookup uses the unique B-tree index conversation_message_external_uq.
+  let message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_id'])
+    .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_ids'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
-    .where(sql<boolean>`(external_message_id = ${event.messageId} OR ${event.messageId} = ANY(external_message_ids))`)
+    .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
+  // Fallback for secondary parts of a multi-part outbound media reply using the partial GIN index (#13812).
+  if (!message) {
+    message = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .forUpdate()
+      .executeTakeFirst();
+  }
   if (!message) return inFlight ? 'deferred' : 'ignored';
   if (message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
   if (message.send_state === 'failed') return 'duplicates';
   if (message.send_state !== 'sent') return 'ignored';
-  const isSecondaryPart = message.external_message_id !== null && message.external_message_id !== event.messageId;
+  const isMultiPart = message.external_message_ids.length > 1;
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
-    .set({ send_state: 'failed', send_error_code: isSecondaryPart ? 'WA_PARTIAL_MEDIA' : (event.deliveryFailed?.code ?? 'FAILED') })
+    .set({ send_state: 'failed', send_error_code: isMultiPart ? 'WA_PARTIAL_MEDIA' : (event.deliveryFailed?.code ?? 'FAILED') })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
@@ -3326,9 +3338,20 @@ async function ingestEvent(
     ])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
-    .where(sql<boolean>`(external_message_id = ${event.messageId} OR ${event.messageId} = ANY(external_message_ids))`)
+    .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
+  // Separate indexed fallback for secondary parts of multi-part outbound echoes (#13812).
+  if (!existing && event.direction === 'out') {
+    const secondary = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .executeTakeFirst();
+    if (secondary) return 'duplicates';
+  }
   if (existing) {
     // The platform says it was removed: the body goes (plan section 10), once, even if the author or k1 tombstone carries erased_at.
     if (event.removed && !existing.platform_removed_at) {
@@ -3832,6 +3855,16 @@ async function ingestEvent(
     .where('external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (again) return 'duplicates';
+  if (event.direction === 'out') {
+    const againSecondary = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .executeTakeFirst();
+    if (againSecondary) return 'duplicates';
+  }
 
   // Backfill first-touch Meta ad referral on an existing thread only when none was recorded yet (never overwrite existing attribution).
   if (referralAdId !== null && conversation.referral_ad_id === null) {
@@ -6204,7 +6237,7 @@ const zCallResult = z.discriminatedUnion('kind', [
     recipientId: z.string().min(1).max(200).refine((value) => !value.includes('\u0000'), 'NUL character').optional(),
   }),
   z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional(), retryAt: z.iso.datetime({ offset: true }).optional() }),
-  z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional() }),
+  z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional(), externalIds: z.array(z.string().min(1).max(300)).min(1).max(6).optional() }),
 ]);
 
 // Stores what the platform answered for a reply; an answer for a call that is no longer the message's current one changes
@@ -6323,9 +6356,10 @@ export const conversationReplyRecord = defineCommand({
       // transition sent -> failed (allowed by conversation_message_update_guard) so the partial failure is visible.
       if (result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
         const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
+        const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
-          .set({ send_state: 'failed', send_error_code: failure })
+          .set({ send_state: 'failed', send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', message.id)
           .execute();
@@ -6373,7 +6407,7 @@ export const conversationReplyRecord = defineCommand({
         .set({
           send_state: 'sent',
           send_error_code: null,
-          external_message_ids: allExternalIds,
+          external_message_ids: allExternalIds.length > 1 ? allExternalIds : [],
           ...(clash ? {} : { external_message_id: result.externalId }),
         })
         .where('org_id', '=', ctx.orgId)
@@ -6440,7 +6474,17 @@ export const conversationReplyRecord = defineCommand({
       }
       return { state: 'failed' };
     }
-    await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: code(result.code, 'UNKNOWN') }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+    const unknownIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_message')
+      .set({
+        send_state: 'unknown',
+        send_error_code: code(result.code, 'UNKNOWN'),
+        ...(unknownIds.length > 0 ? { external_message_ids: unknownIds } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.id)
+      .execute();
     await call({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
     return { state: 'unknown' };
   },
@@ -6514,7 +6558,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       // that attempt (Meta delivers at least once) cannot flip the answer back. Not for an email, whose id is its Message-ID.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_state: 'sent', send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null }) })
+        .set({ send_state: 'sent', send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null, external_message_ids: [] }) })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -6565,7 +6609,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       // A new attempt has no platform id yet: the earlier attempt's id would let its late status mark this one (and a failed attempt keeps none a status could use).
-      .set({ send_state: 'queued', send_attempt: message.send_attempt + 1, send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null }) })
+      .set({ send_state: 'queued', send_attempt: message.send_attempt + 1, send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null, external_message_ids: [] }) })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();

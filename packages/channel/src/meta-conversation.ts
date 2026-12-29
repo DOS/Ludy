@@ -820,10 +820,10 @@ export class FacebookPageConversations implements ConversationAdapter {
             timeoutMs: 60_000,
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-          if (!msgId) return { kind: 'unknown', code: externalIds.length > 0 ? 'FB_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
+          if (!msgId) return { kind: 'unknown', code: externalIds.length > 0 ? 'FB_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
           externalIds.push(msgId.slice(0, MESSAGE_ID_MAX));
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'FB_PARTIAL_MEDIA' } : messengerCallError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'FB_PARTIAL_MEDIA', externalIds } : messengerCallError(error);
         }
       }
       if (externalIds.length === 0) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
@@ -1243,10 +1243,10 @@ export class InstagramConversations implements ConversationAdapter {
           });
           attachmentId = typeof uploaded.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : messengerCallError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds } : messengerCallError(error);
         }
         if (!attachmentId) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_UPLOAD_FAILED' };
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'IG_MEDIA_UPLOAD_FAILED' };
         }
         try {
           const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
@@ -1254,10 +1254,10 @@ export class InstagramConversations implements ConversationAdapter {
             json: { ...messagingMeta, message: { attachment: { type: att.kind, payload: { attachment_id: attachmentId } } } },
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
-          if (!msgId) return { kind: 'unknown', code: externalIds.length > 0 ? 'IG_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID' };
+          if (!msgId) return { kind: 'unknown', code: externalIds.length > 0 ? 'IG_PARTIAL_MEDIA' : 'FB_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
           externalIds.push(msgId.slice(0, MESSAGE_ID_MAX));
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA' } : messengerCallError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'IG_PARTIAL_MEDIA', externalIds } : messengerCallError(error);
         }
       }
       if (externalIds.length === 0) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };

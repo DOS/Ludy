@@ -465,10 +465,10 @@ export class WhatsAppConversations implements ConversationAdapter {
         });
         mediaId = typeof uploaded.id === 'string' && uploaded.id ? uploaded.id : null;
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : sendError(error);
       }
       if (!mediaId) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'WA_MEDIA_UPLOAD_FAILED' };
       }
       const waType = att.kind === 'file' ? 'document' : att.kind;
       const caption = i === 0 && textAsCaption ? input.text : undefined;
@@ -483,10 +483,10 @@ export class WhatsAppConversations implements ConversationAdapter {
           json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientField, type: waType, [waType]: mediaPayload },
         });
         const id = answer.messages?.[0]?.id;
-        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: externalIds.length > 0 ? 'WA_PARTIAL_MEDIA' : 'WA_NO_MESSAGE_ID' };
+        if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) return { kind: 'unknown', code: externalIds.length > 0 ? 'WA_PARTIAL_MEDIA' : 'WA_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
         externalIds.push(id);
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA' } : sendError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'WA_PARTIAL_MEDIA', externalIds } : sendError(error);
       }
     }
     if (externalIds.length === 0) return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };

@@ -662,10 +662,10 @@ export class ZaloConversations implements ConversationAdapter {
           });
           attachmentId = typeof uploaded?.attachment_id === 'string' && uploaded.attachment_id ? uploaded.attachment_id : null;
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : conversationError(error);
         }
         if (!attachmentId) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
         }
         messageAttachment = {
           type: 'template',
@@ -684,10 +684,10 @@ export class ZaloConversations implements ConversationAdapter {
           });
           fileToken = typeof uploaded?.token === 'string' && uploaded.token ? uploaded.token : null;
         } catch (error) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : conversationError(error);
         }
         if (!fileToken) {
-          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
+          return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : { kind: 'rejected', error: 'bad_request', code: 'ZALO_MEDIA_UPLOAD_FAILED' };
         }
         messageAttachment = {
           type: 'file',
@@ -701,10 +701,10 @@ export class ZaloConversations implements ConversationAdapter {
           timeoutMs: 15_000,
         });
         const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
-        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID' };
+        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'ZALO_PARTIAL_MEDIA' : 'ZALO_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
         externalIds.push(id);
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA' } : conversationError(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'ZALO_PARTIAL_MEDIA', externalIds } : conversationError(error);
       }
     }
     if (externalIds.length === 0) return { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };

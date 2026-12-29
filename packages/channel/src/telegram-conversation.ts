@@ -460,10 +460,10 @@ export class TelegramConversations implements ConversationAdapter {
       try {
         const sent = await uploadClient.call<{ message_id?: unknown }>(s.botToken, method, args, files);
         const id = idText(sent?.message_id);
-        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
+        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
         externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' } : replyFailure(error);
+        return externalIds.length > 0 ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds } : replyFailure(error);
       }
     }
     if (externalIds.length === 0) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };
