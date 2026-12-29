@@ -455,13 +455,13 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
       if (!canAttach || files.length === 0) return;
       setAttachError(null);
       if (remainingAttachmentSlots <= 0) {
-        toast(t('commentComposer.attachmentLimitReached', { max: PROJECT_TASK_ATTACHMENTS_MAX }), 'error');
+        toast(t('commentComposer.attachmentLimitReached', { max: String(PROJECT_TASK_ATTACHMENTS_MAX) }), 'error');
         return;
       }
       const nextItems: PendingCommentFile[] = [];
       for (const file of files) {
         if (nextItems.length >= remainingAttachmentSlots) {
-          toast(t('commentComposer.attachmentLimitReached', { max: PROJECT_TASK_ATTACHMENTS_MAX }), 'error');
+          toast(t('commentComposer.attachmentLimitReached', { max: String(PROJECT_TASK_ATTACHMENTS_MAX) }), 'error');
           break;
         }
         const invalid = validateProjectTaskAttachmentFile(file);
@@ -714,7 +714,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
           data-testid="task-comment-retry-queue"
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
         >
-          <span>{t('commentComposer.uploadRetryHint', { count: queue.files.length })}</span>
+          <span>{t('commentComposer.uploadRetryHint', { count: String(queue.files.length) })}</span>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
