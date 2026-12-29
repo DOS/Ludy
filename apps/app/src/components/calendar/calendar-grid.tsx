@@ -392,6 +392,18 @@ export function CalendarGrid({
     }
   };
 
+  const handleCardClick = (item: CalendarGridItem) => {
+    if (suppressClickForIdRef.current === item.id) {
+      suppressClickForIdRef.current = null;
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      return;
+    }
+    onSelectItem(item);
+  };
+
   const handleEventPointerCancel = (event: ReactPointerEvent<HTMLElement>) => {
     const active = eventDragRef.current;
     if (!active) return;
@@ -1488,17 +1500,7 @@ export function CalendarGrid({
                             onPointerUp={canMoveThisCard ? handleEventPointerUp : undefined}
                             onPointerCancel={canMoveThisCard ? handleEventPointerCancel : undefined}
                             onLostPointerCapture={canMoveThisCard ? handleEventPointerCancel : undefined}
-                            onClick={() => {
-                              if (suppressClickForIdRef.current === item.id) {
-                                suppressClickForIdRef.current = null;
-                                if (suppressClickTimerRef.current !== null) {
-                                  window.clearTimeout(suppressClickTimerRef.current);
-                                  suppressClickTimerRef.current = null;
-                                }
-                                return;
-                              }
-                              onSelectItem(item);
-                            }}
+                            onClick={() => handleCardClick(item)}
                             data-testid={`calendar-event-card-${item.id}`}
                             data-editable={editableItem ? 'true' : 'false'}
                             data-starts-at={item.startsAt}
@@ -1541,6 +1543,7 @@ export function CalendarGrid({
                               onPointerUp={handleEventPointerUp}
                               onPointerCancel={handleEventPointerCancel}
                               onLostPointerCapture={handleEventPointerCancel}
+                              onClick={() => handleCardClick(item)}
                               className="absolute inset-y-0 right-0 z-20 hidden w-7 cursor-grab touch-none items-center justify-center rounded-r-md text-muted-foreground active:cursor-grabbing [@media(pointer:coarse)]:flex"
                             >
                               <span aria-hidden="true" className="grid grid-cols-2 gap-0.5">
@@ -1570,6 +1573,7 @@ export function CalendarGrid({
                               onPointerUp={handleEventPointerUp}
                               onPointerCancel={handleEventPointerCancel}
                               onLostPointerCapture={handleEventPointerCancel}
+                              onClick={() => handleCardClick(item)}
                               onKeyDown={(e) => handleResizeHandleKeyDown(item, ymd, e)}
                               onKeyUp={(e) => handleResizeHandleKeyUp(item.id, e)}
                               onBlur={() => flushKbResizeDraft(item.id)}

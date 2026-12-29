@@ -748,6 +748,21 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(shrunkContinuation.previewStartMinute).toBe(0);
     expect(shrunkContinuation.previewEndMinute).toBe(15);
     expect(shrunkContinuation.endsAt).toBe('2026-06-10T17:15:00.000Z'); // 00:15 VN on 2026-06-11
+
+    // 6. Zero-delta resize preserves non-quarter-hour duration (50 min stays 50 min)
+    const fiftyMinEvent = makeItem({
+      ...editableEvent,
+      startsAt: '2026-06-10T02:00:00.000Z',
+      endsAt: '2026-06-10T02:50:00.000Z',
+    });
+    const zeroDeltaResize = resolveEventResizeRange({
+      item: fiftyMinEvent,
+      dayYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: 0,
+    });
+    expect(zeroDeltaResize.durationMinutes).toBe(50);
+    expect(zeroDeltaResize.endsAt).toBe('2026-06-10T02:50:00.000Z');
   });
 });
 
@@ -1887,6 +1902,27 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       if (dialogBtns[dialogBtns.length - 1]) clickNode(dialogBtns[dialogBtns.length - 1]!);
       await new Promise((r) => setTimeout(r, 15));
     });
+
+    // 2b. Plain clicks on the overlay move/resize handles still open the event detail popover
+    for (const handleTestId of [
+      `calendar-event-move-handle-ev:${editableId}`,
+      `calendar-event-resize-handle-ev:${editableId}`,
+    ]) {
+      const handleEl = container.querySelector(`[data-testid="${handleTestId}"]`) as FakeDomNode | null;
+      expect(handleEl).not.toBeNull();
+      await act(async () => {
+        clickNode(handleEl!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).not.toBeNull();
+      const d = globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]') as FakeDomNode | null;
+      const btns = d?.querySelectorAll('button') ?? [];
+      await act(async () => {
+        if (btns[btns.length - 1]) clickNode(btns[btns.length - 1]!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+    }
+    expect(state.updateEventCalls).toHaveLength(0);
 
     // 3. Escape cancels mid-drag without calling updateEvent or opening popover
     await act(async () => {

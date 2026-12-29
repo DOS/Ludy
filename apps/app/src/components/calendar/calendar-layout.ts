@@ -1248,6 +1248,31 @@ export function resolveEventResizeRange(params: {
   const snappedDeltaMin = Number.isFinite(deltaMinutes)
     ? Math.round(deltaMinutes / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES
     : 0;
+  const previewStartMinute =
+    safeStartMs <= dayStartMs
+      ? 0
+      : (() => {
+          const sp = zonedPartsOf(new Date(safeStartMs), timeZone);
+          return Math.max(0, Math.min(1439, sp.hour * 60 + sp.minute));
+        })();
+  if (snappedDeltaMin === 0) {
+    const previewEndMinute = previewEndMinuteOnDay(
+      dayStartMs,
+      dayEndMs,
+      safeStartMs,
+      safeEndMs,
+      previewStartMinute,
+      timeZone,
+    );
+    return {
+      startsAt: new Date(safeStartMs).toISOString(),
+      endsAt: new Date(safeEndMs).toISOString(),
+      targetYmd: dayYmd,
+      previewStartMinute,
+      previewEndMinute,
+      durationMinutes: Math.max(1, Math.round(currentDurationMin)),
+    };
+  }
   const rawNextDurationMin =
     Math.round((currentDurationMin + snappedDeltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES;
   const minDurationMin =
@@ -1266,13 +1291,6 @@ export function resolveEventResizeRange(params: {
     Math.min(maxDurationMin, rawNextDurationMin),
   );
   const nextEndMs = safeStartMs + nextDurationMin * 60_000;
-  const previewStartMinute =
-    safeStartMs <= dayStartMs
-      ? 0
-      : (() => {
-          const sp = zonedPartsOf(new Date(safeStartMs), timeZone);
-          return Math.max(0, Math.min(1439, sp.hour * 60 + sp.minute));
-        })();
   const previewEndMinute = previewEndMinuteOnDay(
     dayStartMs,
     dayEndMs,
