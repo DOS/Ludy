@@ -213,8 +213,38 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
         folders: [
           { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
           { providerFolderId: 'SPAM', name: 'Spam', kind: 'spam', sortOrder: 50 },
+          { providerFolderId: 'FILED', name: 'Khách hàng', kind: 'custom', sortOrder: 100 },
         ],
         messages: [
+          {
+            // Filed long ago in the user's own folder: synced, but not worth AI budget (#13844).
+            providerMessageId: 'flow-filed-old-1',
+            providerThreadId: 'flow-thread-filed-old-1',
+            providerFolderIds: ['FILED'],
+            direction: 'inbound',
+            fromAddress: 'old@partner.test',
+            subject: 'Bao gia nam ngoai',
+            bodyText: 'Old filed email.',
+            isRead: true,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'flow-filed-new-1',
+            providerThreadId: 'flow-thread-filed-new-1',
+            providerFolderIds: ['FILED'],
+            direction: 'inbound',
+            fromAddress: 'new@partner.test',
+            subject: 'Bao gia moi',
+            bodyText: 'New filed email.',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date().toISOString(),
+            attachments: [],
+          },
           {
             providerMessageId: 'flow-inbox-1',
             providerThreadId: 'flow-thread-inbox-1',
@@ -288,7 +318,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
       { actor: SYSTEM_SYNC, orgId },
     );
 
-    const { inboxThreadId, optOutThreadId, events } = await withAdmin(async (c) => {
+    const { inboxThreadId, filedThreadId, optOutThreadId, events } = await withAdmin(async (c) => {
       const tIn = (
         await c.query<{ id: string }>(
           `SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'flow-thread-inbox-1'`,
@@ -301,16 +331,22 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
           [orgId],
         )
       ).rows[0]!.id;
+      const tFiled = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'flow-thread-filed-new-1'`,
+          [orgId],
+        )
+      ).rows[0]!.id;
       const ev = (
         await c.query<{ payload: { threadId?: string } }>(
           `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2`,
           [orgId, MAIL_THREAD_TRIAGE_REQUESTED_EVENT],
         )
       ).rows;
-      return { inboxThreadId: tIn, optOutThreadId: tOut, events: ev };
+      return { inboxThreadId: tIn, filedThreadId: tFiled, optOutThreadId: tOut, events: ev };
     });
 
-    expect(events.map((e) => e.payload.threadId)).toEqual([inboxThreadId]);
+    expect(events.map((e) => e.payload.threadId).sort()).toEqual([inboxThreadId, filedThreadId].sort());
 
     const skipped = await runMailAiTriageJob(
       { runtime: workerRuntime, triageWriter: null },

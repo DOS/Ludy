@@ -41,7 +41,39 @@ const OUTLOOK_WELL_KNOWN_FOLDERS = [
   'archive',
   'junkemail',
   'deleteditems',
+  'outbox',
+  'conversationhistory',
+  'syncissues',
 ] as const;
+
+// Folders whose content is not received mail of the user: never read, and neither is any folder inside them.
+const OUTLOOK_SKIPPED_TREES: ReadonlySet<string> = new Set(['outbox', 'conversationhistory', 'syncissues']);
+const OUTLOOK_SKIPPED_SUBTREE_KINDS: ReadonlySet<WebmailFolderKind> = new Set(['drafts', 'spam', 'trash']);
+
+// Microsoft Graph allows an app four requests at a time on one mailbox.
+const WELL_KNOWN_LOOKUP_CONCURRENCY = 3;
+
+const MAX_CURSOR_BYTES = 65_536;
+// The user's own folders take turns, so a mailbox with many of them never makes one pass too long.
+const MAX_CUSTOM_FOLDERS_PER_PASS = 10;
+// A folder with no saved link starts only while the cursor is under this, which leaves room for a page of pending items
+// of a system folder and one of a user folder.
+const MAX_CURSOR_BYTES_TO_START_FOLDER = 28_000;
+const SYSTEM_FOLDER_PAGE_SIZE = 50;
+const USER_FOLDER_PAGE_SIZE = 20;
+// A message of a user folder that keeps failing (5 minutes between passes) is given up after about an hour.
+const MAX_USER_MESSAGE_ATTEMPTS = 12;
+
+const DELTA_SELECT = 'id,conversationId,isRead,isDraft,flag,parentFolderId,receivedDateTime';
+
+function firstDeltaUrl(providerFolderId: string, pageSize: number): string {
+  return `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(providerFolderId)}/messages/delta?$top=${pageSize}&$select=${DELTA_SELECT}`;
+}
+
+/** A Graph answer that the same request will get again, as opposed to a throttled, expired or failed one. */
+function isPermanentRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && ![401, 408, 410, 429].includes(status);
+}
 
 function classifyOutlookFolder(wellKnownName: string | undefined, displayName: string): { kind: WebmailFolderKind; sortOrder: number } {
   const key = (wellKnownName ?? displayName).trim().toLowerCase();
@@ -244,44 +276,57 @@ export class LudyMailOutlookConnector {
     return { revoked: true };
   }
 
-  private async resolveWellKnownFolderIds(accessToken: string): Promise<Map<string, string>> {
+  private async resolveWellKnownFolderIds(accessToken: string): Promise<{ wellKnownById: Map<string, string>; complete: boolean }> {
     const wellKnownById = new Map<string, string>();
-    const results = await Promise.all(
-      OUTLOOK_WELL_KNOWN_FOLDERS.map(async (wellKnownName) => {
-        const res = await providerOAuthJsonRequest<{ id?: string }>(
-          'outlook',
-          `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnownName}?$select=id`,
-          {
-            method: 'GET',
-            headers: { authorization: `Bearer ${accessToken}` },
-          },
-          this.requestFn,
-          this.egressOverrides,
-          'Ludy-Mail/1',
-        );
-        return { wellKnownName, res };
-      }),
-    );
-    for (const { wellKnownName, res } of results) {
-      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
-      if (res.status === 404) continue;
-      if (res.status >= 200 && res.status < 300 && res.data?.id) {
-        wellKnownById.set(res.data.id, wellKnownName);
+    let complete = true;
+    for (let i = 0; i < OUTLOOK_WELL_KNOWN_FOLDERS.length; i += WELL_KNOWN_LOOKUP_CONCURRENCY) {
+      const results = await Promise.all(
+        OUTLOOK_WELL_KNOWN_FOLDERS.slice(i, i + WELL_KNOWN_LOOKUP_CONCURRENCY).map(async (wellKnownName) => {
+          const res = await providerOAuthJsonRequest<{ id?: string }>(
+            'outlook',
+            `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnownName}?$select=id`,
+            {
+              method: 'GET',
+              headers: { authorization: `Bearer ${accessToken}` },
+            },
+            this.requestFn,
+            this.egressOverrides,
+            'Ludy-Mail/1',
+          );
+          return { wellKnownName, res };
+        }),
+      );
+      for (const { wellKnownName, res } of results) {
+        if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+        if (isPermanentRefusal(res.status)) continue;
+        if (res.status < 200 || res.status >= 300) {
+          complete = false;
+          continue;
+        }
+        if (res.data?.id) wellKnownById.set(res.data.id, wellKnownName);
       }
     }
-    return wellKnownById;
+    return { wellKnownById, complete };
   }
 
   async listFolders(accessToken: string): Promise<WebmailFolderSummary[]> {
+    return (await this.discoverFolders(accessToken)).folders;
+  }
+
+  private async discoverFolders(
+    accessToken: string,
+  ): Promise<{ folders: WebmailFolderSummary[]; skippedFolderIds: ReadonlySet<string>; systemFoldersKnown: boolean }> {
     const MAX_GRAPH_PAGES = 20;
     const MAX_FOLDERS = 500;
-    const wellKnownById = await this.resolveWellKnownFolderIds(accessToken);
+    const { wellKnownById, complete } = await this.resolveWellKnownFolderIds(accessToken);
     const folders: WebmailFolderSummary[] = [];
+    const skippedFolderIds = new Set<string>();
     const seenIds = new Set<string>();
-    const queue: Array<{ url: string; prefix: string }> = [
+    const queue: Array<{ url: string; prefix: string; skipped: boolean }> = [
       {
         url: 'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$select=id,displayName,childFolderCount',
         prefix: '',
+        skipped: false,
       },
     ];
     let pagesFetched = 0;
@@ -318,9 +363,12 @@ export class LudyMailOutlookConnector {
         if (!item.id || !item.displayName || seenIds.has(item.id)) continue;
         seenIds.add(item.id);
         const fullName = next.prefix ? `${next.prefix}/${item.displayName}` : item.displayName;
+        const wellKnownName = wellKnownById.get(item.id);
         const cls = next.prefix
           ? { kind: 'custom' as const, sortOrder: 100 }
-          : classifyOutlookFolder(wellKnownById.get(item.id), item.displayName);
+          : classifyOutlookFolder(wellKnownName, item.displayName);
+        const skipped = next.skipped || OUTLOOK_SKIPPED_TREES.has(wellKnownName ?? '');
+        if (skipped) skippedFolderIds.add(item.id.slice(0, 256));
         folders.push({
           providerFolderId: item.id.slice(0, 256),
           name: fullName.slice(0, 200),
@@ -331,17 +379,18 @@ export class LudyMailOutlookConnector {
           queue.push({
             url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
             prefix: fullName,
+            skipped: skipped || OUTLOOK_SKIPPED_SUBTREE_KINDS.has(cls.kind),
           });
         }
       }
 
       const nextLink = res.data?.['@odata.nextLink'];
       if (typeof nextLink === 'string' && nextLink.length > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
-        queue.unshift({ url: nextLink, prefix: next.prefix });
+        queue.unshift({ url: nextLink, prefix: next.prefix, skipped: next.skipped });
       }
     }
 
-    return folders.sort((a, b) => a.sortOrder - b.sortOrder);
+    return { folders: folders.sort((a, b) => a.sortOrder - b.sortOrder), skippedFolderIds, systemFoldersKnown: complete };
   }
 
   async sendMime(args: { accessToken: string; rawRfc822: string }): Promise<void> {
@@ -406,7 +455,9 @@ export class LudyMailOutlookConnector {
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
     if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300) {
-      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph MIME fetch failed (HTTP ${res.status})`);
+      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph MIME fetch failed (HTTP ${res.status})`, {
+        httpStatus: res.status,
+      });
     }
     return new Uint8Array(res.body);
   }
@@ -416,13 +467,12 @@ export class LudyMailOutlookConnector {
     cursor: string | null,
     opts?: { maxMessages?: number; maxRawBytes?: number },
   ): Promise<WebmailSyncBatchResult> {
-    const MAX_CURSOR_BYTES = 65_536;
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
     const maxRawBytes =
       opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
         ? Math.floor(opts.maxRawBytes)
         : null;
-    const folders = await this.listFolders(accessToken);
+    const { folders, skippedFolderIds, systemFoldersKnown } = await this.discoverFolders(accessToken);
 
     interface OutlookPendingItem {
       id: string;
@@ -431,20 +481,28 @@ export class LudyMailOutlookConnector {
       isRead: boolean;
       isFlagged: boolean;
       receivedDateTime: string | null;
-      direction: 'inbound' | 'outbound';
+      /** Absent for the user's own folders, which hold both sent and received mail: the sender decides. */
+      direction?: 'inbound' | 'outbound';
+      /** Failed downloads so far, counted for the user's own folders only. */
+      attempts?: number;
     }
 
     let deltaByFolder: Record<string, string> = {};
     let pendingItems: OutlookPendingItem[] = [];
+    let customFolderOffset = 0;
     if (cursor) {
       try {
         const parsed = JSON.parse(cursor) as {
           folderDeltaLinks?: Record<string, string>;
           pendingItems?: unknown[];
+          customFolderOffset?: unknown;
         };
         if (parsed && typeof parsed === 'object') {
           if (parsed.folderDeltaLinks && typeof parsed.folderDeltaLinks === 'object') {
             deltaByFolder = { ...parsed.folderDeltaLinks };
+          }
+          if (Number.isSafeInteger(parsed.customFolderOffset) && (parsed.customFolderOffset as number) > 0) {
+            customFolderOffset = parsed.customFolderOffset as number;
           }
           if (Array.isArray(parsed.pendingItems)) {
             pendingItems = parsed.pendingItems.filter(
@@ -458,7 +516,8 @@ export class LudyMailOutlookConnector {
                 typeof (item as Partial<OutlookPendingItem>).isFlagged === 'boolean' &&
                 ((item as Partial<OutlookPendingItem>).receivedDateTime === null ||
                   typeof (item as Partial<OutlookPendingItem>).receivedDateTime === 'string') &&
-                ((item as Partial<OutlookPendingItem>).direction === 'inbound' ||
+                ((item as Partial<OutlookPendingItem>).direction === undefined ||
+                  (item as Partial<OutlookPendingItem>).direction === 'inbound' ||
                   (item as Partial<OutlookPendingItem>).direction === 'outbound'),
             );
           }
@@ -466,6 +525,7 @@ export class LudyMailOutlookConnector {
       } catch {
         deltaByFolder = {};
         pendingItems = [];
+        customFolderOffset = 0;
       }
     }
 
@@ -475,18 +535,23 @@ export class LudyMailOutlookConnector {
     // Preserve existing cursors for every folder so a capped pass never resets or skips untouched folders.
     const nextDeltaByFolder: Record<string, string> = { ...deltaByFolder };
     let nextPendingItems: OutlookPendingItem[] = [];
+    // Kept apart, so a message of a user folder that fails can never hold up the system folders.
+    let userPendingItems = pendingItems.filter((item) => item.direction === undefined);
+    pendingItems = pendingItems.filter((item) => item.direction !== undefined);
     let rawBytes = 0;
     let byteCapReached = false;
 
-    const serializeCursor = (pending: OutlookPendingItem[]): string => {
-      const withPending = JSON.stringify({
+    const buildCursor = (systemPending: OutlookPendingItem[]): string => {
+      const pending = [...systemPending, ...userPendingItems];
+      return JSON.stringify({
         folderDeltaLinks: nextDeltaByFolder,
         ...(pending.length > 0 ? { pendingItems: pending } : {}),
+        ...(customFolderOffset > 0 ? { customFolderOffset } : {}),
       });
-      if (withPending.length <= MAX_CURSOR_BYTES) {
-        return withPending;
-      }
-      return JSON.stringify({ folderDeltaLinks: nextDeltaByFolder });
+    };
+    const serializeCursor = (pending: OutlookPendingItem[]): string => {
+      const withPending = buildCursor(pending);
+      return withPending.length <= MAX_CURSOR_BYTES ? withPending : buildCursor([]);
     };
 
     // Drain any buffered pendingItems from a prior capped pass before fetching new delta pages.
@@ -513,7 +578,7 @@ export class LudyMailOutlookConnector {
             isRead: item.isRead,
             isFlagged: item.isFlagged,
             internalDate: item.receivedDateTime,
-            direction: item.direction,
+            ...(item.direction ? { direction: item.direction } : {}),
           });
           rawBytes += msgBytes;
           if (maxRawBytes !== null && rawBytes >= maxRawBytes) {
@@ -543,15 +608,62 @@ export class LudyMailOutlookConnector {
       .filter((f) => f.kind === 'inbox' || f.kind === 'sent' || f.kind === 'archive' || f.kind === 'trash' || f.kind === 'spam')
       .slice(0, 6);
 
-    for (const folder of syncFolders) {
-      if (upserts.length >= maxMessages || byteCapReached) break;
+    const capReached = () => upserts.length >= maxMessages || byteCapReached;
 
-      let url: string | undefined =
-        deltaByFolder[folder.providerFolderId] ??
-        `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
+    /** Reads the messages left over from user folders. False when one failed and the rest must wait for a later pass. */
+    const drainUserPending = async (): Promise<boolean> => {
+      while (userPendingItems.length > 0 && !capReached()) {
+        const item = userPendingItems[0]!;
+        let mimeBytes: Uint8Array | null;
+        try {
+          mimeBytes = await this.getMessageMime(accessToken, item.id);
+        } catch (error) {
+          const failed = error instanceof DomainError && error.code === 'MAILBOX_SYNC_FAILED';
+          if (!failed && !(error instanceof EgressError)) throw error;
+          const status = failed ? Number(error.details?.['httpStatus']) : 0;
+          const attempts = (item.attempts ?? 0) + (status === 429 ? 0 : 1);
+          const rest = userPendingItems.slice(1);
+          if (isPermanentRefusal(status) || attempts >= MAX_USER_MESSAGE_ATTEMPTS) {
+            console.warn(`[mail-outlook] giving up on message ${item.id.slice(0, 16)} of a user folder (HTTP ${status})`);
+            userPendingItems = rest;
+            continue;
+          }
+          userPendingItems = [{ ...item, attempts }, ...rest];
+          return false;
+        }
+        if (mimeBytes) {
+          if (maxRawBytes !== null && upserts.length > 0 && rawBytes + mimeBytes.byteLength > maxRawBytes) {
+            byteCapReached = true;
+            return true;
+          }
+          upserts.push({
+            providerMessageId: item.id,
+            providerThreadId: item.conversationId,
+            providerFolderIds: [item.providerFolderId],
+            rawRfc822: mimeBytes,
+            isRead: item.isRead,
+            isFlagged: item.isFlagged,
+            internalDate: item.receivedDateTime,
+          });
+          rawBytes += mimeBytes.byteLength;
+          if (maxRawBytes !== null && rawBytes >= maxRawBytes) byteCapReached = true;
+        }
+        userPendingItems = userPendingItems.slice(1);
+      }
+      return true;
+    };
+
+    const syncOneFolder = async (folder: WebmailFolderSummary): Promise<void> => {
+      const isUserFolder = folder.kind === 'custom';
+      const direction = folder.kind === 'sent' ? 'outbound' : 'inbound';
+      const firstUrl = firstDeltaUrl(
+        folder.providerFolderId,
+        isUserFolder ? USER_FOLDER_PAGE_SIZE : SYSTEM_FOLDER_PAGE_SIZE,
+      );
+      let url: string | undefined = deltaByFolder[folder.providerFolderId] ?? firstUrl;
 
       for (let page = 0; page < 5 && url; page += 1) {
-        if (upserts.length >= maxMessages || byteCapReached) break;
+        if (capReached()) break;
 
         const validated = assertAllowedOAuthMailboxUrl('outlook', url);
         if (validated.hostname.toLowerCase() !== 'graph.microsoft.com') {
@@ -562,6 +674,7 @@ export class LudyMailOutlookConnector {
             id?: string;
             conversationId?: string;
             isRead?: boolean;
+            isDraft?: boolean;
             flag?: { flagStatus?: string };
             parentFolderId?: string;
             receivedDateTime?: string;
@@ -585,8 +698,14 @@ export class LudyMailOutlookConnector {
           // Expired deltaLink -> reset and re-fetch from scratch.
           delete deltaByFolder[folder.providerFolderId];
           delete nextDeltaByFolder[folder.providerFolderId];
-          url = `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
+          url = firstUrl;
           continue;
+        }
+        if (isUserFolder && isPermanentRefusal(res.status)) {
+          // One folder Microsoft will not read (deleted meanwhile, a search folder) must not stop the mailbox.
+          console.warn(`[mail-outlook] skipping a user folder Microsoft Graph refused (HTTP ${res.status})`);
+          delete nextDeltaByFolder[folder.providerFolderId];
+          return;
         }
         if (res.status < 200 || res.status >= 300) {
           throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph delta failed (HTTP ${res.status})`);
@@ -601,26 +720,30 @@ export class LudyMailOutlookConnector {
               deletedProviderMessageIds.push(rem.id);
               continue;
             }
-            nextPendingItems.push({
+            if (rem.isDraft === true) continue;
+            (isUserFolder ? userPendingItems : nextPendingItems).push({
               id: rem.id,
               conversationId: rem.conversationId ?? rem.id,
               providerFolderId: rem.parentFolderId ?? folder.providerFolderId,
               isRead: rem.isRead === true,
               isFlagged: rem.flag?.flagStatus === 'flagged',
               receivedDateTime: rem.receivedDateTime ?? null,
-              direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
+              ...(isUserFolder ? {} : { direction }),
             });
           }
         };
 
         let pageCapped = false;
-        for (let idx = 0; idx < pageItems.length; idx += 1) {
+        // A user folder queues its page: the caller drains it, with its own handling of failures.
+        if (isUserFolder) enqueueRemaining(0);
+        for (let idx = 0; idx < (isUserFolder ? 0 : pageItems.length); idx += 1) {
           const item = pageItems[idx]!;
           if (!item.id) continue;
           if (item['@removed']) {
             deletedProviderMessageIds.push(item.id);
             continue;
           }
+          if (item.isDraft === true) continue;
           if (upserts.length >= maxMessages) {
             enqueueRemaining(idx);
             pageCapped = true;
@@ -645,7 +768,7 @@ export class LudyMailOutlookConnector {
               isRead,
               isFlagged,
               internalDate: item.receivedDateTime ?? null,
-              direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
+              direction,
             });
             rawBytes += msgBytes;
             if (maxRawBytes !== null && rawBytes >= maxRawBytes) {
@@ -679,13 +802,19 @@ export class LudyMailOutlookConnector {
           }
         }
 
+        if (isUserFolder) {
+          if (buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES) {
+            // No room to keep this page: read it again on the folder's next turn.
+            userPendingItems = [];
+            nextDeltaByFolder[folder.providerFolderId] = validated.toString();
+            return;
+          }
+          if (!(await drainUserPending()) || userPendingItems.length > 0) return;
+        }
+
         if (pageCapped) {
           // If cursor with pendingItems would overflow MAX_CURSOR_BYTES, retain current page URL and drop pendingItems.
-          const candidateCursor = JSON.stringify({
-            folderDeltaLinks: nextDeltaByFolder,
-            ...(nextPendingItems.length > 0 ? { pendingItems: nextPendingItems } : {}),
-          });
-          if (candidateCursor.length > MAX_CURSOR_BYTES) {
+          if (buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES) {
             nextPendingItems = [];
             nextDeltaByFolder[folder.providerFolderId] = validated.toString();
           }
@@ -694,6 +823,57 @@ export class LudyMailOutlookConnector {
 
         url = nextPageUrl;
       }
+    };
+
+    for (const folder of syncFolders) {
+      if (capReached()) break;
+      await syncOneFolder(folder);
+    }
+
+    // Links of folders that are gone would fill the cursor.
+    const listedIds = new Set(folders.map((f) => f.providerFolderId));
+    for (const id of Object.keys(nextDeltaByFolder)) {
+      if (!listedIds.has(id) || skippedFolderIds.has(id)) delete nextDeltaByFolder[id];
+    }
+
+    // Then the user's own folders, where Outlook rules file mail, each pass starting after the last one read.
+    // Not while a system folder is unknown: one with a translated name (Drafts, say) would be taken for the user's own.
+    const customFolders = folders.filter((f) => f.kind === 'custom' && !skippedFolderIds.has(f.providerFolderId));
+    const startOffset = customFolders.length > 0 ? customFolderOffset % customFolders.length : 0;
+    let customRead = 0;
+    let noRoom = 0;
+    let userFoldersOk = systemFoldersKnown && (await drainUserPending());
+    for (let i = 0; i < customFolders.length && userFoldersOk; i += 1) {
+      if (capReached() || userPendingItems.length > 0 || customRead >= MAX_CUSTOM_FOLDERS_PER_PASS) break;
+      const index = (startOffset + i) % customFolders.length;
+      const folder = customFolders[index]!;
+      if (
+        !deltaByFolder[folder.providerFolderId] &&
+        buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES_TO_START_FOLDER
+      ) {
+        noRoom += 1;
+        continue;
+      }
+      customFolderOffset = (index + 1) % customFolders.length;
+      customRead += 1;
+      try {
+        await syncOneFolder(folder);
+      } catch (error) {
+        // Keep what this pass already read; the folder's saved link has not moved, so its next turn tries again.
+        if (error instanceof EgressError || (error instanceof DomainError && error.code === 'MAILBOX_SYNC_FAILED')) {
+          console.warn('[mail-outlook] stopped at a user folder:', error.message);
+          userFoldersOk = false;
+        } else {
+          throw error;
+        }
+      }
+    }
+    if (noRoom > 0) console.warn(`[mail-outlook] ${noRoom} user folders not read: the sync cursor is full`);
+
+    // Links can grow after a folder started. Dropping one only makes that folder start again; a full cursor would stop all.
+    for (const folder of [...customFolders].reverse()) {
+      if (buildCursor(nextPendingItems).length <= MAX_CURSOR_BYTES) break;
+      delete nextDeltaByFolder[folder.providerFolderId];
     }
 
     const serializedCursor = serializeCursor(nextPendingItems);
