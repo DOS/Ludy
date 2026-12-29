@@ -437,7 +437,8 @@ export async function loadSalesWeekSummary(
 
   // Query 7: Customer care. An inquiry is a customer message with no customer message between it and the last answer of a person
   // (by seq, the order the inbox uses). Only a reply that was sent answers: an automatic, queued or failed one does not. A message
-  // the customer removed, the org hid or a bot wrote does not wait. Times are the platform's (sent_at), but an email's is its
+  // the customer removed, the org hid or a bot wrote does not wait. A reply the platform
+  // echoes back counts, even one another tool sent by itself, as the echo does not say who wrote it. Times are the platform's (sent_at), but an email's is its
   // arrival, because its Date header is the sender's clock; a reply dated before the message does not answer it.
   // A resent reply keeps its first attempt's time, so it counts as an answer but not in the median.
   // Bounded to the newest SALES_WEEK_SUPPORT_THREAD_LIMIT threads (conversation_recent_idx), as every row passes row security;
@@ -450,7 +451,7 @@ export async function loadSalesWeekSummary(
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.kind IN ('direct', 'email')
           AND c.last_message_at >= ${fromInstant}::timestamptz
-        ORDER BY c.last_message_at DESC
+        ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC
         LIMIT ${SALES_WEEK_SUPPORT_THREAD_LIMIT}
       )
       SELECT

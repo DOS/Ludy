@@ -767,6 +767,8 @@ function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: r
 type SalesWeekCareField = 'inquiries' | 'answered' | 'waiting' | 'medianReplyMinutes';
 
 function careFieldOfWords(words: string): SalesWeekCareField | null {
+  // "3 báo giá đang chờ phản hồi" counts quotes, not customers.
+  if (/(?:báo giá|bao gia|đơn|cơ hội|co hoi|giao hàng|giao hang|liên hệ|lien he|quote|order|deal|deliver|contact)/iu.test(words)) return null;
   if (/(?:chờ (?:trả lời|phản hồi)|cho (?:tra loi|phan hoi)|chưa (?:được )?(?:trả lời|phản hồi)|chua (?:duoc )?(?:tra loi|phan hoi)|unanswered|waiting)/iu.test(words)) return 'waiting';
   if (/(?:(?:đã|được) (?:trả lời|phản hồi)|(?:da|duoc) (?:tra loi|phan hoi)|answered|replied)/iu.test(words)) return 'answered';
   if (/(?:khách(?: hàng)? nhắn|khach(?: hang)? nhan|lượt (?:nhắn|hỏi)|luot (?:nhan|hoi)|inquir)/iu.test(words)) return 'inquiries';

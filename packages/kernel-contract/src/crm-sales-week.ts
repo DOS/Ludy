@@ -142,6 +142,7 @@ export type SalesWeekStaleDeal = z.infer<typeof zSalesWeekStaleDeal>;
 // Customer care in the week (#13654), over the direct and email conversations the caller may read. An inquiry is a customer who
 // started waiting: the first message since a person last answered, so three messages in a row are one inquiry. `waiting` is what
 // no sent reply has answered yet and nobody has closed; `medianReplyMinutes` is null when nothing was answered;
+// `answered` includes replies written in the platform's own inbox, which cannot be told from another tool's automatic ones;
 // `partial` is true when the inbox had more recent threads than the read covers, so the counts are a floor.
 export const zSalesWeekSupport = z.strictObject({
   inquiries: z.number().int().min(0),
