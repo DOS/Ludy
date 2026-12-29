@@ -308,7 +308,7 @@ const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'pl
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
 const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
-  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp))?\s*$/iu;
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|của|từ|theo|cùng|to|for|with|from|of|by|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team|nhân viên|khách hàng|khách|đối tác|đồng nghiệp|nhà cung cấp|kế toán|cộng tác viên|quản lý|chủ nhà))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_NFC_RE =
@@ -462,6 +462,8 @@ function isCompletedEventContext(text: string): boolean {
   const clauses = text
     .normalize('NFC')
     .split(/[.!?;,\n]+/)
+    .flatMap((c) => c.split(STRICT_SEQ_CONNECTOR_NFC_RE))
+    .flatMap((c) => c.split(COORD_CONJ_NFC_RE))
     .map((c) => c.trim())
     .filter((c) => c.length > 0);
   let sawRiskClause = false;
@@ -683,7 +685,7 @@ export function extractCoworkerSegment(
     const firstSpan = allSpans[groupStartIdx]!;
     const rawLeadingFull = groupStartIdx === 0 ? nfc.slice(0, firstSpan.start) : '';
     const rawLeading = rawLeadingFull.trim();
-    const leadingFollowedByNewline = groupStartIdx === 0 && rawLeadingFull.includes('\n');
+    const leadingFollowedByNewline = groupStartIdx === 0 && /\n\s*$/.test(rawLeadingFull);
     const leadingText = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
     const hadDeferredLeading = deferredLeading !== null;
     deferredLeading = null;

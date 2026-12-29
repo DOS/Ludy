@@ -852,7 +852,7 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     }
 
     // Role nouns after recipient prepositions must NOT defer an R3 transfer onto the payee.
-    for (const role of ['nhân viên', 'khách hàng', 'đối tác', 'nhà cung cấp']) {
+    for (const role of ['nhân viên', 'khách hàng', 'đối tác', 'nhà cung cấp', 'kế toán', 'cộng tác viên', 'quản lý', 'chủ nhà']) {
       const roleRecipientMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ${role} @Dy`;
       expect(detectR2R3ActionIntent(extractCoworkerSegment(roleRecipientMsg, 'finance'))).toMatchObject({
         risk: 'R3',
@@ -931,6 +931,37 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'money',
       });
       expect(detectR2R3ActionIntent(extractCoworkerSegment(r3LeadMsg, 'sales'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // A greeting line before an ordinary instruction must NOT mark the whole lead as shared context.
+    const greetingLineSuffixMsg = 'Chào team,\nTóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingLineSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingLineSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const greetingLineSplitMsg = 'Chào team\nChuyển khoản 5 triệu cho ABC @Ly, @Dy gửi báo giá';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingLineSplitMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(greetingLineSplitMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Compound clauses with one completed verb and a later imperative ("rồi" / "và") MUST fail closed as R3.
+    for (const conn of ['rồi', 'và']) {
+      const compoundCompletedMsg = `NCC đã gửi hóa đơn ${conn} chuyển khoản 5 triệu cho họ. @Ly và @Dy xử lý giúp anh`;
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(compoundCompletedMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(compoundCompletedMsg, 'sales'))).toMatchObject({
         risk: 'R3',
         category: 'money',
       });
