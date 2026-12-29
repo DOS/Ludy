@@ -350,18 +350,20 @@ export function MisaAmisConnectionsCard({
         testId="misa-summary-card"
         triggerTestId="misa-open-drawer"
         title={cardTitle}
-        description={cardIntro}
+        description={failure ? errorMessage(failure) : cardIntro}
         statusLabel={
           loading
             ? undefined
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
-        meta={list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
-        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -370,11 +372,13 @@ export function MisaAmisConnectionsCard({
         title={cardTitle}
         description={cardIntro}
         statusLabel={
-          activeCount > 0
-            ? tDrawer('connectedSummary', { count: String(activeCount) })
-            : tDrawer('disconnectedSummary')
+          failure
+            ? tDrawer('loadErrorStatus')
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
         size="xl"
         testId="misa-config-drawer"

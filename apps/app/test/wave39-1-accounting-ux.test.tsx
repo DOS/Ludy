@@ -152,6 +152,19 @@ describe('Wave 39-1 CqtEInvoiceVisualRenderer (#13829)', () => {
     // XSS check: script tag MUST be HTML-escaped as literal text node, never raw <script>.
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('Đã ký số');
+
+    // Unverified XML signature metadata MUST NOT render as green verified "Đã ký số".
+    const unverifiedHtml = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <OrgCurrencyProvider currency="VND">
+          <CqtEInvoiceVisualRenderer preview={preview} signatureVerified={null} />
+        </OrgCurrencyProvider>
+      </IntlProvider>,
+    );
+    expect(unverifiedHtml).toContain('Thông tin chữ ký XML (chưa xác thực)');
+    expect(unverifiedHtml).not.toContain('Đã ký số');
+    expect(unverifiedHtml).not.toContain('border-success/50');
   });
 });
 

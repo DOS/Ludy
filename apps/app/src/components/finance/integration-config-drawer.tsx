@@ -185,7 +185,7 @@ export function IntegrationConfigDrawer({
         closeLabel={closeLabel}
         data-testid={testId ?? 'integration-config-drawer'}
         className={cn(
-          'w-full max-w-full overflow-x-hidden motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-reduce:transition-none data-open:translate-x-0 data-closed:translate-x-full',
+          'w-full max-w-full overflow-x-hidden motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-reduce:transition-none data-starting-style:translate-x-full data-ending-style:translate-x-full data-open:translate-x-0 data-closed:translate-x-full',
           SIZE_CLASSES[size],
         )}
       >

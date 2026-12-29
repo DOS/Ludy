@@ -386,18 +386,20 @@ export function EInvoiceConnectionsCard({
         testId="einvoice-summary-card"
         triggerTestId="einvoice-open-drawer"
         title={t('title')}
-        description={t('intro')}
+        description={failure ? errorMessage(failure) : t('intro')}
         statusLabel={
           loading
             ? undefined
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
-        meta={list.length > 0 ? <span className="tabular-nums">{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        meta={!failure && list.length > 0 ? <span className="tabular-nums">{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
-        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -406,11 +408,13 @@ export function EInvoiceConnectionsCard({
         title={t('title')}
         description={t('intro')}
         statusLabel={
-          activeCount > 0
-            ? tDrawer('connectedSummary', { count: String(activeCount) })
-            : tDrawer('disconnectedSummary')
+          failure
+            ? tDrawer('loadErrorStatus')
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
         testId="einvoice-config-drawer"
       >

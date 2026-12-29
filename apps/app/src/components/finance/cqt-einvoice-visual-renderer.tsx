@@ -353,13 +353,19 @@ export function CqtEInvoiceVisualRenderer({
           <p className="text-muted-foreground">{t('cqtVisualSafeNote')}</p>
           <div
             className={
-              signatureVerified === false
-                ? 'w-full rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-destructive sm:w-auto sm:min-w-64'
-                : 'w-full rounded-md border border-success/50 bg-success/10 p-2.5 text-success sm:w-auto sm:min-w-64'
+              signatureVerified === true
+                ? 'w-full rounded-md border border-success/50 bg-success/10 p-2.5 text-success sm:w-auto sm:min-w-64'
+                : signatureVerified === false
+                  ? 'w-full rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-destructive sm:w-auto sm:min-w-64'
+                  : 'w-full rounded-md border border-warning/50 bg-warning/10 p-2.5 text-warning sm:w-auto sm:min-w-64'
             }
           >
             <div className="font-semibold">
-              {signatureVerified === false ? t('signatureInvalid') : t('cqtSignedLabel')}
+              {signatureVerified === true
+                ? t('cqtSignedLabel')
+                : signatureVerified === false
+                  ? t('signatureInvalid')
+                  : t('cqtUnverifiedSignatureLabel')}
             </div>
             {preview.signature.signerName ? (
               <div className="mt-0.5 break-words text-foreground">{preview.signature.signerName}</div>

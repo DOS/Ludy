@@ -1389,7 +1389,28 @@ export function BankPage() {
     directionFilter,
     confidenceFilter,
   ]);
-  const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
+  const inflowLines = useMemo(
+    () => visibleBankLines.filter((l) => !l.amount.trim().startsWith('-') && !isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const outflowLines = useMemo(
+    () => visibleBankLines.filter((l) => l.amount.trim().startsWith('-') && !isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const zeroLines = useMemo(
+    () => visibleBankLines.filter((l) => isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const showInflows = directionFilter === 'all' || directionFilter === 'inflow';
+  const showOutflows = directionFilter === 'all' || directionFilter === 'outflow';
+  const visibleBankLineIds = useMemo(
+    () => [
+      ...(showInflows ? inflowLines : []),
+      ...(showOutflows ? outflowLines : []),
+      ...zeroLines,
+    ].map((line) => line.id),
+    [showInflows, showOutflows, inflowLines, outflowLines, zeroLines],
+  );
   const bankShortcutEntries = useMemo(
     () =>
       BANK_SHORTCUT_ENTRIES.filter((entry) => canImport || entry.id !== 'preview').map((entry) =>
@@ -1966,11 +1987,6 @@ export function BankPage() {
                     );
                   })()}
                 {(() => {
-                  const inflowLines = visibleBankLines.filter((l) => !l.amount.startsWith('-') && !isZeroAmount(l.amount));
-                  const outflowLines = visibleBankLines.filter((l) => l.amount.startsWith('-'));
-                  const zeroLines = visibleBankLines.filter((l) => isZeroAmount(l.amount));
-                  const showInflows = directionFilter === 'all' || directionFilter === 'inflow';
-                  const showOutflows = directionFilter === 'all' || directionFilter === 'outflow';
                   const renderBankRow = (line: BankLine) => {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
@@ -2266,28 +2282,26 @@ export function BankPage() {
                               {t('splitTables.inflowsEmpty')}
                             </p>
                           ) : (
-                            <div tabIndex={0} role="region" aria-label={t('splitTables.inflowsRegion')} className="overflow-x-auto">
-                              <DataTable
-                                stacked
-                                numeric={sharedNumeric}
-                                head={sharedHead}
-                                foot={
-                                  <TableRow>
-                                    <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
-                                      {t('total')}
-                                    </TableCell>
-                                    <TableCell data-label={t('columns.moneyIn')} className={NUM}>
-                                      {f.money(inflowTotals.inflow)}
-                                    </TableCell>
-                                    <TableCell />
-                                    <TableCell />
-                                    <TableCell />
-                                  </TableRow>
-                                }
-                              >
-                                {inflowLines.map(renderBankRow)}
-                              </DataTable>
-                            </div>
+                            <DataTable
+                              stacked
+                              numeric={sharedNumeric}
+                              head={sharedHead}
+                              foot={
+                                <TableRow>
+                                  <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
+                                    {t('total')}
+                                  </TableCell>
+                                  <TableCell data-label={t('columns.moneyIn')} className={NUM}>
+                                    {f.money(inflowTotals.inflow)}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell />
+                                  <TableCell />
+                                </TableRow>
+                              }
+                            >
+                              {inflowLines.map(renderBankRow)}
+                            </DataTable>
                           )}
                         </section>
                       )}
@@ -2314,28 +2328,26 @@ export function BankPage() {
                               {t('splitTables.outflowsEmpty')}
                             </p>
                           ) : (
-                            <div tabIndex={0} role="region" aria-label={t('splitTables.outflowsRegion')} className="overflow-x-auto">
-                              <DataTable
-                                stacked
-                                numeric={sharedNumeric}
-                                head={sharedHead}
-                                foot={
-                                  <TableRow>
-                                    <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
-                                      {t('total')}
-                                    </TableCell>
-                                    <TableCell />
-                                    <TableCell data-label={t('columns.moneyOut')} className={NUM}>
-                                      {f.money(outflowTotals.outflow)}
-                                    </TableCell>
-                                    <TableCell />
-                                    <TableCell />
-                                  </TableRow>
-                                }
-                              >
-                                {outflowLines.map(renderBankRow)}
-                              </DataTable>
-                            </div>
+                            <DataTable
+                              stacked
+                              numeric={sharedNumeric}
+                              head={sharedHead}
+                              foot={
+                                <TableRow>
+                                  <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
+                                    {t('total')}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell data-label={t('columns.moneyOut')} className={NUM}>
+                                    {f.money(outflowTotals.outflow)}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell />
+                                </TableRow>
+                              }
+                            >
+                              {outflowLines.map(renderBankRow)}
+                            </DataTable>
                           )}
                         </section>
                       )}
@@ -2354,11 +2366,9 @@ export function BankPage() {
                               {t('splitTables.otherSummary', { count: zeroLines.length })}
                             </span>
                           </div>
-                          <div tabIndex={0} role="region" aria-label={t('splitTables.otherRegion')} className="overflow-x-auto">
-                            <DataTable stacked numeric={sharedNumeric} head={sharedHead}>
-                              {zeroLines.map(renderBankRow)}
-                            </DataTable>
-                          </div>
+                          <DataTable stacked numeric={sharedNumeric} head={sharedHead}>
+                            {zeroLines.map(renderBankRow)}
+                          </DataTable>
                         </section>
                       )}
                     </div>

@@ -163,17 +163,11 @@ function extractSignerName(rawSubject: string): string {
 function parseSignatureMeta(doc: Document): EInvoiceXmlSignatureMeta | null {
   const dscks = doc.getElementsByTagName('DSCKS')[0] ?? null;
   if (!dscks) return null;
-  const nBanSig = dscks.getElementsByTagName('NBan')[0] ?? dscks;
-  const signingTime =
-    textOf(nBanSig, 'SigningTime') ||
-    textOf(nBanSig, 'signingTime') ||
-    textOf(dscks, 'SigningTime') ||
-    textOf(dscks, 'signingTime');
-  const rawSubject =
-    textOf(nBanSig, 'X509SubjectName') ||
-    textOf(nBanSig, 'SubjectName') ||
-    textOf(dscks, 'X509SubjectName') ||
-    textOf(dscks, 'SubjectName');
+  // Scope strictly to the seller's <NBan> signature block inside <DSCKS> so unrelated/spoofed nodes cannot populate it.
+  const nBanSig = dscks.getElementsByTagName('NBan')[0] ?? null;
+  if (!nBanSig) return null;
+  const signingTime = textOf(nBanSig, 'SigningTime') || textOf(nBanSig, 'signingTime');
+  const rawSubject = textOf(nBanSig, 'X509SubjectName') || textOf(nBanSig, 'SubjectName');
   const signerName = extractSignerName(rawSubject);
   if (!signingTime && !signerName) return null;
   return { signingTime, signerName };

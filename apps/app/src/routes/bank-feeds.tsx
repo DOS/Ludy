@@ -1047,18 +1047,20 @@ export function BankFeedsCard({
         testId="bank-feeds-summary-card"
         triggerTestId="bank-feeds-open-drawer"
         title={t('title')}
-        description={t('intro')}
+        description={failure ? errorMessage(failure) : t('intro')}
         statusLabel={
           loading
             ? undefined
-            : activeCount > 0
-              ? tDrawer('connectedSummary', { count: String(activeCount) })
-              : tDrawer('disconnectedSummary')
+            : failure
+              ? tDrawer('loadErrorStatus')
+              : activeCount > 0
+                ? tDrawer('connectedSummary', { count: String(activeCount) })
+                : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
-        meta={scopedConnections.length > 0 ? <span>{scopedConnections.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
+        meta={!failure && scopedConnections.length > 0 ? <span>{scopedConnections.map((c) => c.displayName).join(' · ')}</span> : undefined}
         actionLabel={tDrawer('configure')}
-        actionVariant={activeCount > 0 ? 'outline' : 'default'}
+        actionVariant={failure ? 'outline' : activeCount > 0 ? 'outline' : 'default'}
         onOpen={() => setDrawerOpen(true)}
       />
       <IntegrationConfigDrawer
@@ -1067,11 +1069,13 @@ export function BankFeedsCard({
         title={t('title')}
         description={t('intro')}
         statusLabel={
-          activeCount > 0
-            ? tDrawer('connectedSummary', { count: String(activeCount) })
-            : tDrawer('disconnectedSummary')
+          failure
+            ? tDrawer('loadErrorStatus')
+            : activeCount > 0
+              ? tDrawer('connectedSummary', { count: String(activeCount) })
+              : tDrawer('disconnectedSummary')
         }
-        statusVariant={activeCount > 0 ? 'success' : 'secondary'}
+        statusVariant={failure ? 'destructive' : activeCount > 0 ? 'success' : 'secondary'}
         closeLabel={tDrawer('closeLabel')}
         size="xl"
         testId="bank-feeds-config-drawer"
