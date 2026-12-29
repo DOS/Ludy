@@ -43,7 +43,7 @@ import {
   type TasksSearch,
 } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import { formatDateValue } from '../lib/date-input.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { browserTimeZone, myWorkShortcut, stepSelection } from '../lib/my-work.ts';
@@ -198,6 +198,15 @@ export function patchPriorityInBoard<T extends Pick<ProjectBoard, 'tasks'>>(
     return { ...card, priority };
   });
   return changed ? { ...board, tasks: nextTasks } : board;
+}
+
+interface InlineDuePopoverProps {
+  task: TaskRow;
+  timeZone: string;
+  dueLabel: string;
+  overdue: boolean;
+  pending: boolean;
+  onSave: (nextDay: string) => void;
 }
 
 function InlineDuePopover({ task, timeZone, dueLabel, overdue, pending, onSave }: InlineDuePopoverProps) {
@@ -359,9 +368,14 @@ export function TasksPage() {
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
   const taskIds = useMemo(() => (tasks.data ?? []).slice(0, PROJECT_TASK_MAP_LIMIT).map((task) => task.id), [tasks.data]);
+  const taskProjectsPlaceholder = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, captureCurrentOrg),
+    [activeQueryClient, slug],
+  );
   const taskProjectsQuery = useQuery({
     ...orpc.projects.taskProjects.queryOptions({ input: { taskIds } }),
     enabled: hasProjectsModule && !isModuleOff(projectsQuery.error) && taskIds.length > 0,
+    placeholderData: taskProjectsPlaceholder,
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
   const projectsActive = hasProjectsModule && !isModuleOff(projectsQuery.error) && !isModuleOff(taskProjectsQuery.error);
@@ -515,14 +529,17 @@ export function TasksPage() {
       setInlineError({ message, guard: vars.guard });
       toast(message, 'error');
     },
-    onSettled: (_data, _err, vars, ctx) => {
-      if (!ctx || !isInlineTaskGuardCurrent(activeQueryClient, vars.guard) || isLatestFieldToken('status', vars.payload.id, ctx.token)) {
-        setPendingFlag(setPendingStatusIds, vars.payload.id, false);
+    onSettled: async (_data, _err, vars, ctx) => {
+      try {
+        if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) return;
+        void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.get.key() });
+        void activeQueryClient.invalidateQueries({ queryKey: projectsBoardRootKey });
+        await activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
+      } finally {
+        if (!ctx || !isInlineTaskGuardCurrent(activeQueryClient, vars.guard) || isLatestFieldToken('status', vars.payload.id, ctx.token)) {
+          setPendingFlag(setPendingStatusIds, vars.payload.id, false);
+        }
       }
-      if (!isInlineTaskGuardCurrent(activeQueryClient, vars.guard)) return;
-      void activeQueryClient.invalidateQueries({ queryKey: tasksListRootKey });
-      void activeQueryClient.invalidateQueries({ queryKey: orpc.tasks.get.key() });
-      void activeQueryClient.invalidateQueries({ queryKey: projectsBoardRootKey });
     },
   });
 
@@ -997,7 +1014,7 @@ export function TasksPage() {
                         timeZone={viewerTz}
                         dueLabel={dueLabel}
                         overdue={overdue}
-                        pending={dueBusy}
+                        pending={dueBusy || statusBusy}
                         onSave={(nextDay) => {
                           const nextDue = nextDay ? taskDueFromDay(nextDay, viewerTz) : null;
                           if (nextDay && nextDue === null) return;
