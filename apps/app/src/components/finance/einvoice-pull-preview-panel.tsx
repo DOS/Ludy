@@ -190,7 +190,7 @@ export function EinvoicePullPreviewView({
       <div
         role="group"
         aria-label={t('controlsLabel')}
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(12rem,1.6fr)_minmax(9.5rem,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1.6fr)_minmax(9.5rem,1fr)_minmax(8.5rem,1fr)_minmax(8.5rem,1fr)_auto] xl:items-end"
       >
         <div className="flex min-w-0 flex-col gap-1">
           <Label htmlFor={providerSelectId} className="text-xs font-normal text-muted-foreground">

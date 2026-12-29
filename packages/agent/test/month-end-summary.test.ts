@@ -119,9 +119,13 @@ describe('Ly finance.month_end_summary validator and fallback', () => {
     };
     const fbClean = deterministicMonthEndSummaryFallback(cleanFacts);
     expect(fbClean.summary).toContain('100/100');
+    expect(fbClean.summary).toContain('all 7 cross-audit pairs are clean');
     expect(fbClean.topActions.map((a) => a.actionKey)).toEqual([
       'upload_filing_receipt',
       'lock_period',
     ]);
+
+    const fbCleanVi = deterministicMonthEndSummaryFallback({ ...cleanFacts, language: 'vi' });
+    expect(fbCleanVi.summary).toContain('toàn bộ 7 cặp đối chiếu đều khớp');
   });
 });

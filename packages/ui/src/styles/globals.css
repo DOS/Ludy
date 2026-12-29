@@ -973,7 +973,11 @@
   text-overflow: ellipsis;
 }
 
-[data-slot='native-select']::picker-icon,
+/* Keep ::picker-icon and ::-ms-expand in separate rules so an unrecognized pseudo-element cannot drop the other. */
+[data-slot='native-select']::picker-icon {
+  display: none;
+}
+
 [data-slot='native-select']::-ms-expand {
   display: none;
 }

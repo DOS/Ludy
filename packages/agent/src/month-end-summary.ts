@@ -281,7 +281,7 @@ function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
 export function monthEndSummaryFactsText(facts: MonthEndSummaryFacts): string {
   const openLines =
     facts.openPairs.length === 0
-      ? ['- none (all 6 cross-audit pairs are clean)']
+      ? [`- none (all ${MONTH_END_PAIR_CODES.length} cross-audit pairs are clean)`]
       : facts.openPairs.map(
           (p) => `- ${p.code}: severity=${p.severity}, hardBlocker=${p.hardBlocker ? 'yes' : 'no'}`,
         );
@@ -469,12 +469,12 @@ export function deterministicMonthEndSummaryFallback(facts: MonthEndSummaryFacts
         ? `Điểm an toàn thuế đạt ${facts.riskScore}/100 với ${facts.severityCounts.hardBlockers} điểm chặn cần xử lý trước khi khóa sổ. Nên ưu tiên rà soát các mục mức cao trước.`
         : facts.openPairs.length > 0
           ? `Điểm an toàn thuế đạt ${facts.riskScore}/100, không có điểm chặn cứng. Nên xem xét các mục còn mở và hoàn tất lưu trữ biên nhận thuế trước khi khóa sổ.`
-          : `Điểm an toàn thuế đạt ${facts.riskScore}/100 và toàn bộ 6 cặp đối chiếu đều khớp. Có thể cân nhắc hoàn tất lưu biên nhận và khóa sổ kỳ này.`
+          : `Điểm an toàn thuế đạt ${facts.riskScore}/100 và toàn bộ ${MONTH_END_PAIR_CODES.length} cặp đối chiếu đều khớp. Có thể cân nhắc hoàn tất lưu biên nhận và khóa sổ kỳ này.`
       : facts.severityCounts.hardBlockers > 0
         ? `Tax risk score is ${facts.riskScore}/100 with ${facts.severityCounts.hardBlockers} hard blockers to resolve before locking the period. Consider addressing high-severity items first.`
         : facts.openPairs.length > 0
           ? `Tax risk score is ${facts.riskScore}/100 with no hard blockers. Consider reviewing open items and archiving filing receipts before locking the period.`
-          : `Tax risk score is ${facts.riskScore}/100 and all 6 cross-audit pairs are clean. Consider archiving receipts and locking the period.`;
+          : `Tax risk score is ${facts.riskScore}/100 and all ${MONTH_END_PAIR_CODES.length} cross-audit pairs are clean. Consider archiving receipts and locking the period.`;
 
   return { summary, topActions };
 }
