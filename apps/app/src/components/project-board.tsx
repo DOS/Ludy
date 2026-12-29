@@ -787,7 +787,7 @@ function TaskSoftwareMetaBadges({
             <span
               role="progressbar"
               aria-label={t('softwareMeta.subIssues.progressBarAria', {
-                done: String(subIssueDoneCount),
+                done: String(clampedDone),
                 total: String(subIssueCount),
                 pct: String(subIssuePct),
               })}
@@ -1304,6 +1304,12 @@ function ListRowTitleCell({
   const renameBtnRef = useRef<HTMLButtonElement>(null);
   const editable = canEdit && !task.checkedOut && !pendingCreate;
 
+  useEffect(() => {
+    if (!editable && editing) {
+      setEditing(false);
+    }
+  }, [editable, editing]);
+
   return (
     <>
       <InlineTitleEditor
@@ -1435,6 +1441,12 @@ function TaskBoardCard({
   const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
   const canRenameInline = canEdit && !task.checkedOut && !pendingCreate;
   const draggable = canRenameInline && !editingTitle;
+
+  useEffect(() => {
+    if (!canRenameInline && editingTitle) {
+      setEditingTitle(false);
+    }
+  }, [canRenameInline, editingTitle]);
   const isCompact = displayPrefs.density === 'compact';
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
@@ -2711,6 +2723,7 @@ export function ProjectBoardView({
             task={task}
             customColumns={customColumns}
             canEdit={canEdit}
+            includeCancelled={includeCancelled}
             onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
             onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
           />

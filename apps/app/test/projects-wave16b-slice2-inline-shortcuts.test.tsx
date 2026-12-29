@@ -65,10 +65,9 @@ const CUSTOM_COLUMN: ProjectColumn = {
   projectId: PROJECT_ID,
   name: 'QA Review',
   taskStatus: 'in_review',
-  color: 'blue',
+  color: 'primary',
   wipLimit: null,
-  position: 1,
-  isDefault: false,
+  sortKey: 'a1',
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
 };
@@ -137,6 +136,15 @@ describe('Wave 16B Slice 2: a/p/s single-key shortcuts (#13849)', () => {
       expect(resolveProjectBoardShortcutAction({ key, target: mockTarget({ tagName: 'INPUT' }) })).toBeNull();
       expect(resolveProjectBoardShortcutAction({ key, target: mockTarget({ tagName: 'TEXTAREA' }) })).toBeNull();
       expect(resolveProjectBoardShortcutAction({ key, target: mockTarget({ isContentEditable: true }) })).toBeNull();
+      expect(
+        resolveProjectBoardShortcutAction({
+          key,
+          target: mockTarget({
+            tagName: 'BUTTON',
+            closest: (sel) => (sel.includes('task-inline-title-form') ? {} : null),
+          }),
+        }),
+      ).toBeNull();
       expect(resolveProjectBoardShortcutAction({ key, target: body }, { hasOpenOverlay: true })).toBeNull();
     }
     expect(resolveProjectBoardShortcutAction({ key: 'Process', target: body })).toBeNull();
@@ -148,6 +156,13 @@ describe('Wave 16B Slice 2: a/p/s single-key shortcuts (#13849)', () => {
     const viHtml = renderToStaticMarkup(wrap('vi', <ProjectShortcutsDialog open onOpenChange={() => undefined} />));
     expect(typeof enHtml).toBe('string');
     expect(typeof viHtml).toBe('string');
+
+    const enShortcuts = (catalog('en') as { projects: { shortcuts: Record<string, string> } }).projects.shortcuts;
+    const viShortcuts = (catalog('vi') as { projects: { shortcuts: Record<string, string> } }).projects.shortcuts;
+    for (const key of ['assignTask', 'setPriority', 'setStatus'] as const) {
+      expect(enShortcuts[key]?.length).toBeGreaterThan(0);
+      expect(viShortcuts[key]?.length).toBeGreaterThan(0);
+    }
   });
 });
 
@@ -367,6 +382,7 @@ describe('Wave 16B Slice 2: Card & List integration + sub-issue progressbar (#13
       ),
     );
     expect(overDoneHtml).toContain('aria-valuenow="2"');
+    expect(overDoneHtml).toContain('aria-label="2 of 2 sub-issues done (100%)"');
     expect(overDoneHtml).toContain('width:100%');
 
     const noSubIssuesHtml = renderToStaticMarkup(

@@ -67,7 +67,7 @@ export function isImeComposingEvent(
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const INTERACTIVE_ENTER_TAGS = new Set(['BUTTON', 'A', 'SUMMARY']);
 const OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="dialog-content"]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="dialog-content"], [data-testid="task-inline-title-form"]';
 
 function asTargetLike(target: EventTarget | ShortcutTargetLike | null): ShortcutTargetLike | null {
   if (!target || typeof target !== 'object') return null;
@@ -209,7 +209,9 @@ export function useProjectBoardShortcuts({
       if (event.defaultPrevented || isImeComposingEvent(event)) return;
       const hasOpenOverlay =
         typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"]') !== null;
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [data-slot="popover-content"]',
+        ) !== null;
       const action = resolveProjectBoardShortcutAction(event, {
         shortcutsDialogOpen,
         hasOpenOverlay,
