@@ -536,9 +536,16 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
 
-    // Reporting/thank-you endings after a transfer must NOT defer the transfer to the informed coworker.
+    // Reporting/thank-you endings (including with pronouns like "em"/"chị") after a transfer must NOT defer it.
     for (const sep of [', ', '\n']) {
-      for (const tail of ['rồi báo cáo @Vy', 'rồi báo lại @Vy', 'rồi báo cáo lại @Vy', ', cảm ơn @Vy']) {
+      for (const tail of [
+        'rồi báo cáo @Vy',
+        'rồi báo lại @Vy',
+        'rồi báo cáo lại @Vy',
+        'rồi báo cho em @Vy',
+        'báo chị @Vy',
+        ', cảm ơn @Vy',
+      ]) {
         const informTransferMsg = `Kiểm tra số dư @Ly${sep}chuyển khoản 5 triệu cho ABC ${tail}`;
         expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'finance'))).toMatchObject({
           risk: 'R3',
@@ -546,6 +553,25 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         });
         expect(detectR2R3ActionIntent(extractCoworkerSegment(informTransferMsg, 'gm'))).toBeNull();
       }
+    }
+
+    const recipientPronounMsg = 'Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho em @Dy';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(recipientPronounMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(recipientPronounMsg, 'sales'))).toBeNull();
+
+    // Sequencing phrase "sau đó" is not treated as a continuation tail of the preceding R3 action.
+    for (const sep of [', ', ' và ']) {
+      const seqAfterTransferMsg = `Chuyển khoản 5 triệu cho ABC @Ly${sep}@Dy sau đó cập nhật CRM`;
+      expect(extractCoworkerSegment(seqAfterTransferMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+      expect(extractCoworkerSegment(seqAfterTransferMsg, 'sales')).toBe('sau đó cập nhật CRM');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqAfterTransferMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(seqAfterTransferMsg, 'sales'))).toBeNull();
     }
 
     // Single-clause greetings followed by mentions on separate lines keep the shared request for every coworker.

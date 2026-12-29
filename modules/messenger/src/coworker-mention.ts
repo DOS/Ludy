@@ -307,16 +307,16 @@ const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
 const GREETING_OR_PREFACE_LEAD_NFC_RE =
   /^(?:(?:chào|chao|alo|hi|hello|hey)(?:\s+(?:team|mọi người|moi nguoi|anh|chị|em|các bạn|cac ban))?|(?:nhờ|nho|team|mọi người|moi nguoi)(?:\s+(?:anh|chị|em|các bạn|cac ban))?)(?!\p{L})[,!.:;\s]*/iu;
-const ENDS_WITH_RECIPIENT_OR_CC_RE =
-  /\b(?:cc|bcc|fyi|cho|voi|gui|bao|nhan|hoi|to|for|with|notify|tell|ask|copy)\s*$/i;
+const ENDS_WITH_RECIPIENT_OR_CC_NFC_RE =
+  /(?<!\p{L})(?:cc|bcc|fyi|cho|với|voi|gửi|gui|báo|bao|nhắn|nhan|hỏi|hoi|to|for|with|notify|tell|ask|copy)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*$/iu;
 const NOUN_OBJECT_LEAD_RE =
   /^(?:cac|nhung|moi|tat ca|toan bo|giao dich|danh sach|so|tinh hinh|chi tiet|ve|phan|du lieu|thong tin|ket qua|all|the|our|my|this|these|those|every|any|recent)\b/i;
 const POLITE_LEAD_IN_RE =
   /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
 const GREETING_OPENING_NFC_RE =
   /^(?:chào|chao|alo|hi|hello|hey|good morning|good afternoon|good evening|dear)(?!\p{L})/iu;
-const NON_DEFERRABLE_TAIL_RE =
-  /^(?:(?:bao|bao cao|thong bao|nhan|gui)(?:\s+(?:lai|cho|voi)){0,2}|cam on|thanks|thank you|xin y kien|tham khao|gui tham khao|fyi|cc|bcc)\s*[.!,\s]*$/i;
+const NON_DEFERRABLE_TAIL_NFC_RE =
+  /^(?:(?:báo|báo cáo|thông báo|nhắn|gửi)(?:\s+(?:lại|cho|với)){0,2}|cảm ơn|thanks|thank you|xin ý kiến|tham khảo|gửi tham khảo|fyi|cc|bcc)(?:\s+(?:em|anh|chị|bạn|sếp|team))?\s*[.!,\s]*$/iu;
 const POLITE_TAIL_NFC_TOKEN_SET = new Set([
   'nhé',
   'nhe',
@@ -370,7 +370,7 @@ function actionIntentRank(intent: CoworkerActionIntent | null): number {
 }
 
 const CONTINUATION_TAIL_NFC_RE =
-  /^(?:ngay|gấp|sớm|luôn|hôm nay|trước|sau|cho|bằng|qua|tại|vào(?!\s+sổ\b)|từ|của|nhưng|chỉ|nếu|khi|sau khi|trước khi|to|for|but|only|if|after|before|unless)(?!\p{L})|^\d/iu;
+  /^(?:ngay|gấp|sớm|luôn|hôm nay|trước(?!\s+tiên(?!\p{L}))|sau(?!\s+đó(?!\p{L}))|cho|bằng|qua|tại|vào(?!\s+sổ(?!\p{L}))|từ(?!\s+chối(?!\p{L}))|của|nhưng|chỉ|nếu|khi|sau khi|trước khi|to|for|but|only|if|after|before|unless)(?!\p{L})|^\d/iu;
 
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
@@ -437,18 +437,21 @@ function isTrivialOrClosingRemark(cleaned: string): boolean {
 }
 
 function endsWithNonInstructionClause(cleanedBetween: string): boolean {
-  const norm = stripDiacritics(cleanedBetween)
+  // Collapse digit separators on NFC text so formatted amounts (5.000.000đ, 5,000,000) stay intact
+  // and the pronoun "chị" stays distinct from the verb "chi".
+  const nfcCollapsed = cleanedBetween
+    .normalize('NFC')
     .replace(/(\d)[.,:](?=\d)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  if (ENDS_WITH_RECIPIENT_OR_CC_RE.test(norm)) return true;
-  const parts = norm
-    .split(CLAUSE_SPLIT_RE)
+  if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed)) return true;
+  const parts = nfcCollapsed
+    .split(/[.!?;:,\n]+|(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|và|then|and then|after that|afterwards|and)(?!\p{L})/iu)
     .map((p) => p.replace(/\s+/g, ' ').trim())
     .filter((p) => p.length > 0);
   if (parts.length > 1) {
     const last = parts[parts.length - 1]!;
-    if (NON_DEFERRABLE_TAIL_RE.test(last) || ENDS_WITH_RECIPIENT_OR_CC_RE.test(last)) return true;
+    if (NON_DEFERRABLE_TAIL_NFC_RE.test(last) || ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(last)) return true;
   }
   return false;
 }
