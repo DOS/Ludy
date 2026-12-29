@@ -328,9 +328,63 @@ function wrapBase64(bytes: Uint8Array): string {
   return lines.join('\r\n');
 }
 
+const MAX_ATTACHMENT_FILENAME_CHARS = 200;
+const MAX_FILENAME_EXTENSION_CHARS = 16;
+
+/** Shortens `value` to at most `max` UTF-16 units without cutting a surrogate pair in half. */
+function cutAtCodePoint(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const last = value.charCodeAt(max - 1);
+  return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
+/** One-line file name in composed form (macOS hands out decomposed accents), cut before its extension when too long. */
 function sanitizeAttachmentFilename(name: string): string {
-  const stripped = name.replace(/[\r\n\0"\\]/g, '_').trim();
-  return (stripped || 'attachment.bin').slice(0, 200);
+  // oxlint-disable-next-line no-control-regex
+  const stripped = name.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f"\\]/g, '_').trim();
+  if (stripped.length <= MAX_ATTACHMENT_FILENAME_CHARS) return stripped || 'attachment.bin';
+  const dot = stripped.lastIndexOf('.');
+  const extension = dot > 0 && stripped.length - dot <= MAX_FILENAME_EXTENSION_CHARS ? stripped.slice(dot) : '';
+  const stem = extension ? stripped.slice(0, dot) : stripped;
+  return `${cutAtCodePoint(stem, MAX_ATTACHMENT_FILENAME_CHARS - extension.length)}${extension}`;
+}
+
+/** Percent-encodes one character for an RFC 2231 extended parameter value. */
+function encodeExtendedChar(ch: string): string {
+  if (/^[A-Za-z0-9._-]$/.test(ch)) return ch;
+  let out = '';
+  for (const byte of Buffer.from(ch, 'utf8')) out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  return out;
+}
+
+/**
+ * `Content-Type` and `Content-Disposition` lines of a file part. Header bytes must be ASCII, so any other name goes as
+ * RFC 2231 `filename*` (in numbered sections when long, never split inside a character) and, for older mail apps, as
+ * RFC 2047 encoded words in the `Content-Type` name.
+ */
+function buildFilePartHeaders(contentType: string, disposition: 'attachment' | 'inline', filename: string): string {
+  const safeType = sanitizeContentType(contentType);
+  const safeName = sanitizeAttachmentFilename(filename);
+  if (/^[\x20-\x7e]*$/.test(safeName)) {
+    return `Content-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: ${disposition}; filename="${safeName}"`;
+  }
+
+  const sections: string[] = [];
+  let current = '';
+  for (const ch of safeName) {
+    const encoded = encodeExtendedChar(ch);
+    if (current && current.length + encoded.length > 50) {
+      sections.push(current);
+      current = '';
+    }
+    current += encoded;
+  }
+  sections.push(current);
+  const filenameParams =
+    sections.length === 1
+      ? `;\r\n filename*=UTF-8''${current}`
+      : sections.map((section, i) => `;\r\n filename*${i}*=${i === 0 ? "UTF-8''" : ''}${section}`).join('');
+  return `Content-Type: ${safeType};\r\n name="${encodeHeaderWords(safeName)}"\r\nContent-Disposition: ${disposition}${filenameParams}`;
 }
 
 function sanitizeContentType(ct: string): string {
@@ -480,10 +534,8 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
       `--${relBoundary}\r\n${bodySection.contentTypeHeader}\r\n\r\n${bodySection.body}`,
     ];
     for (const { att, safeCid } of inlineAttachments) {
-      const safeName = sanitizeAttachmentFilename(att.filename);
-      const safeType = sanitizeContentType(att.contentType);
       relParts.push(
-        `--${relBoundary}\r\nContent-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: inline; filename="${safeName}"\r\nContent-ID: ${safeCid}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
+        `--${relBoundary}\r\n${buildFilePartHeaders(att.contentType, 'inline', att.filename)}\r\nContent-ID: ${safeCid}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
       );
     }
     relParts.push(`--${relBoundary}--`);
@@ -508,13 +560,11 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
     `--${mixedBoundary}\r\n${bodySection.contentTypeHeader}\r\n\r\n${bodySection.body}`,
   ];
   for (const att of regularAttachments) {
-    const safeName = sanitizeAttachmentFilename(att.filename);
-    const safeType = sanitizeContentType(att.contentType);
     const disposition = att.isInline === true ? 'inline' : 'attachment';
     const safeCid = sanitizeContentId(att.contentId);
     const cidLine = safeCid ? `\r\nContent-ID: ${safeCid}` : '';
     mixedParts.push(
-      `--${mixedBoundary}\r\nContent-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: ${disposition}; filename="${safeName}"${cidLine}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
+      `--${mixedBoundary}\r\n${buildFilePartHeaders(att.contentType, disposition, att.filename)}${cidLine}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
     );
   }
   mixedParts.push(`--${mixedBoundary}--`);
