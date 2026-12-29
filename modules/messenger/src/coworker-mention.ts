@@ -373,8 +373,11 @@ const MODIFIER_ONLY_TAIL_NFC_RE =
   /^(?:(?:trong|vào lúc|trước|sau)\s+)?(?:ngay|gấp|sớm|luôn|hôm nay|ngày mai|chiều nay|sáng nay|tối nay|\d{1,2}(?::\d{2}|h\d{0,2}| giờ)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+(?:[.,]\d+)*(?:\s*(?:đ|vnd|usd|triệu|nghìn|ngàn|tỷ|k|m))?(?:\s+cho\s+[^\n,;]+)?)(?:\s+(?:nhé|nha|ạ|với|em|anh|chị|bạn|giúp|please|pls))?[.!?\s]*$/iu;
 const RESTRICTED_TAIL_NFC_RE =
   /^(?:nhưng(?:\s+chỉ)?|chỉ\s+(?:sau khi|khi)|trừ khi|(?:đợi|chờ)(?:\s+(?:tôi|sếp|anh|chị|em|người))?\s+duyệt|but|only\s+(?:after|if)|unless)(?!\p{L})/iu;
-const SEQ_CONNECTOR_NFC_RE =
-  /(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|và|then|and then|after that|afterwards|and)(?!\p{L})/iu;
+const STRICT_SEQ_CONNECTOR_NFC_RE =
+  /(?<!\p{L})(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})/iu;
+const COORD_CONJ_NFC_RE = /(?<!\p{L})(?:và|and)(?!\p{L})/iu;
+const NOTIFY_HANDOFF_VERB_NFC_RE =
+  /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 function isContinuationTail(text: string): boolean {
   if (detectR2R3ActionIntent(text) !== null) return false;
@@ -416,15 +419,11 @@ function isGreetingOrBareVerb(text: string): boolean {
 const COND_WORD_RE = /(?<!\p{L})(?:thì|thi|then|nếu|neu|if)(?!\p{L})/iu;
 
 function stripLeadingContinuation(rawBetween: string): { rest: string; leadMod: string } {
-  const semiIdx = rawBetween.indexOf(';');
-  const nlIdx = rawBetween.indexOf('\n');
-  let breakIdx = -1;
-  if (semiIdx !== -1 && nlIdx !== -1) breakIdx = Math.min(semiIdx, nlIdx);
-  else if (semiIdx !== -1) breakIdx = semiIdx;
-  else if (nlIdx !== -1) breakIdx = nlIdx;
+  const breakMatch = rawBetween.match(/[;\n,]|[.!?](?=\s|$)/);
+  const breakIdx = breakMatch?.index ?? -1;
   if (breakIdx > 0) {
     const candidate = cleanSegmentText(rawBetween.slice(0, breakIdx));
-    if (candidate.length > 0 && isContinuationTail(candidate)) {
+    if (candidate.length > 0 && (isContinuationTail(candidate) || isTrivialOrClosingRemark(candidate))) {
       return { rest: rawBetween.slice(breakIdx), leadMod: candidate };
     }
   }
@@ -452,10 +451,15 @@ function endsWithNonInstructionClause(cleanedBetween: string): boolean {
     .replace(/\s+/g, ' ')
     .trim();
   if (ENDS_WITH_RECIPIENT_OR_CC_NFC_RE.test(nfcCollapsed)) return true;
-  // Fail closed when a sequencing connector ("rồi", "sau đó", "và", "then", "and") precedes a trailing part
+  // Fail closed when a strict sequencing connector ("rồi", "sau đó", "then") precedes a trailing part
   // that is not itself a full instruction (e.g. "rồi nhắc @Dy", "rồi tag @Dy", "rồi bàn giao @Dy").
-  const seqParts = nfcCollapsed.split(SEQ_CONNECTOR_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
+  const seqParts = nfcCollapsed.split(STRICT_SEQ_CONNECTOR_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
   if (seqParts.length > 1 && !isLeadingInstruction(seqParts[seqParts.length - 1]!)) {
+    return true;
+  }
+  // For "và"/"and", only block on notify/handoff verbs so noun lists like "cho An và Bình @Ly" still defer.
+  const conjParts = nfcCollapsed.split(COORD_CONJ_NFC_RE).map((p) => p.trim()).filter((p) => p.length > 0);
+  if (conjParts.length > 1 && NOTIFY_HANDOFF_VERB_NFC_RE.test(conjParts[conjParts.length - 1]!)) {
     return true;
   }
   const parts = nfcCollapsed
@@ -521,8 +525,7 @@ export function extractCoworkerSegment(
       visited.push(curEnd);
 
       const rawBetweenFull = nfc.slice(allSpans[curEnd]!.end, allSpans[curEnd + 1]!.start);
-      const { rest: rawBetween } =
-        curEnd === fromEndIdx ? { rest: rawBetweenFull } : stripLeadingContinuation(rawBetweenFull);
+      const { rest: rawBetween } = stripLeadingContinuation(rawBetweenFull);
       const cleanedBetween = cleanSegmentText(rawBetween).replace(/^[.!?,:\s]+/, '').trim();
       const startsWithHardBreak = /^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawBetween);
       const startsWithComma = /^\s*,/.test(rawBetween);
@@ -584,8 +587,11 @@ export function extractCoworkerSegment(
     const leadingIsAction = hasLeading && isLeadingInstruction(leadingText);
     const leadingIsNonGreeting =
       hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
-    // Treat non-action text on a preceding line (e.g. "Doanh thu tuần này giảm.\n@Vy\n@Ly\n...") as shared context.
-    const leadingIsSharedContext = leadingFollowedByNewline && !leadingIsAction;
+    // Treat non-action text on a preceding line or ending in a clause terminator directly before the first
+    // mention (e.g. "Doanh thu tuần này giảm.\n@Vy\n@Ly\n...", "Hóa đơn ABC đến hạn hôm nay. @Ly và @Vy ...")
+    // as shared context so it never splits the shared instruction across coworkers.
+    const leadingIsSharedContext =
+      !leadingIsAction && (leadingFollowedByNewline || (groupStartIdx === 0 && /[.!?:,]$/.test(rawLeading)));
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     let groupEndIdx = groupStartIdx;
@@ -626,7 +632,7 @@ export function extractCoworkerSegment(
     const nextSpan = allSpans[groupEndIdx + 1];
     const rawTrailingFull = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
     const { rest: rawTrailing, leadMod } =
-      hadDeferredLeading && nextSpan ? stripLeadingContinuation(rawTrailingFull) : { rest: rawTrailingFull, leadMod: '' };
+      hasLeading && nextSpan ? stripLeadingContinuation(rawTrailingFull) : { rest: rawTrailingFull, leadMod: '' };
     let trailingText = cleanSegmentText(rawTrailing);
     let hasTrailing = !isTrivialTrailingText(trailingText);
     const effectiveLeading = leadMod.length > 0 ? `${leadingText}; ${leadMod}` : leadingText;

@@ -722,5 +722,53 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       });
       expect(detectR2R3ActionIntent(extractCoworkerSegment(seqHandoffMsg, 'sales'))).toBeNull();
     }
+
+    // Short tail ("nhé" / "ngay") on the first suffix mention or mid-chain still defers accurately.
+    for (const tail of ['nhé', 'ngay']) {
+      const firstSuffixTailMsg = `Tóm tắt doanh thu @Vy ${tail}; chuyển khoản 5 triệu @Ly`;
+      expect(extractCoworkerSegment(firstSuffixTailMsg, 'gm')).toBe(`Tóm tắt doanh thu; ${tail}`);
+      expect(extractCoworkerSegment(firstSuffixTailMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(firstSuffixTailMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(firstSuffixTailMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    const midChainPoliteMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly nhé; gửi báo giá @Dy';
+    expect(extractCoworkerSegment(midChainPoliteMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(midChainPoliteMsg, 'finance')).toBe('chuyển khoản 5 triệu; nhé');
+    expect(extractCoworkerSegment(midChainPoliteMsg, 'sales')).toBe('gửi báo giá');
+
+    // Same-line context sentence ending in '.' keeps shared R2/R3 instructions on every coworker.
+    const sameLineContextR3Msg = 'Hóa đơn ABC đến hạn hôm nay. @Ly và @Vy chuyển khoản 5 triệu';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameLineContextR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameLineContextR3Msg, 'gm'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const sameLineContextR2Msg = 'Khách ABC đã ký hợp đồng. @Ly và @Dy gửi email cảm ơn';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameLineContextR2Msg, 'finance'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(sameLineContextR2Msg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Noun conjunction ("cho An và Bình") still defers as part of the transfer instruction.
+    const nounConjSuffixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu cho An và Bình @Ly';
+    expect(extractCoworkerSegment(nounConjSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(nounConjSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu cho An và Bình');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(nounConjSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(nounConjSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
