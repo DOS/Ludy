@@ -134,6 +134,8 @@ export async function runAutomationFlowAiJob(
 
   if (preflight.confidentialBlocked) {
     outcome = degrade('CONFIDENTIAL_AI_BLOCKED');
+  } else if (preflight.autoDraftBlocked) {
+    outcome = degrade('AUTO_DRAFT_OFF');
   } else if (preflight.entitlementBlocked) {
     outcome = degrade('COWORKER_NOT_ENTITLED');
   } else if (preflight.killSwitchBlocked) {
@@ -212,6 +214,7 @@ export async function runAutomationFlowAiJob(
       errorCode: outcome.errorCode,
       stopRun: outcome.stopRun,
       confidential: preflight.confidentialBlocked === true,
+      claimStartedAt: preflight.claimStartedAt,
     },
     { actor: ACTOR, orgId: job.orgId },
   );

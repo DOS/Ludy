@@ -527,6 +527,7 @@ export const KERNEL_ERROR_CODES = [
   'GIFT_CARD_RESTORE_FAILED',
   'GIFT_CARD_STATE_CHANGED',
   'GIFT_CARD_RECIPIENT_CHANGED',
+  'REMINDER_RECIPIENT_CHANGED',
   'GIFT_CARD_STILL_APPLIED',
   'GIFT_CARD_VOIDED',
   // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
