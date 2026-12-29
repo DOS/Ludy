@@ -1414,5 +1414,34 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(xinChaoMsg, 'sales').classificationText)).toBeNull();
+
+    // Commas inside decimal/thousands amounts after a mention must NOT be treated as clause breaks.
+    for (const amount of ['5,5 triệu', '5,000,000']) {
+      const amountAfterMentionMsg = `Chuyển khoản cho ABC @Ly ${amount}; @Dy gửi báo giá`;
+      expect(extractCoworkerSegment(amountAfterMentionMsg, 'finance')).toBe(`Chuyển khoản cho ABC; ${amount}`);
+      expect(extractCoworkerSegment(amountAfterMentionMsg, 'sales')).toBe('gửi báo giá');
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(amountAfterMentionMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+
+    // Splitting a money verb with a mention must NOT downgrade R3/money to R2/outbound when an outbound action follows.
+    for (const splitMoneyOutboundMsg of [
+      'Chuyển @Ly khoản 5 triệu cho ABC rồi gửi email báo họ; @Dy tư vấn khách XYZ',
+      'Chi @Ly tiền cho NCC rồi gửi email báo họ; @Dy tư vấn khách XYZ',
+    ]) {
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(splitMoneyOutboundMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(splitMoneyOutboundMsg, 'sales').classificationText),
+      ).toBeNull();
+    }
   });
 });

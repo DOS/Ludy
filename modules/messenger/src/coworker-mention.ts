@@ -574,7 +574,7 @@ function stripLeadingContinuation(
   rawBetween: string,
   allowQualifier = false,
 ): { rest: string; leadMod: string } {
-  const breakMatch = rawBetween.match(/[;\n,]|[.!?](?=\s|$)/);
+  const breakMatch = rawBetween.match(/[;\n]|(?<!\d),|,(?!\d)|[.!?](?=\s|$)/);
   const breakIdx = breakMatch?.index ?? -1;
   if (breakIdx > 0) {
     const candidate = cleanSegmentText(rawBetween.slice(0, breakIdx));
@@ -928,18 +928,20 @@ export function extractCoworkerSegmentInfo(
           /^(?:(?:cac|nhung|moi|tat ca|toan bo)\s+)?(?:giao dich|khoan|phieu|hoa don)\b/i.test(
             stripDiacritics(trailingText).trim(),
           );
-        const chosen =
-          isSplitReadVerbObject ||
-          actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >
-            actionIntentRank(detectR2R3ActionIntent(semiJoined))
-            ? spaceJoined
-            : semiJoined;
+        const spaceRank = actionIntentRank(detectR2R3ActionIntent(spaceJoined));
+        const semiRank = actionIntentRank(detectR2R3ActionIntent(semiJoined));
+        const chosen = isSplitReadVerbObject || spaceRank > semiRank ? spaceJoined : semiJoined;
         segments.push(chosen);
         const omitForClassification = leadingIsCompletedContext;
         // For R2/R3 intent gating, only space-join a bare read verb with an explicit noun phrase
-        // (e.g. "các giao dịch chuyển khoản"); conditional/mixed risky tails always keep '; '.
+        // (e.g. "các giao dịch chuyển khoản"); otherwise pick whichever join has the higher risk rank
+        // (ties go to '; ') so a split money verb like "Chuyển @Ly khoản 5 triệu ... rồi gửi email" stays R3.
         const chosenForClassification =
-          trailingHasRisk && !(isSplitReadVerbObject && isExplicitNounPhrase) ? semiJoined : chosen;
+          trailingHasRisk && !(isSplitReadVerbObject && isExplicitNounPhrase)
+            ? spaceRank > semiRank
+              ? spaceJoined
+              : semiJoined
+            : chosen;
         classificationSegments.push(omitForClassification ? trailingText : chosenForClassification);
       } else if (hasLeading) {
         segments.push(effectiveLeading);
