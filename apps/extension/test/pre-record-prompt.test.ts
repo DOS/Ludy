@@ -363,11 +363,49 @@ describe('pre-record-prompt Closed Shadow DOM, idempotency, and permission gatin
     expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
     expect(dom.sentMessages.at(-1)).toEqual({ type: 'pre-record-prompt:dismiss' });
 
-    // Expected callKey mismatch does not unmount a newer call prompt.
+    // Close button (x) dismisses cleanly too.
     expect(mountPreRecordPromptInTab(config)).toBe(true);
-    expect(unmountPreRecordPromptInTab('zoom:other-call')).toBe(true);
+    const hostClose = dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)!;
+    dom.findByRole(hostClose, 'close')!.dispatch('click');
+    expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
+    expect(dom.sentMessages.at(-1)).toEqual({ type: 'pre-record-prompt:dismiss' });
+
+    // UNAUTHORIZED reply from open-popup unmounts instead of showing fallback guidance.
+    expect(mountPreRecordPromptInTab(config)).toBe(true);
+    const hostUnauth = dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)!;
+    const origSendReply = dom.sentMessages.length;
+    openOpened = false;
+    // Override response via runtime message spy for this click.
+    const prevSend = (globalThis as unknown as { chrome: { runtime: { sendMessage: (m: unknown) => Promise<unknown> } } }).chrome.runtime.sendMessage;
+    (globalThis as unknown as { chrome: { runtime: { sendMessage: (m: unknown) => Promise<unknown> } } }).chrome.runtime.sendMessage = async () => ({
+      ok: false,
+      opened: false,
+      code: 'UNAUTHORIZED',
+    });
+    dom.findByRole(hostUnauth, 'start')!.dispatch('click');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    (globalThis as unknown as { chrome: { runtime: { sendMessage: (m: unknown) => Promise<unknown> } } }).chrome.runtime.sendMessage = prevSend;
+    expect(dom.sentMessages.length).toBe(origSendReply);
+    expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
+
+    // Runtime unmount message ignores mismatched callKey and honors matching callKey.
+    expect(mountPreRecordPromptInTab(config)).toBe(true);
+    dom.emitRuntimeMessage({ type: 'pre-record-prompt:unmount', callKey: 'zoom:other-call' });
     expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeDefined();
-    expect(unmountPreRecordPromptInTab(config.callKey)).toBe(true);
+    dom.emitRuntimeMessage({ type: 'pre-record-prompt:unmount', callKey: config.callKey });
+    expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
+
+    // Remounting with a different callKey replaces the old host cleanly.
+    expect(mountPreRecordPromptInTab(config)).toBe(true);
+    const configB = buildPreRecordPromptConfig({
+      detected: { platform: 'zoom', roomCode: '999999999', url: 'https://zoom.us/wc/join/999999999' },
+      strings: ENGLISH,
+    });
+    expect(mountPreRecordPromptInTab(configB)).toBe(true);
+    expect(dom.runtimeListeners).toHaveLength(1);
+    expect(unmountPreRecordPromptInTab('google_meet:abc-defg-hij')).toBe(true);
+    expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeDefined();
+    expect(unmountPreRecordPromptInTab(configB.callKey)).toBe(true);
     expect(dom.byId.get(PRE_RECORD_PROMPT_HOST_ID)).toBeUndefined();
   });
 
@@ -542,6 +580,7 @@ describe('background.ts pre-record prompt lifecycle and trust boundary (#13814)'
       cb({ [PRE_RECORD_PROMPT_ENABLED_KEY]: { oldValue: true, newValue: false } }, 'local');
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sendTabMessage).toHaveBeenCalledWith(42, { type: 'pre-record-prompt:unmount' });
 
     // Closing the tab clears its dismissed session entries.
     for (const cb of tabRemovedListeners) cb(42);

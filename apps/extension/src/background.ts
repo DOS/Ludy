@@ -329,12 +329,12 @@ function preRecordPromptApis(): PreRecordPromptHostApis {
   };
 }
 
-async function unmountPreRecordPrompts(tabIdOverride?: number): Promise<void> {
+async function unmountPreRecordPrompts(tabIdOverride?: number, forceTabId = false): Promise<void> {
   preRecordPromptGen += 1;
   const targets = new Set<number>();
   const override = validTabId(tabIdOverride);
   if (override !== undefined) {
-    if (promptedTabIds.has(override)) targets.add(override);
+    if (forceTabId || promptedTabIds.has(override)) targets.add(override);
     promptedTabIds.delete(override);
   } else {
     for (const id of promptedTabIds) targets.add(id);
@@ -349,24 +349,29 @@ async function syncPreRecordPromptForTab(
   tab: chrome.tabs.Tab | undefined,
   baseGen: number,
   seq: number,
+  titleOnly = false,
 ): Promise<void> {
   const detected = detectActiveMeetingTab(tab);
   const tabId = validTabId(readOwnProp(tab, 'id'));
   if (!detected || tabId === undefined) return;
+  if (titleOnly && promptedTabIds.has(tabId)) return;
+  const promptGen = preRecordPromptGen;
+  const isStale = (): boolean =>
+    promptGen !== preRecordPromptGen || baseGen !== badgeGeneration || seq !== liveRefreshSeq || stopInFlight !== null;
   const enabled = await loadPreRecordPromptEnabled(chrome.storage.local);
-  if (!enabled || baseGen !== badgeGeneration || seq !== liveRefreshSeq) {
+  if (!enabled || isStale()) {
     if (!enabled) await unmountPreRecordPrompts();
     return;
   }
   const callKey = preRecordCallSessionKey(detected);
-  const dismissed = await isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback);
-  if (dismissed || baseGen !== badgeGeneration || seq !== liveRefreshSeq) {
+  const [dismissed, preMountRecBag] = await Promise.all([
+    isPreRecordPromptDismissed(chrome.storage?.session, tabId, callKey, preRecordDismissedFallback),
+    chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+  ]);
+  if (dismissed || isStale() || readStoredRecording(readStorageProp(preMountRecBag, RECORDING_KEY))) {
     if (dismissed && promptedTabIds.has(tabId)) await unmountPreRecordPrompts(tabId);
     return;
   }
-  const promptGen = preRecordPromptGen;
-  const isStale = (): boolean =>
-    promptGen !== preRecordPromptGen || baseGen !== badgeGeneration || seq !== liveRefreshSeq || stopInFlight !== null;
   const config = buildPreRecordPromptConfig({ detected, strings: T });
   const apis = preRecordPromptApis();
   const mounted = await mountPreRecordPromptIfPermitted(tabId, detected.url, config, apis);
@@ -921,7 +926,7 @@ async function setBadge(state: RecordingState | null, elapsedMs?: number): Promi
   ]);
 }
 
-async function refreshLiveMeetingBadge(): Promise<void> {
+async function refreshLiveMeetingBadge(opts?: { titleOnly?: boolean }): Promise<void> {
   if (typeof chrome.tabs?.query !== 'function' || typeof chrome.action?.setBadgeText !== 'function') return;
   const baseGen = badgeGeneration;
   const seq = ++liveRefreshSeq;
@@ -993,7 +998,7 @@ async function refreshLiveMeetingBadge(): Promise<void> {
           }),
         ),
       ]);
-      void syncPreRecordPromptForTab(tabs[0], baseGen, seq).catch(() => undefined);
+      void syncPreRecordPromptForTab(tabs[0], baseGen, seq, opts?.titleOnly === true).catch(() => undefined);
     } else {
       await Promise.all([
         safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '' })),
@@ -1979,7 +1984,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
         readActiveAccount(state) === null ||
         readStoredRecording(readStorageProp(recBag, RECORDING_KEY))
       ) {
-        await unmountPreRecordPrompts(senderTabId);
+        await unmountPreRecordPrompts(senderTabId, true);
         return { ok: false, opened: false, code: 'UNAUTHORIZED' };
       }
       // Never start recording directly from a tab message; only open the popup for normal consentful capture.
@@ -2132,7 +2137,8 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
     void unmountPreRecordPrompts(tabId);
   }
   if (tab?.active !== false && (changeInfo.url !== undefined || changeInfo.status === 'complete' || changeInfo.title !== undefined)) {
-    void refreshLiveMeetingBadge();
+    const titleOnly = changeInfo.url === undefined && changeInfo.status !== 'complete';
+    void refreshLiveMeetingBadge({ titleOnly });
   }
   if (
     (changeInfo.status === 'complete' || changeInfo.url !== undefined) &&

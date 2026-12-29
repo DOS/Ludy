@@ -470,9 +470,8 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
       if (unmounted) return;
       busy = false;
       startBtn.disabled = false;
-      const opened =
-        typeof reply === 'object' && reply !== null && (reply as { opened?: unknown }).opened === true;
-      if (opened) {
+      const replyObj = typeof reply === 'object' && reply !== null ? (reply as { opened?: unknown; code?: unknown }) : null;
+      if (replyObj?.opened === true || replyObj?.code === 'UNAUTHORIZED') {
         unmount();
         return;
       }
@@ -481,9 +480,17 @@ export function mountPreRecordPromptInTab(config: PreRecordPromptConfig): boolea
     });
   };
 
+  const onRootKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape') {
+      ev.stopPropagation();
+      onDismiss();
+    }
+  };
+
   closeBtn.addEventListener('click', onDismiss);
   dismissBtn.addEventListener('click', onDismiss);
   startBtn.addEventListener('click', onStart);
+  root.addEventListener('keydown', onRootKeyDown);
 
   const onRuntimeMessage = (raw: unknown): undefined => {
     if (unmounted || !raw || typeof raw !== 'object') return undefined;

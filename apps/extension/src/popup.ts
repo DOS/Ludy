@@ -2792,7 +2792,10 @@ async function meetingsView(
   // On by default: shows a dismissible pre-record prompt when Google Meet, Zoom, or Teams opens.
   const preRecordPrompt = h('input', { type: 'checkbox', id: 'pre-record-prompt', checked: preRecordPromptEnabled });
   preRecordPrompt.addEventListener('change', () => {
-    void savePreRecordPromptEnabled(area, preRecordPrompt.checked).catch(() => undefined);
+    const next = preRecordPrompt.checked;
+    void savePreRecordPromptEnabled(area, next).catch(() => {
+      preRecordPrompt.checked = !next;
+    });
   });
 
   // Hidden by default for standard orgs (1-click recording, owner decision 2026-12-18 #9906). Revealed fail-closed
