@@ -1346,6 +1346,7 @@ export const flowPreparePaymentReminder = defineCommand({
     lead: z.string().max(PAYMENT_REMINDER_TEXT_MAX).optional(),
     closing: z.string().max(PAYMENT_REMINDER_TEXT_MAX).optional(),
     payToId: zId.nullable().optional(),
+    expectedRecipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(320)).optional(),
     aiLead: z.boolean().optional(),
     aiClosing: z.boolean().optional(),
   }),
@@ -1378,6 +1379,16 @@ export const flowPreparePaymentReminder = defineCommand({
       );
     }
     const expectedRecipientEmail = recipientEmail.toLowerCase();
+    if (
+      input.expectedRecipientEmail !== undefined &&
+      input.expectedRecipientEmail !== expectedRecipientEmail
+    ) {
+      throw new DomainError(
+        'REMINDER_RECIPIENT_CHANGED',
+        409,
+        'Địa chỉ email của khách hàng đã thay đổi kể từ lúc tạo đề xuất; hãy tạo lại đề xuất mới trước khi duyệt gửi',
+      );
+    }
 
     const locale = await orgLocale(ctx);
     // Proposal-approved reminders execute asynchronously via the outbox mail worker; keep channel on email.

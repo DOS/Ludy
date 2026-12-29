@@ -430,8 +430,8 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
         `INSERT INTO ludy_projects.project (
            org_id, id, name, visibility, owner_user_id, created_by, budget_amount, budget_currency, cost_alert_tier
          ) VALUES
-           ($1, $2, 'Confidential M&A Project', 'private', $4, $4, '1000000', 'VND', 'warning'),
-           ($1, $3, 'Public Delivery Project', 'org', $4, $4, '1000000', 'VND', 'warning')`,
+           ($1, $2, 'Confidential M&A Project', 'private', $4, $4, '1000000', 'VND', 'warning_80'),
+           ($1, $3, 'Public Delivery Project', 'org', $4, $4, '1000000', 'VND', 'warning_80')`,
         [orgId, privateProjectId, orgProjectId, owner],
       );
       await c.query(
@@ -466,6 +466,8 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
     expect(installedMeeting.status).toBe('draft');
     const meetingPostStep = installedMeeting.steps.find((s) => s.actionType === 'messenger.message.system_post');
     expect(meetingPostStep?.config.channelId).toBeUndefined();
+    const meetingTaskStep = installedMeeting.steps.find((s) => s.actionType === 'projects.flow.create_task');
+    expect(meetingTaskStep?.config.projectId).toBeUndefined();
 
     // 2b. Runtime guard on projects.budget.threshold_crossed -> public vs leaky private vs authorized private channel.
     const makeBudgetFlow = async (name: string, targetChannelId: string): Promise<string> => {
@@ -635,7 +637,86 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
         [orgId, publicChannelId, leakyPrivateChannelId, `%${privateProjectId}%`, `%${privateMeetingId}%`],
       );
       expect(leakedMsgs.rows).toHaveLength(0);
+
+      // Privacy refusals must NOT increment consecutive_fails (avoid pausing valid org-visible alerts).
+      const fails = await c.query<{ consecutive_fails: number }>(
+        `SELECT consecutive_fails FROM ludy_kernel.automation_flow WHERE org_id = $1 AND id = $2`,
+        [orgId, budgetPublicFlowId],
+      );
+      expect(fails.rows[0]!.consecutive_fails).toBe(0);
     });
+
+    // 2d. Non-Messenger leakage guards: private meeting cannot create tasks in an org-wide project or standalone org task.
+    const meetingToOrgProjectFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Private meeting -> org project leak guard',
+        triggerType: 'event',
+        triggerEvent: 'meetings.minutes.published',
+        steps: [
+          {
+            id: 'create_task_org_proj',
+            kind: 'action',
+            actionType: 'projects.flow.create_task',
+            config: {
+              projectId: orgProjectId,
+              title: 'Leaked meeting {{trigger.meeting.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute('kernel.flow.enable', { flowId: meetingToOrgProjectFlow.id }, { orgId, actor: asUser(owner) });
+    const projLeak = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: meetingToOrgProjectFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'meetings.minutes.published',
+        rawPayload: { meetingId: privateMeetingId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(projLeak.status).toBe('failed');
+    expect(projLeak.reasonCode).toBe('PRIVATE_SOURCE_PROJECT_LEAK');
+
+    const meetingToStandaloneTaskFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Private meeting -> standalone task leak guard',
+        triggerType: 'event',
+        triggerEvent: 'meetings.minutes.published',
+        steps: [
+          {
+            id: 'create_standalone_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Leaked standalone {{trigger.meeting.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: meetingToStandaloneTaskFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    const taskLeak = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: meetingToStandaloneTaskFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'meetings.minutes.published',
+        rawPayload: { meetingId: privateMeetingId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(taskLeak.status).toBe('failed');
+    expect(taskLeak.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
 
   it('P1 #3: pins expectedRecipientEmail on payment reminder proposals, warns in inbox, and rejects fail-closed on email mutation', async () => {
@@ -962,7 +1043,7 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
     expect(dupDispatch.status).toBe('waiting_ai');
     expect(dupDispatch.pendingAiStep).toBeUndefined();
 
-    // Age claim past LEASE_SECONDS -> reclaim succeeds.
+    // Age claim past LEASE_SECONDS -> reclaim succeeds and stale owner cannot overwrite newer claim.
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_kernel.automation_flow_step_run
@@ -977,6 +1058,42 @@ suite('Batch 106 Ludy Flows & Finance Payment Reminders P1 blockers (#13631)', (
       { orgId, actor: SYSTEM_AI },
     );
     expect(reclaim.proceed).toBe(true);
+    if (claim1.proceed && reclaim.proceed) {
+      expect(reclaim.claimStartedAt).not.toBe(claim1.claimStartedAt);
+      const staleCommit = await worker.execute<{ resume: boolean }>(
+        'kernel.flow.record_ai_step',
+        {
+          runId: parked2.pendingAiStep!.runId,
+          stepIndex: 0,
+          executionMode: 'ai_executed',
+          status: 'succeeded',
+          taintedOutput: true,
+          outputSummary: { summary: 'Stale worker result' },
+          tokensIn: 10,
+          tokensOut: 5,
+          claimStartedAt: claim1.claimStartedAt,
+        },
+        { orgId, actor: SYSTEM_AI },
+      );
+      expect(staleCommit.resume).toBe(false);
+
+      const freshCommit = await worker.execute<{ resume: boolean }>(
+        'kernel.flow.record_ai_step',
+        {
+          runId: parked2.pendingAiStep!.runId,
+          stepIndex: 0,
+          executionMode: 'ai_executed',
+          status: 'succeeded',
+          taintedOutput: true,
+          outputSummary: { summary: 'Fresh reclaimed result' },
+          tokensIn: 15,
+          tokensOut: 8,
+          claimStartedAt: reclaim.claimStartedAt,
+        },
+        { orgId, actor: SYSTEM_AI },
+      );
+      expect(freshCommit.resume).toBe(true);
+    }
   });
 
   it('P1 #5 & #6: pairs oldest invoice amountDue on multi-invoice customers and aligns foreign invoice currency with book currency', async () => {
