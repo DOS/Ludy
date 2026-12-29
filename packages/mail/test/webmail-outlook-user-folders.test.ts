@@ -193,9 +193,11 @@ describe('Outlook sync of the user own folders (#13844)', () => {
       cursor = batch.nextCursor;
       got.push(...batch.upserts.map((m) => m.providerMessageId));
       expect(failing.deltaReads).toContain('inbox-1');
-      if (pass < 11) expect(got).toEqual(['m-in']);
+      if (pass === 1) expect(got).toEqual(['m-in', 'm-ok']);
+      if (pass < 11) expect(cursor).toContain('m-bad');
     }
     expect(got).toEqual(['m-in', 'm-ok']);
+    expect(cursor).not.toContain('m-bad');
 
     const throttled = fakeGraph({ folders, messages: { 'cust-1': [{ id: 'm-1' }] }, mimeStatus: { 'm-1': 429 } });
     cursor = null;

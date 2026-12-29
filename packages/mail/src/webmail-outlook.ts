@@ -301,6 +301,7 @@ export class LudyMailOutlookConnector {
         if (isPermanentRefusal(res.status)) continue;
         if (res.status < 200 || res.status >= 300) {
           complete = false;
+          console.warn(`[mail-outlook] folder lookup ${wellKnownName} failed (HTTP ${res.status}): user folders wait`);
           continue;
         }
         if (res.data?.id) wellKnownById.set(res.data.id, wellKnownName);
@@ -618,9 +619,12 @@ export class LudyMailOutlookConnector {
         try {
           mimeBytes = await this.getMessageMime(accessToken, item.id);
         } catch (error) {
-          const failed = error instanceof DomainError && error.code === 'MAILBOX_SYNC_FAILED';
-          if (!failed && !(error instanceof EgressError)) throw error;
-          const status = failed ? Number(error.details?.['httpStatus']) : 0;
+          let status = 0;
+          if (error instanceof DomainError && error.code === 'MAILBOX_SYNC_FAILED') {
+            status = Number(error.details?.['httpStatus'] ?? 0);
+          } else if (!(error instanceof EgressError)) {
+            throw error;
+          }
           const attempts = (item.attempts ?? 0) + (status === 429 ? 0 : 1);
           const rest = userPendingItems.slice(1);
           if (isPermanentRefusal(status) || attempts >= MAX_USER_MESSAGE_ATTEMPTS) {
@@ -628,7 +632,8 @@ export class LudyMailOutlookConnector {
             userPendingItems = rest;
             continue;
           }
-          userPendingItems = [{ ...item, attempts }, ...rest];
+          // To the back, so the messages behind it are read first next time.
+          userPendingItems = [...rest, { ...item, attempts }];
           return false;
         }
         if (mimeBytes) {
