@@ -400,6 +400,13 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       nextCursor: 10,
       token: '@Vy',
     });
+    // Ignores inline format markers inside backtick code spans during parity checks.
+    expect(insertMentionInsideFormatMarkers('`**` **@**', 7, 8, 'Vy')).toEqual({
+      nextText: '`**` **@Vy** ',
+      nextCursor: 13,
+      token: '@Vy',
+    });
+    expect(insertMentionInsideFormatMarkers('`**` @**b**', 5, 6, 'Vy')).toBeNull();
     // Respects maxLength.
     expect(insertMentionInsideFormatMarkers('**@**', 2, 3, 'Vy', 6)).toBeNull();
   });

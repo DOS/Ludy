@@ -297,6 +297,10 @@ function countStandaloneMarkerOnLine(lineBefore: string, marker: string): number
   let count = 0;
   let i = 0;
   while (i < lineBefore.length) {
+    if (ch !== '`' && lineBefore[i] === '`') {
+      i = skipInlineCodeSpan(lineBefore, i, null, 0);
+      continue;
+    }
     if (lineBefore[i] === ch) {
       let runEnd = i + 1;
       while (runEnd < lineBefore.length && lineBefore[runEnd] === ch) runEnd += 1;
@@ -321,7 +325,7 @@ export function needsSpaceBeforeMentionTrigger(before: string, after: string): b
   const next = after[0];
   if (last === next && (last === '*' || last === '~' || last === '`')) {
     const trailLen = countTrailingChar(before, last);
-    const leadLen = countLeadingChar(after, next);
+    const leadLen = countLeadingChar(after, last);
     if (trailLen === leadLen) {
       if (last === '`') return false;
       if (last === '*' && trailLen >= 1 && trailLen <= 3) return false;
