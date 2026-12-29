@@ -99,9 +99,87 @@ export function insertMentionAtRange(
   };
 }
 
+export interface ConfirmedTextSegment {
+  text: string;
+  isMention: boolean;
+}
+
+function hasMentionBoundary(text: string, start: number, end: number): boolean {
+  const prev = start > 0 ? (text[start - 1] ?? '') : '';
+  const next = end < text.length ? (text[end] ?? '') : '';
+  if (prev && MENTION_BOUNDARY_RE.test(prev)) return false;
+  if (next && MENTION_BOUNDARY_RE.test(next)) return false;
+  return true;
+}
+
+function containsConfirmedMentionToken(body: string, label: string): boolean {
+  const cleanLabel = label.trim();
+  if (!cleanLabel) return false;
+  const needle = `@${cleanLabel}`;
+  let offset = 0;
+  while (offset <= body.length - needle.length) {
+    const idx = body.indexOf(needle, offset);
+    if (idx < 0) return false;
+    if (hasMentionBoundary(body, idx, idx + needle.length)) return true;
+    offset = idx + 1;
+  }
+  return false;
+}
+
 /**
- * Returns deduped user IDs whose inserted `@name` still appears in `body` (capped at TASK_COMMENT_MENTIONS_MAX),
- * so removing `@Name` from the draft prevents accidental notifications.
+ * Splits a posted task comment into plain text and confirmed `@mention` spans.
+ * Unlike Comms' fallback highlighter, unconfirmed `@word` tokens stay plain text.
+ */
+export function splitConfirmedMentions(
+  body: string,
+  mentionedNames: readonly string[],
+): ConfirmedTextSegment[] {
+  if (!body) return [];
+  const sortedNames = [...new Set(mentionedNames.map((n) => n.trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (sortedNames.length === 0) return [{ text: body, isMention: false }];
+
+  const segments: ConfirmedTextSegment[] = [];
+  let cursor = 0;
+  let i = 0;
+
+  while (i < body.length) {
+    if (body[i] !== '@' || (i > 0 && MENTION_BOUNDARY_RE.test(body[i - 1]!))) {
+      i += 1;
+      continue;
+    }
+
+    let matchLen = 0;
+    for (const name of sortedNames) {
+      const len = 1 + name.length;
+      if (body.startsWith(name, i + 1) && hasMentionBoundary(body, i, i + len)) {
+        matchLen = len;
+        break;
+      }
+    }
+
+    if (matchLen > 0) {
+      if (i > cursor) {
+        segments.push({ text: body.slice(cursor, i), isMention: false });
+      }
+      segments.push({ text: body.slice(i, i + matchLen), isMention: true });
+      i += matchLen;
+      cursor = i;
+    } else {
+      i += 1;
+    }
+  }
+
+  if (cursor < body.length) {
+    segments.push({ text: body.slice(cursor), isMention: false });
+  }
+  return segments;
+}
+
+/**
+ * Returns deduped user IDs whose inserted `@name` still appears in `body` on valid token boundaries
+ * (capped at TASK_COMMENT_MENTIONS_MAX), so removing `@An` while keeping `@Anh` prunes `An`.
  */
 export function pruneMentionedUserIds(
   body: string,
@@ -112,8 +190,7 @@ export function pruneMentionedUserIds(
   const seen = new Set<string>();
   for (const [userId, label] of selected.entries()) {
     if (seen.has(userId)) continue;
-    const needle = `@${label.trim()}`;
-    if (needle.length > 1 && body.includes(needle)) {
+    if (containsConfirmedMentionToken(body, label)) {
       seen.add(userId);
       out.push(userId);
       if (out.length >= TASK_COMMENT_MENTIONS_MAX) break;

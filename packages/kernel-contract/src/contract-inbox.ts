@@ -11,6 +11,7 @@ import {
   zPartyTaxLookupSwitchInput,
 } from './tax-lookup.ts';
 import {
+  TASK_COMMENT_MENTIONS_MAX,
   zBulkApproveItems,
   zAgentBudget,
   zAiMeter,
@@ -829,7 +830,7 @@ export const inboxContractParts = {
         z.object({
           id: zId,
           body: z.string().trim().min(1).max(10000),
-          mentionedUserIds: z.array(zId).max(20).optional(),
+          mentionedUserIds: z.array(zId).max(TASK_COMMENT_MENTIONS_MAX).optional(),
           idempotencyKey: zId,
         }),
       )

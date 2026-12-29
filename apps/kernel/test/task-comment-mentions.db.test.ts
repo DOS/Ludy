@@ -322,8 +322,8 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
     );
     expect(sentAfterRevoke.sent).toBe(0);
 
-    // HTTP comment attachment link: valid succeeds and persists commentId
-    const okUpload = await uploadWithComment(slugA, memberInProj, orgProjId, ptAId, commentId, png(), 'shot.png');
+    // HTTP comment attachment link: author succeeds and persists commentId
+    const okUpload = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, commentId, png(), 'shot.png');
     expect(okUpload.status).toBe(201);
     expect(okUpload.body?.attachment?.commentId).toBe(commentId);
 
@@ -334,8 +334,13 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
     );
     expect(listed.attachments.find((a) => a.id === okUpload.body?.attachment?.id)?.commentId).toBe(commentId);
 
-    // Cross-org, cross-task, and invalid UUID commentId MUST fail and roll back blobs
+    // Another non-admin member MUST NOT attach to someone else's comment (403 + blob rollback)
     const blobsBefore = store.blobs.size;
+    const otherMemberAtt = await uploadWithComment(slugA, memberInProj, orgProjId, ptAId, commentId, png(), 'spoof.png');
+    expect(otherMemberAtt.status).toBe(403);
+    expect(otherMemberAtt.body?.code).toBe('FORBIDDEN');
+
+    // Cross-org, cross-task, and invalid UUID commentId MUST fail and roll back blobs
     const crossOrg = await uploadWithComment(slugA, ownerA, orgProjId, ptAId, commentBId, png(), 'cross-org.png');
     expect(crossOrg.status).toBe(404);
     expect(crossOrg.body?.code).toBe('TASK_COMMENT_NOT_FOUND');
@@ -349,5 +354,15 @@ suite('task comment @mentions, notifications, and comment attachments (#13813)',
     expect(badUuid.body?.code).toBe('INVALID');
 
     expect(store.blobs.size).toBe(blobsBefore);
+
+    // Verify task_attachment_comment_fk uses ON DELETE SET NULL (comment_id) so org_purge can delete task_comment first.
+    const [fkRow] = await rows<{ confdeltype: string; def: string }>(
+      `SELECT confdeltype, pg_catalog.pg_get_constraintdef(oid) AS def
+         FROM pg_catalog.pg_constraint
+        WHERE conname = 'task_attachment_comment_fk'
+          AND conrelid = 'ludy_projects.task_attachment'::regclass`,
+    );
+    expect(fkRow?.confdeltype).toBe('n');
+    expect(fkRow?.def).toContain('ON DELETE SET NULL (comment_id)');
   });
 });

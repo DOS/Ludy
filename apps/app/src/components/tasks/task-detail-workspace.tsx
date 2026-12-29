@@ -80,6 +80,7 @@ import {
   mentionCandidateLabel,
   pruneMentionedUserIds,
   resolveMentionDisplayNames,
+  splitConfirmedMentions,
   type ActiveMentionRange,
 } from '../../lib/task-comment-mentions.ts';
 import { taskTitleHidden, taskTitleText } from '../../lib/task-title.ts';
@@ -94,7 +95,7 @@ import { ProjectSubIssuesSection } from '../project-sub-issues.tsx';
 import { ProjectTaskAttachmentsSection, validateProjectTaskAttachmentFile } from '../project-task-attachments.tsx';
 import { ProjectTaskGithubLinks } from '../project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from '../project-time-panel.tsx';
-import { ProjectTaskLinkedThreadsSection, splitCommsMentions } from '../projects/project-comms-workspace.tsx';
+import { ProjectTaskLinkedThreadsSection } from '../projects/project-comms-workspace.tsx';
 import {
   TaskChecklistSection,
   taskRevisionPrecondition,
@@ -135,6 +136,7 @@ const EMPTY_CHECKLIST: readonly TaskChecklistStep[] = [];
 const EMPTY_MEMBERS: readonly OrgMemberItem[] = [];
 const EMPTY_ATTACHMENTS: readonly ProjectTaskAttachment[] = [];
 const COMMENT_IMAGE_PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const COMMENT_IMAGE_AUTO_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 
 interface PendingCommentFile {
   id: string;
@@ -153,14 +155,37 @@ const TaskCommentAttachmentItem = memo(function TaskCommentAttachmentItem({
 }) {
   const t = useTranslations('tasks');
   const locale = useLocale() as Locale;
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const isImage = COMMENT_IMAGE_PREVIEW_TYPES.has(attachment.contentType.toLowerCase());
+  const canAutoPreview = isImage && attachment.sizeBytes <= COMMENT_IMAGE_AUTO_PREVIEW_MAX_BYTES;
+  const [loadRequested, setLoadRequested] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
-    if (!isImage) return;
+    if (!canAutoPreview || loadRequested) return;
+    if (typeof IntersectionObserver !== 'function') return;
+    const node = containerRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setLoadRequested(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [canAutoPreview, loadRequested]);
+
+  useEffect(() => {
+    if (!isImage || !loadRequested) return;
     let active = true;
     let createdUrl: string | null = null;
+    setLoadingPreview(true);
     void fetchProjectTaskAttachmentBlob(attachment.id, slug)
       .then((blob) => {
         if (!active) return;
@@ -169,12 +194,15 @@ const TaskCommentAttachmentItem = memo(function TaskCommentAttachmentItem({
       })
       .catch(() => {
         // Preview failure stays silent; download button remains available.
+      })
+      .finally(() => {
+        if (active) setLoadingPreview(false);
       });
     return () => {
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [attachment.id, isImage, slug]);
+  }, [attachment.id, isImage, loadRequested, slug]);
 
   const handleDownload = async () => {
     if (downloading) return;
@@ -191,6 +219,7 @@ const TaskCommentAttachmentItem = memo(function TaskCommentAttachmentItem({
 
   return (
     <div
+      ref={containerRef}
       data-testid={`task-comment-attachment-${attachment.id}`}
       className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-2 text-xs"
     >
@@ -210,20 +239,36 @@ const TaskCommentAttachmentItem = memo(function TaskCommentAttachmentItem({
             ({formatFileSize(attachment.sizeBytes, locale)})
           </span>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          loading={downloading}
-          disabled={downloading}
-          aria-label={`${t('commentComposer.downloadAttachment')}: ${attachment.filename}`}
-          onClick={() => void handleDownload()}
-          data-testid={`task-comment-attachment-download-${attachment.id}`}
-          className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
-        >
-          <ProjectIcon name="download" className="size-3" />
-          <span>{t('commentComposer.downloadAttachment')}</span>
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {isImage && !previewUrl && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={loadingPreview}
+              disabled={loadingPreview}
+              onClick={() => setLoadRequested(true)}
+              data-testid={`task-comment-attachment-load-${attachment.id}`}
+              className="min-h-11 px-2 text-xs md:min-h-7"
+            >
+              {t('commentComposer.previewImage')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={downloading}
+            disabled={downloading}
+            aria-label={`${t('commentComposer.downloadAttachment')}: ${attachment.filename}`}
+            onClick={() => void handleDownload()}
+            data-testid={`task-comment-attachment-download-${attachment.id}`}
+            className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+          >
+            <ProjectIcon name="download" className="size-3" />
+            <span>{t('commentComposer.downloadAttachment')}</span>
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -289,7 +334,7 @@ const TaskCommentsList = memo(function TaskCommentsList({
               </div>
               <p className="whitespace-pre-wrap break-words text-sm text-foreground">
                 {mentionedNames.length > 0
-                  ? splitCommsMentions(c.body, mentionedNames).map((seg, idx) =>
+                  ? splitConfirmedMentions(c.body, mentionedNames).map((seg, idx) =>
                       seg.isMention ? (
                         <span
                           key={`${c.id}-seg-${idx}`}
@@ -342,6 +387,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
   const fileInputId = useId();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const selectedMentionsRef = useRef<Map<string, string>>(new Map());
   const pendingUrlsRef = useRef<Set<string>>(new Set());
 
@@ -350,7 +396,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
   const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [pendingFiles, setPendingFiles] = useState<PendingCommentFile[]>([]);
-  const [pendingCommentId, setPendingCommentId] = useState<string | null>(null);
+  const [retryQueue, setRetryQueue] = useState<{ commentId: string; files: PendingCommentFile[] } | null>(null);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<unknown>(null);
 
@@ -378,9 +424,19 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
   const clampedActiveIndex =
     suggestions.length === 0 ? 0 : Math.min(activeMentionIndex, suggestions.length - 1);
 
+  useEffect(() => {
+    if (!mentionMenuOpen) return;
+    const active = suggestions[clampedActiveIndex];
+    if (!active) return;
+    const node = optionRefs.current.get(active.userId);
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
+    }
+  }, [clampedActiveIndex, mentionMenuOpen, suggestions]);
+
   const remainingAttachmentSlots = Math.max(
     0,
-    PROJECT_TASK_ATTACHMENTS_MAX - existingAttachmentCount - pendingFiles.length,
+    PROJECT_TASK_ATTACHMENTS_MAX - existingAttachmentCount - pendingFiles.length - (retryQueue?.files.length ?? 0),
   );
 
   const syncActiveMention = useCallback(
@@ -437,26 +493,22 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
         URL.revokeObjectURL(target.previewUrl);
         pendingUrlsRef.current.delete(target.previewUrl);
       }
-      const remaining = prev.filter((item) => item.id !== id);
-      if (remaining.length === 0) {
-        setPendingCommentId(null);
-        setAttachError(null);
-      }
-      return remaining;
+      return prev.filter((item) => item.id !== id);
     });
   }, []);
 
-  const clearAllPendingFiles = useCallback(() => {
-    setPendingFiles((prev) => {
-      for (const item of prev) {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-          pendingUrlsRef.current.delete(item.previewUrl);
+  const dismissRetryQueue = useCallback(() => {
+    setRetryQueue((prev) => {
+      if (prev) {
+        for (const item of prev.files) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+            pendingUrlsRef.current.delete(item.previewUrl);
+          }
         }
       }
-      return [];
+      return null;
     });
-    setPendingCommentId(null);
     setAttachError(null);
   }, []);
 
@@ -530,8 +582,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
             pendingUrlsRef.current.delete(item.previewUrl);
           }
         }
-        setPendingFiles([]);
-        setPendingCommentId(null);
+        setRetryQueue((prev) => (prev?.commentId === targetCommentId ? null : prev));
         refresh();
         return;
       }
@@ -542,8 +593,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
           pendingUrlsRef.current.delete(item.previewUrl);
         }
       }
-      setPendingFiles(failed);
-      setPendingCommentId(targetCommentId);
+      setRetryQueue({ commentId: targetCommentId, files: failed });
       setAttachError(lastErr);
       refresh();
     },
@@ -552,20 +602,17 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
 
   const handleSubmit = useCallback(async () => {
     if (comment.isPending || uploadingName !== null) return;
-    if (pendingCommentId !== null) {
-      await uploadFilesForComment(pendingCommentId, pendingFiles);
-      return;
-    }
     const trimmed = body.trim();
-    if (!trimmed && pendingFiles.length === 0) return;
+    const attachablePending = canAttach ? pendingFiles : [];
+    if (!trimmed && attachablePending.length === 0) return;
     const effectiveBody =
       trimmed ||
-      pendingFiles
+      attachablePending
         .map((item) => item.file.name || 'dinh-kem')
         .join(', ')
         .slice(0, 10000);
     const mentionedUserIds = pruneMentionedUserIds(effectiveBody, selectedMentionsRef.current);
-    const filesSnapshot = [...pendingFiles];
+    const filesSnapshot = [...attachablePending];
 
     try {
       const result = await comment.mutateAsync({
@@ -575,6 +622,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
         idempotencyKey: commentKey,
       });
       setBody('');
+      setPendingFiles([]);
       setActiveMention(null);
       setActiveMentionIndex(0);
       selectedMentionsRef.current.clear();
@@ -587,9 +635,9 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
     }
   }, [
     body,
+    canAttach,
     comment,
     commentKey,
-    pendingCommentId,
     pendingFiles,
     taskId,
     uploadFilesForComment,
@@ -639,7 +687,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
   };
 
   const isBusy = comment.isPending || uploadingName !== null;
-  const canSubmit = pendingCommentId !== null || body.trim().length > 0 || pendingFiles.length > 0;
+  const canSubmit = body.trim().length > 0 || (canAttach && pendingFiles.length > 0);
   const activeOptionId =
     mentionMenuOpen && suggestions[clampedActiveIndex]
       ? `${listboxId}-opt-${suggestions[clampedActiveIndex]!.userId}`
@@ -647,6 +695,38 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
 
   return (
     <div className="space-y-2">
+      {retryQueue !== null && (
+        <div
+          data-testid="task-comment-retry-queue"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+        >
+          <span>{t('commentComposer.uploadRetryHint', { count: retryQueue.files.length })}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isBusy}
+              onClick={() => void uploadFilesForComment(retryQueue.commentId, retryQueue.files)}
+              data-testid="task-comment-attachment-retry"
+              className="min-h-11 px-2.5 text-xs md:min-h-7"
+            >
+              {t('commentComposer.uploadRetryButton')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={isBusy}
+              onClick={dismissRetryQueue}
+              data-testid="task-comment-attachment-dismiss"
+              className="min-h-11 px-2 text-xs md:min-h-7"
+            >
+              {t('commentComposer.uploadDismissButton')}
+            </Button>
+          </div>
+        </div>
+      )}
       <form
         className="relative space-y-2 rounded-lg border border-border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40"
         onSubmit={(event) => {
@@ -673,6 +753,10 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
                 return (
                   <button
                     key={member.userId}
+                    ref={(el) => {
+                      if (el) optionRefs.current.set(member.userId, el);
+                      else optionRefs.current.delete(member.userId);
+                    }}
                     id={`${listboxId}-opt-${member.userId}`}
                     type="button"
                     role="option"
@@ -734,21 +818,6 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
 
         {pendingFiles.length > 0 && (
           <div className="space-y-1.5" data-testid="task-comment-pending-attachments">
-            {pendingCommentId !== null && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-foreground">
-                <span>{t('commentComposer.uploadRetryHint', { count: pendingFiles.length })}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={clearAllPendingFiles}
-                  data-testid="task-comment-attachment-dismiss"
-                  className="min-h-11 px-2 text-xs md:min-h-7"
-                >
-                  {t('commentComposer.uploadDismissButton')}
-                </Button>
-              </div>
-            )}
             <div className="flex flex-wrap gap-2">
               {pendingFiles.map((item) => (
                 <div
@@ -849,7 +918,7 @@ const TaskCommentComposer = memo(function TaskCommentComposer({
             data-testid="task-detail-comment-submit"
             className="shrink-0 max-md:min-h-11"
           >
-            {pendingCommentId !== null ? t('commentComposer.uploadRetryButton') : t('send')}
+            {t('send')}
           </Button>
         </div>
       </form>
@@ -1632,7 +1701,10 @@ export function TaskDetailWorkspace({
   const taskAttachments = attachmentsQuery.data?.attachments ?? EMPTY_ATTACHMENTS;
   const resolvedProjectTaskId = attachmentsQuery.data?.projectTaskId ?? null;
   const mentionableMembers = useMemo<readonly OrgMemberItem[]>(() => {
-    if (!hasProjects || !boardData || boardData.project.visibility !== 'private' || !Array.isArray(boardData.members)) {
+    if (!hasProjects) return members;
+    // Fail closed while board visibility is still loading so private-project non-members are never flashed.
+    if (!boardData) return EMPTY_MEMBERS;
+    if (boardData.project.visibility !== 'private' || !Array.isArray(boardData.members)) {
       return members;
     }
     const allowedIds = new Set(
@@ -2185,7 +2257,13 @@ export function TaskDetailWorkspace({
                 members={mentionableMembers}
                 projectId={resolvedProjectId}
                 projectTaskId={resolvedProjectTaskId}
-                canAttach={canEdit && hasProjects && Boolean(resolvedProjectId) && Boolean(resolvedProjectTaskId)}
+                canAttach={
+                  canEdit &&
+                  hasProjects &&
+                  boardData?.project.status !== 'archived' &&
+                  Boolean(resolvedProjectId) &&
+                  Boolean(resolvedProjectTaskId)
+                }
                 existingAttachmentCount={taskAttachments.length}
               />
             )}

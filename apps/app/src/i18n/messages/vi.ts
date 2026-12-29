@@ -54029,6 +54029,7 @@ export const vi = {
       downloadAttachment: 'Tải về',
       attachmentLimitReached: 'Công việc đã đạt giới hạn tối đa {max} tệp đính kèm.',
       attachmentImageAlt: 'Ảnh đính kèm: {name}',
+      previewImage: 'Xem ảnh',
     },
     author: {
       user: 'Thành viên',

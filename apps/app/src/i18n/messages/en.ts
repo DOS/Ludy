@@ -53996,6 +53996,7 @@ export const en = {
       downloadAttachment: 'Download',
       attachmentLimitReached: 'This task reached the limit of {max} attachments.',
       attachmentImageAlt: 'Attached image: {name}',
+      previewImage: 'View image',
     },
     author: {
       user: 'Member',

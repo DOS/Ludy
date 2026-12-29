@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Link isolated project task attachments to task comments (#13813).
 -- Adds nullable comment_id FK + partial index on ludy_projects.task_attachment.
--- Composite FK enforces same org_id; projects.task.attachment.create also enforces matching task_id.
--- Org purge deletes task_attachment before task_comment, so no org_purge change is needed.
+-- Composite FK enforces same org_id and uses ON DELETE SET NULL (comment_id) because
+-- org_purge deletes ludy_kernel.task_comment before collecting/deleting ludy_projects.task_attachment.
+-- projects.task.attachment.create also enforces matching task_id and comment author or org owner/admin.
 
 ALTER TABLE ludy_projects.task_attachment
   ADD COLUMN IF NOT EXISTS comment_id uuid;
@@ -18,7 +19,8 @@ BEGIN
     ALTER TABLE ludy_projects.task_attachment
       ADD CONSTRAINT task_attachment_comment_fk
       FOREIGN KEY (org_id, comment_id)
-      REFERENCES ludy_kernel.task_comment (org_id, id);
+      REFERENCES ludy_kernel.task_comment (org_id, id)
+      ON DELETE SET NULL (comment_id);
   END IF;
 END $$;
 

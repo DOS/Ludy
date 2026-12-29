@@ -14,7 +14,7 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
+import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, TASK_COMMENT_MENTIONS_MAX, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
@@ -481,7 +481,7 @@ export const notificationDispatch = defineCommand({
           .object({
             taskId: zId,
             commentId: zId,
-            mentionedUserIds: z.array(zId).min(1).max(20),
+            mentionedUserIds: z.array(zId).min(1).max(TASK_COMMENT_MENTIONS_MAX),
           })
           .safeParse(event.payload);
         if (!e.success) return { sent: 0 };
@@ -529,18 +529,36 @@ export const notificationDispatch = defineCommand({
           recipients = eligibleRows.map((r) => r.user_id);
         }
         if (recipients.length === 0) return { sent: 0 };
-        const sent = await notifyMembers(ctx, {
-          kind: TASK_COMMENT_MENTION,
-          users: recipients,
-          key: `task_comment_mention:${e.data.commentId}`,
-          subject: { type: 'kernel.task', id: task.id },
-          legalEntityId: task.legal_entity_id,
-          // Never copy comment body or task title into detail (#1977); title is read live from kernel.task.
-          detail: { commentId: e.data.commentId },
-          eventId: event.id,
-          actor: event.actor,
-          databaseClock: true,
-        });
+        // Never copy comment body or task title into detail (#1977); title is read live from kernel.task.
+        const detail = { commentId: e.data.commentId };
+        if (task.legal_entity_id !== null) {
+          const sent = await notifyMembers(ctx, {
+            kind: TASK_COMMENT_MENTION,
+            users: recipients,
+            key: `task_comment_mention:${e.data.commentId}`,
+            subject: { type: 'kernel.task', id: task.id },
+            legalEntityId: task.legal_entity_id,
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+          return { sent };
+        }
+        let sent = 0;
+        for (const userId of recipients) {
+          sent += await notifyMembers(ctx, {
+            kind: TASK_COMMENT_MENTION,
+            users: [userId],
+            key: `task_comment_mention:${e.data.commentId}`,
+            subject: { type: 'kernel.task', id: task.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
         return { sent };
       }
       case 'kernel.conversation.note_mentioned': {
@@ -548,7 +566,7 @@ export const notificationDispatch = defineCommand({
           .object({
             conversationId: zId,
             noteId: zId,
-            mentionedUserIds: z.array(zId).min(1).max(20),
+            mentionedUserIds: z.array(zId).min(1).max(TASK_COMMENT_MENTIONS_MAX),
           })
           .safeParse(event.payload);
         if (!e.success) return { sent: 0 };

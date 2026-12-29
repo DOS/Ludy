@@ -15,6 +15,9 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_kernel.task_comment
       ADD CONSTRAINT task_comment_mentioned_user_ids_cap
-      CHECK (pg_catalog.cardinality(mentioned_user_ids) <= 20);
+      CHECK (
+        pg_catalog.cardinality(mentioned_user_ids) <= 20
+        AND pg_catalog.array_position(mentioned_user_ids, NULL) IS NULL
+      );
   END IF;
 END $$;

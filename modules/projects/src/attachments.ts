@@ -165,13 +165,18 @@ export const projectTaskAttachmentCreate = defineCommand({
     if (commentId !== null) {
       const comment = await ctx.trx
         .selectFrom('ludy_kernel.task_comment')
-        .select(['id', 'task_id'])
+        .select(['id', 'task_id', 'author_type', 'author_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', commentId)
         .where('task_id', '=', pt.task_id)
         .executeTakeFirst();
       if (!comment) {
         throw new DomainError('TASK_COMMENT_NOT_FOUND', 404, 'Không tìm thấy bình luận trên công việc này');
+      }
+      const isAuthor = comment.author_type === 'user' && comment.author_id === userId;
+      const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+      if (!isAuthor && !isOrgAdmin) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ tác giả bình luận hoặc quản trị viên mới đính kèm tệp vào bình luận này');
       }
     }
 

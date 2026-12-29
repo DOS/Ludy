@@ -18,6 +18,7 @@ import {
   normalizeMentionSearch,
   pruneMentionedUserIds,
   resolveMentionDisplayNames,
+  splitConfirmedMentions,
 } from '../src/lib/task-comment-mentions.ts';
 
 const TASK_ID = '20000000-0000-4000-8000-000000013813';
@@ -230,13 +231,24 @@ describe('task-comment-mentions helpers (#13813)', () => {
     });
   });
 
-  it('prunes removed mentions and resolves display labels', () => {
+  it('prunes removed mentions on token boundaries and resolves display labels', () => {
     const selected = new Map([
       ['u-1', 'Đức Nguyễn'],
       ['u-2', 'Anh Lê'],
+      ['u-4', 'An'],
+      ['u-5', 'Anh'],
     ]);
     expect(pruneMentionedUserIds('Gửi @Anh Lê xem nhé', selected)).toEqual(['u-2']);
+    expect(pruneMentionedUserIds('Gửi @Anh xem nhé', selected)).toEqual(['u-5']);
     expect(resolveMentionDisplayNames(['u-1', 'u-99'], MEMBERS)).toEqual(['Đức Nguyễn']);
+  });
+
+  it('highlights only confirmed mention names without falsely styling arbitrary @words', () => {
+    expect(splitConfirmedMentions('Nhờ @An và @Bình xem giúp', ['An'])).toEqual([
+      { text: 'Nhờ ', isMention: false },
+      { text: '@An', isMention: true },
+      { text: ' và @Bình xem giúp', isMention: false },
+    ]);
   });
 
   it('routes kernel.task_comment_mention notifications directly to the task', () => {
