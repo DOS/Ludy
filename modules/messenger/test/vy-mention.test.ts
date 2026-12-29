@@ -982,12 +982,17 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       'Chuyển khoản 5 triệu cho ABC; nội dung tiền hàng HD123',
     );
 
-    // Adversarial 10,000-char whitespace payload must complete cleanly in linear time without backtracking.
-    const adversarialMsg = `Cập nhật CRM @Vy @Ly cho${' '.repeat(9900)},x`;
-    const startedAt = Date.now();
-    const advVy = extractCoworkerSegment(adversarialMsg, 'gm');
+    // Adversarial 10,000-char whitespace payload scales linearly without backtracking.
+    const smallAdvMsg = `Cập nhật CRM @Vy @Ly cho${' '.repeat(200)},x`;
+    const largeAdvMsg = `Cập nhật CRM @Vy @Ly cho${' '.repeat(9900)},x`;
+    const smallStart = Date.now();
+    extractCoworkerSegment(smallAdvMsg, 'gm');
+    const smallMs = Math.max(1, Date.now() - smallStart);
+    const largeStart = Date.now();
+    const advVy = extractCoworkerSegment(largeAdvMsg, 'gm');
+    const largeMs = Date.now() - largeStart;
     expect(advVy).toContain('Cập nhật CRM');
-    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(largeMs).toBeLessThan(Math.max(250, smallMs * 100));
 
     // Real R3 commands before '.' or newline (including payment verb "Chi" and multi-sentence leads) MUST stay R3.
     for (const r3LeadMsg of [
@@ -1316,5 +1321,50 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     const asOfDateMsg = 'Tóm tắt doanh thu @Vy và @Ly tính đến hôm nay';
     expect(extractCoworkerSegment(asOfDateMsg, 'gm')).toBe('Tóm tắt doanh thu; tính đến hôm nay');
     expect(extractCoworkerSegment(asOfDateMsg, 'finance')).toBe('Tóm tắt doanh thu; tính đến hôm nay');
+
+    // Real leading commands ending in newline or '.' still split runs and defer suffix clauses properly.
+    for (const sep of ['\n', '. ']) {
+      const cmdThenOtherMsg = `Chuyển khoản 5 triệu cho ABC${sep}@Ly, @Dy gửi báo giá`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(cmdThenOtherMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(cmdThenOtherMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    const newlineSuffixChainMsg = 'Tóm tắt doanh thu\n@Vy\nchuyển khoản 5 triệu\n@Ly';
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(newlineSuffixChainMsg, 'gm').classificationText)).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(newlineSuffixChainMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Bare leading verbs ("Gửi") stay merged with their shared object across "và" and ", " so R2 gating fires.
+    for (const sep of [' và ', ', ']) {
+      const bareSendQuoteMsg = `Gửi @Dy${sep}@Vy báo giá cho khách ABC`;
+      expect(extractCoworkerSegment(bareSendQuoteMsg, 'sales')).toBe('Gửi báo giá cho khách ABC');
+      expect(extractCoworkerSegment(bareSendQuoteMsg, 'gm')).toBe('Gửi báo giá cho khách ABC');
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(bareSendQuoteMsg, 'sales').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(bareSendQuoteMsg, 'gm').classificationText),
+      ).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
   });
 });

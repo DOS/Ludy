@@ -343,13 +343,30 @@ const BARE_READ_VERB_RE =
 const IMPERATIVE_START_RE =
   /^(?:roi|sau do|then|va|and|chuyen tien|chuyen khoan|thanh toan|chi tien|lap phieu chi|ghi so|hach toan|xuat hoa don|phat hanh hoa don|tra luong|chi luong|giai ngan|duyet chi|tang ngan sach|chay quang cao|bat chien dich|tang budget|chi quang cao|gui email|gui mail|gui tin nhan|gui bao gia|gui zns|gui zalo|gui sms|gui nhac no|dang bai|xuat ban bai|phat song|transfer|wire|pay|execute|post|issue|run payroll|disburse|launch|raise|increase|resume|send|publish|broadcast)\b/i;
 
+function isOuterTrimChar(ch: number): boolean {
+  // ',', ';', ':', '-', space, tab, LF, CR, NBSP
+  return (
+    ch === 44 || ch === 59 || ch === 58 || ch === 45 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 160
+  );
+}
+
+function trimOuterEdges(text: string, includeSentencePunct = false): string {
+  let start = 0;
+  let end = text.length;
+  const shouldTrim = (idx: number): boolean => {
+    const ch = text.charCodeAt(idx);
+    if (isOuterTrimChar(ch)) return true;
+    if (includeSentencePunct && (ch === 46 || ch === 33 || ch === 63)) return true;
+    return ch > 127 && /\s/.test(text[idx]!);
+  };
+  while (start < end && shouldTrim(start)) start += 1;
+  while (end > start && shouldTrim(end - 1)) end -= 1;
+  return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+
 function cleanSegmentText(text: string): string {
-  // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
-  return text
-    .trim()
-    .replace(/^[,;:\-\s]+/, '')
-    .replace(/[,;:\-\s]+$/, '')
-    .trim();
+  // Trim only outer whitespace and punctuation in O(n) so indentation inside fenced code blocks stays intact.
+  return trimOuterEdges(text, false);
 }
 
 function isConnectorOnlyGap(cleaned: string): boolean {
@@ -410,7 +427,7 @@ const NOTIFY_HANDOFF_VERB_NFC_RE =
   /^(?:nhắc|nhắn|báo|thông báo|tag|bàn giao|cc|bcc|notify|remind|inform|tell|handoff|hand off|ping)(?!\p{L})/iu;
 
 const SEPARATE_TASK_LEAD_NFC_RE =
-  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
+  /^(?:(?:rồi|roi|sau đó|sau do|xong|tiếp theo|đồng thời|then|and then|after that|afterwards)(?!\p{L})|(?:tóm tắt|kiểm tra|xem|liệt kê|báo cáo|phân tích|soạn|viết|gợi ý|dự thảo|ước tính|tính(?!\s+(?:đến|tới|từ)(?!\p{L}))|đối soát|cập nhật|chỉnh sửa|sửa|tạo|lập|thêm|xóa|lưu|tìm|tra cứu|mở|đóng|gọi|liên hệ|nhắc|nhắn|báo(?!\s+giá(?!\p{L}))|thông báo|tag|bàn giao|phụ trách|theo dõi|đặt|lên lịch|xếp lịch|chuẩn bị|gặp|tư vấn|chăm sóc|đàm phán|thương lượng|chốt|hỗ trợ|giải đáp|phản hồi|trả lời|tiếp nhận|tiếp cận|chào bán|giới thiệu|thu hồi|gửi|đăng ký|nhập|ký|giao(?!\s+dịch(?!\p{L}))|summarize|check|review|list|report|analyze|draft|suggest|estimate|reconcile|update|edit|create|add|delete|save|find|open|close|call|contact|remind|notify|tell|schedule|prepare|follow up|consult|negotiate|support|reply|respond|send|register|enter|sign|deliver)(?!\p{L})|vào\s+(?:crm|app|hệ thống|bảng|sổ)(?!\p{L})|qua\s+gặp(?!\p{L})|chờ\s+\S+\s+phản hồi(?!\p{L}))/iu;
 const QUALIFIER_LEAD_NFC_RE =
   /^(?:cho|của|từ|qua|theo|bằng|tại|trên|với|nội dung|mã|số|hóa đơn|hd|để|nhưng|chỉ|trừ khi|nếu|khi|sau khi|trước khi|tính đến|tính tới|tính từ|đợi|chờ|vào|đến|tới|kèm|vì|for|of|from|via|by|at|on|with|memo|note|if|when|after|before|into|to|unless|but|only)(?!\p{L})/iu;
 const COND_WITH_CONSEQUENT_NFC_RE =
@@ -742,10 +759,10 @@ export function extractCoworkerSegmentInfo(
       const startsWithComma = /^\s*,/.test(rawBetween);
       const softConnMatch =
         !startsWithHardBreak && !startsWithComma ? rawBetween.match(SOFT_SUFFIX_CONN_NFC_RE) : null;
-      const cleanedBetween = (softConnMatch ? rawBetween.slice(softConnMatch[0].length) : rawBetween)
-        .trim()
-        .replace(/^[,;:\-\s]+/, '')
-        .replace(/[,;:\-\s]+$/, '')
+      const cleanedBetween = trimOuterEdges(
+        softConnMatch ? rawBetween.slice(softConnMatch[0].length) : rawBetween,
+        false,
+      )
         .replace(/^[.!?,:\s]+/, '')
         .trim();
       if (!startsWithHardBreak && !startsWithComma && !softConnMatch) break;
@@ -816,17 +833,25 @@ export function extractCoworkerSegmentInfo(
       (!leadingEndsSentence || hadDeferredLeading || leadingStartsWithImperative(leadingText));
     const leadingIsNonGreeting =
       hasLeading && !isGreetingOrBareVerb(hadDeferredLeading ? leadingText : rawLeading);
-    // Treat a leading sentence ending in '.', '!', '?' or a newline (or non-action text ending in ':' or ',')
-    // as shared context so it never splits the shared instruction across coworkers or defers onto a referenced one.
+    // Only treat non-action leading text ending in '.', '!', '?', newline, ':', or ',' as shared context
+    // so real leading commands ending in '\n' or '.' still split runs and defer suffix clauses properly.
     const leadingIsSharedContext =
       !hadDeferredLeading &&
-      (leadingEndsSentence || (!leadingIsAction && groupStartIdx === 0 && /[:,]$/.test(rawLeading)));
+      !leadingIsAction &&
+      (leadingEndsSentence || (groupStartIdx === 0 && /[:,]$/.test(rawLeading)));
 
     const groupKeys = new Set<MessengerCoworkerKey>([firstSpan.key]);
     const runEnd = runEndFrom[groupStartIdx]!;
     const runAfter = allSpans[runEnd + 1];
     const rawRunTrailing = nfc.slice(allSpans[runEnd]!.end, runAfter ? runAfter.start : nfc.length);
-    const leadingIsTask = hasLeading && isSeparateTaskTail(leadingText);
+    const leadingNoPolite = hasLeading
+      ? normalizeTailForMatch(leadingText).replace(POLITE_LEAD_IN_NFC_RE, '').trim()
+      : '';
+    const leadingTaskMatch = leadingNoPolite.length > 0 ? leadingNoPolite.match(SEPARATE_TASK_LEAD_NFC_RE) : null;
+    // Require an object after the verb so bare verbs like "Gửi" in "Gửi @Dy và @Vy báo giá" stay merged.
+    const leadingIsTask =
+      leadingTaskMatch !== null &&
+      !isTrivialTrailingText(leadingNoPolite.slice(leadingTaskMatch[0].length).trim());
     let groupEndIdx = runEnd;
     if (leadingIsNonGreeting && !leadingIsSharedContext && groupEndIdx > groupStartIdx) {
       groupEndIdx = chooseRunSplitIdx(groupStartIdx, groupEndIdx, leadingIsAction, rawRunTrailing, leadingIsTask);
@@ -857,10 +882,11 @@ export function extractCoworkerSegmentInfo(
         ? leadingIsNonGreeting
         : leadingIsAction);
     if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx, leadingIsAction)) {
-      deferredLeading = (softTailMatch ? rawTrailing.slice(softTailMatch[0].length) : trailingText)
-        .trim()
+      deferredLeading = trimOuterEdges(
+        softTailMatch ? rawTrailing.slice(softTailMatch[0].length) : trailingText,
+        false,
+      )
         .replace(/^[.!?,:;\-\s]+/, '')
-        .replace(/[,;:\-\s]+$/, '')
         .trim();
       trailingText = '';
       hasTrailing = false;
