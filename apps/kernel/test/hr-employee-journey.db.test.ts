@@ -230,6 +230,23 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     expect(selfOnb.total).toBe(adminOnb.items.filter((i) => !i.isSensitive).length);
     expect(selfOnb.items.every((item) => !item.isSensitive)).toBe(true);
 
+    // 3a. Before ended_on is set, owner/admin still see pre-seeded exit items, while self_list and
+    //     direct RLS SELECT hide ALL exit items (including is_sensitive = false).
+    const adminExitBeforeEnd = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(adminExitBeforeEnd.total).toBe(5);
+    expect(adminExitBeforeEnd.items.some((item) => !item.isSensitive)).toBe(true);
+    expect(adminExitBeforeEnd.items.some((item) => item.isSensitive)).toBe(true);
+
+    const selfExitBeforeEnd = await o.query<HrJourneyListResult>(o.member, 'hr.journey.self_list', {
+      journeyKind: 'exit',
+    });
+    expect(selfExitBeforeEnd.anchorDate).toBeNull();
+    expect(selfExitBeforeEnd.total).toBe(0);
+    expect(selfExitBeforeEnd.items).toEqual([]);
+
     const rlsClient = await adminPool.connect();
     let rlsBroken = false;
     try {
@@ -252,6 +269,16 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
         [o.orgId, o.employeeId],
       );
       expect(Number(visibleRows.rows[0]?.cnt ?? 0)).toBe(selfOnb.total);
+      const hiddenExitRows = await rlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND journey_kind = 'exit'`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(hiddenExitRows.rows[0]?.cnt ?? 0)).toBe(0);
+      const hiddenNonSensitiveExitRows = await rlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND journey_kind = 'exit' AND is_sensitive = false`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(hiddenNonSensitiveExitRows.rows[0]?.cnt ?? 0)).toBe(0);
       await rlsClient.query('ROLLBACK');
     } catch (err) {
       await rlsClient.query('ROLLBACK').catch(() => {
@@ -434,6 +461,48 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       journeyKind: 'exit',
     });
     expect(exitListAfterEnd.anchorDate).toBe('2026-12-20');
+
+    // After ended_on is set, self_list and direct RLS SELECT reveal non-sensitive exit items while keeping sensitive exit items hidden.
+    const expectedSelfExitCount = exitListAfterEnd.items.filter((i) => !i.isSensitive).length;
+    expect(expectedSelfExitCount).toBeGreaterThan(0);
+    const selfExitAfterEnd = await o.query<HrJourneyListResult>(o.member, 'hr.journey.self_list', {
+      journeyKind: 'exit',
+    });
+    expect(selfExitAfterEnd.anchorDate).toBe('2026-12-20');
+    expect(selfExitAfterEnd.total).toBe(expectedSelfExitCount);
+    expect(selfExitAfterEnd.items.every((item) => !item.isSensitive)).toBe(true);
+
+    const exitRlsClient = await adminPool.connect();
+    let exitRlsBroken = false;
+    try {
+      await exitRlsClient.query('BEGIN');
+      await exitRlsClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'member',
+          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.member],
+      );
+      await exitRlsClient.query('SET LOCAL ROLE ludy_tenant');
+      const visibleExitRows = await exitRlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND journey_kind = 'exit'`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(visibleExitRows.rows[0]?.cnt ?? 0)).toBe(expectedSelfExitCount);
+      const sensitiveExitRows = await exitRlsClient.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_journey_item WHERE org_id = $1 AND employee_id = $2 AND journey_kind = 'exit' AND is_sensitive = true`,
+        [o.orgId, o.employeeId],
+      );
+      expect(Number(sensitiveExitRows.rows[0]?.cnt ?? 0)).toBe(0);
+      await exitRlsClient.query('ROLLBACK');
+    } catch (err) {
+      await exitRlsClient.query('ROLLBACK').catch(() => {
+        exitRlsBroken = true;
+      });
+      throw err;
+    } finally {
+      exitRlsClient.release(exitRlsBroken);
+    }
 
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
