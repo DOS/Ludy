@@ -884,7 +884,7 @@ export const en = {
     readOnlyNotice: 'You have read-only access. Only organization owners and admins can create, toggle, dry-run, or inspect detailed run traces.',
     tabs: {
       myFlows: 'My flows ({active, number} active)',
-      templates: 'Starter presets',
+      templates: 'Starter templates',
     },
     status: {
       enabled: 'Active',
@@ -919,7 +919,7 @@ export const en = {
     },
     list: {
       emptyTitle: 'No automation flows yet',
-      emptyHintAdmin: 'Create a flow or enable a curated starter preset in one click.',
+      emptyHintAdmin: 'Create a flow or enable a starter template in one click.',
       emptyHintReadOnly: 'Owners or admins have not configured any automation flows yet.',
       filterAria: 'Filter flows by status',
       filterAll: 'All ({count, number})',
@@ -948,13 +948,13 @@ export const en = {
       archive: 'Archive',
     },
     templates: {
-      categoryAria: 'Filter starter presets by category',
+      categoryAria: 'Filter starter templates by category',
       categories: {
         all: 'All',
-        sales: 'Sales & Contracts',
-        finance: 'Finance & Receivables',
-        ops: 'Operations & HR',
-        support: 'Customer Care',
+        sales_contracts: 'Sales & Contracts',
+        finance_ar: 'Finance & Receivables',
+        operations_hr: 'Operations & HR',
+        customer_care: 'Customer Care',
       },
       triggerLabel: 'Triggers on',
       modulesLabel: 'Required apps',
@@ -962,44 +962,8 @@ export const en = {
       enableNow: 'Enable now',
       createDraft: 'Create draft',
       customize: 'Customize',
-    },
-    presets: {
-      deal_won_handoff: {
-        title: 'Deal won -> Create kickoff task & notify team',
-        summary: 'Automatically creates an internal handoff task and notifies owners when a CRM deal is won.',
-      },
-      quote_accepted_kickoff: {
-        title: 'Quote accepted -> Kickoff task & order ZNS proposal',
-        summary: 'Creates a kickoff task and enqueues a customer order-confirmation ZNS proposal for approval.',
-      },
-      esign_signed_close_notify: {
-        title: 'eSign completed -> Filing task & team alert',
-        summary: 'Creates an internal filing task and notifies owners when an eSign envelope is completed.',
-      },
-      payment_received_alert: {
-        title: 'Payment received -> Finance alert & reconciliation task',
-        summary: 'When no proposal exists yet, notifies finance and creates an internal reconciliation task.',
-      },
-      hr_leave_calendar_block: {
-        title: 'HR leave approved -> Internal OOO block & admin notice',
-        summary: 'Blocks the employee internal calendar and notifies owners and admins automatically.',
-      },
-      meeting_minutes_followup_tasks: {
-        title: 'Meeting minutes published -> Create follow-up tasks',
-        summary: 'Automatically creates internal follow-up tasks when published minutes contain action items.',
-      },
-      project_budget_80pct_alert: {
-        title: 'Project reaches 80% budget -> Executive alert',
-        summary: 'Summarizes budget status (with deterministic fallback when AI is off) and notifies owners immediately.',
-      },
-      inbound_message_triage_reply: {
-        title: 'New customer message -> Triage, internal note & reply draft',
-        summary: 'Classifies the first inbound message, adds an internal note, and enqueues a single-approval reply proposal.',
-      },
-      booking_scheduled_prep_brief: {
-        title: 'Booking scheduled -> Prep brief, task & ZNS reminder proposal',
-        summary: 'Summarizes meeting prep notes, creates a follow-up task, and enqueues a booking ZNS reminder proposal.',
-      },
+      installed: 'Added',
+      showInstalled: 'View in My flows',
     },
     builder: {
       createTitle: 'Create automation flow',
@@ -1014,7 +978,7 @@ export const en = {
       triggerTitle: 'When this flow triggers',
       triggerTypeLabel: 'Trigger type',
       triggerEventLabel: 'Trigger event / schedule',
-      scheduleUnavailableHint: 'Real-time event triggers are active now; recurring scheduled triggers will open in the next release.',
+      scheduleFromTemplateHint: 'To run on a schedule (overdue invoices, stale deals), start from the Starter templates tab.',
       confidentialTrigger: 'Confidential source: run summaries are automatically redacted',
       conditionsTitle: 'Conditions (optional)',
       addCondition: 'Add condition',
@@ -1246,8 +1210,9 @@ export const en = {
       enabled: 'Automation flow enabled.',
       paused: 'Automation flow paused.',
       archived: 'Automation flow archived.',
-      presetEnabled: 'Flow created and enabled from starter preset.',
-      presetCreatedDraft: 'Draft flow created from starter preset. Review settings before enabling.',
+      templateEnabled: 'Flow added from the template and enabled.',
+      templateDraft: 'Template added as a draft. Review it, then enable it in My flows.',
+      templateNeedsTarget: 'Saved as a draft because a channel, project or deal stage is missing. Fill it in, save, then enable the flow.',
     },
   },
   externalMcp: {
