@@ -142,4 +142,106 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
       },
     ]);
   });
+
+  it('prefers explicit deal price over inferred old quote price and defaults renewals to standalone', () => {
+    const built = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        dealId: '01900000-0000-7000-8000-000000000060',
+      },
+      sourceEnvelopeTitle: 'Hợp đồng cũ',
+      sourceEnvelopeStatus: 'completed',
+      sourceEnvelopeSourceKind: 'crm_quote',
+      sourceEnvelopeSourceId: '01900000-0000-7000-8000-000000000070',
+      dealAmount: '95000000',
+      dealCurrency: 'USD',
+      quoteTotal: '50000000',
+      quoteCurrency: 'VND',
+      quoteIsExplicit: false,
+    });
+    expect(built.sourceKind).toBe('standalone');
+    expect(built.sourceId).toBeNull();
+    expect(built.contractValue).toBe('95000000');
+    expect(built.currency).toBe('USD');
+  });
+
+  it('refuses ambiguous role_key=null source signers against multi-role templates', () => {
+    const templateRoles = [
+      {
+        roleKey: 'r1',
+        signerRole: 'signer' as const,
+        roleLabel: 'Bên A',
+        routingOrder: 1,
+        deliveryMode: 'email' as const,
+        requireEmailOtp: false,
+        fixedUserId: '01900000-0000-7000-8000-000000000099',
+      },
+      {
+        roleKey: 'r2',
+        signerRole: 'signer' as const,
+        roleLabel: 'Bên B',
+        routingOrder: 2,
+        deliveryMode: 'email' as const,
+        requireEmailOtp: false,
+        fixedUserId: null,
+      },
+    ];
+    // Single null-key customer signer maps cleanly to the sole open role r2, never fixed r1.
+    const single = buildDeterministicSignFlowDraftPayload({
+      payload: {
+        templateId: '01900000-0000-7000-8000-000000000010',
+        sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+      },
+      templateRoles,
+      sourceEnvelopeSigners: [
+        {
+          roleKey: null,
+          signerRole: 'signer',
+          roleLabel: 'Khách',
+          routingOrder: 1,
+          name: 'Khách hàng',
+          email: 'khach@example.test',
+          phone: null,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+      ],
+    });
+    expect(single.recipients[0]?.roleKey).toBe('r2');
+
+    // Two null-key signers against template roles must fail closed as ambiguous.
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: {
+          templateId: '01900000-0000-7000-8000-000000000010',
+          sourceEnvelopeId: '01900000-0000-7000-8000-000000000050',
+        },
+        templateRoles,
+        sourceEnvelopeSigners: [
+          {
+            roleKey: null,
+            signerRole: 'signer',
+            roleLabel: 'S1',
+            routingOrder: 1,
+            name: 'A',
+            email: 'a@example.test',
+            phone: null,
+            deliveryMode: 'email',
+            requireEmailOtp: false,
+          },
+          {
+            roleKey: null,
+            signerRole: 'signer',
+            roleLabel: 'S2',
+            routingOrder: 2,
+            name: 'B',
+            email: 'b@example.test',
+            phone: null,
+            deliveryMode: 'email',
+            requireEmailOtp: false,
+          },
+        ],
+      }),
+    ).toThrow(/unambiguously/);
+  });
 });

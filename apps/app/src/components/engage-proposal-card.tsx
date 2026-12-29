@@ -852,6 +852,42 @@ export function EngageProposalCard({
         // Fall through to raw stored string when payload is not valid JSON.
       }
     }
+    if (f.key === "recipients" && kindKey === "sign_envelope_draft_create") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed)) {
+          const lines = parsed
+            .map((entry) => {
+              if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
+              const r = entry as Record<string, unknown>;
+              const role = typeof r.roleLabel === "string" && r.roleLabel.trim()
+                ? r.roleLabel.trim()
+                : typeof r.roleKey === "string" ? r.roleKey.trim() : "";
+              const name = typeof r.name === "string" ? r.name.trim() : "";
+              const email = typeof r.email === "string" ? r.email.trim() : "";
+              const mode = typeof r.deliveryMode === "string" ? r.deliveryMode.trim() : "";
+              return [role, name, email, mode].filter(Boolean).join(" · ");
+            })
+            .filter(Boolean);
+          if (lines.length > 0) return lines.join("\n");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
+    if (f.key === "mergeValues" && kindKey === "sign_envelope_draft_create") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const lines = Object.entries(parsed as Record<string, unknown>)
+            .filter(([, v]) => typeof v === "string")
+            .map(([k, v]) => `${k}: ${String(v)}`);
+          if (lines.length > 0) return lines.join("\n");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
     if (
       f.key === "lines" &&
       (kindKey === "crm_sales_order_create_direct" ||

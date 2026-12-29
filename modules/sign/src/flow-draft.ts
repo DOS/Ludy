@@ -226,6 +226,18 @@ function formatDecimalAmountSafe(rawAmount: string | null | undefined): string |
   }
 }
 
+export interface SignFlowSourceSignerCandidate {
+  readonly roleKey: string | null;
+  readonly signerRole: 'signer' | 'approver' | 'cc';
+  readonly roleLabel: string;
+  readonly routingOrder: number;
+  readonly name: string;
+  readonly email: string | null;
+  readonly phone: string | null;
+  readonly deliveryMode: 'email' | 'link';
+  readonly requireEmailOtp: boolean;
+}
+
 export interface DeterministicSignFlowDraftFacts {
   readonly payload: SignFlowProposeDraftPayload;
   readonly templateTitle?: string | null | undefined;
@@ -251,6 +263,7 @@ export interface DeterministicSignFlowDraftFacts {
   readonly sourceEnvelopeRoutingMode?: 'sequential' | 'parallel' | undefined;
   readonly sourceEnvelopeAllowDelegation?: boolean | undefined;
   readonly sourceEnvelopeRecipients?: readonly SignFlowDraftRecipient[] | undefined;
+  readonly sourceEnvelopeSigners?: readonly SignFlowSourceSignerCandidate[] | undefined;
   readonly party?: {
     readonly id: string;
     readonly name: string;
@@ -263,6 +276,7 @@ export interface DeterministicSignFlowDraftFacts {
   readonly dealCurrency?: string | null | undefined;
   readonly quoteTotal?: string | null | undefined;
   readonly quoteCurrency?: string | null | undefined;
+  readonly quoteIsExplicit?: boolean | undefined;
 }
 
 // Pure deterministic draft prefill builder (100% functional with AI off).
@@ -281,16 +295,16 @@ export function buildDeterministicSignFlowDraftPayload(
     assertAllowedFlowSourceKind(facts.sourceEnvelopeSourceKind);
   }
 
+  // Renewals default to standalone/null (lineage is preserved via parent_envelope_id), matching
+  // sign.envelope.create_followup unless the flow step explicitly sets a source.
   const effectiveSourceKind: SignFlowAllowedSourceKind =
     payload.sourceKind !== undefined
       ? assertAllowedFlowSourceKind(payload.sourceKind)
-      : facts.sourceEnvelopeSourceKind
-        ? assertAllowedFlowSourceKind(facts.sourceEnvelopeSourceKind)
-        : payload.quoteId
-          ? 'crm_quote'
-          : payload.salesOrderId
-            ? 'crm_order'
-            : 'standalone';
+      : payload.quoteId
+        ? 'crm_quote'
+        : payload.salesOrderId
+          ? 'crm_order'
+          : 'standalone';
 
   const rawSourceId =
     payload.sourceId !== undefined
@@ -299,16 +313,27 @@ export function buildDeterministicSignFlowDraftPayload(
         ? payload.quoteId
         : effectiveSourceKind === 'crm_order' && payload.salesOrderId
           ? payload.salesOrderId
-          : effectiveSourceKind === facts.sourceEnvelopeSourceKind
-            ? (facts.sourceEnvelopeSourceId ?? null)
-            : null;
+          : null;
   const effectiveSourceId = effectiveSourceKind === 'standalone' ? null : (rawSourceId ?? null);
 
-  const contractValue =
-    formatDecimalAmountSafe(facts.quoteTotal) ??
-    formatDecimalAmountSafe(facts.dealAmount) ??
-    null;
-  const currencyRaw = facts.quoteCurrency ?? facts.dealCurrency ?? null;
+  // Price precedence: (1) explicit quote, (2) explicit deal, (3) inferred quote from source envelope.
+  // Always pair currency with whichever record supplied the amount.
+  const quoteVal = formatDecimalAmountSafe(facts.quoteTotal);
+  const dealVal = formatDecimalAmountSafe(facts.dealAmount);
+  const quoteIsExplicit =
+    facts.quoteIsExplicit ?? Boolean(payload.quoteId || (payload.sourceKind === 'crm_quote' && payload.sourceId));
+  let contractValue: string | null = null;
+  let currencyRaw: string | null = null;
+  if (quoteIsExplicit && quoteVal !== null) {
+    contractValue = quoteVal;
+    currencyRaw = facts.quoteCurrency ?? null;
+  } else if (dealVal !== null) {
+    contractValue = dealVal;
+    currencyRaw = facts.dealCurrency ?? null;
+  } else if (quoteVal !== null) {
+    contractValue = quoteVal;
+    currencyRaw = facts.quoteCurrency ?? null;
+  }
   const currency =
     typeof currencyRaw === 'string' && /^[A-Za-z]{3}$/.test(currencyRaw.trim())
       ? currencyRaw.trim().toUpperCase()
@@ -379,6 +404,85 @@ export function buildDeterministicSignFlowDraftPayload(
   let recipients: SignFlowDraftRecipient[] = [];
   if (payload.recipients && payload.recipients.length > 0) {
     recipients = payload.recipients.slice(0, SIGN_MAX_SIGNERS);
+  } else if (facts.sourceEnvelopeSigners && facts.sourceEnvelopeSigners.length > 0) {
+    const srcSigners = facts.sourceEnvelopeSigners.slice(0, SIGN_MAX_SIGNERS);
+    if (payload.templateId && facts.templateRoles && facts.templateRoles.length > 0) {
+      // Never invent positional role keys against a template (prevents mapping customer into fixed Bên A role).
+      const tplRoleByKey = new Map(facts.templateRoles.map((r) => [r.roleKey, r]));
+      const usedRoleKeys = new Set<string>();
+      const matched: SignFlowDraftRecipient[] = [];
+      const unmatched: SignFlowSourceSignerCandidate[] = [];
+      for (const s of srcSigners) {
+        const storedKey = s.roleKey && s.roleKey.trim().length > 0 ? s.roleKey.trim() : null;
+        const tplRole = storedKey ? tplRoleByKey.get(storedKey) : undefined;
+        if (tplRole && tplRole.signerRole === s.signerRole && !usedRoleKeys.has(tplRole.roleKey)) {
+          usedRoleKeys.add(tplRole.roleKey);
+          matched.push({
+            roleKey: tplRole.roleKey,
+            signerRole: s.signerRole,
+            roleLabel: tplRole.roleLabel,
+            routingOrder: tplRole.routingOrder,
+            name: s.name,
+            email: s.email,
+            phone: s.phone,
+            deliveryMode: s.deliveryMode,
+            requireEmailOtp: s.signerRole === 'cc' ? false : Boolean(s.requireEmailOtp || tplRole.requireEmailOtp),
+          });
+        } else {
+          unmatched.push(s);
+        }
+      }
+      const openUnmatchedRoles = facts.templateRoles.filter(
+        (r) => !usedRoleKeys.has(r.roleKey) && r.signerRole !== 'cc' && r.fixedUserId === null,
+      );
+      if (unmatched.length === 1 && openUnmatchedRoles.length === 1 && unmatched[0]!.signerRole === openUnmatchedRoles[0]!.signerRole) {
+        const s = unmatched[0]!;
+        const r = openUnmatchedRoles[0]!;
+        matched.push({
+          roleKey: r.roleKey,
+          signerRole: r.signerRole,
+          roleLabel: r.roleLabel,
+          routingOrder: r.routingOrder,
+          name: s.name,
+          email: s.email,
+          phone: s.phone,
+          deliveryMode: s.deliveryMode,
+          requireEmailOtp: Boolean(s.requireEmailOtp || r.requireEmailOtp),
+        });
+      } else if (unmatched.length > 0) {
+        throw new DomainError(
+          'SIGN_RECIPIENT_MAPPING_AMBIGUOUS',
+          422,
+          'Source envelope signers do not unambiguously match template roles; specify recipients explicitly',
+        );
+      }
+      recipients = matched;
+    } else {
+      // Non-template renewal: keep stored keys, invent collision-free keys only for null keys.
+      const usedKeys = new Set<string>();
+      for (const s of srcSigners) {
+        if (s.roleKey && s.roleKey.trim().length > 0) usedKeys.add(s.roleKey.trim());
+      }
+      let nextIdx = 1;
+      const allocateKey = (): string => {
+        while (usedKeys.has(`r${nextIdx}`)) nextIdx += 1;
+        const key = `r${nextIdx}`;
+        usedKeys.add(key);
+        nextIdx += 1;
+        return key;
+      };
+      recipients = srcSigners.map((s) => ({
+        roleKey: s.roleKey && s.roleKey.trim().length > 0 ? s.roleKey.trim() : allocateKey(),
+        signerRole: s.signerRole,
+        roleLabel: s.roleLabel,
+        routingOrder: s.routingOrder,
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        deliveryMode: s.deliveryMode,
+        requireEmailOtp: s.signerRole === 'cc' ? false : s.requireEmailOtp,
+      }));
+    }
   } else if (facts.sourceEnvelopeRecipients && facts.sourceEnvelopeRecipients.length > 0) {
     recipients = facts.sourceEnvelopeRecipients.slice(0, SIGN_MAX_SIGNERS);
   } else if (facts.party && partyName) {
@@ -687,7 +791,7 @@ export const signFlowProposeDraft = defineCommand({
       allow_delegation: boolean;
       title: string;
     } | null = null;
-    let sourceEnvelopeRecipients: SignFlowDraftRecipient[] = [];
+    let sourceEnvelopeSigners: SignFlowSourceSignerCandidate[] = [];
 
     if (p.sourceEnvelopeId) {
       const guardRow = await ctx.trx
@@ -760,8 +864,8 @@ export const signFlowProposeDraft = defineCommand({
           .orderBy('id', 'asc')
           .limit(SIGN_MAX_SIGNERS)
           .execute();
-        sourceEnvelopeRecipients = signerRows.map((s, idx) => ({
-          roleKey: s.role_key || `r${idx + 1}`,
+        sourceEnvelopeSigners = signerRows.map((s) => ({
+          roleKey: s.role_key ?? null,
           signerRole: s.signer_role,
           roleLabel: s.role_label,
           routingOrder: s.routing_order,
@@ -976,7 +1080,7 @@ export const signFlowProposeDraft = defineCommand({
       sourceEnvelopeFileId: sourceEnvMeta?.source_file_id ?? null,
       sourceEnvelopeRoutingMode: sourceEnvMeta?.routing_mode,
       sourceEnvelopeAllowDelegation: sourceEnvMeta?.allow_delegation,
-      sourceEnvelopeRecipients,
+      sourceEnvelopeSigners,
       party: partyRow
         ? {
             id: partyRow.id,
@@ -991,6 +1095,7 @@ export const signFlowProposeDraft = defineCommand({
       dealCurrency,
       quoteTotal,
       quoteCurrency,
+      quoteIsExplicit: Boolean(p.quoteId || (p.sourceKind === 'crm_quote' && p.sourceId)),
     });
 
     if (preparedPayload.sourceKind !== 'standalone' && !preparedPayload.sourceId) {
