@@ -260,13 +260,13 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
   });
 
-  it('allows grounded counts, factual ratios, and onboarding milestone literals (1, 30, 60, 90)', async () => {
+  it('allows grounded counts, factual ratios, and onboarding milestone literals in day/milestone context', async () => {
     const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
       generate: async () => ({
         output: {
           summary:
             'Đã hoàn thành 1/3 bước hội nhập ngày 1-90 (mốc 30, 60, 90), còn 1 quá hạn, thiếu 5 nhóm việc, 2 đề xuất.',
-          proposedTemplateKeys: ['onb_d30_training_basics'],
+          proposedTemplateKeys: ['onb_d30_training_basics', 'onb_d30_goals_probation'],
         },
       }),
     });
@@ -283,6 +283,40 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     });
     expect(enDashRangeOut.usedAi).toBe(true);
     expect(enDashRangeOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const slashMilestoneListOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Lộ trình 30/60/90 ngày: đã hoàn thành 1/3 bước, 1 quá hạn.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(slashMilestoneListOut.usedAi).toBe(true);
+    expect(slashMilestoneListOut.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const missingMilestonesOut = await runHrJourneyAudit(
+      {
+        ...SAMPLE_ONBOARDING_FACT,
+        totalItems: 0,
+        completedItems: 0,
+        overdueItems: 0,
+        existingTemplateKeys: [],
+        presentMilestones: [],
+        presentCategories: [],
+        overdueByMilestone: {},
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Thiếu 4 mốc hội nhập, chưa có mục nào.',
+            proposedTemplateKeys: ['onb_d1_paperwork_contract'],
+          },
+        }),
+      },
+    );
+    expect(missingMilestonesOut.usedAi).toBe(true);
+    expect(missingMilestonesOut.ai).toEqual({ ok: true, reason: 'ok' });
 
     const ratioOut = await runHrJourneyAudit(
       {
@@ -325,9 +359,21 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(overdueBreakdownOut.ai).toEqual({ ok: true, reason: 'ok' });
   });
 
-  it('refuses ungrounded integers, decimals, formatted numbers, non-ASCII digits, and onboarding milestones on exit journeys', async () => {
+  it('refuses contextual mismatches, spelled-out counts, ungrounded integers, decimals, formatted numbers, non-ASCII digits, and onboarding milestones on exit journeys', async () => {
     const refusedOnboardingSummaries = [
       'Đã hoàn thành 1/3 bước, còn 9 bước cần thêm.',
+      'Đã hoàn thành 3/3 bước hội nhập.',
+      'Còn 30 bước quá hạn.',
+      'Còn 30 nhóm việc.',
+      'Ngày 1, 30 bước quá hạn.',
+      'Đã hoàn thành 1/3 bước, 5 quá hạn.',
+      'Hoàn thành 1/30 bước hội nhập.',
+      'Còn chín bước quá hạn.',
+      'Nine steps are overdue.',
+      'Nine overdue steps.',
+      'Còn mười lăm bước quá hạn.',
+      'Two missing categories.',
+      'Ba đề xuất bổ sung.',
       'Hoàn thành 1/3 bước ở mốc ngày 120.',
       'Đã hoàn thành 1.5 bước hội nhập.',
       'Còn 1,000 bước chưa xử lý.',
@@ -373,7 +419,7 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(exitMilestoneLeak.ai).toEqual({ ok: false, reason: 'refused' });
     expect(exitMilestoneLeak.summary).toBeNull();
 
-    const exitValid = await runHrJourneyAudit(exitFact, {
+    const exitProposalMismatch = await runHrJourneyAudit(exitFact, {
       generate: async () => ({
         output: {
           summary: 'Completed 0/0 exit steps, 0 overdue, 5 missing categories, 5 proposals.',
@@ -381,8 +427,37 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
         },
       }),
     });
-    expect(exitValid.usedAi).toBe(true);
-    expect(exitValid.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(exitProposalMismatch.usedAi).toBe(false);
+    expect(exitProposalMismatch.ai).toEqual({ ok: false, reason: 'refused' });
+    expect(exitProposalMismatch.summary).toBeNull();
+
+    const exitValidSingleProposal = await runHrJourneyAudit(exitFact, {
+      generate: async () => ({
+        output: {
+          summary: 'Completed 0/0 exit steps, 0 overdue, 5 missing categories, 1 proposal.',
+          proposedTemplateKeys: ['exit_knowledge_handover'],
+        },
+      }),
+    });
+    expect(exitValidSingleProposal.usedAi).toBe(true);
+    expect(exitValidSingleProposal.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const exitValidAllProposals = await runHrJourneyAudit(exitFact, {
+      generate: async () => ({
+        output: {
+          summary: 'Completed 0/0 exit steps, 0 overdue, 5 missing categories, 5 proposals.',
+          proposedTemplateKeys: [
+            'exit_knowledge_handover',
+            'exit_equipment_return',
+            'exit_access_revoke',
+            'exit_final_pay_settle',
+            'exit_admin_clearance',
+          ],
+        },
+      }),
+    });
+    expect(exitValidAllProposals.usedAi).toBe(true);
+    expect(exitValidAllProposals.ai).toEqual({ ok: true, reason: 'ok' });
   });
 
   it('refuses negative numbers including en-dash and variation-selector smuggling before sanitization', async () => {

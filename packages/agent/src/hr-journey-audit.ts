@@ -191,40 +191,132 @@ const FORBIDDEN_AUTO_MUTATE_RE =
 
 const NUMBER_TOKEN_RE = /\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?/gu;
 const NON_ASCII_NUMBER_RE = /(?![0-9])\p{N}/u;
+const RATIO_RE = /(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/gu;
 
-function buildGroundedJourneyNumbers(
+// Reject spelled-out counts in Vietnamese/English next to journey count nouns (0 to 2 intervening words).
+// Omits bare "không" and "no" so normal negations stay allowed.
+const SPELLED_COUNT_NOUN_RE =
+  /(?<![\p{L}\p{N}])(?:một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|vài|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion)(?:-[\p{L}]+)?(?:(?:\s+|-)[\p{L}-]+){0,2}(?:\s+|-)(?:bước|mục|nhóm|mốc|đề\s+xuất|steps?|items?|categor(?:y|ies)|milestones?|proposals?)(?![\p{L}\p{N}])/iu;
+
+const ONB_MS = '(?:1|30|60|90)';
+const ONB_MS_SEP =
+  '(?:\\s*[-/\u2013]\\s*|\\s*,\\s*(?:(?:và|va|and|or|hoặc|hoac)\\s+)?|\\s+(?:đến|den|to|và|va|and|or|hoặc|hoac)\\s+)';
+const ONBOARDING_MILESTONE_SINGLE_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:mốc\\s+ngày|mốc|ngày|day)\\s+${ONB_MS}(?![\\p{L}\\p{N}])(?!\\s+(?:bước|mục|nhóm|đề\\s+xuất|steps?|items?|categor(?:y|ies)|proposals?)(?![\\p{L}\\p{N}]))`,
+  'giu',
+);
+const ONBOARDING_MILESTONE_LIST_PREFIX_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:mốc\\s+ngày|mốc|ngày|day)\\s+${ONB_MS}(?:${ONB_MS_SEP}${ONB_MS}){1,3}(?![\\p{L}\\p{N}])(?!\\s+(?:bước|mục|nhóm|đề\\s+xuất|steps?|items?|categor(?:y|ies)|proposals?|quá\\s+hạn|overdue)(?![\\p{L}\\p{N}]))`,
+  'giu',
+);
+const ONBOARDING_MILESTONE_LIST_SUFFIX_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])${ONB_MS}(?:${ONB_MS_SEP}${ONB_MS}){1,3}[-\\s]+(?:ngày|days?)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+
+const OVERDUE_BEFORE_RE =
+  /(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s+(?:(?:bước|mục|steps?|items?)\s+)?(?:quá\s+hạn|overdue)(?![\p{L}\p{N}])/giu;
+const OVERDUE_AFTER_RE =
+  /(?<![\p{L}\p{N}])(?:quá\s+hạn|overdue)(?:\s*[:=]\s*|\s+)(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)(?![\p{L}\p{N}])/giu;
+const PROPOSAL_BEFORE_RE =
+  /(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s+(?:(?:bước|mục|steps?|items?)\s+)?(?:đề\s+xuất|proposals?|proposed)(?![\p{L}\p{N}])/giu;
+const PROPOSAL_AFTER_RE =
+  /(?<![\p{L}\p{N}])(?:đề\s+xuất|proposals?)(?:\s*[:=]\s*|\s+)(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)(?![\p{L}\p{N}])/giu;
+
+interface JourneyGrounding {
+  completedItems: number;
+  totalItems: number;
+  proposalCount: number;
+  countNumbers: ReadonlySet<string>;
+  overdueNumbers: ReadonlySet<string>;
+  allowOnboardingMilestones: boolean;
+}
+
+function buildJourneyGrounding(
   input: HrJourneyAuditFactInput,
   deterministic: HrJourneyAuditDeterministicBrief,
-): Set<string> {
-  const grounded = new Set<string>();
+  proposalCount: number,
+): JourneyGrounding {
+  const countNumbers = new Set<string>();
+  const overdueNumbers = new Set<string>();
   const addCount = (n: number): void => {
     if (Number.isInteger(n) && n >= 0) {
-      grounded.add(String(n));
+      countNumbers.add(String(n));
+    }
+  };
+  const addOverdue = (n: number): void => {
+    if (Number.isInteger(n) && n >= 0) {
+      const s = String(n);
+      overdueNumbers.add(s);
+      countNumbers.add(s);
     }
   };
   addCount(input.totalItems);
   addCount(input.completedItems);
-  addCount(input.overdueItems);
+  addOverdue(input.overdueItems);
+  addCount(deterministic.missingMilestones.length);
   addCount(deterministic.missingCategories.length);
-  addCount(deterministic.proposals.length);
+  addCount(proposalCount);
   for (const count of Object.values(input.overdueByMilestone)) {
-    addCount(count);
+    addOverdue(count);
   }
-  if (input.journeyKind === 'onboarding') {
-    grounded.add('1');
-    grounded.add('30');
-    grounded.add('60');
-    grounded.add('90');
-  }
-  return grounded;
+  return {
+    completedItems: input.completedItems,
+    totalItems: input.totalItems,
+    proposalCount,
+    countNumbers,
+    overdueNumbers,
+    allowOnboardingMilestones: input.journeyKind === 'onboarding',
+  };
 }
 
-function hasUngroundedNumber(text: string, grounded: ReadonlySet<string>): boolean {
+function hasUngroundedNumber(text: string, grounding: JourneyGrounding): boolean {
   const normalized = safeNormalize(text, 'NFKC');
   if (NON_ASCII_NUMBER_RE.test(normalized)) return true;
-  const matches = normalized.match(NUMBER_TOKEN_RE);
+  if (SPELLED_COUNT_NOUN_RE.test(normalized)) return true;
+
+  let rest = normalized;
+  if (grounding.allowOnboardingMilestones) {
+    // Strip multi-item lists/ranges before single milestone literals so "ngày 1-90" or "30/60/90 ngày" are handled intact.
+    rest = rest
+      .replace(ONBOARDING_MILESTONE_LIST_PREFIX_RE, ' ')
+      .replace(ONBOARDING_MILESTONE_LIST_SUFFIX_RE, ' ')
+      .replace(ONBOARDING_MILESTONE_SINGLE_RE, ' ');
+  }
+
+  // Every a/b ratio must match completedItems/totalItems exactly.
+  const expectedCompleted = String(grounding.completedItems);
+  const expectedTotal = String(grounding.totalItems);
+  const ratioMatches = [...rest.matchAll(RATIO_RE)];
+  for (const match of ratioMatches) {
+    if (match[1] !== expectedCompleted || match[2] !== expectedTotal) {
+      return true;
+    }
+  }
+  rest = rest.replace(RATIO_RE, ' ');
+
+  // Numbers adjacent to "quá hạn" / "overdue" must match overdueItems or overdueByMilestone values.
+  for (const match of rest.matchAll(OVERDUE_BEFORE_RE)) {
+    const token = match[1];
+    if (!token || !grounding.overdueNumbers.has(token)) return true;
+  }
+  for (const match of rest.matchAll(OVERDUE_AFTER_RE)) {
+    const token = match[1];
+    if (!token || !grounding.overdueNumbers.has(token)) return true;
+  }
+
+  // Numbers adjacent to "đề xuất" / "proposal(s)" must match the final returned proposal count.
+  const expectedProposals = String(grounding.proposalCount);
+  for (const match of rest.matchAll(PROPOSAL_BEFORE_RE)) {
+    if (match[1] !== expectedProposals) return true;
+  }
+  for (const match of rest.matchAll(PROPOSAL_AFTER_RE)) {
+    if (match[1] !== expectedProposals) return true;
+  }
+
+  const matches = rest.match(NUMBER_TOKEN_RE);
   if (!matches) return false;
-  return matches.some((token) => !grounded.has(token));
+  return matches.some((token) => !grounding.countNumbers.has(token));
 }
 
 function sanitizeNoEmDash(text: string): string {
@@ -346,7 +438,7 @@ function journeyAuditInstructions(language: 'vi' | 'en'): string {
 function verifySummaryLine(
   raw: string | null | undefined,
   forbidden: readonly string[],
-  groundedNumbers: ReadonlySet<string>,
+  grounding: JourneyGrounding,
 ): string | null {
   if (typeof raw !== 'string') return null;
   if (hasInvisibleFormat(raw)) return null;
@@ -369,7 +461,8 @@ function verifySummaryLine(
   if (hasRecruitingAddress(cleaned)) return null;
   if (hasAutonomousActionDirective(cleaned)) return null;
   if (FORBIDDEN_AUTO_MUTATE_RE.test(safeNormalize(cleaned, 'NFC'))) return null;
-  if (hasUngroundedNumber(cleaned, groundedNumbers)) return null;
+  // Check numeric grounding on preCleaned so en-dash ranges ("ngày 1\u201390") stay intact before sanitizeNoEmDash.
+  if (hasUngroundedNumber(preCleaned, grounding)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
   return cleaned;
 }
@@ -468,18 +561,6 @@ export async function runHrJourneyAudit(
 
   if (generated.usage) options.onUsage?.(generated.usage);
 
-  const groundedNumbers = buildGroundedJourneyNumbers(input, deterministic);
-  const summary = verifySummaryLine(generated.output?.summary, forbidden, groundedNumbers);
-  if (!summary) {
-    return {
-      summary: null,
-      deterministic,
-      proposals: deterministic.proposals,
-      usedAi: false,
-      ai: { ok: false, reason: 'refused' },
-    };
-  }
-
   const aiKeys = Array.isArray(generated.output?.proposedTemplateKeys)
     ? generated.output.proposedTemplateKeys
     : [];
@@ -513,6 +594,18 @@ export async function runHrJourneyAudit(
           };
         })
       : deterministic.proposals;
+
+  const grounding = buildJourneyGrounding(input, deterministic, proposals.length);
+  const summary = verifySummaryLine(generated.output?.summary, forbidden, grounding);
+  if (!summary) {
+    return {
+      summary: null,
+      deterministic,
+      proposals: deterministic.proposals,
+      usedAi: false,
+      ai: { ok: false, reason: 'refused' },
+    };
+  }
 
   return {
     summary,
