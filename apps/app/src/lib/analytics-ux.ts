@@ -97,7 +97,7 @@ const CURRENCY_METRIC_HINTS = [
   'refund',
 ];
 
-const NEUTRAL_DELTA_METRIC_KEYS = new Set<string>(['ad_spend', 'spend', 'cost', 'expenses']);
+const NEUTRAL_DELTA_TOKENS = new Set<string>(['spend', 'cost', 'costs', 'expense', 'expenses']);
 const LOWER_BETTER_METRIC_HINTS = ['churn', 'bounce_rate', 'refund', 'error_rate', 'unsubscribe', 'cac'];
 
 export type MetricAggregationMode = 'sum' | 'latest';
@@ -130,11 +130,42 @@ const LATEST_AGGREGATION_KEYS = new Set<string>([
 ]);
 
 const LATEST_AGGREGATION_HINTS = ['_rate', '_pct', '_ratio', 'roas', 'retention'];
+const LATEST_AGGREGATION_TOKENS = new Set<string>([
+  'balance',
+  'cash',
+  'mrr',
+  'arr',
+  'dau',
+  'wau',
+  'mau',
+  'roas',
+  'retention',
+  'arpu',
+  'aov',
+  'ltv',
+  'cac',
+  'cpc',
+  'cpm',
+  'ctr',
+  'rate',
+  'pct',
+  'ratio',
+]);
+
+function metricTokens(metricKey: string): string[] {
+  return metricKey
+    .trim()
+    .toLowerCase()
+    .split(/[\s_-]+/)
+    .filter(Boolean);
+}
 
 export function metricAggregationMode(metricKey: string): MetricAggregationMode {
   const normalized = metricKey.trim().toLowerCase().replaceAll(/[\s-]+/g, '_');
   if (LATEST_AGGREGATION_KEYS.has(normalized)) return 'latest';
   if (LATEST_AGGREGATION_HINTS.some((hint) => normalized.includes(hint))) return 'latest';
+  if (normalized.includes('active_users') || normalized.includes('open_deals')) return 'latest';
+  if (metricTokens(metricKey).some((token) => LATEST_AGGREGATION_TOKENS.has(token))) return 'latest';
   return 'sum';
 }
 
@@ -142,6 +173,18 @@ export function isLastDayOfMonth(isoDate: string): boolean {
   if (!isValidCalendarDate(isoDate)) return false;
   const next = addUtcDays(isoDate, 1);
   return next.slice(0, 7) !== isoDate.slice(0, 7);
+}
+
+export function isImmediatelyPreviousMonth(previousMonth: string, currentMonth: string): boolean {
+  if (!/^\d{4}-\d{2}$/.test(previousMonth) || !/^\d{4}-\d{2}$/.test(currentMonth)) return false;
+  const firstOfCurrent = `${currentMonth}-01`;
+  if (!isValidCalendarDate(firstOfCurrent)) return false;
+  const lastOfPrev = addUtcDays(firstOfCurrent, -1);
+  return lastOfPrev.slice(0, 7) === previousMonth;
+}
+
+export function shouldSyncAnalyticsUrl(mountedPathname: string | null, currentPathname: string): boolean {
+  return mountedPathname !== null && currentPathname === mountedPathname;
 }
 
 const ACRONYMS: Readonly<Record<string, string>> = {
@@ -498,12 +541,13 @@ export function deltaToneForMetric(delta: PeriodDelta, metricKey?: string): Delt
   if (!metricKey) return delta.status === 'up' ? 'positive' : 'negative';
 
   const normalized = metricKey.trim().toLowerCase().replaceAll(/[\s-]+/g, '_');
-  if (NEUTRAL_DELTA_METRIC_KEYS.has(normalized)) return 'neutral';
-
   const isLowerBetter = LOWER_BETTER_METRIC_HINTS.some((hint) => normalized.includes(hint));
   if (isLowerBetter) {
     return delta.status === 'down' ? 'positive' : 'negative';
   }
+
+  if (metricTokens(metricKey).some((token) => NEUTRAL_DELTA_TOKENS.has(token))) return 'neutral';
+
   return delta.status === 'up' ? 'positive' : 'negative';
 }
 

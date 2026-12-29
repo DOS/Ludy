@@ -17,12 +17,14 @@ import {
   formatMetricLabel,
   groupSeriesByMetric,
   humanizeMetricKey,
+  isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isValidCalendarDate,
   metricAggregationMode,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
+  shouldSyncAnalyticsUrl,
   sumSeriesForMetricCurrency,
   validateCustomDateRange,
 } from '../src/lib/analytics-ux.ts';
@@ -217,6 +219,11 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(deltaToneForMetric(down, 'revenue')).toBe('negative');
       expect(deltaToneForMetric(up, 'ad_spend')).toBe('neutral');
       expect(deltaToneForMetric(down, 'ad_spend')).toBe('neutral');
+      expect(deltaToneForMetric(up, 'facebook_ad_spend')).toBe('neutral');
+      expect(deltaToneForMetric(up, 'marketing_cost')).toBe('neutral');
+      expect(deltaToneForMetric(up, 'operating_expenses')).toBe('neutral');
+      expect(deltaToneForMetric(up, 'cac')).toBe('negative');
+      expect(deltaToneForMetric(down, 'cac')).toBe('positive');
       expect(deltaToneForMetric(up, 'churn_rate')).toBe('negative');
       expect(deltaToneForMetric(down, 'churn_rate')).toBe('positive');
       expect(deltaToneForMetric(computePeriodDelta('10', '0'), 'revenue')).toBe('neutral');
@@ -278,6 +285,11 @@ describe('analytics-ux helpers (#13841)', () => {
     it('uses latest aggregation for non-additive rates/snapshots and sum for flows', () => {
       expect(metricAggregationMode('conversion_rate')).toBe('latest');
       expect(metricAggregationMode('cash')).toBe('latest');
+      expect(metricAggregationMode('cash_balance')).toBe('latest');
+      expect(metricAggregationMode('bank_balance')).toBe('latest');
+      expect(metricAggregationMode('net_mrr')).toBe('latest');
+      expect(metricAggregationMode('total_arr')).toBe('latest');
+      expect(metricAggregationMode('daily_active_users')).toBe('latest');
       expect(metricAggregationMode('retention_d7')).toBe('latest');
       expect(metricAggregationMode('custom_bounce_pct')).toBe('latest');
       expect(metricAggregationMode('revenue')).toBe('sum');
@@ -294,10 +306,16 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(comparisonValueForMetricCurrency(rateSeries, 'missing_rate', 'VND')).toBeNull();
     });
 
-    it('detects month-end dates and preserves compact axis precision', () => {
+    it('detects month-end dates, adjacent months, pathname guard, and compact axis precision', () => {
       expect(isLastDayOfMonth('2026-11-30')).toBe(true);
       expect(isLastDayOfMonth('2026-12-31')).toBe(true);
       expect(isLastDayOfMonth('2026-12-15')).toBe(false);
+      expect(isImmediatelyPreviousMonth('2026-11', '2026-12')).toBe(true);
+      expect(isImmediatelyPreviousMonth('2025-12', '2026-01')).toBe(true);
+      expect(isImmediatelyPreviousMonth('2026-10', '2026-12')).toBe(false);
+      expect(shouldSyncAnalyticsUrl('/demo-org/analytics', '/demo-org/analytics')).toBe(true);
+      expect(shouldSyncAnalyticsUrl('/demo-org/analytics', '/demo-org/vat')).toBe(false);
+      expect(shouldSyncAnalyticsUrl(null, '/demo-org/analytics')).toBe(false);
       expect(formatCompactAxisValue(1_500_000, 'en')).toContain('1.5');
     });
 

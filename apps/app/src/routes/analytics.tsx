@@ -6,7 +6,7 @@
 // Zero separate coworker chat drawer (Vy-only conversational model, DESIGN.md section 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ANALYTICS_CSV_MAX_ROWS,
@@ -50,11 +50,13 @@ import {
   deltaToneForMetric,
   formatMetricLabel,
   groupSeriesByMetric,
+  isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
+  shouldSyncAnalyticsUrl,
   validateCustomDateRange,
   type AnalyticsChartKind,
   type AnalyticsRangePreset,
@@ -157,7 +159,8 @@ export function AnalyticsOverviewPanel({
     : undefined;
 
   // Finance revenue in the backend is always a full calendar month for `to`'s month,
-  // so only compare MoM when `to` is the final day of its month (avoids partial-MTD vs full-month bias).
+  // so only compare MoM when `to` is the final day of its month and the previous window ends
+  // in the immediately preceding calendar month (avoids partial-MTD or skipped-month bias).
   const currentMonth = data.to.slice(0, 7);
   const previousMonth = previousData?.to.slice(0, 7);
   const revenueDelta =
@@ -166,7 +169,7 @@ export function AnalyticsOverviewPanel({
     previousData.finance.available &&
     isLastDayOfMonth(data.to) &&
     previousMonth &&
-    previousMonth !== currentMonth
+    isImmediatelyPreviousMonth(previousMonth, currentMonth)
       ? computePeriodDelta(data.finance.revenue, previousData.finance.revenue)
       : null;
 
@@ -854,6 +857,9 @@ export function AnalyticsSavedViewsEmpty({ onOpenOverview }: { onOpenOverview: (
 export function AnalyticsPage() {
   const t = useTranslations('analyticsPage');
   const { slug } = useParams({ strict: false }) as { slug?: string };
+  const analyticsPathnameRef = useRef<string | null>(
+    typeof window !== 'undefined' ? window.location.pathname : null,
+  );
 
   const initialUrlState = useMemo(
     () => readAnalyticsUrlState(typeof window !== 'undefined' ? window.location.search : ''),
@@ -885,8 +891,12 @@ export function AnalyticsPage() {
   );
 
   // Sync Analytics state to URL search params so filtered/ranged reports are shareable.
+  // Guard on mounted pathname so Back/Forward navigation to another route never strips its query params.
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') {
+      return;
+    }
+    if (!shouldSyncAnalyticsUrl(analyticsPathnameRef.current, window.location.pathname)) {
       return;
     }
     const nextSearch = buildAnalyticsUrlSearch(
@@ -912,6 +922,9 @@ export function AnalyticsPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
+      if (!shouldSyncAnalyticsUrl(analyticsPathnameRef.current, window.location.pathname)) {
+        return;
+      }
       const next = readAnalyticsUrlState(window.location.search, vietnamToday(new Date()));
       setActiveTab(next.tab);
       setRangePreset(next.preset);
