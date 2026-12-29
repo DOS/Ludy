@@ -381,6 +381,32 @@ describe('vnaccs-parser', () => {
     ).toThrow(expect.objectContaining({ code: 'MISSING_REQUIRED_FIELD' }));
     expect(Date.now() - redosStart).toBeLessThan(1000);
 
+    // Regression: oversized XLSX shared string (<si> with multiple <t> nodes) referenced across many cells
+    // must be capped during load and skipped in isTotalRow before foldLabel.
+    const bigWb = `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+    const bigRels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`;
+    const bigChunk = 'x'.repeat(5_000);
+    const bigSst = `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>declarationNo</t></si><si><t>clearanceDate</t></si><si><t>${bigChunk}</t><t>${bigChunk}</t><t>${bigChunk}</t></si></sst>`;
+    const dataRows = Array.from(
+      { length: 1_500 },
+      (_, i) => `<row r="${i + 2}">${Array.from({ length: 10 }, (__, c) => `<c r="${String.fromCharCode(67 + c)}${i + 2}" t="s"><v>2</v></c>`).join('')}</row>`,
+    ).join('');
+    const bigSheet = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>${dataRows}</sheetData></worksheet>`;
+    const bigXlsx = buildTestZip([
+      { name: 'xl/workbook.xml', content: bigWb },
+      { name: 'xl/_rels/workbook.xml.rels', content: bigRels },
+      { name: 'xl/sharedStrings.xml', content: bigSst },
+      { name: 'xl/worksheets/sheet1.xml', content: bigSheet },
+    ]);
+    const bigStart = Date.now();
+    expect(() =>
+      parseVnaccsCustomsDeclarations(
+        { kind: 'file', filename: 'big-sst.xlsx', content: bigXlsx },
+        { orgId: 'org-1', period: '2026-09' },
+      ),
+    ).not.toThrow();
+    expect(Date.now() - bigStart).toBeLessThan(1500);
+
     const vnCsv = [
       'Số tờ khai,Ngày thông quan,Loại tiền,Tỷ giá,Trị giá nguyên tệ,Tiền thuế GTGT',
       '105008,2026-09-12,KRW,18.123,100000,181230',

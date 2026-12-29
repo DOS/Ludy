@@ -362,7 +362,7 @@ export async function refuseSecondCustomsEntry(
       const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
       const ownDatedTag = paymentDate ? `[CUSTOMS:GNT1702:${periodText}:${paymentDate}]` : null;
       const siblingExclusion = ownDatedTag
-        ? sql`AND (pg_catalog.strpos(COALESCE(e.description, ''), '[CUSTOMS:GNT1702:') = 0 OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
+        ? sql`AND (COALESCE(e.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
         : sql``;
       const { rows } = await sql<{ cnt: string }>`
         SELECT pg_catalog.count(*)::text AS cnt
@@ -505,7 +505,10 @@ export async function consumeCustomsGrant(
   description: string,
 ): Promise<void> {
   const match = CUSTOMS_TAG_RE.exec(description);
-  if (!match?.[1] || !match[2]) return;
+  if (!match?.[1] || !match[2]) {
+    if (description.includes('[CUSTOMS:')) throw customsKeyReserved();
+    return;
+  }
   const dateSuffix = match[3] ? `:${match[3]}` : '';
   const expected = `${ctx.orgId}:${legalEntityId}:[CUSTOMS:${match[1]}:${match[2]}${dateSuffix}]`;
   const { rows } = await sql<{ val: string | null }>`SELECT pg_catalog.current_setting('ludy.customs_grant', true) AS val`.execute(ctx.trx);

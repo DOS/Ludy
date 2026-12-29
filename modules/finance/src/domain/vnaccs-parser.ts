@@ -900,11 +900,15 @@ function readXlsxRows(
       if (si.tagLower !== 'si') continue;
       let buf = '';
       const walk = (n: XmlNode) => {
+        if (buf.length >= MAX_XLSX_CELL_CHARS) return;
         if (n.tagLower === 't') buf += n.text;
-        for (const c of n.children) walk(c);
+        for (const c of n.children) {
+          if (buf.length >= MAX_XLSX_CELL_CHARS) break;
+          walk(c);
+        }
       };
       walk(si);
-      sharedStrings.push(buf);
+      sharedStrings.push(buf.length > MAX_XLSX_CELL_CHARS ? buf.slice(0, MAX_XLSX_CELL_CHARS) : buf);
       if (sharedStrings.length > 50_000) break;
     }
   }
@@ -993,10 +997,15 @@ function readXlsxRows(
 
       if (cellType === 'inlineStr') {
         const walk = (n: XmlNode) => {
+          if (text.length >= MAX_XLSX_CELL_CHARS) return;
           if (n.tagLower === 't') text += n.text;
-          for (const c of n.children) walk(c);
+          for (const c of n.children) {
+            if (text.length >= MAX_XLSX_CELL_CHARS) break;
+            walk(c);
+          }
         };
         walk(cell);
+        if (text.length > MAX_XLSX_CELL_CHARS) text = text.slice(0, MAX_XLSX_CELL_CHARS);
       } else {
         const vNode = cell.children.find((c) => c.tagLower === 'v');
         const rawV = vNode?.text ?? '';
@@ -1008,7 +1017,7 @@ function readXlsxRows(
         } else if (cellType === 'b') {
           text = rawV === '1' ? 'true' : 'false';
         } else if (cellType === 'str') {
-          text = rawV;
+          text = rawV.length > MAX_XLSX_CELL_CHARS ? rawV.slice(0, MAX_XLSX_CELL_CHARS) : rawV;
         } else if (rawV) {
           if (styleKind === 'date') {
             text = excelSerialToIso(rawV, date1904) ?? rawV;
@@ -1172,6 +1181,7 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
   ],
 };
 
+const MAX_XLSX_CELL_CHARS = 2_000;
 const HEADER_CURRENCY_SUFFIXES: ReadonlySet<string> = new Set(['vnd', 'dong', 'd']);
 
 function stripHeaderCurrencySuffix(folded: string): string {
@@ -1250,7 +1260,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
   for (let c = 0; c < headerRow.length; c += 1) {
     if (mappedCols.has(c)) continue;
     const rawHeader = headerRow[c]?.text.trim() ?? '';
-    const folded = stripHeaderCurrencySuffix(foldLabel(rawHeader));
+    const folded = stripHeaderCurrencySuffix(foldLabel(rawHeader.length > 200 ? rawHeader.slice(0, 200) : rawHeader));
     if (!folded || !/\b(thue|tax|duty|tri gia|vat|gtgt|sct|ttdb|bvmt|cif)\b/.test(folded)) continue;
     if (/^(tong thue|tong tien thue|total tax|total taxes|total taxes vnd)$/.test(folded)) continue;
     const hasData = rows.slice(headerIndex + 1).some((r) => (r[c]?.text.trim() ?? '') !== '');
@@ -1287,6 +1297,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
       !clearanceVal &&
       row.some((c, idx) => {
         if (idx === supplierCol || idx === descCol) return false;
+        if (c.text.length > 40) return false;
         return /^(tong cong|tong|cong|total|grand total)$/.test(foldLabel(c.text));
       });
     if (isTotalRow) continue;

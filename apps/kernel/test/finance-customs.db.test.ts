@@ -511,5 +511,21 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
       idempotencyKey: randomUUID(),
     });
     expect(decStaleApprove.status).toBe(409);
+
+    // Malformed reserved [CUSTOMS:...] tag on a plain journal voucher request must fail closed (403).
+    const malformedTagReq = await rpc('inbox/request', token, {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: '2026-12-16',
+        description: 'Manual spoof [CUSTOMS:GNT1702:x]',
+        legalEntityId: decParsed.body.legalEntityId,
+        lines: [
+          { account: '33312', partyId: null, debit: '1000000', credit: '0' },
+          { account: '1121', partyId: null, debit: '0', credit: '1000000' },
+        ],
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(malformedTagReq.status).toBe(403);
   });
 });
