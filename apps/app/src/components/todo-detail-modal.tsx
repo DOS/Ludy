@@ -302,20 +302,26 @@ export function TodoDetailEditor({
         : projectedInitialCustom.time;
   const remindFieldKey = String(remindInputResetKey);
   const remindOffDisabled = !dueOn && todo.remindAt === null;
+  const effectiveRemindMode: TodoReminderMode = remindOffDisabled && remindMode === 'off' ? 'auto' : remindMode;
   const enabledRemindModes = TODO_REMINDER_MODES.filter((mode) => !(mode === 'off' && remindOffDisabled));
-  const remindRawInvalid = remindMode === 'custom' && (remindDateInvalid || remindTimeInvalid);
+  const remindRawInvalid = effectiveRemindMode === 'custom' && (remindDateInvalid || remindTimeInvalid);
+  const customMatchesInitial =
+    initialReminder.mode === 'custom' &&
+    remindPresetIso === null &&
+    remindCustomDate === projectedInitialCustom.date &&
+    remindCustomTime === projectedInitialCustom.time;
   const reminderDirty =
-    remindMode !== initialReminder.mode ||
-    (remindMode === 'custom' && (remindCustomEdited !== null || remindRawInvalid));
+    effectiveRemindMode !== initialReminder.mode ||
+    (effectiveRemindMode === 'custom' && (remindRawInvalid || !customMatchesInitial));
   const reminderDraft = {
-    mode: remindMode,
+    mode: effectiveRemindMode,
     customDate: remindCustomDate,
     customTime: remindCustomTime,
     presetIso: remindPresetIso,
   };
   const reminderCheck = resolveTodoReminder(reminderDraft, activeTimeZone, reminderDirty, new Date(), remindRawInvalid);
   const showLivePastError =
-    remindMode === 'custom' &&
+    effectiveRemindMode === 'custom' &&
     reminderDirty &&
     !remindRawInvalid &&
     remindCustomDate.trim() !== '' &&
@@ -791,17 +797,7 @@ export function TodoDetailEditor({
           <div className="space-y-2.5 border-t border-border/60 pt-3">
             <label className="block text-xs">
               <span className="text-subtle-foreground">{t('fieldDueOn')}</span>
-              <DateInput
-                value={dueOn}
-                onChange={(nextDueOn) => {
-                  setDueOn(nextDueOn);
-                  if (!nextDueOn && todo.remindAt === null && remindMode === 'off') {
-                    setRemindMode('auto');
-                  }
-                }}
-                className="mt-1"
-                aria-label={t('fieldDueOn')}
-              />
+              <DateInput value={dueOn} onChange={setDueOn} className="mt-1" aria-label={t('fieldDueOn')} />
             </label>
             <label className="block text-xs">
               <span className="text-subtle-foreground">{t('fieldDueTime')}</span>
@@ -862,7 +858,7 @@ export function TodoDetailEditor({
               className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/40 p-1"
             >
               {TODO_REMINDER_MODES.map((mode, index) => {
-                const selected = remindMode === mode;
+                const selected = effectiveRemindMode === mode;
                 const disabled = mode === 'off' && remindOffDisabled;
                 return (
                   <button
@@ -892,13 +888,13 @@ export function TodoDetailEditor({
               })}
             </div>
 
-            {remindMode === 'off' && (
+            {effectiveRemindMode === 'off' && (
               <p className="text-xs text-subtle-foreground" data-testid="todo-remind-off-hint">
                 {t('remindOffHint')}
               </p>
             )}
 
-            {remindMode === 'auto' && (
+            {effectiveRemindMode === 'auto' && (
               <p className="text-xs text-subtle-foreground" data-testid="todo-remind-auto-hint">
                 {todo.remindAt &&
                 Date.parse(todo.remindAt) > reminderPresetNowMs &&
@@ -912,7 +908,7 @@ export function TodoDetailEditor({
               </p>
             )}
 
-            {remindMode === 'custom' && (
+            {effectiveRemindMode === 'custom' && (
               <div className="space-y-2.5" data-testid="todo-remind-custom-fields">
                 <div className="grid grid-cols-1 gap-2">
                   <label className="block text-xs">
