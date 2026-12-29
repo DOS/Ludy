@@ -913,10 +913,19 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     );
     expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
 
-    // Restoring a parked draft on mailbox switch opens the composer on mobile instead of leaving the list visible (#13694).
+    // Restoring a parked draft alongside a mailbox switch opens the composer on mobile instead of leaving the list visible (#13694).
     await rerender(
       <MailWorkspace
         {...props}
+        selectedMailboxId="mb-sales"
+        selectedFolderId="f-inbox"
+        initialMobilePane="list"
+      />,
+    );
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedMailboxId="mb-personal"
         selectedFolderId="f-inbox"
         initialMobilePane="list"
         composerDraft={{

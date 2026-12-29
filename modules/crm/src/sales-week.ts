@@ -491,8 +491,9 @@ export async function loadSalesWeekSummary(
           AND e.platform_removed_at IS NULL
           AND e.hidden_at IS NULL
       ) m
-      -- Order turns by effective time (at, seq) with indexable top-1 inbound/outbound branches
-      -- so email threads use conversation_message_recent_idx without scanning full history (#13694).
+      -- Order turns by effective time (at, seq) with separate top-1 inbound/outbound branches.
+      -- Direct messages and outbound email replies use conversation_message_recent_idx (sent_at);
+      -- an inbound email received_at index is tracked separately to keep this hotfix migration-free (#13694).
       LEFT JOIN LATERAL (
         SELECT sub.direction
         FROM (

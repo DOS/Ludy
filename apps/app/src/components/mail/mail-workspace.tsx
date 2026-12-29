@@ -475,14 +475,6 @@ export function MailWorkspace({
       : null;
   const activeDraft = composerDraft !== undefined ? composerDraft : scopedInternalDraft;
 
-  const lastRestoredDraftNonceRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!restoredDraftNonce || restoredDraftNonce === lastRestoredDraftNonceRef.current) return;
-    lastRestoredDraftNonceRef.current = restoredDraftNonce;
-    if (!activeDraft) return;
-    setMobilePane('compose');
-  }, [activeDraft, restoredDraftNonce]);
-
   const prevMailboxIdRef = useRef<string | null>(effectiveMailboxId);
   useEffect(() => {
     if (prevMailboxIdRef.current !== effectiveMailboxId) {
@@ -492,6 +484,16 @@ export function MailWorkspace({
       setMobilePane((prev) => (prev === 'compose' ? 'list' : prev));
     }
   }, [effectiveMailboxId]);
+
+  // Must run AFTER the effectiveMailboxId reset effect so restoring a parked draft during a mailbox switch
+  // keeps mobilePane on 'compose' instead of getting reset back to 'list' (#13694).
+  const lastRestoredDraftNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!restoredDraftNonce || restoredDraftNonce === lastRestoredDraftNonceRef.current) return;
+    lastRestoredDraftNonceRef.current = restoredDraftNonce;
+    if (!activeDraft) return;
+    setMobilePane('compose');
+  }, [activeDraft, restoredDraftNonce]);
 
   const resolvedThreadDetail = useMemo<MailThreadDetailView | null>(() => {
     if (!effectiveMailboxId || !activeThreadId) return null;
