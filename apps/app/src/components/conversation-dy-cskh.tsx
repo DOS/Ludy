@@ -267,26 +267,28 @@ export function DyTriageBadge({
         force: true,
       });
     },
-    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch(), threadKey }),
+    onMutate: () => {
+      const org = activeOrg();
+      return {
+        org,
+        orgEpoch: activeOrgEpoch(),
+        threadKey,
+        triageKey: ['crm', 'dyCskh', 'triage', org, conversation.id, conversation.lastSeq, uiLocale] as const,
+      };
+    },
     onSuccess: (res, _vars, context) => {
       if (!context || !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (!res.persisted) {
         setStaleThreadKey(context.threadKey);
         if (context.org) {
-          queryClient.setQueryData(
-            ['crm', 'dyCskh', 'triage', context.org, conversation.id, conversation.lastSeq, uiLocale],
-            null,
-          );
+          queryClient.setQueryData(context.triageKey, null);
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, context.org] });
         }
         toast(t('triage.staleNotice'), 'error');
         return;
       }
       setStaleThreadKey((prev) => (prev === context.threadKey ? null : prev));
-      queryClient.setQueryData(
-        ['crm', 'dyCskh', 'triage', context.org, conversation.id, conversation.lastSeq, uiLocale],
-        res.triage,
-      );
+      queryClient.setQueryData(context.triageKey, res.triage);
       showTriageInList(context.org, context.orgEpoch, conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
     },
@@ -297,18 +299,21 @@ export function DyTriageBadge({
   if (!triage) {
     if (canWrite && staleThreadKey === threadKey) {
       return (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn('h-7 text-xs', TOUCH_BUTTON)}
-          loading={refresh.isPending}
-          title={t('triage.staleNotice')}
-          data-testid="conversation-dy-triage-retry"
-          onClick={() => refresh.mutate()}
-        >
-          {t('triage.refresh')}
-        </Button>
+        <div className="inline-flex flex-col items-start gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 text-xs', TOUCH_BUTTON)}
+            loading={refresh.isPending}
+            data-testid="conversation-dy-triage-retry"
+            onClick={() => refresh.mutate()}
+          >
+            {t('triage.refresh')}
+            <span className="sr-only"> ({t('triage.staleNotice')})</span>
+          </Button>
+          {refresh.error && <ErrorText>{errorMessage(refresh.error)}</ErrorText>}
+        </div>
       );
     }
     return null;

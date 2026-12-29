@@ -478,18 +478,28 @@ describe('hot leads in the conversation list (#13721)', () => {
     expect(q.staleTime({ state: { data: null } })).toBe(0);
     expect(q.staleTime({ state: { data: staleTriage } })).toBe(10 * 60_000);
 
-    // Refresh mutation with persisted=false must clear stale data (not cache it), invalidate hot leads without auto-refetching triage, and toast an error.
+    // Refresh mutation started at seq 1 and completing after re-render at seq 2 must write only to the captured seq 1 key (never clobber seq 2).
     const refreshOpts = state.mutations[0]!;
     const ctx = refreshOpts.onMutate?.();
+    state.mutations = [];
+    wrap(<DyTriageBadge conversation={row('a', { lastSeq: 2 })} canWrite />);
+    const rerenderedRefreshOpts = state.mutations[0]!;
     state.invalidateQueriesCalls = [];
     state.setQueryDataCalls = [];
-    refreshOpts.onSuccess?.({ ai: 'used', persisted: false, triage: staleTriage }, undefined, ctx);
+    rerenderedRefreshOpts.onSuccess?.({ ai: 'used', persisted: false, triage: staleTriage }, undefined, ctx);
     expect(state.setQueryDataCalls).toEqual([
       { queryKey: ['crm', 'dyCskh', 'triage', 'ludy-shop', 'a', 1, 'vi'], data: null },
     ]);
     expect(state.invalidateQueriesCalls).toEqual([{ queryKey: [...HOT_LEADS_KEY, 'ludy-shop'] }]);
     expect(state.toasts).toHaveLength(1);
     expect(state.toasts[0]?.[1]).toBe('error');
+
+    // Same captured key invariant on persisted=true after seq advances from 1 to 2.
+    state.setQueryDataCalls = [];
+    rerenderedRefreshOpts.onSuccess?.({ ai: 'used', persisted: true, triage: staleTriage }, undefined, ctx);
+    expect(state.setQueryDataCalls).toEqual([
+      { queryKey: ['crm', 'dyCskh', 'triage', 'ludy-shop', 'a', 1, 'vi'], data: staleTriage },
+    ]);
 
     // Read-only viewer keeps 10-minute staleTime even when triageGet returns null.
     state.queries = [];
