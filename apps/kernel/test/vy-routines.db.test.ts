@@ -14,7 +14,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import {
   VY_ROUTINE_BUSY_BACKOFF_MS,
-  VY_ROUTINE_MAX_BUSY_ATTEMPTS,
+  VY_ROUTINE_BUSY_MAX_WINDOW_MS,
   createOrg,
   kernelCommands,
   kernelQueries,
@@ -593,7 +593,8 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       );
       expect(afterBusy.run.status).toBe('queued');
       expect(afterBusy.run.errorCode).toBe('VY_RUN_BUSY');
-      expect(afterBusy.run.attemptCount).toBe(1);
+      // Unused execution attempt is refunded on busy deferral so crash retries are preserved.
+      expect(afterBusy.run.attemptCount).toBe(0);
       expect(afterBusy.run.finishedAt).toBeNull();
       expect(afterBusy.run.leaseExpiresAt).not.toBeNull();
       const retryMs = new Date(afterBusy.run.leaseExpiresAt!).getTime();
@@ -661,7 +662,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       );
       expect(afterRetry.run.status).toBe('completed');
       expect(afterRetry.run.errorCode).toBeNull();
-      expect(afterRetry.run.attemptCount).toBe(2);
+      expect(afterRetry.run.attemptCount).toBe(1);
       expect(afterRetry.run.finishedAt).not.toBeNull();
     } finally {
       if (!blockerClosed) {
@@ -672,13 +673,13 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     }
   });
 
-  it('fails closed cleanly after bounded VY_RUN_BUSY deferrals without infinite requeue (#13529)', async () => {
+  it('survives more than five busy sweeps while an orphaned vy.routine_run expires and preserves crash-recovery retries (#13529)', async () => {
     const SYSTEM = { type: 'system' as const, component: 'vy.routines.test' };
     const routine = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.create',
       {
-        name: 'Bounded busy fail-closed routine',
-        instruction: 'Fail closed if Vy stays busy past limit',
+        name: 'Orphaned ai_run recovery routine',
+        instruction: 'Wait out orphaned member_vy run expiry and keep crash retries intact',
         scheduleKind: 'manual',
       },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
@@ -689,13 +690,15 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
 
-    const blocker = await workerRt.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
+    const orphaned = await workerRt.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
       'kernel.member_vy.run.start_daily',
       { userId: ownerId, feature: 'vy.routine_run', subjectId: randomUUID() },
       { actor: SYSTEM, orgId },
     );
+    let orphanedClosed = false;
     try {
-      for (let attempt = 1; attempt < VY_ROUTINE_MAX_BUSY_ATTEMPTS; attempt += 1) {
+      // 7 busy sweeps (> 5) must all requeue without failing or incrementing attempt_count.
+      for (let sweepNo = 1; sweepNo <= 7; sweepNo += 1) {
         const res = await sweepVyRoutines({
           runtime: workerRt,
           workerDb,
@@ -712,9 +715,8 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         );
         expect(detail.run.status).toBe('queued');
         expect(detail.run.errorCode).toBe('VY_RUN_BUSY');
-        expect(detail.run.attemptCount).toBe(attempt);
+        expect(detail.run.attemptCount).toBe(0);
         expect(detail.run.finishedAt).toBeNull();
-        expect(detail.run.leaseExpiresAt).not.toBeNull();
 
         await admin((c) =>
           c.query(`UPDATE ludy_kernel.vy_routine_run SET lease_expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2`, [
@@ -724,7 +726,107 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         );
       }
 
-      // Final attempt exceeds the bounded busy deferral cap and fails closed cleanly.
+      // Now expire the orphaned member_vy ai_run (as happens at 30 minutes) and verify
+      // crash-recovery retries still work: lease attempt 1, simulate a worker crash (expired lease),
+      // then reclaim as attempt 2 and complete cleanly.
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.ai_run SET expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2`, [
+          orgId,
+          orphaned.runId,
+        ]),
+      );
+      orphanedClosed = true;
+
+      const leasedAfterDeferrals = await workerRt.execute<{ action: string; routineRun?: VyRoutineRunView }>(
+        'kernel.vy.routine.reclaim_stale',
+        { runId: run.id },
+        { actor: SYSTEM, orgId },
+      );
+      expect(leasedAfterDeferrals.action).toBe('execute_worker');
+      expect(leasedAfterDeferrals.routineRun?.attemptCount).toBe(1);
+
+      // Simulate worker crash on attempt 1 (lease expires without finishing).
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.vy_routine_run SET lease_expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2`, [
+          orgId,
+          run.id,
+        ]),
+      );
+
+      // Next sweep reclaims the crashed worker lease as attempt 2, closes the expired orphaned ai_run, and completes.
+      const crashRecoverSweep = await sweepVyRoutines({
+        runtime: workerRt,
+        workerDb,
+        writer: null,
+        wakeEnabled: false,
+      });
+      expect(crashRecoverSweep.executedModeA).toBeGreaterThanOrEqual(1);
+      expect(crashRecoverSweep.failures).toBe(0);
+
+      const completed = await appRt.query<VyRoutineRunDetailView>(
+        'kernel.vy.routine.run_detail',
+        { runId: run.id },
+        { actor: asUser(ownerId), orgId },
+      );
+      expect(completed.run.status).toBe('completed');
+      expect(completed.run.errorCode).toBeNull();
+      expect(completed.run.attemptCount).toBe(2);
+      expect(completed.run.finishedAt).not.toBeNull();
+    } finally {
+      if (!orphanedClosed) {
+        await workerRt
+          .execute('kernel.member_vy.run.finish', { runId: orphaned.runId, status: 'cancelled', errorCode: null }, { actor: SYSTEM, orgId })
+          .catch(() => undefined);
+      }
+    }
+  });
+
+  it('fails closed cleanly once VY_ROUTINE_BUSY_MAX_WINDOW_MS elapses without infinite requeue (#13529)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'vy.routines.test' };
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Bounded busy fail-closed routine',
+        instruction: 'Fail closed if Vy stays busy past elapsed wait window',
+        scheduleKind: 'manual',
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const run = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: routine.id, dryRun: true },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const blocker = await workerRt.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: ownerId, feature: 'vy.routine_run', subjectId: randomUUID() },
+      { actor: SYSTEM, orgId },
+    );
+    try {
+      // First busy sweep requeues normally while within the 90-minute window.
+      const firstSweep = await sweepVyRoutines({
+        runtime: workerRt,
+        workerDb,
+        writer: null,
+        wakeEnabled: false,
+      });
+      expect(firstSweep.failures).toBe(0);
+      expect(firstSweep.skipped).toBeGreaterThanOrEqual(1);
+
+      // Simulate the queued busy run having started beyond VY_ROUTINE_BUSY_MAX_WINDOW_MS (90m) and backoff elapsing.
+      const pastWindowIso = new Date(Date.now() - VY_ROUTINE_BUSY_MAX_WINDOW_MS - 60_000).toISOString();
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_kernel.vy_routine_run
+              SET started_at = $3::timestamptz,
+                  lease_expires_at = now() - interval '1 second'
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, run.id, pastWindowIso],
+        ),
+      );
+
+      // Real sweep path fails closed cleanly at reclaim_stale without requeuing infinitely.
       const finalSweep = await sweepVyRoutines({
         runtime: workerRt,
         workerDb,
@@ -734,6 +836,41 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       expect(finalSweep.failures).toBeGreaterThanOrEqual(1);
       expect(finalSweep.executedModeA).toBe(0);
 
+      // Also verify defer_busy's own fail-closed branch on a live running run past VY_ROUTINE_BUSY_MAX_WINDOW_MS.
+      const run2 = await appRt.execute<VyRoutineRunView>(
+        'kernel.vy.routine.run_now',
+        { routineId: routine.id, dryRun: true },
+        { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+      );
+      const leased2 = await workerRt.execute<{ action: string; routineRun?: VyRoutineRunView }>(
+        'kernel.vy.routine.reclaim_stale',
+        { runId: run2.id },
+        { actor: SYSTEM, orgId },
+      );
+      expect(leased2.action).toBe('execute_worker');
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.vy_routine_run SET started_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [
+          orgId,
+          run2.id,
+          pastWindowIso,
+        ]),
+      );
+      const deferFailed = await workerRt.execute<VyRoutineDeferBusyResult>(
+        'kernel.vy.routine.defer_busy',
+        {
+          runId: run2.id,
+          expectedAttemptCount: leased2.routineRun!.attemptCount,
+          expectedLeaseExpiresAt: leased2.routineRun!.leaseExpiresAt!,
+        },
+        { actor: SYSTEM, orgId },
+      );
+      expect(deferFailed).toMatchObject({ action: 'failed', reason: 'busy_window_expired' });
+      if (deferFailed.action === 'failed') {
+        expect(deferFailed.run.status).toBe('failed');
+        expect(deferFailed.run.errorCode).toBe('VY_RUN_BUSY');
+        expect(deferFailed.run.leaseExpiresAt).toBeNull();
+      }
+
       const finalDetail = await appRt.query<VyRoutineRunDetailView>(
         'kernel.vy.routine.run_detail',
         { runId: run.id },
@@ -741,7 +878,6 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       );
       expect(finalDetail.run.status).toBe('failed');
       expect(finalDetail.run.errorCode).toBe('VY_RUN_BUSY');
-      expect(finalDetail.run.attemptCount).toBe(VY_ROUTINE_MAX_BUSY_ATTEMPTS);
       expect(finalDetail.run.leaseExpiresAt).toBeNull();
       expect(finalDetail.run.finishedAt).not.toBeNull();
 

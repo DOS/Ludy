@@ -167,7 +167,9 @@ const MCP_WAKE_DEADLINE_MS = 10 * 60_000;
 const MAX_WORKER_ATTEMPTS = 3;
 const MAX_CONCURRENT_RUNS_PER_ORG = 2;
 export const VY_ROUTINE_BUSY_BACKOFF_MS = 60_000;
-export const VY_ROUTINE_MAX_BUSY_ATTEMPTS = 5;
+// Must exceed member_vy vy.routine_run expiry (30m) + lease reclaim (15m) across crash retries
+// so an orphaned member_vy ai_run can expire and recover without failing permanently.
+export const VY_ROUTINE_BUSY_MAX_WINDOW_MS = 90 * 60_000;
 
 function requireUser(ctx: Pick<CommandContext, 'actor'>): string {
   if (ctx.actor.type !== 'user') {
@@ -1309,12 +1311,15 @@ export const vyRoutineReclaimStale = defineCommand({
       if (run.lease_expires_at !== null && toTimestampMs(run.lease_expires_at) > ctx.now.getTime()) {
         return { action: 'skip', reason: 'backoff_not_elapsed' };
       }
-      if (run.attempt_count >= VY_ROUTINE_MAX_BUSY_ATTEMPTS) {
+      const busyAnchorMs = run.started_at !== null ? toTimestampMs(run.started_at) : toTimestampMs(run.created_at);
+      const busyWindowExpired =
+        run.error_code === 'VY_RUN_BUSY' && ctx.now.getTime() - busyAnchorMs >= VY_ROUTINE_BUSY_MAX_WINDOW_MS;
+      if (busyWindowExpired || run.attempt_count >= MAX_WORKER_ATTEMPTS) {
         const failedRun = await ctx.trx
           .updateTable('ludy_kernel.vy_routine_run')
           .set({
             status: 'failed',
-            error_code: run.error_code ?? 'VY_RUN_BUSY',
+            error_code: busyWindowExpired ? 'VY_RUN_BUSY' : (run.error_code ?? 'WORKER_LEASE_EXPIRED'),
             lease_expires_at: null,
             finished_at: ctx.now,
             updated_at: ctx.now,
@@ -1333,7 +1338,25 @@ export const vyRoutineReclaimStale = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', routine.id)
           .execute();
-        ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'failed_max_attempts' });
+        if (busyWindowExpired) {
+          await appendVyActivityStep(ctx.trx, {
+            orgId: ctx.orgId,
+            subjectType: 'routine_run',
+            subjectId: run.id,
+            kind: 'failed',
+            status: 'failed',
+            coworkerKey: 'gm',
+            actorType: 'system',
+            actorId: null,
+            summary: 'Lượt chạy định kỳ không thể bắt đầu do Vy bận quá thời gian chờ cho phép',
+            detail: { error_code: 'vy_run_busy', elapsed_ms: ctx.now.getTime() - busyAnchorMs },
+          });
+        }
+        ctx.audit({
+          routine_id: routine.id,
+          run_id: run.id,
+          action: busyWindowExpired ? 'failed_busy_window_expired' : 'failed_max_attempts',
+        });
         return {
           action: 'failed_max_attempts',
           routine: toRoutineView(routine),
@@ -1503,7 +1526,7 @@ export const vyRoutineReclaimStale = defineCommand({
 export type VyRoutineDeferBusyResult =
   | { action: 'skip'; reason: string }
   | { action: 'requeued'; retryAt: string; run: VyRoutineRunView }
-  | { action: 'failed'; reason: 'max_busy_attempts'; run: VyRoutineRunView };
+  | { action: 'failed'; reason: 'busy_window_expired'; run: VyRoutineRunView };
 
 export const vyRoutineDeferBusy = defineCommand({
   name: 'kernel.vy.routine.defer_busy',
@@ -1588,7 +1611,9 @@ export const vyRoutineDeferBusy = defineCommand({
       return { action: 'skip', reason: 'lease_expired' };
     }
 
-    if (run.attempt_count >= VY_ROUTINE_MAX_BUSY_ATTEMPTS) {
+    const busyAnchorMs = run.started_at !== null ? toTimestampMs(run.started_at) : toTimestampMs(run.created_at);
+    const elapsedMs = ctx.now.getTime() - busyAnchorMs;
+    if (elapsedMs >= VY_ROUTINE_BUSY_MAX_WINDOW_MS) {
       const failedRun = await ctx.trx
         .updateTable('ludy_kernel.vy_routine_run')
         .set({
@@ -1621,27 +1646,32 @@ export const vyRoutineDeferBusy = defineCommand({
         coworkerKey: 'gm',
         actorType: 'system',
         actorId: null,
-        summary: 'Lượt chạy định kỳ không thể bắt đầu do Vy bận quá số lần thử lại',
-        detail: { error_code: 'vy_run_busy', attempts: run.attempt_count },
+        summary: 'Lượt chạy định kỳ không thể bắt đầu do Vy bận quá thời gian chờ cho phép',
+        detail: { error_code: 'vy_run_busy', elapsed_ms: elapsedMs },
       });
       ctx.audit({
         routine_id: routine.id,
         run_id: run.id,
-        action: 'failed_max_busy_attempts',
+        action: 'failed_busy_window_expired',
         attempt: run.attempt_count,
+        elapsed_ms: elapsedMs,
       });
       return {
         action: 'failed',
-        reason: 'max_busy_attempts',
+        reason: 'busy_window_expired',
         run: toRoutineRunView(failedRun, routine.name),
       };
     }
 
+    // Refund the unused execution attempt since no routine work ran before VY_RUN_BUSY,
+    // preserving crash-recovery retries (MAX_WORKER_ATTEMPTS = 3) and keeping attempt_count
+    // within CHECK (attempt_count BETWEEN 0 AND 20) across long busy windows.
     const retryAt = new Date(ctx.now.getTime() + VY_ROUTINE_BUSY_BACKOFF_MS);
     const requeued = await ctx.trx
       .updateTable('ludy_kernel.vy_routine_run')
       .set({
         status: 'queued',
+        attempt_count: Math.max(0, run.attempt_count - 1),
         lease_expires_at: retryAt,
         error_code: 'VY_RUN_BUSY',
         updated_at: ctx.now,

@@ -612,7 +612,7 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
     });
   });
 
-  it('counts max-attempts VY_RUN_BUSY fail-closed deferral as a sweep failure (#13529)', async () => {
+  it('counts expired-window VY_RUN_BUSY fail-closed deferral as a sweep failure (#13529)', async () => {
     const orgId = makeUuid('80000000', 2);
     const routineId = makeUuid('20000300', 2);
     const harness = createFakeSweepHarness({
@@ -620,7 +620,7 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
       startDailyError: new DomainError('VY_RUN_BUSY', 409, 'busy'),
       deferBusyResult: {
         action: 'failed',
-        reason: 'max_busy_attempts',
+        reason: 'busy_window_expired',
         run: makeRun(makeUuid('00000001', 1), routineId, `${orgId}:${routineId}`, makeUuid('00000002', 1)),
       },
     });

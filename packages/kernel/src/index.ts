@@ -349,7 +349,7 @@ export {
 } from './vy-channels.ts';
 export {
   VY_ROUTINE_BUSY_BACKOFF_MS,
-  VY_ROUTINE_MAX_BUSY_ATTEMPTS,
+  VY_ROUTINE_BUSY_MAX_WINDOW_MS,
   createTaskFromRoutineRun,
   haltMemberVyRoutines,
   settleRoutineRunForProposal,
