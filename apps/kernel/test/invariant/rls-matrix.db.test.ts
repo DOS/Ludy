@@ -304,6 +304,8 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
   // Stage 40 HR (#11624, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to active RLS checks in S40-1.
   // Stage 43 HR (#12517, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to active RLS checks in #12522 (S43-5).
+  // #13685 (Wave 36-3, Step 0): ludy_hr.employee_journey_item onboarding Day 1-90 & exit checklist items. Land before its migration.
+  'ludy_hr.employee_journey_item',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -484,6 +486,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.employee_document', () => 'false'], // HR (#6670): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee reads run only in a user context.
+  ['ludy_hr.employee_journey_item', () => 'false'], // HR Wave 36-3 (#13685): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin manage and linked employees read own non-sensitive items only in a user context.
   ['ludy_hr.employee_lifecycle_change', () => 'false'], // HR Stage 43 (#12517, #12518): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only job and pay change requests run only in a user context.
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
@@ -850,6 +853,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
   ['ludy_hr.employee_document', 'false'],
+  ['ludy_hr.employee_journey_item', 'false'],
   ['ludy_hr.employee_lifecycle_change', 'false'],
   ['ludy_hr.employee_profile_change_request', 'false'],
   ['ludy_hr.employee_recognition_discipline', 'false'],
@@ -8614,6 +8618,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           kiosk_code: hrKioskCode(),
           pin_salt: `\\x${randomBytes(16).toString('hex')}`,
           pin_hash: hex64(),
+        },
+      };
+    },
+  },
+  // #13685 (Wave 36-3, Step 0): Visual Onboarding Day 1-90 & Exit checklist journey items (owner/admin manage; linked employee reads own non-sensitive items only; agent, system, MCP, and member_vy contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_journey_item': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      const employee = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix journey ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, legal_entity_id: entity, display_name: 'RLS matrix' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          employee_id: employee,
+          journey_kind: 'onboarding',
+          milestone: 'day_1',
+          category: 'paperwork',
+          title: 'RLS matrix journey step',
+          owner_role: 'hr',
+          status: 'pending',
+          is_sensitive: false,
+          created_by: o.owner,
         },
       };
     },
