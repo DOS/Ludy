@@ -4,6 +4,8 @@
 -- on the control-plane user_account table. Idempotent.
 SET LOCAL lock_timeout = '2s';
 
+-- Pre-existing Hub connections intentionally stay NULL (never backfilled from connected_by, which may not be
+-- the original grantor); 1-click add fails closed until a fresh Facebook OAuth records the real grantor.
 ALTER TABLE ludy_kernel.channel_connection
   ADD COLUMN IF NOT EXISTS oauth_hub_grantor_id uuid;
 

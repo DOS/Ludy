@@ -757,11 +757,12 @@ suite('channel connections through the API (ADR-0025)', () => {
           status_reason: string | null;
           oauth_hub_slug: string | null;
           oauth_hub_connection_id: string | null;
+          oauth_hub_grantor_id: string | null;
           oauth_hub_revoke_pending: boolean;
           oauth_hub_revoke_attempts: number;
           oauth_hub_revoke_next_at: Date | null;
         }>(
-          `SELECT id, status, status_reason, oauth_hub_slug, oauth_hub_connection_id, oauth_hub_revoke_pending, oauth_hub_revoke_attempts, oauth_hub_revoke_next_at
+          `SELECT id, status, status_reason, oauth_hub_slug, oauth_hub_connection_id, oauth_hub_grantor_id, oauth_hub_revoke_pending, oauth_hub_revoke_attempts, oauth_hub_revoke_next_at
            FROM ludy_kernel.channel_connection
            WHERE org_id = $1 AND external_account_id = $2
            ORDER BY status = 'revoked', status_changed_at ASC, id ASC`,
@@ -862,7 +863,7 @@ suite('channel connections through the API (ADR-0025)', () => {
         { slug: 'facebook-page', id: grantB },
       ]);
       const finalRows = await hubRowsFor(hubOrg.orgId, 'fb-sup-1');
-      expect(finalRows.every((r) => !r.oauth_hub_revoke_pending && r.oauth_hub_connection_id === null)).toBe(true);
+      expect(finalRows.every((r) => !r.oauth_hub_revoke_pending && r.oauth_hub_connection_id === null && r.oauth_hub_grantor_id === null)).toBe(true);
     });
 
     it('defers revocation when another channel in the org or another active org shares the grant, ignoring closed tenants', async () => {

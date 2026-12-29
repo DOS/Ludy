@@ -405,6 +405,7 @@ async function hubRevokePatchOnClose(
 ): Promise<{
   oauth_hub_slug: string | null;
   oauth_hub_connection_id: string | null;
+  oauth_hub_grantor_id: string | null;
   oauth_hub_revoke_pending: boolean;
   oauth_hub_revoke_attempts: number;
   oauth_hub_revoke_next_at: Date | null;
@@ -432,6 +433,7 @@ async function hubRevokePatchOnClose(
   return {
     oauth_hub_slug: hubSlug,
     oauth_hub_connection_id: hubConnectionId,
+    oauth_hub_grantor_id: null,
     oauth_hub_revoke_pending: true,
     oauth_hub_revoke_attempts: 0,
     oauth_hub_revoke_next_at: null,
@@ -1909,6 +1911,7 @@ export const channelHubRevokeSettle = defineCommand({
       .set({
         oauth_hub_slug: null,
         oauth_hub_connection_id: null,
+        oauth_hub_grantor_id: null,
         oauth_hub_revoke_pending: false,
         oauth_hub_revoke_attempts: 0,
         oauth_hub_revoke_next_at: null,
