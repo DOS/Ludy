@@ -177,8 +177,8 @@ async function loadCustomsLedgerSnapshot(
     SELECT
       e.entry_date::text AS entry_date,
       pg_catalog.substring(
-        COALESCE(e.description, '')
-        FROM '\\[CUSTOMS:GNT1702:(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]):([0-9]{4}-[0-9]{2}-[0-9]{2})\\]'
+        COALESCE(e.description, ''),
+        '\\[CUSTOMS:GNT1702:(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]):([0-9]{4}-[0-9]{2}-[0-9]{2})\\]'::text
       ) AS tag_date,
       COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit
     FROM ludy_finance.journal_line l
