@@ -731,18 +731,25 @@ export function MailPage() {
   });
 
   const moveThreadsMutation = useMutation({
-    mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash' }) => {
-      await Promise.all(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind })));
-    },
-    onSuccess: (_, { threadIds }) => {
-      const idSet = new Set(threadIds);
-      setExtraThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
-      setKeptThreads((prev) => prev.filter((item) => !idSet.has(item.id)));
+    mutationFn: ({
+      threadIds,
+      targetFolderKind,
+    }: {
+      threadIds: string[];
+      targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
+    }) =>
+      Promise.allSettled(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind }))),
+    onSuccess: (results, { threadIds }) => {
+      // One failure must not keep the threads that did move in the list.
+      const movedIds = new Set(threadIds.filter((_, index) => results[index]?.status === 'fulfilled'));
+      setExtraThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
+      setKeptThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
       // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
-      if (search.thread && idSet.has(search.thread)) updateSearch({ thread: undefined });
+      if (search.thread && movedIds.has(search.thread)) updateSearch({ thread: undefined });
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
     },
-    onError: (err) => setActionError(errorMessage(err)),
   });
 
   const resendAmbiguousMutation = useMutation({
