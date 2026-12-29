@@ -6,7 +6,6 @@
 //   floating pill, cached-channel deep link effect order, thread-reply deep link highlight)
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessengerChannelView, MessengerMessageView } from '@ludy/kernel-contract';
@@ -19,6 +18,13 @@ import {
   isNearTimelineBottom,
 } from '../src/lib/messenger.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const USER_ME = '01950000-0000-7000-8000-000000000001';
 const USER_OTHER = '01950000-0000-7000-8000-000000000002';
