@@ -314,7 +314,7 @@ const NOUN_OBJECT_LEAD_RE =
 const POLITE_LEAD_IN_NFC_RE =
   /^(?:(?:hãy|giúp|nhờ|vui lòng|please|pls|plz|anh cần|chị cần|em cần|tôi cần|mình cần|cần|anh|chị|em|tôi|mình)\s+)+/iu;
 const COMPLETED_GOVERNED_RISK_NFC_RE =
-  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
+  /(?<!\p{L})(?:đã|vừa)(?:\s+(?:được|bị))?\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|lập phiếu chi|ghi sổ|hạch toán|xuất h(?:óa|oá) đơn|phát hành h(?:óa|oá) đơn|trả lương|chi lương|giải ngân|tăng ngân sách|chạy quảng cáo|bật chiến dịch|tăng budget|chi quảng cáo|gửi email|gửi mail|gửi tin nhắn|gửi báo giá|gửi zns|gửi zalo|gửi sms|gửi nhắc nợ|đăng bài|xuất bản bài|phát sóng)(?!\p{L})/giu;
 const NON_COMPLETED_GUARD_NFC_RE =
   /(?<!\p{L})(?:cần|phải|hãy|nhờ|vui lòng|nếu|khi|chưa|sẽ|muốn|đảm bảo|bảo đảm|chắc chắn|yêu cầu|đề nghị|ensure|make sure|please|must|should|need|will|if|when)(?!\p{L})/iu;
 const GREETING_OPENING_NFC_RE =
@@ -458,7 +458,7 @@ const NON_COMPLETED_GUARD_ASCII_RE =
 const BARE_MONEY_VERB_NFC_RE =
   /(?<!\p{L})(?:(?:chuyển|chuyen)(?!\s+(?:đổi|doi)(?!\p{L}))|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:công nợ|cong no|khoản|khoan|nợ|no)\s+(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem)\s+)(?<!(?:công nợ|cong no|khoản|khoan|nợ|no)\s+(?:phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|(?:hoàn|hoan)(?!\s+(?:thành|thanh|tất|tat|thiện|thien)(?!\p{L}))|đặt cọc|dat coc|bù|nạp|nap|rút|rut|nộp|nop|(?:ứng|ung)(?!\s+(?:dụng|dung|viên|vien)(?!\p{L})))(?!\p{L})/iu;
 const MONEY_AMOUNT_NFC_RE =
-  /\d+(?:[.,]\d+)*\s*(?:đ|vnd|vnđ|usd|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|k|m)(?!\p{L})/iu;
+  /(?:\d+(?:[.,]\d+)*\s*(?:đ|vnd|vnđ|usd|triệu|trieu|tr|nghìn|nghin|ngàn|ngan|tỷ|ty|k|m)(?!\p{L})|\b\d{1,3}(?:[.,]\d{3})+\b)/iu;
 
 function isAsciiOnly(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -575,17 +575,18 @@ function leadingStartsWithImperative(text: string): boolean {
 }
 
 const UNPAID_GOVERNED_RISK_NFC_RE =
-  /(?<!\p{L})chưa\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá)(?!\p{L})/giu;
+  /(?<!\p{L})chưa\s+(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất h(?:óa|oá) đơn|phát hành h(?:óa|oá) đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá)(?!\p{L})/giu;
 const UNPAID_GOVERNED_RISK_ASCII_RE =
   /\bchua\s+(?:(?:chuyen khoan|chuyen tien)\s+thanh toan|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\b/gi;
 const STATUS_Q_END_RISK_NFC_RE =
-  /(?<!\p{L})(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất hóa đơn|phát hành hóa đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\s*$/iu;
+  /(?<!\p{L})(?:(?:chuyển khoản|chuyển tiền)\s+thanh toán|chuyển tiền|chuyển khoản|thanh toán|chi tiền|xuất h(?:óa|oá) đơn|phát hành h(?:óa|oá) đơn|trả lương|chi lương|gửi email|gửi mail|gửi báo giá|chuyen tien|chuyen khoan|thanh toan|chi tien|xuat hoa don|phat hanh hoa don|tra luong|chi luong|gui email|gui mail|gui bao gia)\s*$/iu;
 
-function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'unpaid' {
+function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'completed-mixed' | 'unpaid' {
   const nfc = text.normalize('NFC');
   const rawSentences = nfc.match(/[^.!?\n]+[.!?\n]*/g) ?? [];
   let sawRiskClause = false;
   let sawUnpaid = false;
+  let allClausesGoverned = true;
   for (const rawSentence of rawSentences) {
     const sentence = rawSentence.trim();
     if (sentence.length === 0) continue;
@@ -627,6 +628,9 @@ function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'un
       if (isStatusQuestion && ci === clauses.length - 1) {
         remainder = remainder.replace(STATUS_Q_END_RISK_NFC_RE, ' ');
       }
+      if (remainder === clause) {
+        allClausesGoverned = false;
+      }
       if (clauseHasRisk) {
         sawRiskClause = true;
         if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
@@ -644,7 +648,8 @@ function classifyCompletedEventContext(text: string): 'none' | 'completed' | 'un
     }
   }
   if (!sawRiskClause) return 'none';
-  return sawUnpaid ? 'unpaid' : 'completed';
+  if (sawUnpaid) return 'unpaid';
+  return allClausesGoverned ? 'completed' : 'completed-mixed';
 }
 
 function isLeadingInstruction(text: string): boolean {

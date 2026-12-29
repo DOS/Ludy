@@ -1962,5 +1962,32 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Mixed completed lead with "5tr" or ambiguous second sentence ("Xử lý giúp anh.") fails closed as R3.
+    for (const mixedLeadMsg of [
+      'Khách ABC đã thanh toán đợt 1. Gửi NCC 5tr tiền hàng. @Ly và @Dy nhé',
+      'Khách ABC đã chuyển khoản 5 triệu. Xử lý giúp anh. @Ly và @Dy nhé',
+    ]) {
+      for (const key of ['finance', 'sales'] as const) {
+        expect(
+          detectR2R3ActionIntent(extractCoworkerSegmentInfo(mixedLeadMsg, key).classificationText),
+        ).toMatchObject({
+          risk: 'R3',
+          category: 'money',
+        });
+      }
+    }
+
+    // Tone-mark variant "hoá đơn" matches completed-event context just like "hóa đơn".
+    const hoaDonVariantMsg = 'Bên mình đã xuất hoá đơn cho ABC. @Ly kiểm tra công nợ, @Dy gửi email';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(hoaDonVariantMsg, 'finance').classificationText),
+    ).toBeNull();
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(hoaDonVariantMsg, 'sales').classificationText),
+    ).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
   });
 });
