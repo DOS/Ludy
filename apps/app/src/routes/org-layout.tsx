@@ -264,9 +264,15 @@ export function OrgLayout() {
   const desktopBadgeCount = unreadNotices(work.data);
   const workUnread = unreadLabel(desktopBadgeCount ?? 0);
   useEffect(() => {
-    if (!isLudyDesktop() || desktopBadgeCount === undefined) return;
-    setDesktopBadgeCount(desktopBadgeCount);
-  }, [desktopBadgeCount]);
+    if (!isLudyDesktop()) return;
+    setDesktopBadgeCount(desktopBadgeCount ?? 0);
+  }, [desktopBadgeCount, slug, me.data?.userId]);
+  useEffect(() => {
+    if (!isLudyDesktop()) return;
+    return () => {
+      setDesktopBadgeCount(0);
+    };
+  }, []);
   useEffect(() => {
     if (!isLudyDesktop()) return;
     return onDesktopNavigateRoute((route) => {

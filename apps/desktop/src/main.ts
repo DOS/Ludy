@@ -104,7 +104,9 @@ import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
 import {
   ensureWorkspaceWindow,
+  getWorkspaceOrgSlug,
   getWorkspaceWindow,
+  navigateWorkspaceRoute,
   pushWorkspaceNotetakerState,
   setupWorkspaceHandlers,
   type WorkspaceNotetakerAction,
@@ -216,6 +218,10 @@ async function main(): Promise<void> {
         meetingsEnabled: false,
         reconnectNeeded: false,
         canRecord: false,
+        desktopSignedIn: false,
+        quickAddAvailable: false,
+        retryingRecordings: false,
+        orgMismatch: false,
       },
     runAction: (action) => workspaceNotetakerBridgeRef?.runAction(action) ?? false,
   });
@@ -395,7 +401,12 @@ async function main(): Promise<void> {
     store: sessionStore,
     updater,
     fetch: globalThis.fetch,
-    openExternal: openExternalChecked,
+    openExternal: async (url) => {
+      if (getWorkspaceWindow() !== null && navigateWorkspaceRoute(url)) {
+        return;
+      }
+      await openExternalChecked(url);
+    },
     deviceName: deviceNameFor(hostname(), process.platform),
     log,
   });
@@ -1008,7 +1019,12 @@ async function main(): Promise<void> {
       });
       osNote.show();
     },
-    openExternal: openExternalChecked,
+    openExternal: async (url) => {
+      if (getWorkspaceWindow() !== null && navigateWorkspaceRoute(url)) {
+        return;
+      }
+      await openExternalChecked(url);
+    },
     onUnauthorized: async () => {
       await desktop.checkSessionNow();
     },
@@ -1532,6 +1548,7 @@ async function main(): Promise<void> {
     restart: () => void desktop.restartForUpdate(),
     quit: () => app.quit(),
   };
+  let pushNotetakerStateHook: (() => void) | null = null;
   const render = (): void => {
     const spec = describeTray(desktop.model());
     lastSpec = spec;
@@ -1592,62 +1609,117 @@ async function main(): Promise<void> {
     }
     meetingReminderPoller.refreshConfig();
     pushHomeState();
-    pushWorkspaceNotetakerState(buildWorkspaceNotetakerState());
+    pushNotetakerStateHook?.();
+  };
+  const isWorkspaceOrgMismatched = (): boolean => {
+    const sess = desktop.currentSession();
+    const workspaceSlug = getWorkspaceOrgSlug();
+    if (!sess || !workspaceSlug) return false;
+    return workspaceSlug.toLowerCase() !== sess.orgSlug.toLowerCase();
   };
   const buildWorkspaceNotetakerState = (): WorkspaceNotetakerState => {
     const model = desktop.model();
     const signedIn = model.auth.kind === 'signed-in';
     const capture = model.capture;
+    if (!signedIn) {
+      return {
+        phase: 'idle',
+        elapsedMs: 0,
+        pendingRecordings: 0,
+        meetingsEnabled: false,
+        reconnectNeeded: false,
+        canRecord: false,
+        desktopSignedIn: false,
+        quickAddAvailable: false,
+        retryingRecordings: false,
+        orgMismatch: false,
+      };
+    }
+    const orgMismatch = isWorkspaceOrgMismatched();
+    if (orgMismatch) {
+      return {
+        phase: 'idle',
+        elapsedMs: 0,
+        pendingRecordings: 0,
+        meetingsEnabled: false,
+        reconnectNeeded: false,
+        canRecord: false,
+        desktopSignedIn: true,
+        quickAddAvailable: false,
+        retryingRecordings: false,
+        orgMismatch: true,
+      };
+    }
     const phase = controller.phase();
     const elapsedMs = phase === 'recording' || phase === 'paused' ? (capture?.elapsedMs ?? 0) : 0;
-    const canRecord =
-      signedIn && lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+    const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+    const quickAddAvailable = lastSpec.items.some(
+      (item) => item.kind === 'action' && item.id === 'quick-add' && item.enabled,
+    );
     return {
       phase,
       elapsedMs,
       pendingRecordings: capture?.pendingRecordings ?? 0,
-      meetingsEnabled: signedIn && Boolean(capture?.enabled),
-      reconnectNeeded: signedIn && Boolean(capture?.reconnectNeeded),
+      meetingsEnabled: Boolean(capture?.enabled),
+      reconnectNeeded: Boolean(capture?.reconnectNeeded),
       canRecord,
+      desktopSignedIn: true,
+      quickAddAvailable,
+      retryingRecordings: Boolean(capture?.retryingRecordings),
+      orgMismatch: false,
     };
   };
   const isTrayActionEnabled = (id: Extract<TrayItem, { kind: 'action' }>['id']): boolean =>
     lastSpec.items.some((item) => item.kind === 'action' && item.id === id && item.enabled);
-  const runWorkspaceNotetakerAction = (action: WorkspaceNotetakerAction): boolean => {
+  const runWorkspaceNotetakerAction = async (action: WorkspaceNotetakerAction): Promise<boolean> => {
     const signedIn = desktop.model().auth.kind === 'signed-in';
     if (!signedIn) return false;
+    // Allow opening local Desktop Settings even on org mismatch so the user can inspect/reconnect accounts.
+    if (action !== 'openSettings' && isWorkspaceOrgMismatched()) return false;
     switch (action) {
       case 'openRecordConsent':
         if (!isTrayActionEnabled('record') || controller.phase() !== 'idle') return false;
-        actions.record();
+        await ensureConsentWindow(
+          detectedMeetingCandidate
+            ? {
+                preselectedPid: detectedMeetingCandidate.pid,
+                detectedMeetingLabel: detectedMeetingCandidate.label,
+              }
+            : undefined,
+        );
         return true;
-      case 'pauseRecording':
+      case 'pauseRecording': {
         if (controller.phase() !== 'recording' || !isTrayActionEnabled('pause-record')) return false;
-        actions['pause-record']();
-        return true;
-      case 'resumeRecording':
+        const res = await controller.pauseCapture();
+        return res.ok === true;
+      }
+      case 'resumeRecording': {
         if (controller.phase() !== 'paused' || !isTrayActionEnabled('resume-record')) return false;
-        actions['resume-record']();
-        return true;
+        const res = await controller.resumeCapture();
+        return res.ok === true;
+      }
       case 'stopRecording': {
         const phase = controller.phase();
         if ((phase !== 'recording' && phase !== 'paused') || !isTrayActionEnabled('stop-record')) return false;
-        actions['stop-record']();
+        await controller.stopCapture('user');
         return true;
       }
       case 'openQuickAdd':
         if (!isTrayActionEnabled('quick-add')) return false;
-        actions['quick-add']();
+        await ensureQuickAddWindow();
         return true;
       case 'openSettings':
         if (!isTrayActionEnabled('settings')) return false;
-        actions.settings();
+        await ensureSettingsWindow();
         return true;
       case 'retryPendingRecordings':
         if (!isTrayActionEnabled('retry-recordings')) return false;
-        actions['retry-recordings']();
+        await retryPendingRecordings();
         return true;
     }
+  };
+  pushNotetakerStateHook = () => {
+    pushWorkspaceNotetakerState(buildWorkspaceNotetakerState());
   };
   workspaceNotetakerBridgeRef = {
     getState: buildWorkspaceNotetakerState,

@@ -5,8 +5,10 @@ import {
   __resetWorkspaceHandlersForTest,
   closeWorkspaceWindow,
   ensureWorkspaceWindow,
+  extractWorkspaceOrgSlug,
   getWorkspaceWindow,
   isAllowedNotetakerAction,
+  navigateWorkspaceRoute,
   pushWorkspaceNotetakerState,
   sanitizeNotetakerState,
   setupWorkspaceHandlers,
@@ -51,6 +53,8 @@ const mockState = vi.hoisted(() => {
     return {
       isDestroyed: vi.fn(() => false),
       isMinimized: vi.fn(() => false),
+      isVisible: vi.fn(() => true),
+      isFocused: vi.fn(() => true),
       restore: vi.fn(),
       show: vi.fn(),
       focus: vi.fn(),
@@ -166,6 +170,10 @@ describe('workspace Notetaker IPC bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
       meetingTitle: 'do not leak',
       token: 'crx_do_not_leak',
     });
@@ -176,9 +184,18 @@ describe('workspace Notetaker IPC bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
     expect('meetingTitle' in clean).toBe(false);
     expect('token' in clean).toBe(false);
+
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/acme/meetings')).toBe('acme');
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/login')).toBeNull();
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/-/sign/abc')).toBeNull();
+    expect(extractWorkspaceOrgSlug('https://app.ludy.vn/')).toBeNull();
 
     expect(isAllowedNotetakerAction('openRecordConsent')).toBe(true);
     expect(isAllowedNotetakerAction('pauseRecording')).toBe(true);
@@ -201,6 +218,10 @@ describe('workspace Notetaker IPC bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: true,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     };
     const runAction = vi.fn<(action: WorkspaceNotetakerAction) => boolean>(() => true);
     const bridge: WorkspaceNotetakerBridge = {
@@ -211,6 +232,10 @@ describe('workspace Notetaker IPC bridge', () => {
     setupWorkspaceHandlers(config, bridge);
     await ensureWorkspaceWindow(config);
     const win = getWorkspaceWindow() as unknown as ReturnType<typeof mockState.createMockWindow>;
+    // Simulate Electron emitting did-finish-load so the initial state push populates the dedup cache.
+    win.webContents.emit('did-finish-load');
+    expect(win.webContents.send).toHaveBeenCalledTimes(1);
+    expect(win.webContents.send).toHaveBeenCalledWith('workspace-notetaker-state', state);
     const validEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
 
     // Valid main-frame origin reads sanitized state.
@@ -248,6 +273,30 @@ describe('workspace Notetaker IPC bridge', () => {
     ).toBe(true);
     expect(runAction).toHaveBeenCalledWith('openRecordConsent');
 
+    // resumeRecording requires the Workspace window to be visible, restored, and focused.
+    runAction.mockClear();
+    win.isFocused.mockReturnValueOnce(false);
+    expect(
+      await mockState.mockIpcMain.invoke('workspace-notetaker-action', validEvent, 'resumeRecording'),
+    ).toBe(false);
+    expect(runAction).not.toHaveBeenCalled();
+
+    win.isFocused.mockReturnValueOnce(true);
+    expect(
+      await mockState.mockIpcMain.invoke('workspace-notetaker-action', validEvent, 'resumeRecording'),
+    ).toBe(true);
+    expect(runAction).toHaveBeenCalledWith('resumeRecording');
+
+    // navigateWorkspaceRoute routes same-origin notifications inside Workspace and rejects cross-origin.
+    win.webContents.send.mockClear();
+    expect(navigateWorkspaceRoute('https://evil.example/acme/meetings')).toBe(false);
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(navigateWorkspaceRoute('https://app.ludy.vn/acme/meetings/42?tab=notes')).toBe(true);
+    expect(win.webContents.send).toHaveBeenCalledWith(
+      'workspace-navigate-route',
+      '/acme/meetings/42?tab=notes',
+    );
+
     // Push deduplicates identical states and sends updated snapshots.
     win.webContents.send.mockClear();
     pushWorkspaceNotetakerState(state);
@@ -258,8 +307,21 @@ describe('workspace Notetaker IPC bridge', () => {
     expect(win.webContents.send).toHaveBeenCalledTimes(1);
     expect(win.webContents.send).toHaveBeenCalledWith('workspace-notetaker-state', state);
 
-    // Offline fallback blocks state reads, pushes, and actions.
+    // Transient send failure does not poison the dedup cache.
+    state = { ...state, elapsedMs: 6000 };
+    win.webContents.send.mockImplementationOnce(() => {
+      throw new Error('transient send failure');
+    });
+    pushWorkspaceNotetakerState(state);
+    win.webContents.send.mockClear();
+    pushWorkspaceNotetakerState(state);
+    expect(win.webContents.send).toHaveBeenCalledTimes(1);
+    expect(win.webContents.send).toHaveBeenCalledWith('workspace-notetaker-state', state);
+
+    // Closing the Workspace window clears the OS badge count.
+    mockState.mockApp.setBadgeCount.mockClear();
     closeWorkspaceWindow();
+    expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledWith(0);
     const failLoadWin = mockState.createMockWindow();
     failLoadWin.loadURL.mockImplementationOnce(() => Promise.reject(new Error('offline')));
     mockState.mockBrowserWindow.mockImplementationOnce(function () {

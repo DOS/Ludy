@@ -16,6 +16,10 @@ interface NotetakerStateSnapshot {
   readonly meetingsEnabled: boolean;
   readonly reconnectNeeded: boolean;
   readonly canRecord: boolean;
+  readonly desktopSignedIn: boolean;
+  readonly quickAddAvailable: boolean;
+  readonly retryingRecordings: boolean;
+  readonly orgMismatch: boolean;
 }
 
 interface WorkspaceBridgeApi {
@@ -48,7 +52,7 @@ interface LoadedPreload {
   readonly listenerCount: (channel: string) => number;
 }
 
-function loadWorkspacePreload(): LoadedPreload {
+function loadWorkspacePreload(options?: { userActive?: boolean }): LoadedPreload {
   const emitter = new EventEmitter();
   const requiredModules: string[] = [];
   let exposedName = '';
@@ -84,6 +88,9 @@ function loadWorkspacePreload(): LoadedPreload {
     {
       require: mockRequire,
       URL: globalThis.URL,
+      ...(options?.userActive !== undefined
+        ? { navigator: { userActivation: { isActive: options.userActive } } }
+        : {}),
     },
     { filename: PRELOAD_PATH },
   );
@@ -632,15 +639,23 @@ describe('workspace-preload.cjs', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: false,
+      quickAddAvailable: false,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
     expect(Object.isFrozen(state)).toBe(true);
     expect(Object.keys(state ?? {}).sort()).toEqual([
       'canRecord',
+      'desktopSignedIn',
       'elapsedMs',
       'meetingsEnabled',
+      'orgMismatch',
       'pendingRecordings',
       'phase',
+      'quickAddAvailable',
       'reconnectNeeded',
+      'retryingRecordings',
     ]);
 
     // Clamps out-of-range numbers and falls back unknown phase to idle.
@@ -651,6 +666,10 @@ describe('workspace-preload.cjs', () => {
       meetingsEnabled: 1,
       reconnectNeeded: 'true',
       canRecord: true,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
     expect(await loaded.api.getNotetakerState()).toEqual({
       phase: 'idle',
@@ -659,6 +678,10 @@ describe('workspace-preload.cjs', () => {
       meetingsEnabled: false,
       reconnectNeeded: false,
       canRecord: true,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
 
     // Rejections and non-plain payloads resolve to null.
@@ -701,6 +724,10 @@ describe('workspace-preload.cjs', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: false,
+      quickAddAvailable: false,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
 
     // Fill to cap 16 and verify 17th is ignored.
@@ -717,8 +744,8 @@ describe('workspace-preload.cjs', () => {
     expect(loaded.listenerCount('workspace-notetaker-state')).toBe(0);
   });
 
-  it('invokes only the 7 allowlisted Notetaker actions and coerces failures to false', async () => {
-    const loaded = loadWorkspacePreload();
+  it('invokes only the 7 allowlisted Notetaker actions, gates resumeRecording on user activation, and coerces failures to false', async () => {
+    const loaded = loadWorkspacePreload({ userActive: true });
     const calls: Array<[string, () => Promise<boolean>]> = [
       ['openRecordConsent', loaded.api.openRecordConsent],
       ['pauseRecording', loaded.api.pauseRecording],
@@ -734,6 +761,15 @@ describe('workspace-preload.cjs', () => {
       expect(await fn()).toBe(true);
       expect(loaded.invoke).toHaveBeenLastCalledWith('workspace-notetaker-action', name);
     }
+
+    // Without transient user activation (or missing navigator.userActivation), resumeRecording fails closed.
+    const inactive = loadWorkspacePreload({ userActive: false });
+    expect(await inactive.api.resumeRecording()).toBe(false);
+    expect(inactive.invoke).not.toHaveBeenCalled();
+
+    const missingActivation = loadWorkspacePreload();
+    expect(await missingActivation.api.resumeRecording()).toBe(false);
+    expect(missingActivation.invoke).not.toHaveBeenCalled();
 
     loaded.invoke.mockResolvedValueOnce('not-boolean');
     expect(await loaded.api.openSettings()).toBe(false);

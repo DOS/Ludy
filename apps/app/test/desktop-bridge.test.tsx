@@ -71,6 +71,10 @@ function makeMockBridge(overrides?: Partial<LudyWorkspaceBridge>) {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: true,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     })),
     onNotetakerState: vi.fn((cb: (state: unknown) => void) => {
       stateListeners.add(cb);
@@ -168,6 +172,10 @@ describe('desktop-bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
       secret: 'strip-me',
     });
     expect(sanitized).toEqual({
@@ -177,6 +185,10 @@ describe('desktop-bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
     expect(sanitizeNotetakerState(null)).toBeNull();
 
@@ -184,7 +196,7 @@ describe('desktop-bridge', () => {
     expect(mock.bridge.openRecordConsent).toHaveBeenCalledTimes(1);
   });
 
-  it('shares one preload IPC listener across subscribers and detaches cleanly', () => {
+  it('shares one preload IPC listener across subscribers, refreshes on remount, and detaches cleanly', async () => {
     const mock = makeMockBridge();
     installMockBridge(mock.bridge);
 
@@ -201,6 +213,10 @@ describe('desktop-bridge', () => {
       meetingsEnabled: true,
       reconnectNeeded: false,
       canRecord: false,
+      desktopSignedIn: true,
+      quickAddAvailable: true,
+      retryingRecordings: false,
+      orgMismatch: false,
     });
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
@@ -209,6 +225,14 @@ describe('desktop-bridge', () => {
     expect(mock.stateListenerCount()).toBe(1);
     unsubB();
     expect(mock.stateListenerCount()).toBe(0);
+
+    // Remounting fetches fresh state even when cachedState already exists from prior mount.
+    const c = vi.fn();
+    const unsubC = subscribeDesktopNotetakerState(c);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(c).toHaveBeenCalled();
+    unsubC();
   });
 
   it('hides Notetaker UI on older desktop bridges without Notetaker methods', () => {
@@ -232,6 +256,38 @@ describe('desktop-bridge', () => {
         meetingsEnabled: true,
         reconnectNeeded: false,
         canRecord: true,
+        desktopSignedIn: true,
+        quickAddAvailable: true,
+        retryingRecordings: false,
+        orgMismatch: false,
+      }),
+    ).toBe(false);
+    expect(
+      isNotetakerPillVisible({
+        phase: 'recording',
+        elapsedMs: 15_000,
+        pendingRecordings: 0,
+        meetingsEnabled: true,
+        reconnectNeeded: false,
+        canRecord: false,
+        desktopSignedIn: false,
+        quickAddAvailable: false,
+        retryingRecordings: false,
+        orgMismatch: false,
+      }),
+    ).toBe(false);
+    expect(
+      isNotetakerPillVisible({
+        phase: 'recording',
+        elapsedMs: 15_000,
+        pendingRecordings: 0,
+        meetingsEnabled: true,
+        reconnectNeeded: false,
+        canRecord: false,
+        desktopSignedIn: true,
+        quickAddAvailable: false,
+        retryingRecordings: false,
+        orgMismatch: true,
       }),
     ).toBe(false);
     expect(
@@ -242,6 +298,10 @@ describe('desktop-bridge', () => {
         meetingsEnabled: true,
         reconnectNeeded: false,
         canRecord: true,
+        desktopSignedIn: true,
+        quickAddAvailable: true,
+        retryingRecordings: false,
+        orgMismatch: false,
       }),
     ).toBe(true);
     expect(
@@ -252,6 +312,10 @@ describe('desktop-bridge', () => {
         meetingsEnabled: true,
         reconnectNeeded: false,
         canRecord: false,
+        desktopSignedIn: true,
+        quickAddAvailable: true,
+        retryingRecordings: false,
+        orgMismatch: false,
       }),
     ).toBe(true);
 
@@ -259,13 +323,11 @@ describe('desktop-bridge', () => {
     installMockBridge(mock.bridge);
     const barEn = render(<DesktopNotetakerBar />, 'en');
     expect(barEn).toContain('desktop-notetaker-bar');
-    expect(barEn).toContain('Desktop Notetaker ready');
-    expect(barEn).toContain('Quick Add');
-    expect(barEn).toContain('Desktop settings');
+    expect(barEn).toContain('Sign in to Ludy Desktop from the tray icon');
+    expect(barEn).not.toContain('desktop-notetaker-quick-add-btn');
+    expect(barEn).not.toContain('desktop-notetaker-settings-btn');
 
     const barVi = render(<DesktopNotetakerBar />, 'vi');
-    expect(barVi).toContain('Ghi âm Desktop sẵn sàng');
-    expect(barVi).toContain('Lưu nhanh');
-    expect(barVi).toContain('Cài đặt Desktop');
+    expect(barVi).toContain('Đăng nhập Ludy Desktop từ khay hệ thống');
   });
 });

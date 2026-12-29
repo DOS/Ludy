@@ -47,6 +47,10 @@ export interface WorkspaceNotetakerState {
   readonly meetingsEnabled: boolean;
   readonly reconnectNeeded: boolean;
   readonly canRecord: boolean;
+  readonly desktopSignedIn: boolean;
+  readonly quickAddAvailable: boolean;
+  readonly retryingRecordings: boolean;
+  readonly orgMismatch: boolean;
 }
 
 export interface WorkspaceNotetakerBridge {
@@ -99,7 +103,57 @@ export function sanitizeNotetakerState(raw: unknown): WorkspaceNotetakerState {
     meetingsEnabled: readOwnPropertySafe(record, 'meetingsEnabled') === true,
     reconnectNeeded: readOwnPropertySafe(record, 'reconnectNeeded') === true,
     canRecord: readOwnPropertySafe(record, 'canRecord') === true,
+    desktopSignedIn: readOwnPropertySafe(record, 'desktopSignedIn') === true,
+    quickAddAvailable: readOwnPropertySafe(record, 'quickAddAvailable') === true,
+    retryingRecordings: readOwnPropertySafe(record, 'retryingRecordings') === true,
+    orgMismatch: readOwnPropertySafe(record, 'orgMismatch') === true,
   };
+}
+
+const RESERVED_TOP_LEVEL_SLUGS = new Set([
+  '-',
+  'api',
+  'assets',
+  'careers',
+  'forgot-password',
+  'health',
+  'invite',
+  'kiosk',
+  'login',
+  'logout',
+  'oauth',
+  'onboarding',
+  'privacy',
+  'reset-password',
+  'settings',
+  'signup',
+  'static',
+  'terms',
+]);
+
+export function extractWorkspaceOrgSlug(url: unknown): string | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  try {
+    const parsed = new URL(url);
+    const first = parsed.pathname.split('/').find((seg) => seg.length > 0);
+    if (!first) return null;
+    const decoded = decodeURIComponent(first);
+    if (RESERVED_TOP_LEVEL_SLUGS.has(decoded.toLowerCase())) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceOrgSlug(): string | null {
+  const win = getWorkspaceWindow();
+  if (!win || workspaceOfflineFallbackActive) return null;
+  try {
+    const wc = win.webContents as { mainFrame?: { url?: string } | null; getURL?: () => string };
+    return extractWorkspaceOrgSlug(wc.mainFrame?.url ?? wc.getURL?.());
+  } catch {
+    return null;
+  }
 }
 // \p{DI} (Default_Ignorable_Code_Point) covers what \p{Cf} misses: the combining grapheme joiner, Hangul and
 // Khmer fillers, variation selectors and the whole Unicode Tags block. Braille blank U+2800 is in neither.
@@ -473,7 +527,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       return { action: 'deny' };
     });
 
-    win.webContents.on('did-finish-load', () => {
+    const syncNotetakerOnNav = (): void => {
       if (gen !== workspaceGen) return;
       if (workspaceWindow !== win || workspaceWindowOrigin !== allowedOrigin || win.isDestroyed()) return;
       if (hasExpectedWindowOrigin(win, allowedOrigin)) {
@@ -483,7 +537,11 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
           pushWorkspaceNotetakerState(activeNotetakerBridge.getState());
         }
       }
-    });
+    };
+
+    win.webContents.on('did-finish-load', syncNotetakerOnNav);
+    win.webContents.on('did-navigate', syncNotetakerOnNav);
+    win.webContents.on('did-navigate-in-page', syncNotetakerOnNav);
 
     let shownOnInitialLoad = false;
     const showInitialWindow = (): void => {
@@ -553,10 +611,38 @@ export function closeWorkspaceWindow(): void {
   workspaceOfflineFallbackActive = false;
   if (win && !win.isDestroyed()) {
     try {
+      if (typeof app.setBadgeCount === 'function') app.setBadgeCount(0);
+    } catch {
+      // Ignore badge clear failures during teardown.
+    }
+    try {
       win.close();
     } catch {
       // Ignore close errors during teardown.
     }
+  }
+}
+
+export function navigateWorkspaceRoute(rawUrl: string): boolean {
+  try {
+    if (!workspaceHandlersRegistered || workspaceOfflineFallbackActive) return false;
+    const parsedConfig = parseWorkspaceUrl(activeConfig?.ludyUrl);
+    const win = getWorkspaceWindow();
+    if (!parsedConfig || !win) return false;
+    if (workspaceWindowOrigin !== parsedConfig.origin) return false;
+    if (!isWindowAtOrigin(win, parsedConfig.origin)) return false;
+    const target = parseNavigationUrl(rawUrl);
+    if (!target || target.origin !== parsedConfig.origin) return false;
+    if (target.username !== '' || target.password !== '') return false;
+    const route = `${target.pathname}${target.search}${target.hash}`;
+    if (!isSafeNotificationRoute(route)) return false;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send('workspace-navigate-route', route);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -591,8 +677,9 @@ export function pushWorkspaceNotetakerState(rawState: WorkspaceNotetakerState): 
     const safeState = sanitizeNotetakerState(rawState);
     const json = JSON.stringify(safeState);
     if (json === lastPushedNotetakerStateJson) return;
-    lastPushedNotetakerStateJson = json;
     win.webContents.send('workspace-notetaker-state', safeState);
+    // Record cache after send succeeds so a transient IPC error does not suppress the next identical snapshot.
+    lastPushedNotetakerStateJson = json;
   } catch {
     // Ignore IPC errors if the window closes between checks and send.
   }
@@ -694,6 +781,13 @@ export function setupWorkspaceHandlers(
         const sender = readValidSender(event);
         if (!sender || !isWindowAtOrigin(sender.window, sender.origin)) return false;
         if (!isAllowedNotetakerAction(action)) return false;
+        // Resuming a paused recording requires the Workspace window to be visible, restored, and focused.
+        if (action === 'resumeRecording') {
+          const w = sender.window;
+          if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
+          if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
+          if (typeof w.isFocused === 'function' && !w.isFocused()) return false;
+        }
         if (!activeNotetakerBridge) return false;
         return (await activeNotetakerBridge.runAction(action)) === true;
       } catch {

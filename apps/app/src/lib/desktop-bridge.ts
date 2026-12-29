@@ -17,6 +17,10 @@ export interface NotetakerState {
   readonly meetingsEnabled: boolean;
   readonly reconnectNeeded: boolean;
   readonly canRecord: boolean;
+  readonly desktopSignedIn: boolean;
+  readonly quickAddAvailable: boolean;
+  readonly retryingRecordings: boolean;
+  readonly orgMismatch: boolean;
 }
 
 export interface DesktopNotificationOptions {
@@ -53,6 +57,10 @@ export const DEFAULT_NOTETAKER_STATE: NotetakerState = Object.freeze({
   meetingsEnabled: false,
   reconnectNeeded: false,
   canRecord: false,
+  desktopSignedIn: false,
+  quickAddAvailable: false,
+  retryingRecordings: false,
+  orgMismatch: false,
 });
 
 const MAX_BADGE_COUNT = 9999;
@@ -170,6 +178,10 @@ export function sanitizeNotetakerState(raw: unknown): NotetakerState | null {
     meetingsEnabled: readOwn(raw, 'meetingsEnabled') === true,
     reconnectNeeded: readOwn(raw, 'reconnectNeeded') === true,
     canRecord: readOwn(raw, 'canRecord') === true,
+    desktopSignedIn: readOwn(raw, 'desktopSignedIn') === true,
+    quickAddAvailable: readOwn(raw, 'quickAddAvailable') === true,
+    retryingRecordings: readOwn(raw, 'retryingRecordings') === true,
+    orgMismatch: readOwn(raw, 'orgMismatch') === true,
   });
 }
 
@@ -180,7 +192,12 @@ function truncateText(value: string, max: number): string {
 /** Returns the Ludy Desktop workspace bridge when running inside Electron, else null. */
 export function getLudyWorkspaceBridge(): LudyWorkspaceBridge | null {
   if (typeof window === 'undefined') return null;
-  const candidate = window.ludyWorkspace;
+  let candidate: LudyWorkspaceBridge | undefined;
+  try {
+    candidate = window.ludyWorkspace;
+  } catch {
+    return null;
+  }
   if (!candidate || typeof candidate !== 'object') return null;
   if (
     typeof candidate.setBadgeCount !== 'function' ||
@@ -330,10 +347,10 @@ function notifyStateListeners(): void {
 }
 
 function detachSharedBridge(): void {
-  if (unsubscribeBridge) {
+  if (typeof unsubscribeBridge === 'function') {
     unsubscribeBridge();
-    unsubscribeBridge = null;
   }
+  unsubscribeBridge = null;
   cachedBridgeRef = null;
 }
 
@@ -358,14 +375,16 @@ export function subscribeDesktopNotetakerState(listener: () => void): () => void
 
   if (!unsubscribeBridge) {
     const seq = ++initialFetchSeq;
+    let receivedPush = false;
     unsubscribeBridge = onDesktopNotetakerState((next) => {
       if (getLudyWorkspaceBridge() !== bridge) return;
+      receivedPush = true;
       cachedState = next;
       notifyStateListeners();
     });
     void getDesktopNotetakerState().then((initial) => {
       if (seq !== initialFetchSeq || getLudyWorkspaceBridge() !== bridge) return;
-      if (initial !== null && cachedState === null) {
+      if (initial !== null && !receivedPush) {
         cachedState = initial;
         notifyStateListeners();
       }

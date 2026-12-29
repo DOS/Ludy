@@ -43,7 +43,7 @@ const ALLOWED_NOTETAKER_ACTIONS = new Set([
 ]);
 
 const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
-const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029]/u;
+const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029\p{DI}\u2800]/u;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -100,6 +100,10 @@ function sanitizeNotetakerState(raw) {
     meetingsEnabled: readOwnProperty(raw, 'meetingsEnabled') === true,
     reconnectNeeded: readOwnProperty(raw, 'reconnectNeeded') === true,
     canRecord: readOwnProperty(raw, 'canRecord') === true,
+    desktopSignedIn: readOwnProperty(raw, 'desktopSignedIn') === true,
+    quickAddAvailable: readOwnProperty(raw, 'quickAddAvailable') === true,
+    retryingRecordings: readOwnProperty(raw, 'retryingRecordings') === true,
+    orgMismatch: readOwnProperty(raw, 'orgMismatch') === true,
   });
 }
 
@@ -222,8 +226,26 @@ function detachNotetakerIpcIfEmpty() {
   }
 }
 
+function hasTrustedUserActivation() {
+  try {
+    return (
+      typeof navigator !== 'undefined' &&
+      navigator !== null &&
+      typeof navigator.userActivation === 'object' &&
+      navigator.userActivation !== null &&
+      navigator.userActivation.isActive === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function invokeNotetakerAction(action) {
   if (!ALLOWED_NOTETAKER_ACTIONS.has(action)) {
+    return Promise.resolve(false);
+  }
+  // Resuming a paused recording immediately re-opens capture devices: require real transient user activation.
+  if (action === 'resumeRecording' && !hasTrustedUserActivation()) {
     return Promise.resolve(false);
   }
   return ipcRenderer.invoke(CHANNEL_NOTETAKER_ACTION, action).then(
