@@ -109,7 +109,7 @@ function makeFakeTimers() {
     },
     advanceBy(ms: number) {
       nowMs += ms;
-      for (const [id, task] of [...tasks.entries()]) {
+      for (const [id, task] of Array.from(tasks.entries())) {
         if (task.at <= nowMs) {
           tasks.delete(id);
           task.fn();
@@ -126,7 +126,7 @@ const SAMPLE_THREADS: MailThreadSummaryView[] = [
     mailboxId: 'mb-1',
     subject: 'Báo giá tháng 12',
     snippet: 'Gửi anh báo giá mới nhất.',
-    participants: [{ address: 'khach@acme.vn', name: 'Trần Bình' }],
+    participants: [{ address: 'khach@example.com', name: 'Trần Bình' }],
     lastMessageAt: '2026-12-29T08:00:00.000Z',
     messageCount: 2,
     unreadCount: 1,
@@ -141,7 +141,7 @@ const SAMPLE_THREADS: MailThreadSummaryView[] = [
     mailboxId: 'mb-1',
     subject: 'Hợp đồng dịch vụ',
     snippet: 'Anh kiểm tra điều khoản giúp em.',
-    participants: [{ address: 'phaply@acme.vn', name: 'Lê Hoa' }],
+    participants: [{ address: 'phaply@example.com', name: 'Lê Hoa' }],
     lastMessageAt: '2026-12-29T07:00:00.000Z',
     messageCount: 1,
     unreadCount: 0,
@@ -373,40 +373,40 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
 describe('Mail Wave A contact autocomplete helpers (#13801)', () => {
   it('merges org members, CRM contacts, and recent senders with deduplication and priority', () => {
     const list = buildMailContactSuggestions({
-      members: [{ email: 'An@CongTy.vn', displayName: 'Nguyễn An' }],
+      members: [{ email: 'An@example.com', displayName: 'Nguyễn An' }],
       crmContacts: [
-        { email: 'an@congty.vn', name: 'CRM duplicate' },
-        { email: 'binh@khach.vn', name: 'Trần Bình' },
+        { email: 'an@example.com', name: 'CRM duplicate' },
+        { email: 'binh@example.com', name: 'Trần Bình' },
         { email: 'not-an-email', name: 'Invalid' },
       ],
       recentParticipants: [
-        { address: 'binh@khach.vn', name: 'Recent Bình' },
-        { address: 'cuong@ncc.vn', name: 'Lê Cường' },
+        { address: 'binh@example.com', name: 'Recent Bình' },
+        { address: 'cuong@example.org', name: 'Lê Cường' },
       ],
     });
 
     expect(list).toEqual([
-      { email: 'an@congty.vn', name: 'Nguyễn An', source: 'member' },
-      { email: 'binh@khach.vn', name: 'Trần Bình', source: 'crm' },
-      { email: 'cuong@ncc.vn', name: 'Lê Cường', source: 'recent' },
+      { email: 'an@example.com', name: 'Nguyễn An', source: 'member' },
+      { email: 'binh@example.com', name: 'Trần Bình', source: 'crm' },
+      { email: 'cuong@example.org', name: 'Lê Cường', source: 'recent' },
     ]);
   });
 
   it('supports Vietnamese diacritic-insensitive matching and excludes existing recipients', () => {
     const suggestions = buildMailContactSuggestions({
-      members: [{ email: 'an@congty.vn', displayName: 'Nguyễn Văn Ân' }],
-      crmContacts: [{ email: 'binh@khach.vn', name: 'Đặng Bình' }],
-      recentParticipants: [{ address: 'hoa@doi-tac.vn', name: 'Lê Hoa' }],
+      members: [{ email: 'an@example.com', displayName: 'Nguyễn Văn Ân' }],
+      crmContacts: [{ email: 'binh@example.com', name: 'Đặng Bình' }],
+      recentParticipants: [{ address: 'hoa@example.net', name: 'Lê Hoa' }],
     });
 
     const matches = filterMailContactSuggestions(suggestions, 'dang', []);
-    expect(matches.map((m) => m.email)).toEqual(['binh@khach.vn']);
+    expect(matches.map((m) => m.email)).toEqual(['binh@example.com']);
 
-    const excluded = filterMailContactSuggestions(suggestions, 'binh', ['BINH@KHACH.VN']);
+    const excluded = filterMailContactSuggestions(suggestions, 'binh', ['BINH@EXAMPLE.COM']);
     expect(excluded).toEqual([]);
 
-    const afterComma = filterMailContactSuggestions(suggestions, 'other@x.vn, hoa', []);
-    expect(afterComma.map((m) => m.email)).toEqual(['hoa@doi-tac.vn']);
+    const afterComma = filterMailContactSuggestions(suggestions, 'other@example.org, hoa', []);
+    expect(afterComma.map((m) => m.email)).toEqual(['hoa@example.net']);
   });
 });
 
@@ -542,8 +542,8 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
         <MailComposer
           initialDraft={EMPTY_DRAFT}
           contactSuggestions={[
-            { email: 'lan@acme.vn', name: 'Trần Lan', source: 'crm' },
-            { email: 'an@congty.vn', name: 'Nguyễn An', source: 'member' },
+            { email: 'lan@example.com', name: 'Trần Lan', source: 'crm' },
+            { email: 'an@example.org', name: 'Nguyễn An', source: 'member' },
           ]}
           onSend={() => undefined}
         />,
@@ -552,16 +552,16 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
 
     const toInput = container.querySelector('[data-testid="mail-composer-to-input"]')!;
 
-    // Typing "an@acme.vn" when "lan@acme.vn" matches as a substring MUST commit "an@acme.vn" on Enter!
+    // Typing "an@example.com" when "lan@example.com" matches as a substring MUST commit "an@example.com" on Enter!
     await act(async () => {
       toInput.dispatchEvent({ type: 'focus', bubbles: true });
-      setInputValue(toInput, 'an@acme.vn');
+      setInputValue(toInput, 'an@example.com');
     });
     await act(async () => {
       pressKey(toInput, 'Enter');
     });
-    expect(container.querySelector('[data-testid="mail-chip-to-an@acme.vn"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="mail-chip-to-lan@acme.vn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-an@example.com"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-lan@example.com"]')).toBeNull();
 
     // Explicit ArrowDown + Enter selects the suggestion.
     await act(async () => {
@@ -574,11 +574,11 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     await act(async () => {
       pressKey(toInput, 'Enter');
     });
-    expect(container.querySelector('[data-testid="mail-chip-to-an@congty.vn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-an@example.org"]')).not.toBeNull();
 
     // Picking a suggestion after a comma preserves the leading valid email.
     await act(async () => {
-      setInputValue(toInput, 'truoc@doi-tac.vn, lan');
+      setInputValue(toInput, 'truoc@example.net, lan');
     });
     await act(async () => {
       pressKey(toInput, 'ArrowDown');
@@ -586,8 +586,8 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     await act(async () => {
       pressKey(toInput, 'Enter');
     });
-    expect(container.querySelector('[data-testid="mail-chip-to-truoc@doi-tac.vn"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="mail-chip-to-lan@acme.vn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-truoc@example.net"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-lan@example.com"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();

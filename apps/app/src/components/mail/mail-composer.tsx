@@ -113,7 +113,7 @@ function RecipientChipField({
 
   useEffect(() => {
     // Keep activeIndex at -1 until the user explicitly navigates with Arrow keys or hovers,
-    // so pressing Enter on a valid typed email (e.g. "an@acme.vn") never swaps in a substring match ("lan@acme.vn").
+    // so pressing Enter on a valid typed email (e.g. "an@example.com") never swaps in a substring match ("lan@example.com").
     setActiveIndex(-1);
   }, [filteredSuggestions.length, inputValue]);
 
