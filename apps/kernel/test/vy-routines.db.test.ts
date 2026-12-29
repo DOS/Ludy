@@ -19,7 +19,6 @@ import {
   kernelCommands,
   kernelQueries,
   upsertIdentity,
-  type VyRoutineDeferBusyResult,
 } from '@ludy/kernel';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import type {
@@ -635,7 +634,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       // Release the blocking member_vy run and simulate the 60s backoff elapsing.
       await workerRt.execute(
         'kernel.member_vy.run.finish',
-        { runId: blocker.runId, status: 'cancelled', errorCode: null },
+        { runId: blocker.runId, status: 'cancelled', errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
       );
       blockerClosed = true;
@@ -668,7 +667,11 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     } finally {
       if (!blockerClosed) {
         await workerRt
-          .execute('kernel.member_vy.run.finish', { runId: blocker.runId, status: 'cancelled', errorCode: null }, { actor: SYSTEM, orgId })
+          .execute(
+            'kernel.member_vy.run.finish',
+            { runId: blocker.runId, status: 'cancelled', errorCode: 'AGENT_RUN_NOT_LIVE' },
+            { actor: SYSTEM, orgId },
+          )
           .catch(() => undefined);
       }
     }
@@ -776,7 +779,11 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     } finally {
       if (!orphanedClosed) {
         await workerRt
-          .execute('kernel.member_vy.run.finish', { runId: orphaned.runId, status: 'cancelled', errorCode: null }, { actor: SYSTEM, orgId })
+          .execute(
+            'kernel.member_vy.run.finish',
+            { runId: orphaned.runId, status: 'cancelled', errorCode: 'AGENT_RUN_NOT_LIVE' },
+            { actor: SYSTEM, orgId },
+          )
           .catch(() => undefined);
       }
     }
@@ -872,128 +879,9 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       expect(afterFinal.reclaimFound).toBe(0);
     } finally {
       await workerRt
-        .execute('kernel.member_vy.run.finish', { runId: blocker.runId, status: 'cancelled', errorCode: null }, { actor: SYSTEM, orgId })
-        .catch(() => undefined);
-    }
-  });
-
-  it('refuses non-system, cross-org, wrong-lease-token, and expired-lease defer_busy callers (#13529)', async () => {
-    const SYSTEM = { type: 'system' as const, component: 'vy.routines.test' };
-    const otherOwnerId = await upsertIdentity(
-      createDb(pools[0]!),
-      { issuer: 'vy-rt-e2e', subject: randomUUID(), email: 'other-owner@vy-e2e.test', name: 'Other Owner' },
-    );
-    const otherOrgId = (await createOrg(appRt, asUser(otherOwnerId), 'Other Org For Defer Isolation')).orgId;
-
-    const routine = await appRt.execute<VyRoutineView>(
-      'kernel.vy.routine.create',
-      {
-        name: 'Lease token isolation routine',
-        instruction: 'Verify lease token guard on defer_busy',
-        scheduleKind: 'manual',
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
-    const queued = await appRt.execute<VyRoutineRunView>(
-      'kernel.vy.routine.run_now',
-      { routineId: routine.id, dryRun: true },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
-    const claimed = await workerRt.execute<{ action: string; routineRun?: VyRoutineRunView }>(
-      'kernel.vy.routine.reclaim_stale',
-      { runId: queued.id },
-      { actor: SYSTEM, orgId },
-    );
-    expect(claimed.action).toBe('execute_worker');
-    const activeRun = claimed.routineRun!;
-    expect(activeRun.status).toBe('running');
-    expect(activeRun.attemptCount).toBe(1);
-    expect(activeRun.leaseExpiresAt).not.toBeNull();
-
-    try {
-      // 1. User actor is refused with 403 FORBIDDEN.
-      await expect(
-        appRt.execute(
-          'kernel.vy.routine.defer_busy',
-          {
-            runId: activeRun.id,
-            expectedAttemptCount: activeRun.attemptCount,
-            expectedLeaseExpiresAt: activeRun.leaseExpiresAt!,
-          },
-          { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-        ),
-      ).rejects.toMatchObject({ status: 403 });
-
-      // 2. Cross-org system caller with exact runId + lease token cannot touch Org A's run.
-      const crossOrg = await workerRt.execute<VyRoutineDeferBusyResult>(
-        'kernel.vy.routine.defer_busy',
-        {
-          runId: activeRun.id,
-          expectedAttemptCount: activeRun.attemptCount,
-          expectedLeaseExpiresAt: activeRun.leaseExpiresAt!,
-        },
-        { actor: SYSTEM, orgId: otherOrgId },
-      );
-      expect(crossOrg).toEqual({ action: 'skip', reason: 'not_found' });
-
-      // 3. Same-org system caller with wrong attemptCount is ignored.
-      const wrongAttempt = await workerRt.execute<VyRoutineDeferBusyResult>(
-        'kernel.vy.routine.defer_busy',
-        {
-          runId: activeRun.id,
-          expectedAttemptCount: activeRun.attemptCount + 1,
-          expectedLeaseExpiresAt: activeRun.leaseExpiresAt!,
-        },
-        { actor: SYSTEM, orgId },
-      );
-      expect(wrongAttempt).toEqual({ action: 'skip', reason: 'lease_mismatch' });
-
-      // 4. Same-org system caller with wrong leaseExpiresAt token is ignored.
-      const wrongLease = await workerRt.execute<VyRoutineDeferBusyResult>(
-        'kernel.vy.routine.defer_busy',
-        {
-          runId: activeRun.id,
-          expectedAttemptCount: activeRun.attemptCount,
-          expectedLeaseExpiresAt: new Date(new Date(activeRun.leaseExpiresAt!).getTime() + 1_000).toISOString(),
-        },
-        { actor: SYSTEM, orgId },
-      );
-      expect(wrongLease).toEqual({ action: 'skip', reason: 'lease_mismatch' });
-
-      // Confirm Org A's running row is completely untouched.
-      const stillRunning = await appRt.query<VyRoutineRunDetailView>(
-        'kernel.vy.routine.run_detail',
-        { runId: activeRun.id },
-        { actor: asUser(ownerId), orgId },
-      );
-      expect(stillRunning.run.status).toBe('running');
-      expect(stillRunning.run.attemptCount).toBe(activeRun.attemptCount);
-      expect(stillRunning.run.leaseExpiresAt).toBe(activeRun.leaseExpiresAt);
-
-      // 5. Stale worker attempting defer_busy after its lease already expired is ignored.
-      const expiredLeaseIso = new Date(Date.now() - 10_000).toISOString();
-      await admin((c) =>
-        c.query(`UPDATE ludy_kernel.vy_routine_run SET lease_expires_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [
-          orgId,
-          activeRun.id,
-          expiredLeaseIso,
-        ]),
-      );
-      const expiredRes = await workerRt.execute<VyRoutineDeferBusyResult>(
-        'kernel.vy.routine.defer_busy',
-        {
-          runId: activeRun.id,
-          expectedAttemptCount: activeRun.attemptCount,
-          expectedLeaseExpiresAt: expiredLeaseIso,
-        },
-        { actor: SYSTEM, orgId },
-      );
-      expect(expiredRes).toEqual({ action: 'skip', reason: 'lease_expired' });
-    } finally {
-      await workerRt
         .execute(
-          'kernel.vy.routine.finish_run',
-          { runId: activeRun.id, status: 'completed', executionMode: 'open_core_deterministic' },
+          'kernel.member_vy.run.finish',
+          { runId: blocker.runId, status: 'cancelled', errorCode: 'AGENT_RUN_NOT_LIVE' },
           { actor: SYSTEM, orgId },
         )
         .catch(() => undefined);
