@@ -643,4 +643,99 @@ suite('Ludy Flows x eSign draft security invariants (#13686)', () => {
       await workerClient.end();
     }
   });
+
+  it('blocks cross-entity sourceEnvelopeId even when sourceKind is explicitly standalone (#13727)', async () => {
+    const fEntityB = await seedPdfFile(orgA, ownerA, 'quote-entity-b-inv');
+    const quoteBId = randomUUID();
+    const quoteEnvBId = await admin(async (c) => {
+      const entityB = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+           VALUES ($1, 'Chi nhánh B invariant #13727', 'branch', $2) RETURNING id`,
+          [orgA, ownerA],
+        )
+      ).rows[0]!.id;
+      const pipelineId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+           VALUES ($1, 'Sales inv 13727', false, 97) RETURNING id`,
+          [orgA],
+        )
+      ).rows[0]!.id;
+      const stageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+          [orgA, pipelineId],
+        )
+      ).rows[0]!.id;
+      const dealBId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+           VALUES ($1, $2, 'Deal inv 13727 B', '440000', 'VND', $3, 'z3', $4) RETURNING id`,
+          [orgA, partyA, stageId, ownerA],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         ) VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-INV-13727-B', now(), 'link', $6, '400000', '40000', '440000', 'VND')`,
+        [orgA, quoteBId, dealBId, partyA, ownerA, entityB],
+      );
+      return (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng chi nhánh B', 'completed', 'sequential', 'crm_quote', $2, $3, $4, $5, $6, 'passed', 'sealed', $7, now(), $8)
+           RETURNING id`,
+          [orgA, quoteBId, fEntityB.id, fEntityB.storageKey, fEntityB.generation, fEntityB.sha256, '9'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+    });
+
+    const scopedCrossEntityFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Cross-entity scoped standalone inv #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: quoteEnvBId,
+                sourceKind: 'standalone',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: scopedCrossEntityFlow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const scopedCrossRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: scopedCrossEntityFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: quoteEnvBId, sourceKind: 'crm_quote' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(scopedCrossRes.proposalsEnqueued).toHaveLength(0);
+    expect(scopedCrossRes.reasonCode).toBe('RECORD_UNREADABLE');
+  });
 });
