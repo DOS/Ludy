@@ -762,5 +762,66 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // 'và' + read-action suffix deferral strips 'và' cleanly (no ASCII \b bug on 'à').
+    const conjReadSuffixMsg = 'Chuyển khoản 5 triệu cho ABC @Ly và tóm tắt doanh thu @Vy';
+    expect(extractCoworkerSegment(conjReadSuffixMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(conjReadSuffixMsg, 'gm')).toBe('tóm tắt doanh thu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(conjReadSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(conjReadSuffixMsg, 'gm'))).toBeNull();
+
+    // Three-coworker suffix chains defer accurately across ',', '.', and 'và'.
+    for (const sep of [', ', '. ', ' và ']) {
+      const trioSuffixMsg = `Tóm tắt doanh thu @Vy${sep}chuyển khoản 5 triệu @Ly${sep}gửi báo giá @Dy`;
+      expect(extractCoworkerSegment(trioSuffixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+      expect(extractCoworkerSegment(trioSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+      expect(extractCoworkerSegment(trioSuffixMsg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'gm'))).toBeNull();
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(trioSuffixMsg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Multiple thanked coworkers and thanked-with-pronoun forms isolate all thanked coworkers before the comma.
+    const multiThanksCommaMsg = 'Cảm ơn @Vy và @Dy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(multiThanksCommaMsg, 'gm')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(multiThanksCommaMsg, 'sales')).toBe('Cảm ơn');
+    expect(extractCoworkerSegment(multiThanksCommaMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiThanksCommaMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiThanksCommaMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(multiThanksCommaMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const pronounThanksCommaMsg = 'Cảm ơn em @Vy, @Ly chuyển khoản 5 triệu';
+    expect(extractCoworkerSegment(pronounThanksCommaMsg, 'gm')).toBe('Cảm ơn em');
+    expect(extractCoworkerSegment(pronounThanksCommaMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pronounThanksCommaMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(pronounThanksCommaMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // A bare mention line after a suffix instruction takes its own following line when one exists.
+    const bareMentionGetsOwnLineMsg = 'Chuyển khoản 5 triệu cho ABC @Ly\n@Dy\ngửi báo giá';
+    expect(extractCoworkerSegment(bareMentionGetsOwnLineMsg, 'finance')).toBe('Chuyển khoản 5 triệu cho ABC');
+    expect(extractCoworkerSegment(bareMentionGetsOwnLineMsg, 'sales')).toBe('gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareMentionGetsOwnLineMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(bareMentionGetsOwnLineMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
   });
 });

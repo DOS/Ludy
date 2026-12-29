@@ -317,10 +317,12 @@ const TAIL_PARTICLE_SET = new Set([
   'thanks',
 ]);
 const TAIL_PHRASE_RE = /\b(?:thank you|cam on|giup (?:em|anh|chi|minh|toi)|giup)\b/g;
-const THANKS_LEAD_RE = /^(?:cam on|thanks|thank you)[,!.\s]*$/i;
+const THANKS_LEAD_RE = /^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi))?[,!.\s]*$/i;
 const ENDS_WITH_REFERENCE_RE = /\b(?:roi bao|bao cho|gui cho|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
+const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and)(?=[\s,:]|$))/;
+const LEADING_CONJ_STRIP_RE = /^(?:và|va|and)(?=[\s,:]|$)[,:\s]*/i;
 
 function cleanSegmentText(text: string): string {
   // Trim only outer whitespace and punctuation so indentation inside fenced code blocks stays intact.
@@ -521,11 +523,71 @@ export function extractCoworkerSegment(
 
   let pendingMentions = new Set<MessengerCoworkerKey>();
   const pendingLocalText = new Map<MessengerCoworkerKey, string>();
+  const pendingFallbackText = new Map<MessengerCoworkerKey, string>();
   const droppedBareMentions = new Map<MessengerCoworkerKey, string>();
   let pendingText: string[] = [];
   let lastActiveKeys = new Set<MessengerCoworkerKey>();
   let lastLeadingOnlyText: string | null = null;
   let spanIdx = 0;
+
+  const canDeferAt = (clauseSpans: readonly MatchedSpan[], clauseEnd: number, fromEndIdx: number): boolean => {
+    // Walk forward iteratively across suffix chains like "Tóm tắt @Vy, chuyển khoản 5 triệu @Ly, gửi báo giá @Dy".
+    let curEnd = fromEndIdx;
+    while (curEnd + 1 < clauseSpans.length) {
+      const curLast = clauseSpans[curEnd]!;
+      const nextFirst = clauseSpans[curEnd + 1]!;
+      const rawBetween = nfc.slice(curLast.end, nextFirst.start);
+      const rawBetweenNorm = stripDiacritics(rawBetween).toLowerCase();
+      if (!LEADING_SUFFIX_SEP_RE.test(rawBetweenNorm)) return false;
+
+      const betweenCleaned = cleanSegmentText(rawBetween);
+      if (isTrivialTrailingText(betweenCleaned)) return false;
+
+      const stripped = betweenCleaned.replace(/^[.,\s]+/, '').replace(LEADING_CONJ_STRIP_RE, '').trim();
+      const normStripped = stripDiacritics(stripped).toLowerCase();
+      if (
+        !isIndependentActionClause(stripped) ||
+        CONDITIONAL_PREFIX_RE.test(normStripped) ||
+        ENDS_WITH_REFERENCE_RE.test(normStripped)
+      ) {
+        return false;
+      }
+
+      let nextEnd = curEnd + 1;
+      while (nextEnd + 1 < clauseSpans.length) {
+        const nextGap = nfc.slice(clauseSpans[nextEnd]!.end, clauseSpans[nextEnd + 1]!.start);
+        if (isConnectorOnlySegment(cleanSegmentText(nextGap))) {
+          nextEnd += 1;
+          continue;
+        }
+        break;
+      }
+      const nextLast = clauseSpans[nextEnd]!;
+      const nextAfter = clauseSpans[nextEnd + 1];
+      const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clauseEnd));
+      if (isTrivialTrailingText(nextTrailing) || !isIndependentActionClause(nextTrailing)) {
+        return true;
+      }
+      if (!nextAfter) return false;
+      curEnd = nextEnd;
+    }
+    return false;
+  };
+
+  const resolvePendingMentionsOnClaim = (includeIn: Set<MessengerCoworkerKey> | null): void => {
+    for (const k of pendingMentions) {
+      if (pendingFallbackText.has(k)) {
+        addFor([k], pendingFallbackText.get(k)!);
+      } else if (includeIn) {
+        includeIn.add(k);
+      } else if (!droppedBareMentions.has(k)) {
+        droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
+      }
+    }
+    pendingMentions = new Set();
+    pendingLocalText.clear();
+    pendingFallbackText.clear();
+  };
 
   for (const clause of clauses) {
     const clauseSpans: MatchedSpan[] = [];
@@ -546,6 +608,7 @@ export function extractCoworkerSegment(
           lastActiveKeys = new Set(pendingMentions);
           pendingMentions = new Set();
           pendingLocalText.clear();
+          pendingFallbackText.clear();
         } else if (lastActiveKeys.size > 0) {
           addFor(lastActiveKeys, text);
         } else {
@@ -593,45 +656,19 @@ export function extractCoworkerSegment(
       let gHasTrailing = !isTrivialTrailingText(gTrailing);
       const groupKeys = new Set<MessengerCoworkerKey>(groupSpans.map((s) => s.key));
 
-      // For suffix-style instructions separated by '.', ',', 'và', or 'and' (e.g. "Tóm tắt doanh thu @Vy. Chuyển khoản
-      // 5 triệu @Ly"), only when this group already has its own independent leading action AND the intervening text
-      // is itself an independent action (not a condition or trailing reference like "rồi báo"/"hỏi"), defer it to
-      // the next group when the next group has no independent trailing action of its own.
-      const rawTrailingNorm = stripDiacritics(gTrailingRaw).toLowerCase();
+      // For suffix-style instructions separated by '.', ',', 'và', or 'and' (including 3+ coworker chains like
+      // "Tóm tắt doanh thu @Vy, chuyển khoản 5 triệu @Ly, gửi báo giá @Dy"), defer the intervening action when this
+      // group already has its own independent leading action and the lookahead confirms a suffix chain.
       if (
         gHasUnclaimedLeading &&
         gHasTrailing &&
         gNext &&
-        /^\s*(?:[.,]|(?:va|and)\b)/.test(rawTrailingNorm) &&
-        isSplittableLeadingAction(joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading]))
+        isSplittableLeadingAction(joinCoworkerSegments([...(gStart === 0 ? pendingText : []), gLeading])) &&
+        canDeferAt(clauseSpans, clause.end, gEnd)
       ) {
-        let nextEnd = gEnd + 1;
-        while (nextEnd + 1 < clauseSpans.length) {
-          const nextGap = nfc.slice(clauseSpans[nextEnd]!.end, clauseSpans[nextEnd + 1]!.start);
-          if (isConnectorOnlySegment(cleanSegmentText(nextGap))) {
-            nextEnd += 1;
-            continue;
-          }
-          break;
-        }
-        const nextLast = clauseSpans[nextEnd]!;
-        const nextAfter = clauseSpans[nextEnd + 1];
-        const nextTrailing = cleanSegmentText(nfc.slice(nextLast.end, nextAfter ? nextAfter.start : clause.end));
-        const strippedTrailing = gTrailing
-          .replace(/^[.,\s]+/, '')
-          .replace(/^(?:và|va|and)\b[,:\s]*/i, '')
-          .trim();
-        const normStrippedTrailing = stripDiacritics(strippedTrailing).toLowerCase();
-        if (
-          isIndependentActionClause(strippedTrailing) &&
-          !CONDITIONAL_PREFIX_RE.test(normStrippedTrailing) &&
-          !ENDS_WITH_REFERENCE_RE.test(normStrippedTrailing) &&
-          (isTrivialTrailingText(nextTrailing) || !isIndependentActionClause(nextTrailing))
-        ) {
-          deferredTrailing = strippedTrailing;
-          gTrailing = '';
-          gHasTrailing = false;
-        }
+        deferredTrailing = gTrailing.replace(/^[.,\s]+/, '').replace(LEADING_CONJ_STRIP_RE, '').trim();
+        gTrailing = '';
+        gHasTrailing = false;
       }
 
       const splitIdx =
@@ -643,20 +680,30 @@ export function extractCoworkerSegment(
           ? findActionSplitIndex(nfc, groupSpans, gTrailingRaw)
           : -1;
 
-      const isThanksCommaSplit =
+      // Check thank-you comma split independently of gHasUnclaimedLeading so forms like
+      // "Cảm ơn @Vy và @Dy, @Ly chuyển khoản 5 triệu" and "Cảm ơn em @Vy, @Ly chuyển khoản 5 triệu" are isolated.
+      let thanksCommaIdx = -1;
+      if (
         gStart === 0 &&
-        !gHasUnclaimedLeading &&
         gHasTrailing &&
         groupSpans.length > 1 &&
-        THANKS_LEAD_RE.test(stripDiacritics(clauseLeading)) &&
-        nfc.slice(groupSpans[0]!.end, groupSpans[1]!.start).includes(',');
+        THANKS_LEAD_RE.test(stripDiacritics(clauseLeading))
+      ) {
+        const commaIndices: number[] = [];
+        for (let i = 0; i + 1 < groupSpans.length; i += 1) {
+          if (nfc.slice(groupSpans[i]!.end, groupSpans[i + 1]!.start).includes(',')) {
+            commaIndices.push(i + 1);
+          }
+        }
+        if (commaIndices.length === 1) thanksCommaIdx = commaIndices[0]!;
+      }
 
       if (splitIdx > 0) {
         // Split only at an unambiguous explicit separator (',', 'và', or 'and') when BOTH sides are independent
         // actions, e.g. "Chuyển khoản 5 triệu cho ABC @Ly, @Dy và @Uy tóm tắt chiến dịch".
         const earlierKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(0, splitIdx).map((s) => s.key));
         const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(splitIdx).map((s) => s.key));
-        for (const k of pendingMentions) earlierKeys.add(k);
+        resolvePendingMentionsOnClaim(earlierKeys);
         const earlierParts: string[] = [];
         if (pendingText.length > 0) {
           earlierParts.push(...pendingText);
@@ -667,21 +714,16 @@ export function extractCoworkerSegment(
         addFor(laterKeys, gTrailing);
         lastActiveKeys = laterKeys;
         lastLeadingOnlyText = null;
-        pendingMentions = new Set();
-        pendingLocalText.clear();
-      } else if (isThanksCommaSplit) {
-        // Thank-you followed by a comma (e.g. "Cảm ơn @Vy, @Ly chuyển khoản 5 triệu"): do not pass the trailing
-        // action to the thanked coworker (or any earlier pending bare mention); keep pending leading lines.
-        for (const k of pendingMentions) {
-          if (!droppedBareMentions.has(k)) {
-            droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
+      } else if (thanksCommaIdx > 0) {
+        // Thank-you followed by a comma (e.g. "Cảm ơn @Vy và @Dy, @Ly chuyển khoản 5 triệu"): do not pass the trailing
+        // action to the thanked coworkers (or any earlier pending bare mention); keep pending leading lines.
+        resolvePendingMentionsOnClaim(null);
+        for (const thanked of groupSpans.slice(0, thanksCommaIdx)) {
+          if (!droppedBareMentions.has(thanked.key)) {
+            droppedBareMentions.set(thanked.key, clauseLeading);
           }
         }
-        const thankedKey = groupSpans[0]!.key;
-        if (!droppedBareMentions.has(thankedKey)) {
-          droppedBareMentions.set(thankedKey, clauseLeading);
-        }
-        const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(1).map((s) => s.key));
+        const laterKeys = new Set<MessengerCoworkerKey>(groupSpans.slice(thanksCommaIdx).map((s) => s.key));
         const laterParts: string[] = [];
         if (pendingText.length > 0) {
           laterParts.push(...pendingText);
@@ -691,23 +733,9 @@ export function extractCoworkerSegment(
         addFor(laterKeys, joinCoworkerSegments(laterParts));
         lastActiveKeys = laterKeys;
         lastLeadingOnlyText = null;
-        pendingMentions = new Set();
-        pendingLocalText.clear();
       } else if (gHasUnclaimedLeading || gHasTrailing) {
         const targetKeys = new Set<MessengerCoworkerKey>(groupKeys);
-        if (gStart === 0 && pendingMentions.size > 0) {
-          for (const k of pendingMentions) targetKeys.add(k);
-        } else if (pendingMentions.size > 0) {
-          // Record dropped bare mentions so they return their own local text rather than falling back to the whole message.
-          for (const k of pendingMentions) {
-            if (!droppedBareMentions.has(k)) {
-              droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
-            }
-          }
-        }
-        // Clear pending mentions once any group claims text so an earlier bare mention cannot steal continuation lines.
-        pendingMentions = new Set();
-        pendingLocalText.clear();
+        resolvePendingMentionsOnClaim(gStart === 0 ? targetKeys : null);
         const consumedPending: string[] = [];
         if (gStart === 0 && pendingText.length > 0) {
           consumedPending.push(...pendingText);
@@ -739,6 +767,7 @@ export function extractCoworkerSegment(
         lastLeadingOnlyText = pendingJoined;
         pendingMentions = new Set();
         pendingLocalText.clear();
+        pendingFallbackText.clear();
         pendingText = [];
       } else if (gStart > 0 && prevHasTrailing) {
         // Bare mention referenced inside an already-claimed clause (e.g. "@Ly chuyển khoản 5 triệu rồi báo @Vy nhé"):
@@ -754,10 +783,14 @@ export function extractCoworkerSegment(
         const isPureBareMention =
           localSnippet.length === 0 || isConnectorOnlySegment(localSnippet) || PUNCT_ONLY_RE.test(localSnippet);
         if (isPureBareMention) {
-          // Follow-up mention line after a leading-text instruction (e.g. "Chuyển khoản 5 triệu cho ABC\n@Vy\n@Ly"):
-          // share the leading instruction with this coworker too.
-          addFor(groupKeys, lastLeadingOnlyText);
-          for (const k of groupKeys) lastActiveKeys.add(k);
+          // Hold as pending with lastLeadingOnlyText as its EOF fallback so a following instruction line
+          // (e.g. "Chuyển khoản 5 triệu @Ly\n@Dy\ngửi báo giá") binds only to @Dy instead of inheriting @Ly's action.
+          for (const k of groupKeys) {
+            pendingMentions.add(k);
+            if (!pendingFallbackText.has(k)) {
+              pendingFallbackText.set(k, lastLeadingOnlyText);
+            }
+          }
         } else {
           // Thank-you or remark after a suffix-style instruction (e.g. "Chuyển khoản 5 triệu @Ly; cảm ơn @Vy"):
           // keep only its own local text so the thanked coworker never inherits the previous R3 action.
@@ -792,11 +825,13 @@ export function extractCoworkerSegment(
     }
   }
 
-  if (byCoworker.size > 0 && pendingMentions.size > 0) {
-    // Do not let a trailing bare mention still pending at EOF fall back to the whole message when another coworker
-    // already claimed text (e.g. "@Ly chuyển khoản 5 triệu; cảm ơn @Vy nhé").
+  if (pendingMentions.size > 0) {
+    // Flush any pending mention that has a deferred leading-text fallback; otherwise drop trailing bare mentions
+    // when another coworker already claimed text (e.g. "@Ly chuyển khoản 5 triệu; cảm ơn @Vy nhé").
     for (const k of pendingMentions) {
-      if (!droppedBareMentions.has(k)) {
+      if (pendingFallbackText.has(k)) {
+        addFor([k], pendingFallbackText.get(k)!);
+      } else if (byCoworker.size > 0 && !droppedBareMentions.has(k)) {
         droppedBareMentions.set(k, pendingLocalText.get(k) ?? '');
       }
     }
