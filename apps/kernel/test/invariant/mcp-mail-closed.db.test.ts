@@ -132,6 +132,18 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to TENANT_READABLE_MAIL_RATCHET above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404): ludy_mail.mailbox_account and ludy_mail.mailbox_member graduated to TENANT_READABLE_MAIL_RATCHET above.
+  'ludy_meetings.summary_mail_preview': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    expires: '2027-01-15',
+    reason: 'Batch 107 Step 0 pre-registration for #13619 (Epic #13392 Slice 3, ADR-0049, mirrors dev Step 0b #13647): short-lived 36h post-meeting AI summary email preview closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard and SELECT-only ludy_tenant grants.',
+  },
+  'ludy_meetings.summary_mail_setting': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    expires: '2027-01-15',
+    reason: 'Batch 107 Step 0 pre-registration for #13619 (Epic #13392 Slice 3, mirrors dev Step 0b #13647): per-recorder internal-attendee summary email opt-in setting closed to all mcp_* kinds by mcp_sealed_closed, to member_vy by member_vy_sealed_closed, and to non-owners by summary_mail_setting_own, with agent_write_guard.',
+  },
 };
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
