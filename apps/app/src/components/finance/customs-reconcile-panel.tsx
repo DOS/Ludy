@@ -149,6 +149,7 @@ export function CustomsReconcilePanel({
   const [staged, setStaged] = useState<CustomsStageProposalOut[]>([]);
   const [xmlStatus, setXmlStatus] = useState<string | null>(null);
   const [outOfPeriodPolicy, setOutOfPeriodPolicy] = useState<'reject' | 'skip'>('reject');
+  const [numberLocale, setNumberLocale] = useState<'auto' | 'vi' | 'en'>('auto');
   const [customsMode, setCustomsMode] = useState<'add' | 'included' | null>(null);
 
   const invalidatePreview = () => {
@@ -200,6 +201,7 @@ export function CustomsReconcilePanel({
         period,
         ...(legalEntityId ? { legalEntityId } : {}),
         outOfPeriodPolicy,
+        numberLocale,
         file: {
           filename: vars.file.name,
           contentBase64,
@@ -443,6 +445,22 @@ export function CustomsReconcilePanel({
             >
               <NativeSelectOption value="reject">{t('outOfPeriodReject')}</NativeSelectOption>
               <NativeSelectOption value="skip">{t('outOfPeriodSkip')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className="w-full space-y-1.5 sm:w-44">
+            <Label htmlFor={`${fileInputId}-locale`} className="text-xs font-medium text-foreground">
+              {t('numberLocaleLabel')}
+            </Label>
+            <NativeSelect
+              id={`${fileInputId}-locale`}
+              className="min-h-11 w-full"
+              value={numberLocale}
+              onChange={(e) => setNumberLocale(e.target.value as 'auto' | 'vi' | 'en')}
+              data-testid="customs-number-locale"
+            >
+              <NativeSelectOption value="auto">{t('numberLocaleAuto')}</NativeSelectOption>
+              <NativeSelectOption value="vi">{t('numberLocaleVi')}</NativeSelectOption>
+              <NativeSelectOption value="en">{t('numberLocaleEn')}</NativeSelectOption>
             </NativeSelect>
           </div>
           <Button

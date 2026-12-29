@@ -1253,6 +1253,21 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
         }
         declNo = lastDeclNo;
       } else {
+        const hasMoney =
+          val(row, 'cifForeign') !== undefined ||
+          val(row, 'cifVnd') !== undefined ||
+          val(row, 'importDutyVnd') !== undefined ||
+          val(row, 'sctVnd') !== undefined ||
+          val(row, 'envTaxVnd') !== undefined ||
+          val(row, 'importVatVnd') !== undefined;
+        const rowText = row.map((c) => foldLabel(c.text)).join(' ');
+        const isTotalRow = /\b(tong cong|total|cong)\b/.test(rowText);
+        if (hasMoney && !isTotalRow) {
+          throw new CustomsParseError(
+            'MISSING_REQUIRED_FIELD',
+            `Spreadsheet row ${r + 1} has monetary amounts but is missing both declarationNo and hsCode`,
+          );
+        }
         continue;
       }
     }
@@ -1387,6 +1402,15 @@ function collectDeclarationNodes(root: XmlNode, tagLowerSet: ReadonlySet<string>
         out.push(node);
         return true;
       }
+      const hasBodyFields =
+        findDirectOrShallowText(
+          node,
+          ['clearanceDate', 'ngayThongQuan', 'cifVnd', 'tongTriGiaTinhThue', 'importVatVnd', 'tongThueGTGT'],
+          HS_LINE_TAGS,
+        ) !== undefined;
+      if (hasBodyFields) {
+        throw new CustomsParseError('MISSING_REQUIRED_FIELD', `XML declaration <${node.tag}> is missing declarationNo`);
+      }
     }
     return foundDescendant;
   };
@@ -1472,6 +1496,13 @@ function extractXmlDeclarations(xml: string): StructuredCustomsDeclarationInput[
 
   return declNodes.map((node) => {
     const lineNodes = collectLeafHsLines(node, HS_LINE_TAGS, CUSTOMS_MAX_HS_LINES);
+    const strayHs = findText(node, ['hsCode', 'maHS', 'maSoHangHoa'], HS_LINE_TAGS);
+    if (strayHs !== undefined) {
+      throw new CustomsParseError(
+        'MISSING_REQUIRED_FIELD',
+        `XML contains HS code "${sanitizeCustomsText(strayHs, 24)}" outside a recognized goods line container`,
+      );
+    }
     const hsLines: StructuredCustomsHsLineInput[] = lineNodes.map((ln, idx) => ({
       lineNo: idx + 1,
       hsCode: findText(ln, ['hsCode', 'maHS', 'maSoHangHoa']),
@@ -1584,8 +1615,21 @@ function normalizeDeclaration(
         `Invalid HS code "${sanitizeCustomsText(line.hsCode ?? '', 24)}" on declaration ${declarationNo} line ${idx + 1}`,
       );
     }
+    const lineCifForeignRaw =
+      line.cifForeign && !line.cifForeign.startsWith(NUMERIC_TAG) ? line.cifForeign.trim() : undefined;
     const lineCifForeign = parseOptionalMoney(line.cifForeign, ctx.numberLocale, currencyCode, `hsLine[${idx + 1}].cifForeign`);
     let lineCifVnd = parseOptionalMoney(line.cifVnd, ctx.numberLocale, 'VND', `hsLine[${idx + 1}].cifVnd`);
+    if (
+      ctx.numberLocale === 'auto' &&
+      currencyCode !== 'VND' &&
+      lineCifVnd === undefined &&
+      lineCifForeignRaw &&
+      /^\d{1,3}\.\d{3}$/.test(lineCifForeignRaw)
+    ) {
+      warnings.push(
+        `Declaration ${declarationNo} HS ${hsCleaned}: ambiguous ${currencyCode} amount "${lineCifForeignRaw}" parsed as decimal; choose numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
+      );
+    }
     if (lineCifVnd === undefined && lineCifForeign !== undefined) {
       lineCifVnd = roundVnd(lineCifForeign.times(rateDecimal));
     } else if (lineCifVnd !== undefined && lineCifForeign !== undefined) {

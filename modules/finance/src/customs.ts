@@ -597,6 +597,11 @@ export const customsXmlPreviewQuery = defineQuery({
         : undefined;
 
     const carried = xmlCarryForward(report, input.carriedForward);
+    // In additive mode with GNT-verified import VAT, include verified [24a] in suggested [25] to match deductInput.
+    const suggestedDeductible =
+      !customsIncludedInInput && computed?.basis === 'gnt_verified_min'
+        ? new Decimal(report.paymentChecks.suggested25).plus(resolved.importedGoodsVat).toFixed(0)
+        : report.paymentChecks.suggested25;
     const xml = buildVat01Xml(
       {
         report,
@@ -609,7 +614,7 @@ export const customsXmlPreviewQuery = defineQuery({
       undefined,
       {
         carriedForward: carried.amount,
-        ...(input.deductSuggested ? { deductible: report.paymentChecks.suggested25 } : { deductInput: Boolean(input.deductInput) }),
+        ...(input.deductSuggested ? { deductible: suggestedDeductible } : { deductInput: Boolean(input.deductInput) }),
         ...(effectiveCustomsDefaults ? { customsDefaults: effectiveCustomsDefaults } : {}),
         ...(input.importedGoodsValue !== undefined ? { importedGoodsValue: resolved.importedGoodsValue } : {}),
         ...(input.importedGoodsVat !== undefined ? { importedGoodsVat: resolved.importedGoodsVat } : {}),
