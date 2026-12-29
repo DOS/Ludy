@@ -121,6 +121,7 @@ export const VY_ROUTINE_DOMAIN_READS = [
   'ads_summary',
   'projects_today',
   'signals_open',
+  'sign_ops_pulse',
 ] as const;
 export type VyRoutineDomainReadKey = (typeof VY_ROUTINE_DOMAIN_READS)[number];
 
