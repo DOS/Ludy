@@ -76,7 +76,7 @@ const THREE_WAY_SEVERITY_VARIANT: Readonly<Record<PortalThreeWayBriefSeverity, '
 
 // Opt-in encrypted GDT portal password card (Wave 36-2, #13684): owner/admin only, strictly org + legal entity scoped.
 // Never displays plaintext password; human always solves every CAPTCHA on every portal sync session.
-function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | undefined }) {
+function PortalCredentialVaultCard({ legalEntityId, canSave }: { legalEntityId: string | undefined; canSave: boolean }) {
   const t = useTranslations('portalList.vault');
   const f = useFormat();
   const [editing, setEditing] = useState(false);
@@ -117,6 +117,7 @@ function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | 
   }, [legalEntityId]);
 
   const data = status.data;
+  if (!canSave && !data?.configured && !data?.ownerLeft && !status.error && !clear.error) return null;
 
   return (
     <Card className="block p-4" role="region" aria-label={t('title')} data-testid="portal-credential-vault">
@@ -138,20 +139,22 @@ function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | 
         </div>
         {!editing && (
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="min-h-11"
-              onClick={() => {
-                save.reset();
-                clear.reset();
-                setEditing(true);
-              }}
-              data-testid="portal-credential-edit"
-            >
-              {data?.configured ? t('replace') : t('enable')}
-            </Button>
+            {canSave && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                onClick={() => {
+                  save.reset();
+                  clear.reset();
+                  setEditing(true);
+                }}
+                data-testid="portal-credential-edit"
+              >
+                {data?.configured ? t('replace') : t('enable')}
+              </Button>
+            )}
             {(data?.configured || data?.ownerLeft) && (
               <Button
                 type="button"
@@ -170,9 +173,9 @@ function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | 
         )}
       </div>
 
-      {status.error && (
+      {(status.error || (!editing && clear.error)) && (
         <div className="mt-2">
-          <ErrorText>{errorMessage(status.error)}</ErrorText>
+          <ErrorText>{errorMessage(status.error ?? clear.error)}</ErrorText>
         </div>
       )}
 
@@ -203,12 +206,10 @@ function PortalCredentialVaultCard({ legalEntityId }: { legalEntityId: string | 
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
-          <label className="flex items-start gap-2 text-xs text-foreground">
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
             <Checkbox
-              className="mt-0.5"
               checked={consent}
               onCheckedChange={(on) => setConsent(on === true)}
-              aria-label={t('consent')}
             />
             <span>{t('consent')}</span>
           </label>
@@ -583,7 +584,10 @@ export function PortalListPage() {
   const canSync = canSyncFromPortal(org.data?.role, getConfig().taxPortalSync);
   const [syncOpen, setSyncOpen] = useState(false);
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.portalList.reconcile.key() });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.reconcile.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key() });
+  };
   const exportXlsx = useMutation({
     mutationFn: async () => {
       const res = await client.portalList.exportXlsx(reconcileInput);
@@ -614,6 +618,11 @@ export function PortalListPage() {
   const indexes = choice.kind === 'month' ? Array.from({ length: 12 }, (_, i) => i + 1) : [1, 2, 3, 4];
   const grouped = data ? itemsByOutcome(data.items) : new Map();
   const doneLists = data?.lists.filter((l) => l.status === 'done') ?? [];
+  const doneListIdsKey = doneLists.map((l) => l.id).sort().join(',');
+  useEffect(() => {
+    if (!doneListIdsKey) return;
+    void queryClient.invalidateQueries({ queryKey: orpc.portalList.threeWayBrief.key() });
+  }, [doneListIdsKey]);
   // Rows of the period's lists that name an invoice but could not be read: the comparison misses them.
   const skipped = doneLists.flatMap((l) => l.skipped.map((s) => ({ ...s, filename: l.filename })));
   const skippedTotal = doneLists.reduce((sum, l) => sum + l.skippedCount, 0);
@@ -715,9 +724,9 @@ export function PortalListPage() {
         </div>
       )}
 
-      {canSync && !sales && (org.data?.role === 'owner' || org.data?.role === 'admin') && entity.ready && (
+      {!sales && (org.data?.role === 'owner' || org.data?.role === 'admin') && entity.ready && (
         <div className="mb-6">
-          <PortalCredentialVaultCard legalEntityId={activeEntityId} />
+          <PortalCredentialVaultCard legalEntityId={activeEntityId} canSave={canSync} />
         </div>
       )}
 

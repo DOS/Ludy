@@ -37535,7 +37535,7 @@ export const vi = {
         severity: 'Mức độ',
       },
       buckets: {
-        amount_mismatch: 'Lệch số tiền giữa CQT và sổ sách',
+        amount_mismatch: 'Lệch số tiền giữa CQT, sổ sách hoặc giao dịch ngân hàng (kể cả hóa đơn hủy đã thanh toán)',
         missing_in_books: 'Có trên CQT nhưng thiếu trong sổ sách',
         missing_in_cqt: 'Có trong sổ sách nhưng chưa thấy trên CQT',
         unpaid_or_unmatched_bank: 'Chưa khớp giao dịch sao kê ngân hàng',
@@ -42632,6 +42632,7 @@ export const vi = {
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
       finance_close_autopilot_brief: 'Tóm tắt sẵn sàng chốt sổ tự động và các bước ưu tiên từ {finance}',
+      finance_portal_three_way_brief: 'Tóm tắt chênh lệch đối chiếu 3 chiều (CQT, sổ sách, ngân hàng) từ {finance}',
       finance_cfo_flash_report: 'Ghi chú tư vấn cho báo cáo nhanh CFO 5 dòng từ {finance}',
       finance_vy_ly_dispatch: '{gm} điều phối tác vụ đề xuất nháp (chốt sổ, nhắc nợ, lô chi) cho {finance}',
       finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ {finance}',

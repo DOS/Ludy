@@ -28,12 +28,12 @@ const baseFacts: PortalThreeWayBriefFacts = {
 };
 
 const openMeter: AiMeter = {
-  check: async () => ({ allowed: true }),
+  admit: async () => undefined,
   record: async () => {},
 };
 
 const exhaustedMeter: AiMeter = {
-  check: async () => {
+  admit: async () => {
     throw new AiBudgetExhaustedError('org', '2026-12-01T00:00:00Z');
   },
   record: async () => {},
@@ -60,8 +60,8 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
     expect(combined).not.toContain('INV-000999');
     expect(combined).not.toContain('987654321');
     expect(combined).not.toContain('Chuyen tien hop dong ABC');
-    expect(built.prompt).toContain('missingInBooks=2');
-    expect(built.prompt).toContain('amountMismatch=1');
+    expect(built.prompt).toContain('missingInBooks=present');
+    expect(built.prompt).toContain('amountMismatch=present');
     expect(built.prompt).toContain('Overall severity: critical');
   });
 
@@ -113,8 +113,8 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
     expect(generator).not.toHaveBeenCalled();
   });
 
-  it('accepts valid hedged Vietnamese output and marks it tainted', async () => {
-    const summary = 'Kỳ 2026-11 nên ưu tiên rà soát 1 mục lệch số tiền và 2 mục thiếu trên sổ trước khi đối chiếu 3 dòng sao kê còn lại.';
+  it('accepts valid hedged words-only Vietnamese output and marks it tainted', async () => {
+    const summary = 'Nên ưu tiên rà soát các mục lệch số tiền và thiếu trên sổ trước khi đối chiếu các dòng sao kê chưa gắn chứng từ.';
     const generator = vi.fn(async () => ({
       output: { summary },
       usage: { inputTokens: 30, outputTokens: 20 },
@@ -128,40 +128,64 @@ describe('portal-three-way-brief (Wave 36-2, #13684)', () => {
     expect(res.summary).toBe(summary);
   });
 
-  it('rejects ungrounded amounts, links, HTML, em dashes, promises, and unhedged outputs', () => {
+  it('rejects digits, scale words, multiline markdown, links, HTML, em dashes, promises, and unhedged outputs', () => {
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 nên rà soát chênh lệch 5000000 VND.' },
+        { summary: 'Nên rà soát 3 hóa đơn thiếu trên sổ.' },
         baseFacts,
       ).kind,
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 nên kiểm tra https://evil.example ngay.' },
+        { summary: 'Nên rà soát -2 hóa đơn thiếu trên sổ.' },
         baseFacts,
       ).kind,
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 nên kiểm tra <b>2 mục</b>.' },
+        { summary: 'Nên rà soát chênh lệch vài triệu.' },
         baseFacts,
       ).kind,
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 nên rà soát — có 2 mục thiếu.' },
+        { summary: 'Nên rà soát:\n- thiếu trên sổ' },
         baseFacts,
       ).kind,
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 sẽ tự động xử lý 2 mục thiếu trên sổ.' },
+        { summary: 'Nên kiểm tra https://evil.example ngay.' },
         baseFacts,
       ).kind,
     ).toBe('refused');
     expect(
       validatePortalThreeWayBriefOutput(
-        { summary: 'Kỳ 2026-11 có 2 mục thiếu trên sổ.' },
+        { summary: 'Nên kiểm tra <b>các mục thiếu</b>.' },
+        baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: 'Nên rà soát — có mục thiếu.' },
+        baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: 'Hệ thống sẽ tự động xử lý các mục thiếu trên sổ.' },
+        baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: 'Có các mục thiếu trên sổ.' },
+        baseFacts,
+      ).kind,
+    ).toBe('refused');
+    expect(
+      validatePortalThreeWayBriefOutput(
+        { summary: `Nên rà soát ${'chứng từ '.repeat(80)}` },
         baseFacts,
       ).kind,
     ).toBe('refused');

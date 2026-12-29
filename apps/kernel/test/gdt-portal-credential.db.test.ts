@@ -66,19 +66,17 @@ suite('opt-in GDT portal credential vault in Postgres (Wave 36-2, #13684)', () =
 
     url.pathname = `/${dbName}`;
     adminUrl = url.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const pw = `test_${randomUUID().replaceAll('-', '')}`;
-    await setRolePasswords(adminUrl, { app: pw, worker: pw, reporter: pw, prober: pw });
+    await setRolePasswords(adminUrl, { ludy_app: pw, ludy_worker: pw });
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = pw;
-    pool = createPool(appUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime({
-      db,
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
-      manifests: TEST_MANIFESTS,
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
   }, 60_000);

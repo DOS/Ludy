@@ -37507,7 +37507,7 @@ export const en = {
         severity: 'Severity',
       },
       buckets: {
-        amount_mismatch: 'Amount mismatch between CQT and books',
+        amount_mismatch: 'Amount mismatch across CQT, books, or bank lines (incl. cancelled paid invoices)',
         missing_in_books: 'Present on CQT, missing in books',
         missing_in_cqt: 'Present in books, not found on CQT',
         unpaid_or_unmatched_bank: 'Unpaid or unmatched to bank lines',
@@ -42601,6 +42601,7 @@ export const en = {
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
+      finance_portal_three_way_brief: '3-way reconciliation discrepancy brief (CQT, books, bank) from {finance}',
       finance_cfo_flash_report: 'Five-line CFO flash report advisory note from {finance}',
       finance_vy_ly_dispatch: '{gm} dispatches draft-only action proposals (close pack, AR reminders, AP payout drafts) to {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
