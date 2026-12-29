@@ -392,7 +392,7 @@ function isTrivialTrailingText(cleaned: string): boolean {
   const norm = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
   if (norm.length === 0 || CONNECTOR_ONLY_RE.test(norm)) return true;
   const tokens = norm.replace(/[.!?,;:/&+\-()]+/g, ' ').trim().split(/\s+/).filter(Boolean);
-  return tokens.length === 0 || tokens.every((tok) => TRIVIAL_PARTICLE_SET.has(tok));
+  return tokens.every((tok) => TRIVIAL_PARTICLE_SET.has(tok));
 }
 
 function actionIntentRank(intent: CoworkerActionIntent | null): number {
@@ -851,7 +851,7 @@ export function extractCoworkerSegmentInfo(
         lastHard = i;
       } else {
         const gapNorm = stripDiacritics(gap).toLowerCase();
-        if (gap.includes(',') || /[&/+\-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm)) {
+        if (gap.includes(',') || /[&/+-]/.test(gap) || /(?<!\p{L})(?:va|and)(?!\p{L})/iu.test(gapNorm)) {
           lastExplicit = i;
         }
       }
@@ -1027,20 +1027,20 @@ export function extractCoworkerSegmentInfo(
     const rawLeading = rawLeadingFull.trim();
     const leadingFollowedByNewline =
       groupStartIdx === 0 && rawLeadingFull.slice(lastNonWhitespaceIndex(rawLeadingFull) + 1).includes('\n');
-    const leadingText = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
-    const hadDeferredLeading = deferredLeading !== null;
+    const leadingText: string = deferredLeading ?? (groupStartIdx === 0 ? cleanSegmentText(rawLeading) : '');
+    const hadDeferredLeading: boolean = deferredLeading !== null;
     deferredLeading = null;
-    const hasLeading = hadDeferredLeading || !isTrivialTrailingText(leadingText);
-    const leadingEndsSentence =
+    const hasLeading: boolean = hadDeferredLeading || !isTrivialTrailingText(leadingText);
+    const leadingEndsSentence: boolean =
       groupStartIdx === 0 && (leadingFollowedByNewline || /[.!?]$/.test(rawLeading));
-    const leadingContextKind =
+    const leadingContextKind: 'none' | 'completed' | 'completed-mixed' | 'unpaid' =
       hasLeading && !hadDeferredLeading && groupStartIdx === 0 && !leadingStartsWithImperative(leadingText)
         ? classifyCompletedEventContext(leadingText)
         : 'none';
-    const leadingIsCompletedContext = leadingContextKind !== 'none';
+    const leadingIsCompletedContext: boolean = leadingContextKind !== 'none';
     // For a leading sentence ending in '.', '!', '?', newline, or completed-event context ending in ',',
     // require an imperative start so statements like "Khách ABC đã thanh toán," stay context, not R3 commands.
-    const leadingIsAction =
+    const leadingIsAction: boolean =
       hasLeading &&
       !leadingIsCompletedContext &&
       isLeadingInstruction(leadingText) &&
@@ -1082,7 +1082,7 @@ export function extractCoworkerSegmentInfo(
     const lastSpan = allSpans[groupEndIdx]!;
     const nextSpan = allSpans[groupEndIdx + 1];
     const rawTrailingFull = nfc.slice(lastSpan.end, nextSpan ? nextSpan.start : nfc.length);
-    const { rest: rawTrailing, leadMod } =
+    const { rest: rawTrailing, leadMod }: { rest: string; leadMod: string } =
       hasLeading && nextSpan
         ? stripLeadingContinuation(rawTrailingFull, leadingIsAction)
         : { rest: rawTrailingFull, leadMod: '' };
@@ -1092,7 +1092,7 @@ export function extractCoworkerSegmentInfo(
 
     // For suffix-style instructions and 3+ coworker chains separated by ';', newline, sentence terminator ('.', '!', '?'),
     // or ',' (gated on leadingIsNonGreeting when hard break or trailing R2/R3 action, else leadingIsAction for ',').
-    const softTailMatch = !/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(rawTrailing)
+    const softTailMatch: RegExpMatchArray | null = !/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(rawTrailing)
       ? rawTrailing.match(SOFT_SUFFIX_CONN_NFC_RE)
       : null;
     const canDeferLeading =
