@@ -3,7 +3,7 @@
 // Segmented lifecycle filter tabs, inline "+ Assign task to Vy" quick-create (works with AI off),
 // 1-click "Start" promotion for suggestions, rich semantic status badges, read-only coworker attribution,
 // metadata (money/due), and >= 44px phone touch targets.
-import { useId, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import type { VyActivityLifecycleStatus } from '@ludy/kernel-contract';
@@ -11,6 +11,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { isImeComposing } from '../../lib/ime.ts';
@@ -49,6 +50,8 @@ export interface TaskItem {
   owner?: string;
 }
 
+export type VyRightPanelTab = 'activity' | 'outputs';
+
 export interface VyTasksRailProps {
   filter: VyRailFilter | TaskStatus;
   onFilterChange: (filter: VyRailFilter) => void;
@@ -57,12 +60,23 @@ export interface VyTasksRailProps {
   /** Legacy task list prop kept for standalone unit tests. */
   tasks?: readonly TaskItem[];
   isPending?: boolean | undefined;
+  isError?: boolean | undefined;
+  error?: unknown;
+  onRetry?: (() => void) | undefined;
   gmName?: string | undefined;
   canCreateTask?: boolean | undefined;
   onQuickCreateTask?: ((title: string) => Promise<void>) | undefined;
   onStartSuggestedItem?: ((item: VyRailItem) => Promise<void>) | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
+  /** Optional 2-tab switch (Activity / Outputs) at the top of the right rail (#13588). */
+  panelTab?: VyRightPanelTab | undefined;
+  onPanelTabChange?: ((tab: VyRightPanelTab) => void) | undefined;
+  outputsCount?: number | undefined;
+  outputsContent?: ReactNode | undefined;
+  /** Optional active topic channel filter banner for Activity tab (#13588). */
+  activeChannelName?: string | null | undefined;
+  onClearChannel?: (() => void) | undefined;
   className?: string | undefined;
   onClose?: (() => void) | undefined;
   closeLabel?: string | undefined;
@@ -103,12 +117,21 @@ export function VyTasksRail({
   items,
   tasks,
   isPending = false,
+  isError = false,
+  error,
+  onRetry,
   gmName = 'Vy',
   canCreateTask = false,
   onQuickCreateTask,
   onStartSuggestedItem,
   onSelectItem,
   onSelectTask,
+  panelTab = 'activity',
+  onPanelTabChange,
+  outputsCount = 0,
+  outputsContent,
+  activeChannelName = null,
+  onClearChannel,
   className,
   onClose,
   closeLabel,
@@ -224,20 +247,65 @@ export function VyTasksRail({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
-          {!isPending && railItems.length > 0 ? (
-            <span
-              data-testid="vy-rail-count"
-              className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums"
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+        {onPanelTabChange ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h2 className="sr-only">{t('title')}</h2>
+            <SegmentedControl
+              value={panelTab}
+              onValueChange={onPanelTabChange}
+              size="sm"
+              aria-label={t('panelSwitchLabel')}
+              data-testid="vy-right-panel-switch"
+              className="w-full max-w-full"
             >
-              {railItems.length}
-            </span>
-          ) : (
-            <span aria-hidden="true" className="inline-block h-4 min-w-6" />
-          )}
-        </div>
+              <SegmentedControlItem
+                value="activity"
+                data-testid="vy-right-panel-tab-activity"
+                className="flex-1"
+              >
+                <span className="truncate">{t('panelTabs.activity')}</span>
+                {!isPending && railItems.length > 0 ? (
+                  <span
+                    data-testid="vy-rail-count"
+                    className="font-mono text-xs text-muted-foreground tabular-nums"
+                  >
+                    {railItems.length}
+                  </span>
+                ) : null}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="outputs"
+                data-testid="vy-right-panel-tab-outputs"
+                className="flex-1"
+              >
+                <span className="truncate">{t('panelTabs.outputs')}</span>
+                {outputsCount > 0 ? (
+                  <span
+                    data-testid="vy-outputs-count"
+                    className="font-mono text-xs text-muted-foreground tabular-nums"
+                  >
+                    {outputsCount}
+                  </span>
+                ) : null}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2 px-1">
+            <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
+            {!isPending && railItems.length > 0 ? (
+              <span
+                data-testid="vy-rail-count"
+                className="min-w-6 text-right font-mono text-xs text-muted-foreground tabular-nums"
+              >
+                {railItems.length}
+              </span>
+            ) : (
+              <span aria-hidden="true" className="inline-block h-4 min-w-6" />
+            )}
+          </div>
+        )}
         {onClose ? (
           <button
             type="button"
@@ -253,6 +321,35 @@ export function VyTasksRail({
           </button>
         ) : null}
       </div>
+
+      {onPanelTabChange && panelTab === 'outputs' && outputsContent ? (
+        outputsContent
+      ) : (
+        <>
+          {activeChannelName ? (
+            <div
+              data-testid="vy-rail-channel-banner"
+              className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3 py-1.5 text-xs"
+            >
+              <span className="min-w-0 truncate font-medium text-foreground">
+                <span aria-hidden="true" className="mr-1 text-muted-foreground">#</span>
+                {activeChannelName}
+              </span>
+              {onClearChannel ? (
+                <button
+                  type="button"
+                  onClick={onClearChannel}
+                  data-testid="vy-rail-clear-channel"
+                  className={cn(
+                    'shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary transition-colors motion-reduce:transition-none hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    PHONE_TARGET,
+                  )}
+                >
+                  {t('clearChannel')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
       {/* Inline "+ Assign task to Vy" quick-create (works deterministically even when AI is off) */}
       {canCreateTask && onQuickCreateTask ? (
@@ -373,6 +470,17 @@ export function VyTasksRail({
                 <Skeleton className="h-3 w-1/2" />
               </div>
             ))}
+          </div>
+        ) : isError ? (
+          <div data-testid="vy-rail-error" className="space-y-2 p-4">
+            <p role="alert" className="text-xs text-destructive">
+              {formatRailError(error)}
+            </p>
+            {onRetry ? (
+              <Button type="button" size="sm" variant="outline" onClick={onRetry} className={cn(PHONE_TARGET)}>
+                {t('retry')}
+              </Button>
+            ) : null}
           </div>
         ) : groups.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">
@@ -520,6 +628,8 @@ export function VyTasksRail({
           </div>
         )}
       </div>
+        </>
+      )}
     </aside>
   );
 }
