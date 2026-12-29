@@ -30,8 +30,8 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return {
     ...(await importOriginal<object>()),
     useNavigate: () => () => Promise.resolve(),
-    Link: ({ children, to, params, className, ...rest }: { children?: ReactNode; to: string; params?: Record<string, string>; className?: string; 'data-testid'?: string }) =>
-      createElement('a', { href: Object.entries(params ?? {}).reduce((acc, [k, v]) => acc.replace(`$${k}`, v), to), className, 'data-testid': rest['data-testid'] }, children),
+    Link: ({ children, to, params, search, className, ...rest }: { children?: ReactNode; to: string; params?: Record<string, string>; search?: Record<string, unknown>; className?: string; 'data-testid'?: string; 'aria-label'?: string }) =>
+      createElement('a', { href: Object.entries(params ?? {}).reduce((acc, [k, v]) => acc.replace(`$${k}`, v), to), className, 'data-testid': rest['data-testid'], 'data-search': search ? JSON.stringify(search) : undefined, 'aria-label': rest['aria-label'] }, children),
   };
 });
 
@@ -71,7 +71,7 @@ const post = (id: string, externalPostId: string) => ({
 const P1 = post('p1', 'fb-1');
 const P2 = post('p2', 'fb-2');
 
-function render(locale: 'vi' | 'en', node: (posts: unknown[]) => ReactNode, counts: unknown) {
+function render(locale: 'vi' | 'en', node: (posts: unknown[]) => ReactNode, counts: unknown, includeTotal = false) {
   const qc = client.current;
   qc.clear();
   qc.setQueryData(['conversations', 'postCounts'], counts);
@@ -79,7 +79,7 @@ function render(locale: 'vi' | 'en', node: (posts: unknown[]) => ReactNode, coun
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-        <UnansweredProvider posts={posts as never}>{node(posts)}</UnansweredProvider>
+        <UnansweredProvider posts={posts as never} includeTotal={includeTotal}>{node(posts)}</UnansweredProvider>
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -123,5 +123,32 @@ describe('the post list row (#3298)', () => {
     const none = render('vi', () => row(P2), counted);
     expect(none).not.toContain('chưa trả lời');
     expect(none).not.toContain('unanswered-comments');
+  });
+
+  it('shows total comment count badge and 1-click Inbox deep-link when totals are loaded (#13687)', () => {
+    const withTotals = {
+      counts: [{ connectionId: C1, externalPostId: 'fb-1', unanswered: 2 }],
+      totals: [
+        { connectionId: C1, externalPostId: 'fb-1', total: 12, pending: 1, resolved: 9 },
+        { connectionId: C1, externalPostId: 'fb-2', total: 4, pending: 0, resolved: 4 },
+      ],
+    };
+    const p1Html = render('vi', () => row(P1), withTotals, true);
+    expect(p1Html).toContain('data-testid="post-comment-count"');
+    expect(p1Html).toContain('12 bình luận');
+    expect(p1Html).toContain('Xem bình luận trong Hộp thư');
+    expect(p1Html).toContain('href="/demo-org/social/inbox"');
+    expect(p1Html).toContain(JSON.stringify({ kind: 'comment_thread', channel: C1, post: 'fb-1' }).replaceAll('"', '&quot;'));
+    expect(p1Html).toContain('max-md:min-h-11');
+
+    // When all comments are resolved, deep-link lands on status=resolved so the list is not empty.
+    const p2Html = render('vi', () => row(P2), withTotals, true);
+    expect(p2Html).toContain('4 bình luận');
+    expect(p2Html).toContain(JSON.stringify({ kind: 'comment_thread', channel: C1, post: 'fb-2', status: 'resolved' }).replaceAll('"', '&quot;'));
+
+    // Without totals for a post, no badge or link is shown.
+    const emptyHtml = render('vi', () => row(P2), { counts: [], totals: [] }, true);
+    expect(emptyHtml).not.toContain('post-open-in-inbox');
+    expect(emptyHtml).not.toContain('post-comment-count');
   });
 });

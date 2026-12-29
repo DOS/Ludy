@@ -64,6 +64,28 @@ describe('the Inbox address', () => {
     expect(inboxCountsInput({ status: 'pending', assignee: 'me', q: 'hoa' })).toEqual({});
     expect(inboxCountsInput({ kind: 'direct', channel: ID })).toEqual({ kind: 'direct', connectionId: ID });
   });
+
+  it('parses the post filter param and passes externalPostId to list and counts (#13687)', () => {
+    expect(parseConversationInboxSearch({ kind: 'comment_thread', channel: ID, post: '  12345_67890  ' })).toEqual({
+      kind: 'comment_thread',
+      channel: ID,
+      post: '12345_67890',
+    });
+    expect(parseConversationInboxSearch({ post: 987654321 })).toEqual({ post: '987654321' });
+    expect(parseConversationInboxSearch({ post: '   ' })).toEqual({});
+    expect(parseConversationInboxSearch({ post: 'bad\u0000id' })).toEqual({});
+    expect(inboxListInput({ kind: 'comment_thread', channel: ID, post: '12345_67890' })).toEqual({
+      status: 'new',
+      kind: 'comment_thread',
+      connectionId: ID,
+      externalPostId: '12345_67890',
+      limit: 50,
+    });
+    expect(inboxCountsInput({ post: '12345_67890', channel: ID })).toEqual({
+      connectionId: ID,
+      externalPostId: '12345_67890',
+    });
+  });
 });
 
 describe('the notification of a new conversation', () => {

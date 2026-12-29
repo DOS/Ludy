@@ -25562,6 +25562,8 @@ export const en = {
         moreTitle: 'Filter conversations',
         moreCount: 'Filters ({count} active)',
         search: 'Search',
+        filteringByPost: 'Filtered by post',
+        clearPost: 'Clear filter',
         removeChip: 'Remove filter {label}',
         clearSecondary: 'Clear all filters',
       },
@@ -57617,6 +57619,9 @@ export const en = {
     openComments: '{count, plural, one {# open comment} other {# open comments}}',
     // Platform comments nobody has answered yet, on a post's row, card and calendar chip (#3298).
     unansweredComments: '{count, plural, one {# unanswered comment} other {# unanswered comments}}',
+    commentCount: '{count, plural, one {# comment} other {# comments}}',
+    openCommentsInInbox: 'View comments in Inbox',
+    openCommentsInInboxChannel: 'View {channel} comments in Inbox',
     submitOpenComments: 'This post has {count, plural, one {# internal comment} other {# internal comments}} not resolved yet. You can still submit it, but it is worth going through them first.',
     changedElsewhere: 'This post was just edited elsewhere. Your changes are not saved; loading the latest drops them.',
     loadLatest: 'Load the latest',
