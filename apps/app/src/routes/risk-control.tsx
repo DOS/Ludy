@@ -1398,7 +1398,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <h2 className="text-base font-semibold text-foreground">{t('sections.crossAudit.title')}</h2>
                 {!hasAuditError && audit ? (
                   audit.hasData === false || audit.riskBand === 'no_data' ? (
-                    <Badge variant="secondary">
+                    <Badge variant="secondary" className="text-muted-foreground">
                       {t('kpi.scoreOutOf100', { score: '--' })}
                     </Badge>
                   ) : (

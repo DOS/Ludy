@@ -342,7 +342,7 @@ export function BooksHealthCard({
               {t('title')}
             </h2>
             <p className="text-sm text-muted-foreground" data-testid="books-health-priority-hint">
-              {priorityHint.kind === 'deterministic'
+              {isNoData || priorityHint.kind === 'deterministic'
                 ? t(`priorityHints.${resolvedHintCode}`)
                 : priorityHint.text}
             </p>

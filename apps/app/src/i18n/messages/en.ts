@@ -84012,6 +84012,7 @@ export const en = {
       low_risk: 'Low risk',
       needs_review: 'Needs review',
       high_risk: 'High risk',
+      no_data: 'No data yet',
       hardBlockers: '{count} hard blockers',
     },
     ai: {

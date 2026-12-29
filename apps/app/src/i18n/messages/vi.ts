@@ -84018,6 +84018,7 @@ export const vi = {
       low_risk: 'Rủi ro thấp',
       needs_review: 'Cần rà soát',
       high_risk: 'Rủi ro cao',
+      no_data: 'Chưa có dữ liệu',
       hardBlockers: '{count} cảnh báo chặn',
     },
     ai: {
