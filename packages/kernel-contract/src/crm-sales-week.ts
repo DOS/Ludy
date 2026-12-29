@@ -29,6 +29,8 @@ export const SALES_WEEK_STALE_REASONS = ['no_activity', 'past_close'] as const;
 export type SalesWeekStaleReason = (typeof SALES_WEEK_STALE_REASONS)[number];
 
 export const SALES_WEEK_STALE_LIMIT = 5;
+// The most recent threads the customer care figures read (the bound the inbox workload digest uses).
+export const SALES_WEEK_SUPPORT_THREAD_LIMIT = 2_000;
 export const SALES_WEEK_WAKE_HOUR_VN = 7;
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -139,12 +141,14 @@ export type SalesWeekStaleDeal = z.infer<typeof zSalesWeekStaleDeal>;
 
 // Customer care in the week (#13654), over the direct and email conversations the caller may read. An inquiry is a customer who
 // started waiting: the first message since a person last answered, so three messages in a row are one inquiry. `waiting` is what
-// nobody has answered yet and is still open in the inbox; `medianReplyMinutes` is null when nothing was answered.
+// no sent reply has answered yet and nobody has closed; `medianReplyMinutes` is null when nothing was answered;
+// `partial` is true when the inbox had more recent threads than the read covers, so the counts are a floor.
 export const zSalesWeekSupport = z.strictObject({
   inquiries: z.number().int().min(0),
   answered: z.number().int().min(0),
   waiting: z.number().int().min(0),
   medianReplyMinutes: z.number().int().min(0).nullable(),
+  partial: z.boolean(),
 });
 export type SalesWeekSupport = z.infer<typeof zSalesWeekSupport>;
 

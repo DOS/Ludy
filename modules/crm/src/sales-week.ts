@@ -20,6 +20,7 @@ import { sql } from 'kysely';
 import {
   SALES_WEEK_CONTACT_SOURCES,
   SALES_WEEK_STALE_LIMIT,
+  SALES_WEEK_SUPPORT_THREAD_LIMIT,
   plainLine,
   previousCompletedSalesWeekStart,
   salesWeekBounds,
@@ -89,10 +90,7 @@ export function collectSalesWeekFigures(summary: Omit<SalesWeekSummary, 'figures
   for (const total of Object.values(summary.orders.valueByCurrency)) add(total);
   add(summary.deliveries.delivered);
   add(summary.deliveries.failed);
-  add(summary.support.inquiries);
-  add(summary.support.answered);
-  add(summary.support.waiting);
-  if (summary.support.medianReplyMinutes !== null) add(summary.support.medianReplyMinutes);
+  // Customer care is left out on purpose: the draft check reads `support` itself, so '95 minutes' never lets '95 orders' pass.
 
   let openTotalCount = 0;
   const openTotalsByCurrency = new Map<string, ReturnType<typeof money>>();
@@ -438,25 +436,39 @@ export async function loadSalesWeekSummary(
   });
 
   // Query 7: Customer care. An inquiry is a customer message with no customer message between it and the last answer of a person
-  // (by seq, the order the inbox uses). An automatic reply or a failed send is no answer, and a message the customer removed or the
-  // org hid does not wait, as in the wake rules (packages/kernel engage-wake.ts). The times are the platform's (sent_at), so a thread
-  // imported later keeps its real reply time. Read off conversation_recent_idx (org_id, last_message_at), then
-  // conversation_message_seq_uq per thread; RLS on both tables limits a member to the channels they may read.
+  // (by seq, the order the inbox uses). Only a reply that was sent answers: an automatic, queued or failed one does not. A message
+  // the customer removed, the org hid or a bot wrote does not wait. Times are the platform's (sent_at), but an email's is its
+  // arrival, because its Date header is the sender's clock; a reply dated before the message does not answer it.
+  // Bounded to the newest SALES_WEEK_SUPPORT_THREAD_LIMIT threads (conversation_recent_idx), as every row passes row security;
+  // `partial` says when the bound was met. RLS on both tables limits a member to the channels they may read.
   const supportRow = (
-    await sql<{ inquiries: number; answered: number; waiting: number; median_reply_minutes: number | null }>`
+    await sql<{ inquiries: number; answered: number; waiting: number; median_reply_minutes: number | null; threads: number }>`
+      WITH recent AS MATERIALIZED (
+        SELECT c.id, c.kind, c.status, c.intent
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.kind IN ('direct', 'email')
+          AND c.last_message_at >= ${fromInstant}::timestamptz
+        ORDER BY c.last_message_at DESC
+        LIMIT ${SALES_WEEK_SUPPORT_THREAD_LIMIT}
+      )
       SELECT
         pg_catalog.count(*)::int AS inquiries,
         pg_catalog.count(a.sent_at)::int AS answered,
-        (pg_catalog.count(*) FILTER (WHERE a.sent_at IS NULL AND c.status = 'new'))::int AS waiting,
+        (pg_catalog.count(*) FILTER (WHERE a.sent_at IS NULL AND r.status <> 'resolved'))::int AS waiting,
         pg_catalog.round(
           pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (
-            ORDER BY GREATEST(EXTRACT(EPOCH FROM (a.sent_at - m.sent_at))::double precision / 60, 0)
+            ORDER BY EXTRACT(EPOCH FROM (a.sent_at - t.at))::double precision / 60
           ) FILTER (WHERE a.sent_at IS NOT NULL)
-        )::int AS median_reply_minutes
-      FROM ludy_kernel.conversation c
+        )::int AS median_reply_minutes,
+        (SELECT pg_catalog.count(*)::int FROM recent) AS threads
+      FROM recent r
       JOIN ludy_kernel.conversation_message m
-        ON m.org_id = c.org_id
-       AND m.conversation_id = c.id
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.conversation_id = r.id
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN r.kind = 'email' THEN m.received_at ELSE m.sent_at END AS at
+      ) t
       LEFT JOIN LATERAL (
         SELECT p.direction
         FROM ludy_kernel.conversation_message p
@@ -464,8 +476,8 @@ export async function loadSalesWeekSummary(
           AND p.conversation_id = m.conversation_id
           AND p.seq < m.seq
           AND (
-            (p.direction = 'in' AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
-            OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state <> 'failed')
+            (p.direction = 'in' AND NOT p.from_bot AND p.platform_removed_at IS NULL AND p.hidden_at IS NULL)
+            OR (p.direction = 'out' AND NOT p.is_auto_reply AND p.send_state = 'sent')
           )
         ORDER BY p.seq DESC
         LIMIT 1
@@ -478,19 +490,18 @@ export async function loadSalesWeekSummary(
           AND o.seq > m.seq
           AND o.direction = 'out'
           AND NOT o.is_auto_reply
-          AND o.send_state <> 'failed'
+          AND o.send_state = 'sent'
+          AND o.sent_at >= t.at
         ORDER BY o.seq ASC
         LIMIT 1
       ) a ON true
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.kind IN ('direct', 'email')
-        AND c.intent IS DISTINCT FROM 'spam'
-        AND c.last_message_at >= ${fromInstant}::timestamptz
+      WHERE r.intent IS DISTINCT FROM 'spam'
         AND m.direction = 'in'
+        AND NOT m.from_bot
         AND m.platform_removed_at IS NULL
         AND m.hidden_at IS NULL
-        AND m.sent_at >= ${fromInstant}::timestamptz
-        AND m.sent_at < ${toInstant}::timestamptz
+        AND t.at >= ${fromInstant}::timestamptz
+        AND t.at < ${toInstant}::timestamptz
         AND prev.direction IS DISTINCT FROM 'in'
     `.execute(ctx.trx)
   ).rows[0];
@@ -520,6 +531,7 @@ export async function loadSalesWeekSummary(
       answered: supportRow?.answered ?? 0,
       waiting: supportRow?.waiting ?? 0,
       medianReplyMinutes: supportRow?.median_reply_minutes ?? null,
+      partial: (supportRow?.threads ?? 0) >= SALES_WEEK_SUPPORT_THREAD_LIMIT,
     },
     openDealsByStage,
     staleDeals,

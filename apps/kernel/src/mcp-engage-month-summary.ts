@@ -764,6 +764,20 @@ function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: r
   return out;
 }
 
+/** The customer care field (#13654) the token's own clause names, or null: the clause, not the wider context, so a neighbour never lends its words. */
+function supportFieldOf(cleaned: string, idx: number, rawLen: number): string | null {
+  const before = cleaned.slice(Math.max(0, idx - 32), idx).split(/[,;.()\n]/).at(-1) ?? '';
+  const after = cleaned.slice(idx + rawLen, Math.min(cleaned.length, idx + rawLen + 32)).split(/[,;.()\n]/)[0] ?? '';
+  if (/^\s*(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(after)) return 'support.medianReplyMinutes';
+  // A count of something the sales figures name stays theirs, whatever else the clause says.
+  if (/^\s*(?:đơn|don|báo\s+giá|bao\s+gia|cơ\s+hội|co\s+hoi|deal|liên\s+hệ|lien\s+he|order|quote|contact)/iu.test(after)) return null;
+  const clause = `${before} ${after}`;
+  if (/(?:chờ trả lời|cho tra loi|chưa trả lời|chua tra loi|chờ phản hồi|unanswered|waiting)/iu.test(clause)) return 'support.waiting';
+  if (/(?:đã trả lời|da tra loi|được trả lời|duoc tra loi|answered|replied)/iu.test(clause)) return 'support.answered';
+  if (/(?:khách nhắn|khach nhan|lượt nhắn|luot nhan|lượt hỏi|luot hoi|inquir)/iu.test(clause)) return 'support.inquiries';
+  return null;
+}
+
 function inferSalesWeekField(
   cleaned: string,
   idx: number,
@@ -796,10 +810,6 @@ function inferSalesWeekField(
     if (isOrderCountToken && !hasRawMoneyUnit) return 'orders.count';
     return hasTokenMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
   }
-  if (/(?:phút|phut|minutes?)(?![\p{L}\p{N}_])/iu.test(afterClause)) return 'support.medianReplyMinutes';
-  if (/(?:chờ trả lời|cho tra loi|chưa trả lời|chua tra loi|unanswered|waiting)/iu.test(lower)) return 'support.waiting';
-  if (/(?:đã trả lời|da tra loi|answered|replied)/iu.test(lower)) return 'support.answered';
-  if (/(?:nhắn|nhan tin|hỏi|inquir)/iu.test(lower)) return 'support.inquiries';
   if (/(?:đang mở|dang mo|giai đoạn|giai doan|pipeline|open deal)/iu.test(lower)) return 'openDealsByStage';
   if (/(?:cơ hội mới|co hoi moi|cơ hội|co hoi|new deal|deal)/iu.test(lower)) return 'newDeals';
   if (/(?:liên hệ|lien he|khách mới|khach moi|khách hàng mới|khach hang moi|contact|lead)/iu.test(lower)) {
@@ -816,9 +826,14 @@ function inferSalesWeekField(
 export function checkSalesWeekDraftFigures(
   title: string,
   body: string,
-  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'> & { staleDeals?: ReadonlyArray<Pick<SalesWeekSummary['staleDeals'][number], 'sinceOn'>> },
+  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'> & { staleDeals?: ReadonlyArray<Pick<SalesWeekSummary['staleDeals'][number], 'sinceOn'>>; support?: SalesWeekSummary['support'] },
 ): SalesWeekFigureCheckResult {
   const allowed = new Set(summary.figures);
+  // Customer care numbers count only where the clause is about customer care, so a reply time can never vouch for an order count.
+  const support = summary.support;
+  const careAllowed = new Set(
+    support ? [support.inquiries, support.answered, support.waiting, support.medianReplyMinutes].filter((n) => n !== null).map(String) : [],
+  );
   const extraDates = (summary.staleDeals ?? []).map((d) => d.sinceOn);
   const matched: string[] = [];
   const mismatched: SalesWeekFigureMismatch[] = [];
@@ -847,10 +862,12 @@ export function checkSalesWeekDraftFigures(
       const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
       if (candidates.length === 0) continue;
       checkedCount += 1;
-      if (candidates.some((c) => allowed.has(c))) {
+      const careField = supportFieldOf(cleaned, idx, raw.length);
+      const known = support !== undefined && careField !== null ? careAllowed : allowed;
+      if (candidates.some((c) => known.has(c))) {
         matched.push(raw);
       } else {
-        const field = inferSalesWeekField(cleaned, idx, raw.length, raw, location);
+        const field = careField ?? inferSalesWeekField(cleaned, idx, raw.length, raw, location);
         const key = `${location}:${field}:${raw}`;
         if (!seen.has(key)) {
           seen.add(key);

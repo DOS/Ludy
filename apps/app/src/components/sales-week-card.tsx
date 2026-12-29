@@ -180,17 +180,18 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
                   <dt className="text-xs text-subtle-foreground">{t('tiles.support')}</dt>
                   <dd className="font-mono tabular-nums text-foreground">
                     {t('tiles.supportDetail', {
-                      inquiries: f.number(summary.support.inquiries),
-                      answered: f.number(summary.support.answered),
+                      inquiries: summary.support.inquiries,
+                      answered: summary.support.answered,
                     })}
                   </dd>
-                  {(summary.support.medianReplyMinutes !== null || summary.support.waiting > 0) && (
+                  {(summary.support.medianReplyMinutes !== null || summary.support.waiting > 0 || summary.support.partial) && (
                     <dd className="mt-0.5 text-xs tabular-nums text-subtle-foreground">
                       {[
                         summary.support.medianReplyMinutes !== null
                           ? t('tiles.supportMedian', { duration: replyDuration(summary.support.medianReplyMinutes) })
                           : null,
                         summary.support.waiting > 0 ? t('tiles.supportWaiting', { count: summary.support.waiting }) : null,
+                        summary.support.partial ? t('tiles.supportPartial') : null,
                       ]
                         .filter((part) => part !== null)
                         .join(' · ')}

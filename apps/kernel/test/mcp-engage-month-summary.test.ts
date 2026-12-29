@@ -287,17 +287,17 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
       { token: '88.000.000', field: 'orders.valueByCurrency', location: 'body' },
     ]);
 
-    // Customer care (#13654): the figures of `support` pass, and a wrong one is refused naming its field.
-    const withSupport = { ...salesSummary, figures: [...salesSummary.figures, '12', '10', '18'] };
-    expect(
-      checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Có 12 lượt khách nhắn, 10 lượt đã trả lời, thường sau 18 phút, còn 2 khách chờ trả lời.', withSupport).mismatched,
-    ).toEqual([]);
-    expect(checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Thường trả lời sau 77 phút.', withSupport).mismatched).toEqual([
-      { token: '77', field: 'support.medianReplyMinutes', location: 'body' },
-    ]);
-    expect(checkSalesWeekDraftFigures('Tuần 07/12/2026', 'Còn 88 khách chờ trả lời.', withSupport).mismatched).toEqual([
-      { token: '88', field: 'support.waiting', location: 'body' },
-    ]);
+    // Customer care (#13654): its numbers pass only in a clause about customer care, and a wrong one is refused naming its own field.
+    const withSupport = { ...salesSummary, support: { inquiries: 12, answered: 10, waiting: 2, medianReplyMinutes: 95, partial: false } };
+    const care = (body: string) => checkSalesWeekDraftFigures('Tuần 07/12/2026', body, withSupport).mismatched.map((m) => [m.token, m.field]);
+    expect(care('Có 12 lượt khách nhắn, 10 lượt đã trả lời, thường sau 95 phút, còn 2 khách chờ trả lời.')).toEqual([]);
+    expect(care('Có 77 lượt khách nhắn, 10 lượt đã trả lời, còn 2 khách chờ trả lời.')).toEqual([['77', 'support.inquiries']]);
+    expect(care('Có 12 lượt khách nhắn, 77 lượt đã trả lời, còn 2 khách chờ trả lời.')).toEqual([['77', 'support.answered']]);
+    expect(care('Có 12 lượt khách nhắn, 10 lượt đã trả lời, còn 77 khách chờ trả lời.')).toEqual([['77', 'support.waiting']]);
+    expect(care('Thường trả lời sau 77 phút.')).toEqual([['77', 'support.medianReplyMinutes']]);
+    expect(care('Có 77 cơ hội mới, 10 lượt đã trả lời.')).toEqual([['77', 'newDeals']]);
+    // A reply time never vouches for an order count.
+    expect(care('Tuần rồi có 95 đơn hàng.')).toEqual([['95', 'orders.count']]);
 
     // B1 regression: bare years, date-shaped money, and unprefixed ratios must never smuggle fabricated numbers.
     for (const smuggled of [
