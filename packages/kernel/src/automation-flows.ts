@@ -1239,8 +1239,6 @@ async function prepareFlowSignDraftProposal(
     throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
   }
   let resolvedEntityId = input.legalEntityId ?? null;
-  const rawQuoteId = parsed.data.quoteId ?? (parsed.data.sourceKind === 'crm_quote' ? parsed.data.sourceId : null);
-  const rawOrderId = parsed.data.salesOrderId ?? (parsed.data.sourceKind === 'crm_order' ? parsed.data.sourceId : null);
   let sourceEnvKind: string | null = null;
   let sourceEnvId: string | null = null;
   if (parsed.data.sourceEnvelopeId) {
@@ -1266,18 +1264,128 @@ async function prepareFlowSignDraftProposal(
       sourceEnvId = envGuard.source_id;
     }
   }
+  const effectiveSourceKind =
+    parsed.data.sourceKind !== undefined
+      ? parsed.data.sourceKind
+      : parsed.data.quoteId
+        ? 'crm_quote'
+        : parsed.data.salesOrderId
+          ? 'crm_order'
+          : 'standalone';
+  if (effectiveSourceKind === 'crm_quote') {
+    if (parsed.data.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'salesOrderId cannot be combined with crm_quote draft proposal',
+      );
+    }
+    if (parsed.data.sourceId === null && parsed.data.quoteId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with quoteId for crm_quote draft proposal',
+      );
+    }
+    if (
+      parsed.data.quoteId &&
+      parsed.data.sourceId &&
+      parsed.data.quoteId.toLowerCase() !== parsed.data.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting quoteId and sourceId for crm_quote draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'crm_order') {
+    if (parsed.data.quoteId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'quoteId cannot be combined with crm_order draft proposal',
+      );
+    }
+    if (parsed.data.sourceId === null && parsed.data.salesOrderId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with salesOrderId for crm_order draft proposal',
+      );
+    }
+    if (
+      parsed.data.salesOrderId &&
+      parsed.data.sourceId &&
+      parsed.data.salesOrderId.toLowerCase() !== parsed.data.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting salesOrderId and sourceId for crm_order draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'standalone') {
+    if (
+      parsed.data.sourceId != null ||
+      parsed.data.quoteId != null ||
+      parsed.data.salesOrderId != null
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Standalone draft proposals cannot specify sourceId, quoteId, or salesOrderId',
+      );
+    }
+  } else if (effectiveSourceKind === 'project_acceptance') {
+    if (parsed.data.quoteId != null || parsed.data.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'project_acceptance draft proposals cannot specify quoteId or salesOrderId',
+      );
+    }
+  }
+  const validatedSourceIdRaw =
+    effectiveSourceKind === 'crm_quote'
+      ? (parsed.data.quoteId ?? parsed.data.sourceId ?? null)
+      : effectiveSourceKind === 'crm_order'
+        ? (parsed.data.salesOrderId ?? parsed.data.sourceId ?? null)
+        : effectiveSourceKind === 'standalone'
+          ? null
+          : (parsed.data.sourceId ?? null);
+  const validatedSourceId = validatedSourceIdRaw ? validatedSourceIdRaw.toLowerCase() : null;
+  const rawQuoteId =
+    effectiveSourceKind === 'crm_quote' ? validatedSourceId : (parsed.data.quoteId ?? null);
+  const rawOrderId =
+    effectiveSourceKind === 'crm_order' ? validatedSourceId : (parsed.data.salesOrderId ?? null);
+  const validatedPayload =
+    effectiveSourceKind === 'crm_quote' || effectiveSourceKind === 'crm_order'
+      ? {
+          ...parsed.data,
+          sourceKind: effectiveSourceKind,
+          sourceId: validatedSourceId,
+        }
+      : parsed.data;
   let partyId: string | null = parsed.data.partyId ?? null;
   let dealAmount: string | null = null;
   let dealCurrency: string | null = null;
   let quoteTotal: string | null = null;
   let quoteCurrency: string | null = null;
   const quoteIsExplicit = Boolean(
-    parsed.data.quoteId || (parsed.data.sourceKind === 'crm_quote' && parsed.data.sourceId),
+    parsed.data.quoteId || (effectiveSourceKind === 'crm_quote' && validatedSourceId),
   );
   const crmEnabledRow = await sql<{ enabled: boolean }>`
     SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'crm') AS enabled
   `.execute(ctx.trx);
-  if (crmEnabledRow.rows[0]?.enabled) {
+  if (!crmEnabledRow.rows[0]?.enabled) {
+    if (effectiveSourceKind === 'crm_quote' || effectiveSourceKind === 'crm_order') {
+      throw new DomainError(
+        'MODULE_OFF',
+        403,
+        'CRM module is required to verify crm_quote or crm_order draft proposals',
+      );
+    }
+  } else {
     if (parsed.data.dealId) {
       const deal = await ctx.trx
         .selectFrom('ludy_crm.deal')
@@ -1305,7 +1413,7 @@ async function prepareFlowSignDraftProposal(
         if (!partyId) partyId = q.party_id;
         quoteTotal = q.total;
         quoteCurrency = q.currency;
-      } else if (parsed.data.sourceKind === 'crm_quote' && parsed.data.sourceId === effectiveQuoteId) {
+      } else if (effectiveSourceKind === 'crm_quote' && rawQuoteId === effectiveQuoteId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
       }
     }
@@ -1321,7 +1429,7 @@ async function prepareFlowSignDraftProposal(
         assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
         if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
         if (!partyId) partyId = so.party_id;
-      } else if (parsed.data.sourceKind === 'crm_order' && parsed.data.sourceId === effectiveOrderId) {
+      } else if (effectiveSourceKind === 'crm_order' && rawOrderId === effectiveOrderId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
       }
     }
@@ -1334,7 +1442,7 @@ async function prepareFlowSignDraftProposal(
     payload: Record<string, unknown>;
   }>('sign.flow.propose_draft', {
     actingUserId: input.actingUserId,
-    payload: parsed.data,
+    payload: validatedPayload,
     ...(input.title ? { title: input.title } : {}),
     crmContext: {
       partyId,
