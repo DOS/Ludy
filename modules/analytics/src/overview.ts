@@ -356,12 +356,21 @@ async function loadCrossAppKpis(
       snapshotPrevTo = prevMonthRange.to;
     }
   }
-  // finance.overview.months[] always holds full calendar months; withhold % deltas on incomplete months so partial activity never compares against a full prior month.
+  const isFuturePeriod = range.from > today;
+  // finance.overview.months[] always holds full calendar months; withhold % deltas on incomplete or future months so partial/empty activity never compares against a full prior month.
   const isIncompleteFinanceMonth = snapshotTo < financeTo || today < financeTo;
-  const rawRevenueDelta = computeKpiDelta(finance.revenue, prevFinanceRevenue);
-  const rawExpensesDelta = computeKpiDelta(finance.expenses, prevFinanceExpenses);
-  const financeRevenueDelta = isIncompleteFinanceMonth ? { ...rawRevenueDelta, deltaPct: null } : rawRevenueDelta;
-  const financeExpensesDelta = isIncompleteFinanceMonth ? { ...rawExpensesDelta, deltaPct: null } : rawExpensesDelta;
+  const withholdDeltaPct = (delta: AnalyticsKpiDelta, shouldWithhold: boolean): AnalyticsKpiDelta =>
+    shouldWithhold ? { ...delta, deltaPct: null } : delta;
+  const financeRevenueDelta = withholdDeltaPct(
+    computeKpiDelta(finance.revenue, prevFinanceRevenue),
+    isIncompleteFinanceMonth || isFuturePeriod,
+  );
+  const financeExpensesDelta = withholdDeltaPct(
+    computeKpiDelta(finance.expenses, prevFinanceExpenses),
+    isIncompleteFinanceMonth || isFuturePeriod,
+  );
+  const financeProfitDelta = withholdDeltaPct(computeKpiDelta(finance.profit, prevFinanceProfit), isFuturePeriod);
+  const financeCashDelta = withholdDeltaPct(computeKpiDelta(finance.cash, prevFinanceCash), isFuturePeriod);
 
   let crmAvailable = false;
   let crmTruncated = false;
@@ -481,7 +490,7 @@ async function loadCrossAppKpis(
     financePrevFrom === prevRange.from &&
     financePrevTo === prevRange.to;
   const prevBlendedRoas =
-    finance.available && !isIncompleteFinanceMonth && sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
+    finance.available && !isIncompleteFinanceMonth && !isFuturePeriod && sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
       ? money(prevFinanceRevenue).div(prevSpendDecimal).toDecimalPlaces(2).toFixed()
       : null;
 
@@ -510,8 +519,8 @@ async function loadCrossAppKpis(
       snapshotPreviousTo: snapshotPrevTo,
       revenue: financeRevenueDelta,
       expenses: financeExpensesDelta,
-      profit: computeKpiDelta(finance.profit, prevFinanceProfit),
-      cash: computeKpiDelta(finance.cash, prevFinanceCash),
+      profit: financeProfitDelta,
+      cash: financeCashDelta,
     },
     marketing: {
       available: marketing.available,
@@ -519,7 +528,7 @@ async function loadCrossAppKpis(
       to: range.to,
       previousFrom: prevRange.from,
       previousTo: prevRange.to,
-      adSpend: computeKpiDelta(adSpend, prevAdSpend),
+      adSpend: withholdDeltaPct(computeKpiDelta(adSpend, prevAdSpend), isFuturePeriod),
       blendedRoas:
         blendedRoas !== null && prevBlendedRoas !== null ? computeKpiDelta(blendedRoas, prevBlendedRoas, 2) : null,
     },
@@ -529,8 +538,8 @@ async function loadCrossAppKpis(
       to: range.to,
       previousFrom: prevRange.from,
       previousTo: prevRange.to,
-      wonDealsCount: crmTruncated ? { ...rawWonDealsCountDelta, deltaPct: null } : rawWonDealsCountDelta,
-      wonAmount: crmTruncated ? { ...rawWonAmountDelta, deltaPct: null } : rawWonAmountDelta,
+      wonDealsCount: withholdDeltaPct(rawWonDealsCountDelta, crmTruncated || isFuturePeriod),
+      wonAmount: withholdDeltaPct(rawWonAmountDelta, crmTruncated || isFuturePeriod),
       truncated: crmTruncated,
     },
   };

@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -668,15 +668,34 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     expect(seriesCompletedMonth.comparison?.previousFrom).toBe('2026-10-01');
     expect(seriesCompletedMonth.comparison?.previousTo).toBe('2026-10-31');
 
-    // Full-month series request for the current incomplete month (Dec 1..31) clamps against today and withholds months[] % deltas.
-    const seriesCurrentMonth = await rt.query<AnalyticsOverviewSeriesView>(
-      'analytics.overview.series',
-      { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
-      { actor: asUser(owner), orgId: org.orgId },
-    );
-    expect(seriesCurrentMonth.comparison?.finance.revenue.deltaPct).toBeNull();
-    expect(seriesCurrentMonth.comparison?.finance.expenses.deltaPct).toBeNull();
-    expect(seriesCurrentMonth.comparison?.marketing.blendedRoas).toBeNull();
+    // Full-month series request for the current incomplete month (Dec 1..31) clamps against pinned today (Dec 15)
+    // and withholds months[] % deltas and ROAS comparison (never a date-dependent time bomb after Dec 31).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+    try {
+      const seriesCurrentMonth = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(seriesCurrentMonth.comparison?.previousFrom).toBe('2026-11-01');
+      expect(seriesCurrentMonth.comparison?.previousTo).toBe('2026-11-15');
+      expect(seriesCurrentMonth.comparison?.finance.revenue.deltaPct).toBeNull();
+      expect(seriesCurrentMonth.comparison?.finance.expenses.deltaPct).toBeNull();
+      expect(seriesCurrentMonth.comparison?.marketing.blendedRoas).toBeNull();
+
+      // Future month (2027-01) withholds deltaPct on all KPIs rather than emitting -100% against December.
+      const futureOverview = await rt.execute<AnalyticsOverviewView>(
+        'analytics.overview.get',
+        { month: '2027-01', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(futureOverview.comparison?.marketing.adSpend.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.crm.wonDealsCount.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.crm.wonAmount.deltaPct).toBeNull();
+      expect(futureOverview.comparison?.marketing.blendedRoas).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('includes prior month-end day when a completed month is shorter than the previous month (#13848)', async () => {
@@ -695,19 +714,35 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         [org.orgId],
       );
       const entityId = entityRes.rows[0]?.id;
-      const entryId = randomUUID();
+      const entryOct = randomUUID();
       await c.query(
         `INSERT INTO ludy_finance.journal_entry
            (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
          VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Oct 31 month-end revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
-        [org.orgId, entryId, randomUUID(), entityId],
+        [org.orgId, entryOct, randomUUID(), entityId],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line
            (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
          VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Oct 31', $3::uuid),
                 ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Oct 31', $3::uuid)`,
-        [org.orgId, entryId, entityId],
+        [org.orgId, entryOct, entityId],
+      );
+      // Seed non-zero November revenue (300) and expense (100) so the incomplete-month guard is meaningfully exercised.
+      const entryNov = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-11-15'::date, 'Nov revenue and opex', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+        [org.orgId, entryNov, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 1, '111', '200', '0', 'Cash Nov 15', $3::uuid),
+                ($1::uuid, $2::uuid, 2, '642', '100', '0', 'Expense Nov 15', $3::uuid),
+                ($1::uuid, $2::uuid, 3, '511', '0', '300', 'Revenue Nov 15', $3::uuid)`,
+        [org.orgId, entryNov, entityId],
       );
     });
 
@@ -721,6 +756,22 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     expect(overview.comparison?.finance.revenue.previous).toBe('500');
     expect(overview.comparison?.finance.profit.previous).toBe('500');
     expect(overview.comparison?.finance.cash.previous).toBe('500');
+
+    // Pin Date mid-December so non-zero Nov revenue (300) and expenses (100) prove incomplete-month deltaPct is withheld.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+    try {
+      const decSeries = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(decSeries.comparison?.finance.revenue.previous).toBe('300');
+      expect(decSeries.comparison?.finance.revenue.deltaPct).toBeNull();
+      expect(decSeries.comparison?.finance.expenses.previous).toBe('100');
+      expect(decSeries.comparison?.finance.expenses.deltaPct).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('lists and acknowledges anomaly alerts with RBAC, tenant isolation, idempotency, safe audit, and MODULE_OFF gating (#13848)', async () => {
