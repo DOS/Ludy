@@ -465,7 +465,7 @@ describe('Ads overview SSR components', () => {
     const viHtml = render(<AdsFlagsCard slug="acme" now={fixedNow} />, 'vi');
     expect(viHtml).toContain('2 cảnh báo');
     expect(viHtml).toContain(viMessages.ads.flags.openDailySpend);
-    expect(viHtml).toContain(viMessages.ads.flags.reviewCaps);
+    expect(viHtml).toContain(viMessages.ads.flags.reviewCaps.replaceAll('&', '&amp;'));
   });
 
   it('renders AdsWeeklyNoteCard with platform cards and a >= 44px top-mover jump link', () => {
