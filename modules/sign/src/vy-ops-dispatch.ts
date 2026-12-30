@@ -63,10 +63,13 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const CONFIDENTIAL_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
 );
-const ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS: ReadonlySet<string> = new Set([
+const ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST = [
   ...SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   'external_archived',
-]);
+] as const;
+const ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS: ReadonlySet<string> = new Set(
+  ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+);
 
 const EXPIRING_SOON_URGENT_HOURS = 72;
 const RENEWAL_SCAN_LIMIT = 500;
@@ -75,6 +78,7 @@ const POST_SEAL_SCAN_LIMIT = 500;
 const PULSE_METRICS_SCAN_LIMIT = 2000;
 const STUCK_SCAN_LIMIT = 500;
 const INSTALLMENT_SCAN_LIMIT = 500;
+const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
   'Vy sẵn sàng tổng hợp 3 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
@@ -272,7 +276,7 @@ async function buildRenewalAndExpiryPack(
       .where('o.superseded_by_envelope_id', 'is', null)
       .where('o.expiry_date', 'is not', null)
       .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where(
         sql<boolean>`(o.expiry_date <= ${horizonEndYmd}::date OR (o.renewal_notice_days IS NOT NULL AND (o.expiry_date - o.renewal_notice_days) <= ${asOf}::date))`,
@@ -286,7 +290,7 @@ async function buildRenewalAndExpiryPack(
       .where('e.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
       .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where('e.expires_at', 'is not', null)
       .where('e.expires_at', '>', now)
@@ -413,7 +417,7 @@ async function buildPostSealHandoffPack(
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
       .where('e.status', '=', 'completed')
       .where('e.seal_status', '=', 'sealed')
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where((eb) =>
         eb.or([
@@ -435,7 +439,7 @@ async function buildPostSealHandoffPack(
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
       .where('e.status', '=', 'completed')
       .where('e.seal_status', '=', 'sealed')
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where('s.ops_status', '=', 'skipped')
       .executeTakeFirst(),
@@ -514,7 +518,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('e.sent_at', 'is not', null)
       .where('e.sent_at', '>=', windowStart)
       .where('e.status', '!=', 'draft')
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy('e.sent_at', 'desc')
       .limit(PULSE_METRICS_SCAN_LIMIT + 1)
@@ -525,7 +529,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('e.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
       .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where((eb) =>
         eb.exists(
@@ -555,7 +559,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('e.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
       .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where('st.signer_role', '!=', 'cc')
       .where('st.status', '=', 'viewed')
@@ -584,7 +588,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('ei.due_date', 'is not', null)
       .where('ei.due_date', '<=', installmentScanEndYmd)
       .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
-      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy('ei.due_date', 'asc')
       .limit(INSTALLMENT_SCAN_LIMIT + 1)
@@ -628,7 +632,7 @@ async function buildStuckSignersAndInstallmentsPack(
   const conversionRatePct = computeConversionRatePct(sentCount, completedCount);
   const { medianTurnaroundHours, avgTurnaroundHours } = computeTurnaroundMetrics(turnaroundHours);
 
-  const installmentsTruncated = installmentRows.length > INSTALLMENT_SCAN_LIMIT;
+  let installmentsTruncated = installmentRows.length > INSTALLMENT_SCAN_LIMIT;
   let overdueCount = 0;
   let dueSoon7dCount = 0;
   let dueInHorizonCount = 0;
@@ -680,9 +684,13 @@ async function buildStuckSignersAndInstallmentsPack(
     }
   }
 
+  if (totalsMap.size > CURRENCY_TOTALS_MAX) {
+    installmentsTruncated = true;
+  }
+
   const totalsByCurrency: SignVyOpsCurrencyTotals[] = [...totalsMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .slice(0, 8)
+    .slice(0, CURRENCY_TOTALS_MAX)
     .map(([currency, sums]) => ({
       currency,
       overdueTotal: trimDepositDecimalString(sums.overdue.toFixed()),
