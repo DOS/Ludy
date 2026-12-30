@@ -241,9 +241,9 @@ function compactWarningSnippet(raw: string): string {
   return raw.replace(/\s+/g, ' ').replace(/\[POS-PREVIEW:[^\]]*\]/gi, '').trim().slice(0, 80);
 }
 
-function assertPosBookAmount(value: string, expectedCurrency: string) {
+function assertPosBookAmount(value: string, expectedCurrency: string): ReturnType<typeof money> {
   try {
-    return assertBookAmount(value, expectedCurrency);
+    return money(assertBookAmount(value, expectedCurrency));
   } catch (error) {
     if (error instanceof DomainError && error.code === 'AMOUNT_SCALE') {
       throw new DomainError(
