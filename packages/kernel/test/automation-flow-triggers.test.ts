@@ -1484,7 +1484,7 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
     const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
     expect(copy).not.toMatch(/[\u2013\u2014]/);
     expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
-    expect(copy).not.toMatch(/Ask\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
 
     const steps = tpl!.buildSteps({ builtinKey: 'generic' });
     expect(steps.map((s) => s.actionType)).toEqual([

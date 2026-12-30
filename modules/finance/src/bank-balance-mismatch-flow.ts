@@ -130,6 +130,7 @@ export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
 
       const checks = await bankBalanceChecks(ctx, entity, month, {
         ...(input.filterAccountCode !== undefined ? { bankAccount: input.filterAccountCode } : {}),
+        asOfDate: asOf,
         diagnose: true,
       });
 
