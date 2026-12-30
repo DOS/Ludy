@@ -915,6 +915,11 @@ const INSTALLMENT_ISO_ALT = INSTALLMENT_ISO_CURRENCY_LIST.join('|');
 
 // Map recognized currency tokens, symbols, regional dollar/yen prefixes, and words to uppercase ISO 4217 codes.
 // Note: 'rmb' normalizes to 'CNY'; bare '¥' normalizes strictly to 'JPY' (CNY drafts should use CNY/RMB/CN¥).
+const DOLLAR_ISO_ALT = 'USD|SGD|AUD|CAD|HKD|NZD|TWD|MXN|BRL|BND';
+const DOLLAR_ISO_CODES = new Set<string>(DOLLAR_ISO_ALT.split('|'));
+const YEN_ISO_ALT = 'CNY|RMB|JPY';
+const YEN_ISO_CODES = new Set<string>(YEN_ISO_ALT.split('|'));
+
 const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze({
   // VND variants and phrases
   vnd: 'VND',
@@ -1036,11 +1041,18 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
   r$: 'BRL',
   br$: 'BRL',
   brl: 'BRL',
-  // Other currency words
+  // Other currency symbols and words
+  '฿': 'THB',
   thb: 'THB',
   baht: 'THB',
+  '₩': 'KRW',
   krw: 'KRW',
   won: 'KRW',
+  '₹': 'INR',
+  inr: 'INR',
+  '₱': 'PHP',
+  php: 'PHP',
+  '₽': 'RUB',
   rub: 'RUB',
   rúp: 'RUB',
   ruble: 'RUB',
@@ -1051,6 +1063,14 @@ function normalizeInstallmentCurrency(raw: string): string | null {
   const norm = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!norm) return null;
   if (Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm)) return INSTALLMENT_CURRENCY_MAP[norm]!;
+  const isoSymMatch = /^([a-z]{3})\s*([\$¥])$/.exec(norm);
+  if (isoSymMatch) {
+    const code = isoSymMatch[1]!.toUpperCase();
+    const sym = isoSymMatch[2]!;
+    if (sym === '$' && DOLLAR_ISO_CODES.has(code)) return code;
+    if (sym === '¥' && YEN_ISO_CODES.has(code)) return code === 'RMB' ? 'CNY' : code;
+    return null;
+  }
   const upper = norm.toUpperCase();
   return INSTALLMENT_ISO_CODES.has(upper) ? upper : null;
 }
@@ -1062,27 +1082,44 @@ const CURRENCY_SUFFIX_TOKEN_ALT = [
   '(?:bảng|bang)\\s+anh',
   'nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te',
   'đô\\s+la|do\\s+la',
-  'vn[d\\u0111]|[d\\u0111](?:ồng|ong)|\\u0111|\\u20ab',
+  'vn[d\\u0111]|[d\\u0111](?:ồng|ong)|\\u0111',
   'dollars?|đô|euros?|pounds?|yen|yên|yuan|tệ|baht|won|rúp|rubles?',
-  '(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?:CN|JP)¥|\\$|€|£|¥',
+  `(?:${DOLLAR_ISO_ALT})\\s*\\$|(?:${YEN_ISO_ALT})\\s*¥`,
+  '(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?:CN|JP)¥|\\p{Sc}',
   INSTALLMENT_ISO_ALT,
 ].join('|');
 
-// Match regional dollar/yen symbols (S$, A$, HK$, NZ$, NT$, US$, CN¥, JP¥, etc.) before bare $/¥
-// so regional prefixes are never collapsed into USD/JPY.
+// Match ISO+$ / ISO+¥ and regional dollar/yen symbols (S$, A$, HK$, SGD $, AUD$, CN¥, etc.)
+// before bare \p{Sc} so regional prefixes never collapse into USD/JPY and unmapped \p{Sc} fails closed.
 const AMOUNT_BEFORE_CURRENCY_RE = new RegExp(
   `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const CURRENCY_PREFIX_AMOUNT_RE = new RegExp(
-  `((?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\$|€|£|¥|\\u20ab|(?<![\\p{L}\\p{N}])(?:vn\\u0111|${INSTALLMENT_ISO_ALT}))\\s*(\\d+(?:[.,]\\d+)*)`,
+  `((?<![\\p{L}\\p{N}])(?:${DOLLAR_ISO_ALT})\\s*\\$|(?<![\\p{L}\\p{N}])(?:${YEN_ISO_ALT})\\s*¥|(?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\p{Sc}|(?<![\\p{L}\\p{N}])(?:vn\\u0111|${INSTALLMENT_ISO_ALT}))\\s*(\\d+(?:[.,]\\d+)*)`,
+  'giu',
+);
+// Bracketed currencies such as "5,000,000 (USD)", "Amount due (USD): 5,000,000", or "Số tiền [VND]: 5.000.000".
+// Require an explicit opening bracket so "(5,000,000 VND) 25/12/2026" is never misread as "VND) 25".
+const AMOUNT_BRACKET_CURRENCY_RE = new RegExp(
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)\\s*([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])`,
+  'giu',
+);
+const CURRENCY_BRACKET_AMOUNT_RE = new RegExp(
+  `([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])\\s*:?\\s*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
 // Uppercase-only check for TRY (Turkish Lira) so lowercase English "try 2" is never misclassified.
 const UPPERCASE_TRY_SUFFIX_RE = /(?<![\d.,])(\d+(?:[.,]\d+)*)\s*(TRY)(?![A-Za-z0-9])/gu;
 const UPPERCASE_TRY_PREFIX_RE = /(?<![A-Za-z0-9])(TRY)\s*(\d+(?:[.,]\d+)*)/gu;
+const UPPERCASE_TRY_AFTER_BRACKET_RE = /(?<![\d.,])(\d+(?:[.,]\d+)*)\s*([(\[])\s*(TRY)\s*([)\]])/gu;
+const UPPERCASE_TRY_BEFORE_BRACKET_RE = /([(\[])\s*(TRY)\s*([)\]])\s*:?\s*(\d+(?:[.,]\d+)*)/gu;
 const LABELED_AMOUNT_RE =
   /(?:s(?:ố|o)\s+ti(?:ền|en)(?:\s+c(?:ần|an)\s+thanh\s+to(?:án|an))?|amount(?:\s+due)?)\s*:?\s*(\d+(?:[.,]\d+)*)/giu;
+
+function hasMatchingBracketPair(open: string, close: string): boolean {
+  return (open === '(' && close === ')') || (open === '[' && close === ']');
+}
 
 function isInstallmentAmountOrCurrencyMismatch(
   numTok: string,
@@ -1141,6 +1178,32 @@ function hasMismatchedInstallmentAmount(
       const currTok = match[1];
       const numTok = match[2];
       if (!currTok || !numTok) continue;
+      if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
+    }
+  }
+  for (const re of [AMOUNT_BRACKET_CURRENCY_RE, UPPERCASE_TRY_AFTER_BRACKET_RE]) {
+    re.lastIndex = 0;
+    for (const match of nfkc.matchAll(re)) {
+      const numTok = match[1];
+      const open = match[2];
+      const currTok = match[3];
+      const close = match[4];
+      if (!numTok || !open || !currTok || !close || !hasMatchingBracketPair(open, close)) continue;
+      if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
+    }
+  }
+  for (const re of [CURRENCY_BRACKET_AMOUNT_RE, UPPERCASE_TRY_BEFORE_BRACKET_RE]) {
+    re.lastIndex = 0;
+    for (const match of nfkc.matchAll(re)) {
+      const open = match[1];
+      const currTok = match[2];
+      const close = match[3];
+      const numTok = match[4];
+      if (!open || !currTok || !close || !numTok || !hasMatchingBracketPair(open, close)) continue;
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
