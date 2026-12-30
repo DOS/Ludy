@@ -1151,6 +1151,7 @@ export function MailPage() {
           (hasReplyQuote(res.draft.message.bodyText) ? null : latestDraftRef.current?.quotedText),
         quoteOmitted: latestDraftRef.current?.quoteOmitted,
       };
+      rememberQuoteChoice(res.draft.message.id, Boolean(nextDraft.quoteOmitted));
       composerReplyContextRef.current = {
         threadId: res.draft.threadId,
         inReplyTo: res.draft.message.inReplyTo ?? undefined,

@@ -607,7 +607,9 @@ export function quoteForSavedReply(
 ): string | null {
   if (!draft.inReplyTo || !draft.draftAuthorUserId) return null;
   if (findForwardMarker(draft.bodyText) >= 0 || hasReplyQuote(draft.bodyText)) return null;
-  const original = messages.findLast((m) => m.status !== 'draft' && m.rfcMessageId === draft.inReplyTo);
+  const answeredAt = messages.findLastIndex((m) => m.status !== 'draft' && m.rfcMessageId === draft.inReplyTo);
+  // An answer to an email that failed or still waits to go out quotes the last delivered one before it, as a new reply does.
+  const original = messages.slice(0, answeredAt + 1).findLast((m) => m.status === 'sent' || m.status === 'received');
   return original ? buildReplyQuote(mapMessageToUi(original, {}), language) : null;
 }
 

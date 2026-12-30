@@ -551,6 +551,9 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(quoteForSavedReply(saved, [original, saved], 'vi')).toBe(quote);
     expect(quoteForSavedReply({ ...saved, bodyText: body }, [original, saved], 'vi')).toBeNull();
     expect(quoteForSavedReply({ ...saved, bodyText: `${body}\n\nThêm một ý.` }, [original, saved], 'en')).toBeNull();
+    const failed = { ...original, id: 'failed-1', status: 'failed' as const, rfcMessageId: '<failed-1@company.test>', bodyText: 'Chưa gửi được' };
+    expect(quoteForSavedReply({ ...saved, inReplyTo: failed.rfcMessageId }, [original, failed, saved], 'vi')).toBe(quote);
+    expect(quoteForSavedReply({ ...saved, inReplyTo: '<other@company.test>' }, [original, saved], 'vi')).toBeNull();
     expect(quoteForSavedReply({ ...saved, inReplyTo: null }, [original], 'vi')).toBeNull();
     expect(quoteForSavedReply({ ...saved, draftAuthorUserId: null }, [original], 'vi')).toBeNull();
     expect(mapFailedMessageToComposer({ ...saved, status: 'failed', bodyText: body }, 1).quotedText).toBeUndefined();
