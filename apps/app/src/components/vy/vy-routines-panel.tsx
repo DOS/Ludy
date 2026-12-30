@@ -183,6 +183,13 @@ function resolveStarterCopy(
         instruction: t('starters.weekly_sign_ops_pulse.instruction'),
         scheduleLabel: t('starters.weekly_sign_ops_pulse.scheduleLabel'),
       };
+    case 'weekly_tax_calendar_readiness':
+      return {
+        name: t('starters.weekly_tax_calendar_readiness.name'),
+        description: t('starters.weekly_tax_calendar_readiness.description'),
+        instruction: t('starters.weekly_tax_calendar_readiness.instruction'),
+        scheduleLabel: t('starters.weekly_tax_calendar_readiness.scheduleLabel'),
+      };
   }
 }
 

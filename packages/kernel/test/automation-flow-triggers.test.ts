@@ -4,10 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
   FLOW_TRIGGER_SPECS,
+  TAX_DEADLINE_BUCKET_KEYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
+  formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
+  taxDeadlineBucket,
 } from '../src/automation-flow-triggers.ts';
 
 const DEAL_ID = '00000000-0000-4000-8000-000000000010';
@@ -663,6 +666,114 @@ describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#1
       op: 'eq',
       value: true,
     });
+    expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 41-1 finance.tax_deadline.approaching trigger & starter template (#14016)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000091';
+
+  it('maps daysLeft cleanly into normalized buckets (d14, d7, d3, d1, overdue)', () => {
+    expect([...TAX_DEADLINE_BUCKET_KEYS]).toEqual(['d14', 'd7', 'd3', 'd1', 'overdue']);
+    expect(taxDeadlineBucket(15)).toBeNull();
+    expect(taxDeadlineBucket(14)).toBe('d14');
+    expect(taxDeadlineBucket(8)).toBe('d14');
+    expect(taxDeadlineBucket(7)).toBe('d7');
+    expect(taxDeadlineBucket(4)).toBe('d7');
+    expect(taxDeadlineBucket(3)).toBe('d3');
+    expect(taxDeadlineBucket(2)).toBe('d3');
+    expect(taxDeadlineBucket(1)).toBe('d1');
+    expect(taxDeadlineBucket(0)).toBe('d1');
+    expect(taxDeadlineBucket(-1)).toBe('overdue');
+    expect(taxDeadlineBucket(-45)).toBe('overdue');
+    expect(taxDeadlineBucket(Number.NaN)).toBeNull();
+
+    expect(formatTaxDeadlineBucketLabel('d14', 10, 'vi')).toBe('còn 10 ngày');
+    expect(formatTaxDeadlineBucketLabel('d14', 10, 'en')).toBe('due in 10 days');
+    expect(formatTaxDeadlineBucketLabel('d1', 1, 'en')).toBe('due in 1 day');
+    expect(formatTaxDeadlineBucketLabel('d1', 0, 'vi')).toBe('hạn hôm nay');
+    expect(formatTaxDeadlineBucketLabel('d1', 0, 'en')).toBe('due today');
+    expect(formatTaxDeadlineBucketLabel('overdue', -3, 'vi')).toBe('quá hạn 3 ngày');
+    expect(formatTaxDeadlineBucketLabel('overdue', -1, 'en')).toBe('overdue 1 day');
+  });
+
+  it('normalizes finance.tax_deadline.approaching without trusting caller amounts, counts, tax codes, or credentials', () => {
+    const res = normalizeTriggerEvent('finance.tax_deadline.approaching', {
+      legal_entity_id: ENTITY_ID,
+      obligation: 'vat_return',
+      period: '2026-12',
+      due_date: '2027-01-20',
+      bucket: 'd7',
+      blockerCount: 99,
+      estimatedAmountVnd: '50000000',
+      taxCode: '0109998887',
+      password: 'GDT_SECRET_PASSWORD',
+      captchaToken: 'CAPTCHA_VAL',
+      receiptNumber: 'RCPT-001',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({
+      obligation: 'vat_return',
+      period: '2026-12',
+      dueDate: '2027-01-20',
+      bucket: 'd7',
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('50000000');
+    expect(serialized).not.toContain('0109998887');
+    expect(serialized).not.toContain('GDT_SECRET_PASSWORD');
+    expect(serialized).not.toContain('CAPTCHA_VAL');
+    expect(serialized).not.toContain('RCPT-001');
+
+    // Invalid bucket values are dropped to null.
+    const invalidBucket = normalizeTriggerEvent('finance.tax_deadline.approaching', {
+      legalEntityId: ENTITY_ID,
+      obligation: 'vat_return',
+      period: '2026-12',
+      dueDate: '2027-01-20',
+      bucket: 'arbitrary',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+
+    const spec = FLOW_TRIGGER_SPECS['finance.tax_deadline.approaching'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('taxDeadline.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /amount|taxCode|password|captcha|secret|receipt|fileName|email|party/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup tax_deadline_readiness_check template with AI-off fallback and zero auto-filing', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('tax_deadline_readiness_check');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.tax_deadline.approaching');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(typeof steps[0]?.config.fallbackText).toBe('string');
+    expect(String(steps[0]?.config.fallbackText)).toContain('obligationLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('bucketLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('readinessLabel');
+    expect(String(steps[1]?.config.description)).toContain('ADR-0036 O3');
+    expect(String(steps[1]?.config.description)).toContain('#8257');
     expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
   });
 });

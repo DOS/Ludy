@@ -753,6 +753,22 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       }),
     );
 
+    // Wave 41-1 (#14016): zero-setup tax calendar readiness starter persists as 'custom' (0 migrations).
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_tax_calendar_readiness"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+        ],
+      }),
+    );
+
     await domHarness.teardownScopedDom();
 
     // 2. Non-admin member sees unhired fallback note, ZERO /$slug/agents links, and cannot activate HR pulse starter.

@@ -790,4 +790,19 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     );
     expect(normalizedAi?.coworkerPlan.every((s) => s.actionKind === 'none')).toBe(true);
   });
+
+  it('extracts finance_tax_calendar_readiness for Vietnamese and English tax deadline prompts (#14016)', () => {
+    const viDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi sáng thứ Hai 8h rà soát lịch thuế và hạn nộp thuế nhà thầu',
+      locale: 'vi',
+    });
+    expect(viDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(true);
+    expect(viDraft.coworkerPlan.some((s) => s.domainRead === 'finance_month_close_status')).toBe(false);
+
+    const enDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Monday at 8am check tax calendar readiness and upcoming tax deadlines',
+      locale: 'en',
+    });
+    expect(enDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(true);
+  });
 });

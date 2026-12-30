@@ -320,6 +320,7 @@ export const VY_ROUTINE_DRAFT_DOMAIN_READS = [
   'finance_receivables',
   'finance_cash_risk',
   'finance_month_close_status',
+  'finance_tax_calendar_readiness',
   'crm_sales_week',
   'social_summary',
   'ads_summary',
@@ -458,6 +459,12 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
     stepKey: 'ly_month_close',
     coworkerKey: 'finance',
     domainRead: 'finance_month_close_status',
+    actionKind: 'none',
+  },
+  finance_tax_calendar_readiness: {
+    stepKey: 'ly_tax_calendar',
+    coworkerKey: 'finance',
+    domainRead: 'finance_tax_calendar_readiness',
     actionKind: 'none',
   },
   crm_sales_week: { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
@@ -962,6 +969,10 @@ function extractPlanFromFolded(accentedLower: string, folded: string): VyRoutine
   const hasMonthClose = /\b(?:chot\s+so|khoa\s+so|month[- ]?close|month[- ]?end\s+status|closing\s+blockers?)\b/.test(
     folded,
   );
+  const hasTaxCalendar =
+    /\b(?:lich\s+thue|han\s+(?:nop\s+)?thue|tax\s+(?:calendar|deadline|deadlines|readiness)|nop\s+thue|to\s+khai\s+thue|thue\s+nha\s+thau|fct\s+deadline)\b/.test(
+      folded,
+    );
   // Strip accented non-payroll homographs ("số lượng", "chất lượng", "khối lượng") before folding
   // so real payroll terms like "sổ lương" and "hồ sơ lương" continue to match finance_overview.
   const hasAccentedVi = VI_ACCENT_RE.test(accentedLower);
@@ -977,7 +988,8 @@ function extractPlanFromFolded(accentedLower: string, folded: string): VyRoutine
   if (hasReceivables) addStep('finance_receivables', reviewAction);
   if (hasCashRisk) addStep('finance_cash_risk', 'none');
   if (hasMonthClose) addStep('finance_month_close_status', 'none');
-  if ((hasFinanceOverview && !hasCashRisk && !hasMonthClose) || (mentionsLy && !hasReceivables && !hasCashRisk && !hasMonthClose)) {
+  if (hasTaxCalendar) addStep('finance_tax_calendar_readiness', 'none');
+  if ((hasFinanceOverview && !hasCashRisk && !hasMonthClose && !hasTaxCalendar) || (mentionsLy && !hasReceivables && !hasCashRisk && !hasMonthClose && !hasTaxCalendar)) {
     addStep('finance_overview', 'none');
   }
 
@@ -1157,7 +1169,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (if any step uses hr_operations_pulse, every step must use actionKind "none").',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, finance_tax_calendar_readiness, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (if any step uses hr_operations_pulse, every step must use actionKind "none").',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',

@@ -272,6 +272,30 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'monthEnd.isFirstWindowForPeriod': { kind: 'boolean' },
     },
   },
+  'finance.tax_deadline.approaching': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'taxDeadline.legalEntityId': { kind: 'string' },
+      'taxDeadline.obligation': { kind: 'string' },
+      'taxDeadline.obligationLabel': { kind: 'string' },
+      'taxDeadline.period': { kind: 'string' },
+      'taxDeadline.dueDate': { kind: 'string' },
+      'taxDeadline.daysLeft': { kind: 'number' },
+      'taxDeadline.bucket': { kind: 'string' },
+      'taxDeadline.bucketLabel': { kind: 'string' },
+      'taxDeadline.overdue': { kind: 'boolean' },
+      'taxDeadline.readiness': { kind: 'string' },
+      'taxDeadline.readinessLabel': { kind: 'string' },
+      'taxDeadline.blockerCount': { kind: 'number' },
+      'taxDeadline.attentionCount': { kind: 'number' },
+      'taxDeadline.hasData': { kind: 'boolean' },
+      'taxDeadline.overdueCount': { kind: 'number' },
+      'taxDeadline.dueSoon7dCount': { kind: 'number' },
+      'taxDeadline.blockedCount': { kind: 'number' },
+      'taxDeadline.fctOpenCount': { kind: 'number' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -536,6 +560,40 @@ export function evaluateMonthEndWindow(
   return matches;
 }
 
+export const TAX_DEADLINE_BUCKET_KEYS = ['d14', 'd7', 'd3', 'd1', 'overdue'] as const;
+export type TaxDeadlineBucketKey = (typeof TAX_DEADLINE_BUCKET_KEYS)[number];
+
+export function taxDeadlineBucket(daysLeft: number): TaxDeadlineBucketKey | null {
+  if (!Number.isFinite(daysLeft)) return null;
+  const days = Math.trunc(daysLeft);
+  if (days < 0) return 'overdue';
+  if (days <= 1) return 'd1';
+  if (days <= 3) return 'd3';
+  if (days <= 7) return 'd7';
+  if (days <= 14) return 'd14';
+  return null;
+}
+
+export function formatTaxDeadlineBucketLabel(
+  bucket: TaxDeadlineBucketKey,
+  daysLeft: number,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const days = Math.trunc(daysLeft);
+  if (bucket === 'overdue' || days < 0) {
+    const absDays = Math.abs(days);
+    return language === 'en'
+      ? `overdue ${absDays} ${absDays === 1 ? 'day' : 'days'}`
+      : `quá hạn ${absDays} ngày`;
+  }
+  if (days === 0) {
+    return language === 'en' ? 'due today' : 'hạn hôm nay';
+  }
+  return language === 'en'
+    ? `due in ${days} ${days === 1 ? 'day' : 'days'}`
+    : `còn ${days} ngày`;
+}
+
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
   readonly recordId: string | null;
@@ -785,6 +843,25 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { period, window: windowKey, monthEndDate, daysUntilEnd },
+      };
+    }
+    case 'finance.tax_deadline.approaching': {
+      // Strictly exclude caller-supplied amounts, readiness counts, tax codes, receipt numbers, or credentials.
+      // Readiness facts are always hydrated authoritatively via finance.flow.tax_deadline_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const obligation = readStr(rawPayload, 'obligation');
+      const period = readStr(rawPayload, 'period');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (TAX_DEADLINE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { obligation, period, dueDate, bucket },
       };
     }
     case 'projects.task.created': {
