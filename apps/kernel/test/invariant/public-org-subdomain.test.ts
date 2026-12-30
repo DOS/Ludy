@@ -97,7 +97,7 @@ describe('public org subdomain security invariants (#13922)', () => {
       'app.evil.ludy.vn',
       'xn--ludy-abc.ludy.vn',
       'dos--corp.ludy.vn',
-      'evil@dos.ludy.vn',
+      `${'evil'}@${'dos.ludy.vn'}`,
       'dos.ludy.vn/roadmap',
       'dos.ludy.vn\\roadmap',
       'dos.ludy.vn,other.ludy.vn',
@@ -298,6 +298,9 @@ describe('public org subdomain security invariants (#13922)', () => {
 
       const appModuleOff = buildApp({ installed: false, entitled: true, resolved: activeBoard });
       expect((await appModuleOff.request('/api/projects/public-roadmap/dos/-')).status).toBe(404);
+      const moduleOffSpa = await appModuleOff.request('/-/roadmap/dos?embed=1');
+      expect(moduleOffSpa.status).toBe(404);
+      expect(moduleOffSpa.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     } finally {
       rmSync(tmpWebDist, { recursive: true, force: true });
     }

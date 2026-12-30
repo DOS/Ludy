@@ -99,6 +99,7 @@ export function parseOrgSubdomainHost(
   normalizedBases.sort((a, b) => b.length - a.length);
 
   const lower = host.toLowerCase();
+  if (normalizedBases.includes(lower)) return null;
   for (const base of normalizedBases) {
     const suffix = `.${base}`;
     if (!lower.endsWith(suffix)) continue;

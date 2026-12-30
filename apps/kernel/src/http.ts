@@ -16400,7 +16400,9 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
       if (roadmapRoute && roadmapRoute.boardSlug === ROADMAP_DEFAULT_BOARD_SENTINEL) {
-        const defaultBoard = await resolveDefaultPublicRoadmapBoard(runtime, roadmapBilling, roadmapRoute.orgSlug);
+        const defaultBoard = runtime.installed('projects')
+          ? await resolveDefaultPublicRoadmapBoard(runtime, roadmapBilling, roadmapRoute.orgSlug)
+          : null;
         const wantsEmbed = c.req.query('embed') === '1';
         const frameAncestors = wantsEmbed && defaultBoard && defaultBoard.origins.length > 0 ? defaultBoard.origins : null;
         const redirectCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);

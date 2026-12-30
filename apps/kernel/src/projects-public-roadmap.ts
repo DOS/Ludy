@@ -248,6 +248,7 @@ export async function resolveDefaultPublicRoadmapBoard(
   billing: SignBilling,
   rawOrgSlug: string,
 ): Promise<{ orgId: string; boardId: string; boardSlug: string; origins: string[] } | null> {
+  if (!runtime.installed('projects')) return null;
   const orgSlug = rawOrgSlug.trim().toLowerCase();
   if (!ROADMAP_SLUG_PATTERN.test(orgSlug)) return null;
   const row = await runtime.orgless(async (db) => {
