@@ -2380,4 +2380,143 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(textContentOf(findByTestId(container, 'coworker-chat-action-error')!)).toContain('hết hạn mức');
     expect(findByTestId(container, 'coworker-chat-error-new-thread')).toBeUndefined();
   });
+
+  it('renders streamingLabel once across empty, tool-trace, partial-text, and finished states (#13949)', async () => {
+    const encoder = new TextEncoder();
+    const streamingLabel = viMessages.coworkerChat.streamingLabel.replace('{name}', COWORKER_ROSTER.gm);
+    const countOccurrences = (text: string, needle: string): number => text.split(needle).length - 1;
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: THREAD_GM_ID,
+              coworkerKey: 'gm',
+              externalAgentId: 'ext-gm',
+              externalSessionId: 'sess-label',
+              title: 'Kiem tra nhan',
+              archivedAt: null,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(
+              encoder.encode('event: session.status_running\ndata: {"type":"session.status_running","sessionId":"sess-label","runId":"run-label-1"}\n\n'),
+            );
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.includes('/events')) {
+        return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Kiem tra trang thai streaming');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    // 1. Streaming with empty text: rendered once in body with role="status" and pulse indicator.
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupt')), 'stream running');
+    const emptyBubble = findByTestId(container, 'coworker-chat-streaming')!;
+    expect(countOccurrences(textContentOf(emptyBubble), streamingLabel)).toBe(1);
+    const statusEl = findAll(emptyBubble, (n) => n.attrs.get('role') === 'status')[0];
+    expect(statusEl).toBeDefined();
+    expect(textContentOf(statusEl!)).toContain(streamingLabel);
+    const pulseDot = findAll(statusEl!, (n) => n.className.includes('animate-pulse'))[0];
+    expect(pulseDot).toBeDefined();
+    expect(pulseDot!.className).toContain('motion-reduce:animate-none');
+    expect(pulseDot!.attrs.get('aria-hidden')).toBe('true');
+
+    // 2. Streaming with tool trace + empty text: still rendered once in body with role="status".
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          'event: agent.tool_call\ndata: {"type":"agent.tool_call","sessionId":"sess-label","runId":"run-label-1","toolCallId":"tc-1","tool":"tasks.list"}\n\n',
+        ),
+      );
+    });
+    await waitUntil(() => {
+      const bubble = findByTestId(container, 'coworker-chat-streaming');
+      return Boolean(bubble && findByTestId(bubble, 'vy-tool-trace'));
+    }, 'tool trace visible');
+    const toolBubble = findByTestId(container, 'coworker-chat-streaming')!;
+    expect(countOccurrences(textContentOf(toolBubble), streamingLabel)).toBe(1);
+    expect(findAll(toolBubble, (n) => n.attrs.get('role') === 'status').length).toBe(1);
+
+    // 3. Streaming with partial text: moves to header span, still rendered once without body role="status".
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          'event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-label","runId":"run-label-1","messageId":"m-label","delta":"Dang phan tich..."}\n\n',
+        ),
+      );
+    });
+    await waitUntil(() => {
+      const bubble = findByTestId(container, 'coworker-chat-streaming');
+      return Boolean(bubble && textContentOf(bubble).includes('Dang phan tich...'));
+    }, 'partial text visible');
+    const partialBubble = findByTestId(container, 'coworker-chat-streaming')!;
+    expect(countOccurrences(textContentOf(partialBubble), streamingLabel)).toBe(1);
+    expect(findAll(partialBubble, (n) => n.attrs.get('role') === 'status').length).toBe(0);
+
+    // 4. Streaming ends: streamingLabel count is 0.
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode('event: session.status_idle\ndata: {"type":"session.status_idle","sessionId":"sess-label","runId":"run-label-1"}\n\n'),
+      );
+      streamController.close();
+    });
+    await waitUntil(
+      () => !findByTestId(container, 'coworker-chat-streaming') && !findByTestId(container, 'coworker-chat-interrupt'),
+      'streaming ended',
+    );
+    const endedBubble = findByTestId(container, 'coworker-chat-streaming');
+    expect(endedBubble ? countOccurrences(textContentOf(endedBubble), streamingLabel) : 0).toBe(0);
+    expect(countOccurrences(textContentOf(container), streamingLabel)).toBe(0);
+  });
 });
