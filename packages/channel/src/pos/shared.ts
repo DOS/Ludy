@@ -1258,7 +1258,7 @@ export function isCancelledStatusLabel(rawStatus: string): boolean {
 export function isCodPaymentLabel(raw: string): boolean {
   const normalized = normalizeForStatusMatch(raw);
   if (!normalized) return false;
-  return /(?:^|\s)(?:cod|cash on delivery|thu ho)(?:$|\s)/.test(normalized);
+  return /(?:^|[^a-z0-9])(?:cod|cash on delivery|thu ho|thanh toan khi (?:giao|nhan) hang)(?:$|[^a-z0-9])/.test(normalized);
 }
 
 export function sumNestedLineAmounts(

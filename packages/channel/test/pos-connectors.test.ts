@@ -8,6 +8,7 @@ import {
   createPosApiConnector,
   expandNumericLexeme,
   formatExactDecimal2,
+  isCodPaymentLabel,
   normalizePosDateToUtc7,
   normalizeSapoStoreDomain,
   parseExactDecimal,
@@ -158,6 +159,17 @@ describe('POS lossless JSON money parsing & UTC+7 dates', () => {
     expect(normalizePosDateToUtc7('2026-11-30T18:00:00Z')).toBe('2026-12-01');
     expect(normalizePosDateToUtc7('2026-12-15 23:30:00')).toBe('2026-12-15');
     expect(normalizePosDateToUtc7('2026-02-30')).toBeNull();
+  });
+
+  it('recognizes Vietnamese COD labels including parenthesized (COD) and cash-on-delivery phrases', () => {
+    expect(isCodPaymentLabel('COD')).toBe(true);
+    expect(isCodPaymentLabel('Thanh toán khi giao hàng (COD)')).toBe(true);
+    expect(isCodPaymentLabel('Thanh toán khi nhận hàng (COD)')).toBe(true);
+    expect(isCodPaymentLabel('Thanh toán khi nhận hàng')).toBe(true);
+    expect(isCodPaymentLabel('Thu hộ')).toBe(true);
+    expect(isCodPaymentLabel('Cash on Delivery')).toBe(true);
+    expect(isCodPaymentLabel('Chuyển khoản ngân hàng')).toBe(false);
+    expect(isCodPaymentLabel('DecodePay')).toBe(false);
   });
 });
 
