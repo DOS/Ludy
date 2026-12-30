@@ -42,6 +42,7 @@ import {
   mergeComposerFieldChange,
   mergeSavedAttachments,
   mergeThreadPages,
+  nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
@@ -755,6 +756,68 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(htmlVi).toContain('max-md:min-h-11');
     expect(htmlEn).toContain('Attachment finder');
     expect(htmlEn).toContain('Download');
+  });
+
+  it('pages the attachment finder and never shows a partial count or a failed read as the whole mailbox (#14012)', () => {
+    const file = (id: string, sentAt: string | null): MailAttachmentFinderItem => ({
+      id,
+      mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+      messageId: SAMPLE_CONTRACT_MESSAGE.id,
+      threadId: SAMPLE_CONTRACT_THREAD.id,
+      threadSubject: 'Báo giá Q1',
+      fromAddress: 'partner@sandbox.example',
+      fromName: null,
+      sentAt,
+      filename: `${id}.pdf`,
+      contentType: 'application/pdf',
+      sizeBytes: 1200,
+      sha256: 'a'.repeat(64),
+      invoiceCandidate: false,
+      financeFileId: null,
+      createdAt: '2026-12-28T10:00:00.000Z',
+    });
+    const page = [file('f-1', '2026-12-20T10:00:00.000Z'), file('f-2', '2026-12-19T10:00:00.000Z')];
+    expect(nextAttachmentCursor(page, 2)).toEqual({ at: '2026-12-19T10:00:00.000Z', id: 'f-2' });
+    expect(nextAttachmentCursor([file('f-3', null)], 1)).toEqual({ at: '2026-12-28T10:00:00.000Z', id: 'f-3' });
+    expect(nextAttachmentCursor(page, 50)).toBeUndefined();
+    expect(nextAttachmentCursor([], 50)).toBeUndefined();
+
+    const render = (props: Partial<Parameters<typeof MailAttachmentsPanel>[0]>) =>
+      renderWithIntl(
+        <MailAttachmentsPanel
+          items={page}
+          search=""
+          onSearchChange={() => undefined}
+          onOpenThread={() => undefined}
+          onDownload={() => undefined}
+          onBack={() => undefined}
+          onLoadMore={() => undefined}
+          onRetry={() => undefined}
+          {...props}
+        />,
+        'vi',
+      );
+    const more = render({ hasMore: true });
+    expect(more).toContain('>2+<');
+    expect(more).toContain('Tải thêm tệp');
+    const complete = render({});
+    expect(complete).toContain('>2<');
+    expect(complete).not.toContain('mail-attachments-load-more');
+    // A failed next page keeps the files and the button.
+    const failedNext = render({ hasMore: true, nextPageFailed: true, error: 'Mất kết nối' });
+    expect(failedNext).toContain('f-2.pdf');
+    expect(failedNext).toContain('Mất kết nối');
+    expect(failedNext).toContain('mail-attachments-load-more');
+    expect(failedNext).not.toContain('Thử lại');
+    // A failed refresh reloads the listed files, which loading more would leave stale.
+    for (const hasMore of [true, false]) {
+      const failedRefresh = render({ hasMore, error: 'Mất kết nối' });
+      expect(failedRefresh).toContain('Thử lại');
+      expect(failedRefresh).not.toContain('mail-attachments-load-more');
+    }
+    const failedFirst = render({ items: [], error: 'Mất kết nối' });
+    expect(failedFirst).toContain('Thử lại');
+    expect(failedFirst).not.toContain('mail-attachments-empty');
   });
 
   it('maps Slice 4c AI triage/summary/action items, attachment financeFileId, Vy draft replies, and cross-app capability gating', () => {
