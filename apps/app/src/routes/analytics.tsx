@@ -190,15 +190,15 @@ export function AnalyticsOverviewPanel({
 
   const currentMonth = data.to.slice(0, 7);
   const previousMonth = comparison?.finance.previousFrom.slice(0, 7) ?? previousData?.to.slice(0, 7);
+  const isFinanceRevenuePeriodFuture = comparison ? comparison.finance.from > todayIso : false;
   const isFinanceRevenuePeriodPartial = comparison
-    ? comparison.finance.snapshotTo < comparison.finance.to ||
-      todayIso < comparison.finance.to ||
-      comparison.finance.from > todayIso
+    ? !isFinanceRevenuePeriodFuture &&
+      (comparison.finance.snapshotTo < comparison.finance.to || todayIso < comparison.finance.to)
     : false;
   const revenueDelta =
     comparison && data.finance.available && comparison.finance.available
       ? periodDeltaFromKpiDelta(comparison.finance.revenue, {
-          withheld: isFinanceRevenuePeriodPartial,
+          withheld: isFinanceRevenuePeriodPartial || isFinanceRevenuePeriodFuture,
         })
       : hasPrevious &&
           data.finance.available &&
@@ -400,7 +400,9 @@ export function AnalyticsOverviewPanel({
                   }),
                   revenueDelta?.status === 'unavailable' && isFinanceRevenuePeriodPartial
                     ? t('kpi.partialPeriodHint')
-                    : null,
+                    : revenueDelta?.status === 'unavailable' && isFinanceRevenuePeriodFuture
+                      ? t('kpi.futurePeriodHint')
+                      : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -691,7 +693,8 @@ export function AnalyticsSourcesPanel({
   const [defaultCurrencyOverride, setDefaultCurrencyOverride] = useState<string | null>(null);
   const [csvText, setCsvText] = useState('');
 
-  const defaultCurrencyCode = defaultCurrencyOverride ?? (defaultCurrency?.trim().toUpperCase() || 'VND');
+  const resolvedDefaultCurrency = defaultCurrency?.trim().toUpperCase() || 'VND';
+  const defaultCurrencyCode = defaultCurrencyOverride ?? resolvedDefaultCurrency;
   const effectiveSourceId = selectedSourceId || sources[0]?.id || '';
 
   function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
@@ -720,7 +723,7 @@ export function AnalyticsSourcesPanel({
     onImportCsv({
       sourceId: effectiveSourceId,
       csv: csvText,
-      defaultCurrencyCode: defaultCurrencyCode.trim().toUpperCase() || 'VND',
+      defaultCurrencyCode: defaultCurrencyCode.trim().toUpperCase() || resolvedDefaultCurrency,
     });
   }
 
@@ -1154,17 +1157,23 @@ export function AnalyticsPage() {
         queryKey: alertListKey,
       });
       const nowIso = new Date().toISOString();
+      const knownUnacknowledged = previousQueries.some(
+        ([, old]) =>
+          old?.items.some((item) => item.id === variables.alertId && item.acknowledgedAt === null) ??
+          false,
+      );
       const restoredByKey: Array<{
         queryKey: readonly unknown[];
-        item: AnalyticsAlertListView['items'][number];
+        item: AnalyticsAlertListView['items'][number] | null;
         index: number;
+        writtenAt: number | undefined;
       }> = [];
       for (const [queryKey, old] of previousQueries) {
         if (!old) continue;
         const index = old.items.findIndex((item) => item.id === variables.alertId);
         const target = index >= 0 ? old.items[index] : undefined;
-        if (!target || target.acknowledgedAt !== null) continue;
-        restoredByKey.push({ queryKey, item: target, index });
+        if (target && target.acknowledgedAt !== null) continue;
+        if (!target && (!knownUnacknowledged || old.unacknowledgedCount === 0)) continue;
         const isUnackOnly = queryKey.some(
           (part) =>
             typeof part === 'object' &&
@@ -1176,27 +1185,52 @@ export function AnalyticsPage() {
                 (part as { input?: { unacknowledgedOnly?: boolean } }).input?.unacknowledgedOnly === true)),
         );
         queryClient.setQueryData<AnalyticsAlertListView>(queryKey, {
-          items: isUnackOnly
-            ? old.items.filter((item) => item.id !== variables.alertId)
-            : old.items.map((item) =>
-                item.id === variables.alertId
-                  ? { ...item, acknowledgedAt: nowIso, updatedAt: nowIso }
-                  : item,
-              ),
+          items: !target
+            ? old.items
+            : isUnackOnly
+              ? old.items.filter((item) => item.id !== variables.alertId)
+              : old.items.map((item) =>
+                  item.id === variables.alertId
+                    ? { ...item, acknowledgedAt: nowIso, updatedAt: nowIso }
+                    : item,
+                ),
           unacknowledgedCount: Math.max(0, old.unacknowledgedCount - 1),
         });
+        restoredByKey.push({
+          queryKey,
+          item: target ?? null,
+          index,
+          writtenAt: queryClient.getQueryState(queryKey)?.dataUpdatedAt,
+        });
       }
-      return { restoredByKey };
+      return { restoredByKey, optimisticAt: nowIso };
     },
     onError: (_err, variables, context) => {
       for (const entry of context?.restoredByKey ?? []) {
+        // Skip rollback if a newer refetch or write already superseded our optimistic snapshot.
+        if (
+          entry.writtenAt !== undefined &&
+          queryClient.getQueryState(entry.queryKey)?.dataUpdatedAt !== entry.writtenAt
+        ) {
+          continue;
+        }
         queryClient.setQueryData<AnalyticsAlertListView>(entry.queryKey, (current) => {
           if (!current) return current;
+          if (!entry.item) {
+            return {
+              ...current,
+              unacknowledgedCount: current.unacknowledgedCount + 1,
+            };
+          }
           const existingIdx = current.items.findIndex((item) => item.id === variables.alertId);
           if (existingIdx >= 0) {
+            const existing = current.items[existingIdx];
+            if (existing?.acknowledgedAt !== context?.optimisticAt) {
+              return current;
+            }
             return {
               items: current.items.map((item) =>
-                item.id === variables.alertId ? entry.item : item,
+                item.id === variables.alertId ? entry.item! : item,
               ),
               unacknowledgedCount: current.unacknowledgedCount + 1,
             };
@@ -1311,6 +1345,7 @@ export function AnalyticsPage() {
                   filter={alertFilter}
                   onFilterChange={setAlertFilter}
                   canAcknowledge={canAcknowledgeAlerts}
+                  showReadOnlyHint={role !== undefined && !canAcknowledgeAlerts}
                   onAcknowledge={(alertId) => {
                     acknowledgeAlertMutation.mutate({
                       alertId,

@@ -538,6 +538,7 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
     expect(memberHtml).toContain('Critical');
     expect(memberHtml).toContain('-40%');
     expect(memberHtml).toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000101');
+    expect(memberHtml).toContain('aria-label="Acknowledge Revenue alert for');
     expect(memberHtml).not.toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000102');
     expect(memberHtml).toContain('Acknowledged');
     expect(memberHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
@@ -575,6 +576,21 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
     );
     expect(caughtUpHtml).toContain('All caught up');
     expect(caughtUpHtml).toContain('All anomaly alerts have been acknowledged.');
+
+    const pendingRoleHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={false}
+        showReadOnlyHint={false}
+        onAcknowledge={() => undefined}
+      />,
+      'en',
+    );
+    expect(pendingRoleHtml).not.toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000101');
+    expect(pendingRoleHtml).not.toContain('Read-only access');
 
     const errorHtml = render(
       <AnalyticsAlertsSection

@@ -42,6 +42,7 @@ export function AnalyticsAlertsSection({
   filter,
   onFilterChange,
   canAcknowledge,
+  showReadOnlyHint,
   onAcknowledge,
   acknowledgingIds,
   isPending = false,
@@ -54,6 +55,7 @@ export function AnalyticsAlertsSection({
   filter: AnalyticsAlertFilter;
   onFilterChange: (filter: AnalyticsAlertFilter) => void;
   canAcknowledge: boolean;
+  showReadOnlyHint?: boolean | undefined;
   onAcknowledge: (alertId: string) => void;
   acknowledgingIds?: ReadonlySet<string> | undefined;
   isPending?: boolean | undefined;
@@ -103,7 +105,7 @@ export function AnalyticsAlertsSection({
       </CardHeader>
 
       <CardContent className="space-y-3">
-        {!canAcknowledge && items.length > 0 && (
+        {(showReadOnlyHint ?? !canAcknowledge) && items.length > 0 && (
           <Alert>
             <p className="text-xs text-muted-foreground">{t('alerts.readOnlyHint')}</p>
           </Alert>
@@ -116,7 +118,8 @@ export function AnalyticsAlertsSection({
         )}
 
         {isPending ? (
-          <div className="space-y-2" aria-busy="true" aria-label={t('loading')}>
+          <div className="space-y-2" role="status" aria-busy="true" aria-label={t('loading')}>
+            <span className="sr-only">{t('loading')}</span>
             <Skeleton className="h-20 rounded-xl" />
           </div>
         ) : error ? (
@@ -214,6 +217,10 @@ export function AnalyticsAlertsSection({
                       size="sm"
                       variant="outline"
                       disabled={isAcknowledging}
+                      aria-label={t('alerts.acknowledgeAriaLabel', {
+                        metric: metricLabel(alert.metricKey),
+                        date: f.date(alert.metricDate),
+                      })}
                       className="w-full shrink-0 max-md:min-h-11 sm:w-auto"
                       data-testid={`analytics-alert-ack-${alert.id}`}
                       onClick={() => onAcknowledge(alert.id)}
