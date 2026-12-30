@@ -514,7 +514,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
         { asOfDate: todayIso },
         { actor: asUser(owner), orgId },
       ),
-    ).rejects.toThrow(/FORBIDDEN|403/i);
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
   });
 
   it('returns strictly non-PII overdue candidates and fails closed on sensitive, erased, undisclosed exit, entity, and org', async () => {
