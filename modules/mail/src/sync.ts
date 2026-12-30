@@ -8,7 +8,10 @@ import {
   zMailSyncApplyInput,
   zMailSyncImapStateInput,
   zMailSyncImapStateView,
+  zMailSyncOutlookStateInput,
+  zMailSyncOutlookStateView,
   type MailSyncImapStateView,
+  type MailSyncOutlookStateView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidRfc5322Email } from './drafts-send.ts';
@@ -106,6 +109,32 @@ export const mailSyncImapState = defineQuery({
   },
 });
 
+export const mailSyncOutlookState = defineQuery({
+  name: 'mail.sync.outlook_state',
+  input: zMailSyncOutlookStateInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncOutlookStateView> => {
+    requireSystemMailActor(ctx);
+
+    const folders = await ctx.trx
+      .selectFrom('ludy_mail.folder')
+      .select(['provider_folder_id', 'delta_link'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('delta_link', 'is not', null)
+      .execute();
+
+    return zMailSyncOutlookStateView.parse({
+      folders: folders
+        .filter((f): f is { provider_folder_id: string; delta_link: string } => typeof f.delta_link === 'string')
+        .map((f) => ({
+          providerFolderId: f.provider_folder_id,
+          deltaLink: f.delta_link,
+        })),
+    });
+  },
+});
+
 export const mailSyncApply = defineCommand({
   name: 'mail.sync.apply',
   input: zMailSyncApplyInput,
@@ -169,6 +198,7 @@ export const mailSyncApply = defineCommand({
           imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null,
           imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null,
           imap_highestmodseq: folder.imapHighestmodseq ?? null,
+          delta_link: folder.deltaLink ?? null,
           sort_order: folder.sortOrder,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -185,6 +215,7 @@ export const mailSyncApply = defineCommand({
               ? { imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null }
               : {}),
             ...(folder.imapHighestmodseq !== undefined ? { imap_highestmodseq: folder.imapHighestmodseq } : {}),
+            ...(folder.deltaLink !== undefined ? { delta_link: folder.deltaLink } : {}),
             updated_at: ctx.now,
           }),
         )
@@ -206,6 +237,16 @@ export const mailSyncApply = defineCommand({
           .execute();
         for (const row of dropped) affectedThreads.add(row.thread_id);
       }
+    }
+
+    if (input.clearedDeltaFolderIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.folder')
+        .set({ delta_link: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_folder_id', 'in', input.clearedDeltaFolderIds)
+        .execute();
     }
 
     const resolveOrCreateFolderId = async (providerFolderId: string): Promise<string> => {
@@ -741,5 +782,5 @@ export const mailSyncApply = defineCommand({
   },
 });
 
-export const syncQueries = [mailSyncImapState] as const;
+export const syncQueries = [mailSyncImapState, mailSyncOutlookState] as const;
 export const syncCommands = [mailMailboxSyncNow, mailSyncApply] as const;

@@ -35,6 +35,7 @@ import {
   type MailMessageBeginSendResult,
   type MailSyncApplyInput,
   type MailSyncImapStateView,
+  type MailSyncOutlookStateView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -663,6 +664,7 @@ async function applyParsedSyncBatch(args: {
   deletedProviderMessageIds: string[];
   deletedProviderUids: Array<{ providerFolderId: string; uid: number }>;
   flagUpdates: WebmailSyncBatchResult['flagUpdates'];
+  clearedDeltaFolderIds?: string[];
   nextCursor: string | null | undefined;
   refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
   maxRawBufferBytes: number;
@@ -679,6 +681,7 @@ async function applyParsedSyncBatch(args: {
     deletedProviderMessageIds,
     deletedProviderUids,
     flagUpdates,
+    clearedDeltaFolderIds,
     nextCursor,
     refreshedCredential,
     maxRawBufferBytes,
@@ -807,6 +810,9 @@ async function applyParsedSyncBatch(args: {
         deletedProviderMessageIds: delIdChunk,
         deletedProviderUids: delUidChunk,
         flagUpdates: flagChunk,
+        ...(isLast && clearedDeltaFolderIds && clearedDeltaFolderIds.length > 0
+          ? { clearedDeltaFolderIds: clearedDeltaFolderIds.slice(0, 500) }
+          : {}),
         ...(isLast && nextCursor !== undefined ? { nextCursor } : {}),
         ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
       },
@@ -1137,6 +1143,8 @@ async function syncSingleMailbox(
 
   let batch: WebmailSyncBatchResult;
   const folderApplyItems: MailSyncApplyInput['folders'] = [];
+  const outlookFinalFolderApply: MailSyncApplyInput['folders'] = [];
+  const clearedDeltaFolderIds: string[] = [];
 
   try {
     if (ctx.provider === 'gmail') {
@@ -1155,17 +1163,47 @@ async function syncSingleMailbox(
       }
     } else if (ctx.provider === 'outlook') {
       if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return;
+      const outlookState = await deps.runtime.query<MailSyncOutlookStateView>(
+        'mail.sync.outlook_state',
+        { mailboxId },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+      const storedFolderDeltaLinks: Record<string, string> = {};
+      for (const f of outlookState.folders) {
+        if (f.deltaLink) storedFolderDeltaLinks[f.providerFolderId] = f.deltaLink;
+      }
       batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
         maxMessages: 50,
         maxRawBytes: maxRawBufferBytes,
+        folderDeltaLinks: storedFolderDeltaLinks,
       });
+      const discoveredIds = new Set<string>();
       for (const f of batch.folders ?? []) {
+        discoveredIds.add(f.providerFolderId);
         folderApplyItems.push({
           providerFolderId: f.providerFolderId,
           name: f.name,
           kind: f.kind,
           sortOrder: f.sortOrder,
         });
+        const deltaUpdate =
+          batch.folderDeltaLinks && Object.hasOwn(batch.folderDeltaLinks, f.providerFolderId)
+            ? batch.folderDeltaLinks[f.providerFolderId]
+            : undefined;
+        outlookFinalFolderApply.push({
+          providerFolderId: f.providerFolderId,
+          name: f.name,
+          kind: f.kind,
+          sortOrder: f.sortOrder,
+          ...(deltaUpdate !== undefined ? { deltaLink: deltaUpdate } : {}),
+        });
+      }
+      if (batch.folderDeltaLinks) {
+        for (const [folderId, value] of Object.entries(batch.folderDeltaLinks)) {
+          if (value === null && !discoveredIds.has(folderId)) {
+            clearedDeltaFolderIds.push(folderId);
+          }
+        }
       }
     } else if (ctx.provider === 'sandbox') {
       batch = await deps.mailProviders.sandbox.syncIncremental(mailboxId, ctx.syncCursor);
@@ -1215,6 +1253,10 @@ async function syncSingleMailbox(
     mailboxEmail: ctx.emailAddress,
     rawUpserts: batch.upserts,
     initialFolders: folderApplyItems,
+    ...(outlookFinalFolderApply.length > 0
+      ? { finalFolders: outlookFinalFolderApply, singleFlushFolders: outlookFinalFolderApply }
+      : {}),
+    ...(clearedDeltaFolderIds.length > 0 ? { clearedDeltaFolderIds } : {}),
     deletedProviderMessageIds: batch.deletedProviderMessageIds,
     deletedProviderUids: batch.deletedProviderUids ?? [],
     flagUpdates: batch.flagUpdates,

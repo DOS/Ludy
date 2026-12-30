@@ -17,6 +17,7 @@ interface FakeFolder {
 interface FakeMessage {
   id: string;
   isDraft?: boolean;
+  receivedDateTime?: string;
 }
 
 const SYSTEM: FakeFolder[] = [
@@ -30,11 +31,13 @@ const SYSTEM: FakeFolder[] = [
 function fakeGraph(opts: {
   folders: FakeFolder[];
   messages?: Record<string, FakeMessage[]>;
+  deltaMessages?: Record<string, FakeMessage[]>;
   lookupStatus?: Record<string, number>;
   mimeStatus?: Record<string, number>;
   tokenPadding?: number;
 }) {
   const deltaReads: string[] = [];
+  const deltaUrls: string[] = [];
   const reply = (status: number, body: unknown) => ({
     status,
     headers: {},
@@ -52,16 +55,17 @@ function fakeGraph(opts: {
     if (mime) return reply(opts.mimeStatus?.[mime] ?? 200, `Subject: ${mime}\r\n\r\nBody`);
     const delta = /\/mailFolders\/([^/]+)\/messages\/delta\?(.*)$/.exec(url);
     if (delta) {
-      const id = delta[1]!;
+      const id = decodeURIComponent(delta[1]!);
       deltaReads.push(id);
+      deltaUrls.push(url);
       const status = opts.folders.find((f) => f.id === id)?.deltaStatus;
       if (status) return reply(status, {});
-      const value = delta[2]!.startsWith('$deltatoken=')
-        ? []
-        : (opts.messages?.[id] ?? []).map((m) => ({ conversationId: `c-${m.id}`, isRead: false, parentFolderId: id, ...m }));
+      const isDelta = delta[2]!.startsWith('$deltatoken=');
+      const source = isDelta ? (opts.deltaMessages?.[id] ?? []) : (opts.messages?.[id] ?? []);
+      const value = source.map((m) => ({ conversationId: `c-${m.id}`, isRead: false, parentFolderId: id, ...m }));
       return reply(200, {
         value,
-        '@odata.deltaLink': `${GRAPH}/${id}/messages/delta?$deltatoken=${'x'.repeat(opts.tokenPadding ?? 1)}`,
+        '@odata.deltaLink': `${GRAPH}/${encodeURIComponent(id)}/messages/delta?$deltatoken=${'x'.repeat(opts.tokenPadding ?? 1)}`,
       });
     }
     const parent = /\/mailFolders\/([^/]+)\/childFolders\?/.exec(url)?.[1];
@@ -75,7 +79,11 @@ function fakeGraph(opts: {
         })),
     });
   };
-  return { deltaReads, connector: new LudyMailOutlookConnector({ clientId: 'c', clientSecret: 's', requestFn: requestFn as never }) };
+  return {
+    deltaReads,
+    deltaUrls,
+    connector: new LudyMailOutlookConnector({ clientId: 'c', clientSecret: 's', requestFn: requestFn as never }),
+  };
 }
 
 function userFolders(count: number): FakeFolder[] {
@@ -228,5 +236,107 @@ describe('Outlook sync of the user own folders (#13844)', () => {
 
     const after = await fakeGraph({ folders: SYSTEM }).connector.syncIncremental('tok', cursor);
     expect(linkedFolders(after.nextCursor).sort()).toEqual(['inbox-1', 'trash-1']);
+  });
+
+  it('syncs 220 custom folders with ~120-char IDs and 900-char tokens without eviction or losing cursor state (#13917)', async () => {
+    const applyStore = (store: Record<string, string>, updates: Record<string, string | null> | undefined) => {
+      for (const [id, val] of Object.entries(updates ?? {})) {
+        if (val === null) delete store[id];
+        else store[id] = val;
+      }
+    };
+    const custom: FakeFolder[] = Array.from({ length: 220 }, (_, i) => ({
+      id: `AAMkAG${String(i).padStart(4, '0')}${'F'.repeat(110)}`,
+      name: `Custom ${i}`,
+    }));
+    const deltaMessages: Record<string, FakeMessage[]> = {};
+    const { connector, deltaReads, deltaUrls } = fakeGraph({
+      folders: [...SYSTEM, ...custom],
+      deltaMessages,
+      tokenPadding: 900,
+    });
+    const folderDeltaLinks: Record<string, string> = {};
+    let cursor: string | null = null;
+    const seenCustom = new Set<string>();
+    for (let pass = 0; pass < 22; pass += 1) {
+      deltaReads.length = 0;
+      const batch = await connector.syncIncremental('tok', cursor, { folderDeltaLinks });
+      cursor = batch.nextCursor;
+      applyStore(folderDeltaLinks, batch.folderDeltaLinks);
+      for (const id of deltaReads.slice(2)) seenCustom.add(id);
+      expect(cursor!.length).toBeLessThan(128);
+      expect(cursor!).not.toContain('folderDeltaLinks');
+    }
+    expect(seenCustom.size).toBe(220);
+    expect(Object.keys(folderDeltaLinks).length).toBe(222);
+    expect(folderDeltaLinks['inbox-1']).toBeDefined();
+    expect(folderDeltaLinks['trash-1']).toBeDefined();
+
+    // Moving an older message into custom[0] on its next turn must be delivered via its saved $deltatoken
+    // (never restarted with $filter=receivedDateTime ge).
+    const movedId = 'm-old-moved';
+    deltaMessages[custom[0]!.id] = [{ id: movedId, receivedDateTime: '2025-01-01T00:00:00Z' }];
+    deltaUrls.length = 0;
+    const followUp = await connector.syncIncremental('tok', cursor, { folderDeltaLinks });
+    expect(followUp.upserts.map((m) => m.providerMessageId)).toEqual([movedId]);
+    const custom0Url = deltaUrls.find((u) => u.includes(custom[0]!.id));
+    expect(custom0Url).toContain('$deltatoken=');
+    expect(custom0Url).not.toContain('$filter=');
+  });
+
+  it('migrates legacy >28K sync_cursor folderDeltaLinks into per-folder updates and trims sync_cursor (#13917)', async () => {
+    const baseCustom = userFolders(30);
+    const seededLinks: Record<string, string> = {
+      'inbox-1': `${GRAPH}/inbox-1/messages/delta?$deltatoken=${'x'.repeat(900)}`,
+      'trash-1': `${GRAPH}/trash-1/messages/delta?$deltatoken=${'x'.repeat(900)}`,
+      'deleted-legacy': `${GRAPH}/deleted-legacy/messages/delta?$deltatoken=${'x'.repeat(900)}`,
+    };
+    for (const folder of baseCustom) {
+      seededLinks[folder.id] = `${GRAPH}/${folder.id}/messages/delta?$deltatoken=${'x'.repeat(900)}`;
+    }
+    const legacyCursor = JSON.stringify({ folderDeltaLinks: seededLinks, customFolderOffset: 30 });
+    expect(legacyCursor.length).toBeGreaterThan(28_000);
+
+    const { connector, deltaReads } = fakeGraph({
+      folders: [...SYSTEM, ...baseCustom, { id: 'user-new', name: 'New VIP' }],
+      messages: { 'user-new': [{ id: 'm-new' }] },
+      tokenPadding: 900,
+    });
+    const batch = await connector.syncIncremental('tok', legacyCursor, { folderDeltaLinks: {} });
+    expect(deltaReads).toContain('user-new');
+    expect(batch.upserts.map((m) => m.providerMessageId)).toEqual(['m-new']);
+    expect(batch.nextCursor!.length).toBeLessThan(128);
+    expect(batch.nextCursor!).not.toContain('folderDeltaLinks');
+    expect(batch.folderDeltaLinks?.['inbox-1']).toBeDefined();
+    expect(batch.folderDeltaLinks?.['trash-1']).toBeDefined();
+    expect(batch.folderDeltaLinks?.['user-new']).toBeDefined();
+    expect(batch.folderDeltaLinks?.['user-0']).toBeDefined();
+    expect(batch.folderDeltaLinks?.['user-29']).toBeDefined();
+    expect(batch.folderDeltaLinks).not.toHaveProperty('deleted-legacy');
+  });
+
+  it('clears stored links for deleted, refused, and oversized (>8192) folder delta links (#13917)', async () => {
+    const folders: FakeFolder[] = [
+      ...SYSTEM,
+      { id: 'refused', name: 'Refused', deltaStatus: 400 },
+      { id: 'good', name: 'Good' },
+    ];
+    const { connector } = fakeGraph({ folders, tokenPadding: 100 });
+    const stored: Record<string, string> = {
+      'inbox-1': `${GRAPH}/inbox-1/messages/delta?$deltatoken=old`,
+      gone: `${GRAPH}/gone/messages/delta?$deltatoken=old`,
+      refused: `${GRAPH}/refused/messages/delta?$deltatoken=old`,
+      good: `${GRAPH}/good/messages/delta?$deltatoken=old`,
+    };
+    const batch = await connector.syncIncremental('tok', null, { folderDeltaLinks: stored });
+    expect(batch.folderDeltaLinks?.['gone']).toBeNull();
+    expect(batch.folderDeltaLinks?.['refused']).toBeNull();
+    expect(typeof batch.folderDeltaLinks?.['good']).toBe('string');
+
+    const oversized = fakeGraph({ folders: [...SYSTEM, { id: 'huge', name: 'Huge' }], tokenPadding: 8_300 });
+    const hugeBatch = await oversized.connector.syncIncremental('tok', null, {
+      folderDeltaLinks: { huge: `${GRAPH}/huge/messages/delta?$deltatoken=old` },
+    });
+    expect(hugeBatch.folderDeltaLinks?.['huge']).toBeNull();
   });
 });

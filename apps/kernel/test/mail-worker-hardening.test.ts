@@ -394,6 +394,7 @@ describe('mail-worker P1 hardening (#13572)', () => {
     const runtimeTransient = {
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.outlook_state') return { folders: [] };
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: Record<string, unknown>) {
@@ -632,6 +633,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
         if (name === 'mail.sync.imap_state') return imapState ?? { folders: [] };
+        if (name === 'mail.sync.outlook_state') return { folders: [] };
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: MailSyncApplyInput) {
@@ -1665,6 +1667,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       },
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.outlook_state') return { folders: [] };
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: MailSyncApplyInput) {
@@ -1914,6 +1917,98 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       accessToken: 'tok-fresh-2',
       refreshToken: 'rt-single-use-new',
     });
+  });
+
+  it('passes per-folder Outlook delta links from mail.sync.outlook_state and commits updates on final flush (#13917)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const baseCtx = makeOAuthCtx(broker, 'outlook');
+    const outlookCtx: MailMailboxWorkerContextView = {
+      ...baseCtx,
+      syncCursor: JSON.stringify({
+        folderDeltaLinks: {
+          'inbox-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=legacy',
+        },
+      }),
+    };
+    const applyCalls: MailSyncApplyInput[] = [];
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return outlookCtx;
+        if (name === 'mail.sync.outlook_state') {
+          return {
+            folders: [
+              {
+                providerFolderId: 'cust-1',
+                deltaLink: 'https://graph.microsoft.com/v1.0/me/mailFolders/cust-1/messages/delta?$deltatoken=stored',
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        applyCalls.push(parsed);
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    let seenFolderDeltaLinks: Readonly<Record<string, string>> | undefined;
+    const outlookStub = {
+      provider: 'outlook' as const,
+      async syncIncremental(
+        _token: string,
+        _cursor: string | null,
+        opts?: { folderDeltaLinks?: Readonly<Record<string, string>> },
+      ) {
+        seenFolderDeltaLinks = opts?.folderDeltaLinks;
+        return {
+          folders: [
+            { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+            { providerFolderId: 'cust-1', name: 'Custom', kind: 'custom' as const, sortOrder: 100 },
+          ],
+          upserts: [],
+          deletedProviderMessageIds: [],
+          flagUpdates: [],
+          folderDeltaLinks: {
+            'inbox-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=fresh-in',
+            'cust-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/cust-1/messages/delta?$deltatoken=fresh-c1',
+            gone: null,
+          },
+          nextCursor: '{}',
+        };
+      },
+    } as unknown as LudyMailOutlookConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          outlook: outlookStub,
+          imapSmtp: {} as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(seenFolderDeltaLinks).toEqual({
+      'cust-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/cust-1/messages/delta?$deltatoken=stored',
+    });
+    expect(applyCalls).toHaveLength(1);
+    const call = applyCalls[0]!;
+    expect(call.clearedDeltaFolderIds).toEqual(['gone']);
+    expect(call.nextCursor).toBe('{}');
+    expect(call.folders.find((f) => f.providerFolderId === 'inbox-1')?.deltaLink).toContain('fresh-in');
+    expect(call.folders.find((f) => f.providerFolderId === 'cust-1')?.deltaLink).toContain('fresh-c1');
   });
 
   it('sanitizes non-conforming inbound Message-IDs on sync & reply and tracks updated_at + created_at in AI thread digest', async () => {
