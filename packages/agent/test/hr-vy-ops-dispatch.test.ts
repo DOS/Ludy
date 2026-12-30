@@ -360,6 +360,33 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Payroll variance May vs April',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance May vs last month',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance January 2026 vs December',
+        language: 'en',
+        todayIso: '2026-12-31',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-01' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Month-over-month variance for 2026-11',
         language: 'en',
       }),

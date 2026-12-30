@@ -361,21 +361,24 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     ? text.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' ')
     : text;
   const monthOrigText = isVarianceOnly
-    ? sanitized.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' ')
+    ? sanitized.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' vs ')
     : sanitized;
 
   let extractedMonth: string | null;
   if (isVarianceOnly) {
     // Only use full-text latest month when a target month exists outside the comparison clause
     // AND the comparison clause names an explicit month (not a relative month like "last month",
-    // which resolves against today rather than the target month).
+    // which resolves against today rather than the target month). Also keep stripped when the
+    // target specifies a 4-digit year and the comparison clause omits a year (e.g. "Jan 2026 vs Dec").
     const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso, true);
     const clauses = text.match(VARIANCE_COMPARISON_CLAUSE_RE) ?? [];
     const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
+    const targetHasExplicitYear = /\b(?:19|20)\d{2}\b/.test(monthNormText);
+    const comparisonMissingYear = clauses.some((c) => !/\b(?:19|20)\d{2}\b/.test(c));
     extractedMonth =
       stripped === null
         ? null
-        : hasRelativeComparison
+        : hasRelativeComparison || (targetHasExplicitYear && comparisonMissingYear)
           ? stripped
           : extractLatestMonthFromText(text, sanitized, todayIso, true);
   } else {
