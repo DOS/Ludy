@@ -56,6 +56,7 @@ import {
   deltaToneForMetric,
   formatMetricLabel,
   groupSeriesByMetric,
+  hasPositiveAmount,
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
@@ -430,7 +431,9 @@ export function AnalyticsOverviewPanel({
               ? [
                   data.marketing.blendedRoas !== null
                     ? t('kpi.marketingRoas', { roas: data.marketing.blendedRoas })
-                    : t('kpi.marketingNoRoas'),
+                    : hasPositiveAmount(data.marketing.adSpend)
+                      ? t('kpi.marketingRoasUnavailable')
+                      : t('kpi.marketingNoRoas'),
                   blendedRoasDelta && blendedRoasDelta.status !== 'unavailable'
                     ? t('kpi.blendedRoasDelta', {
                         delta: formatDeltaShortText(blendedRoasDelta, t, f.number),
@@ -1139,6 +1142,7 @@ export function AnalyticsPage() {
         from: prevRange?.from ?? range.from,
         to: prevRange?.to ?? range.to,
         timeZone: viewerTimeZone,
+        includeKpis: false,
       },
     }),
     enabled: activeTab === 'overview' && prevRange !== null,
