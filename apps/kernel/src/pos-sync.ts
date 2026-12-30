@@ -346,7 +346,15 @@ export function buildPosReconciliationPreview(
   }
 
   const warnings: string[] = [...sync.warnings];
-  let requiresAccountantSignOff = false;
+  let requiresAccountantSignOff = sync.truncated || sync.warnings.length > 0;
+  const syncNetPayoutDec = money(sync.netPayout);
+  const derivedPreWithholdingDec = money(withholding.expectedBankWithoutWithholding).minus(otherAdjustments);
+  if (!syncNetPayoutDec.equals(derivedPreWithholdingDec)) {
+    requiresAccountantSignOff = true;
+    warnings.push(
+      `Upstream POS net payout (${toMoney(syncNetPayoutDec)}) differs from derived pre-withholding payout (${toMoney(derivedPreWithholdingDec)}); review fee or adjustment lines before posting.`,
+    );
+  }
   if (!netRevenueDec.greaterThan(0) && (totalFees.greaterThan(0) || withheldTotalDec.greaterThan(0) || netRevenueDec.isNegative())) {
     requiresAccountantSignOff = true;
     warnings.push(
@@ -383,7 +391,7 @@ export function buildPosReconciliationPreview(
     netRevenue: toMoney(netRevenueDec),
     platformFees: toMoney(platformFees),
     shippingFees: toMoney(shippingFees),
-    netPayout: toMoney(money(sync.netPayout)),
+    netPayout: withholding.expectedBankAfterWithholding,
     totalCodAmount: toMoney(money(sync.totalCodAmount)),
     reconciledVariance: hasBankData ? withholding.reconciledVariance : null,
     falseShortfallSuppressed: hasBankData ? withholding.falseShortfallSuppressed : false,

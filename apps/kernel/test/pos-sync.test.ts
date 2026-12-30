@@ -112,6 +112,7 @@ describe('pos-sync kernel orchestration', () => {
     expect(preview.requiresHumanApproval).toBe(true);
     expect(preview.doubleTaxWarning).toBe(true);
     expect(preview.falseShortfallSuppressed).toBe(true);
+    expect(preview.netPayout).toBe('9007199254723492');
     expect(preview.reconciledVariance).toBe('0');
     expect(withholding.regimePeriod).toBe('decree_252');
 

@@ -60,7 +60,17 @@ async function exchangeKiotVietOAuthToken(params: {
   readonly maxResponseBytes: number;
 }): Promise<string> {
   const { credentials, fetchImpl, timeoutMs, maxResponseBytes } = params;
-  if (credentials.accessToken) return credentials.accessToken;
+  if (credentials.clientId && credentials.clientSecret) {
+    // Prefer client_credentials exchange when renewal credentials are present so expired tokens never block sync.
+  } else if (credentials.accessToken) {
+    return credentials.accessToken;
+  } else {
+    throw new PosConnectorError(
+      'POS_INVALID_CREDENTIALS',
+      'KiotViet requires either accessToken or both clientId and clientSecret.',
+      { status: 400, platform: 'kiotviet' },
+    );
+  }
   if (!credentials.clientId || !credentials.clientSecret) {
     throw new PosConnectorError(
       'POS_INVALID_CREDENTIALS',
@@ -410,9 +420,13 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
           const hasCodPayment = paymentMethods.some((m) => isCodPaymentLabel(m));
 
           const explicitCod = delivery?.priceCod ?? raw.codAmount;
+          const buyerShippingDec = delivery
+            ? parseExactDecimal(delivery.price, 'invoiceDelivery.price', 'kiotviet')
+            : decimalZero();
+          const buyerTotalDec = decimalAdd(netRevDec, buyerShippingDec);
           const outstandingDec = customerPaidDec
-            ? decimalSub(netPayoutDec, customerPaidDec)
-            : netPayoutDec;
+            ? decimalSub(buyerTotalDec, customerPaidDec)
+            : buyerTotalDec;
           const codDec =
             explicitCod !== undefined && explicitCod !== null
               ? parseExactDecimal(explicitCod, 'priceCod', 'kiotviet')

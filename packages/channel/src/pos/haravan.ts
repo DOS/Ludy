@@ -24,6 +24,7 @@ import {
   mapErrorToTestState,
   MAX_POS_MAX_PAGES,
   normalizeExpectedCurrency,
+  normalizeForStatusMatch,
   normalizePosDateToUtc7,
   parseExactDecimal,
   PosConnectorError,
@@ -255,11 +256,25 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           const paymentMethod =
             typeof raw.gateway === 'string' && raw.gateway.trim() ? raw.gateway.trim() : undefined;
 
+          // COD is cash collected from the buyer (never reduced by seller-side fees or seller-borne shipping).
+          const isPaid = normalizeForStatusMatch(financialStatus) === 'paid';
+          const buyerGrossTotalDec =
+            raw.total_price !== undefined && raw.total_price !== null
+              ? decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), refundDec)
+              : decimalAdd(decimalAdd(netRevDec, buyerShippingDec), taxDec);
+          const outstandingDec =
+            raw.total_outstanding !== undefined && raw.total_outstanding !== null
+              ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'haravan')
+              : isPaid
+                ? decimalZero()
+                : buyerGrossTotalDec;
           const codDec =
             raw.cod_amount !== undefined && raw.cod_amount !== null
               ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'haravan')
               : paymentMethod && isCodPaymentLabel(paymentMethod)
-                ? netPayoutDec
+                ? outstandingDec.value > 0n
+                  ? outstandingDec
+                  : decimalZero()
                 : decimalZero();
 
           const invoiceNumber =

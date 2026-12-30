@@ -609,6 +609,16 @@ export function MarketplaceConnectionsCard({
         </p>
         <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
         {body}
+        {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
+          <PosConnectionsSection
+            role={role}
+            nested
+            connections={posConnections}
+            previews={posPreviews}
+            onTest={onPosTest}
+            onSyncPreview={onPosSyncPreview}
+          />
+        )}
       </Card>
     );
   }
@@ -800,8 +810,18 @@ function PosPlatformDetailsBody({
             </div>
           </dl>
           <p className="text-muted-foreground">{t('previewDraftLines', { count: String(preview.draftLines.length) })}</p>
+          {preview.skippedOrderCount > 0 && (
+            <p className="text-muted-foreground">{t('previewSkippedOrders', { count: String(preview.skippedOrderCount) })}</p>
+          )}
           {preview.truncated && <p className="font-medium text-warning">{t('previewTruncated')}</p>}
           {preview.doubleTaxWarning && <p className="font-medium text-warning">{t('previewDoubleTaxWarning')}</p>}
+          {preview.warnings.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+              {preview.warnings.map((warning, idx) => (
+                <li key={`${idx}-${warning.slice(0, 24)}`} className="break-words">{warning}</li>
+              ))}
+            </ul>
+          )}
           {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
         </div>
       )}

@@ -312,7 +312,8 @@ describe('POS connectors runtime guardrails', () => {
     expect(sapoRes.shippingFees).toBe('10000.00');
     expect(sapoRes.platformFees).toBe('15000.00');
     expect(sapoRes.netPayout).toBe('405000.00');
-    expect(sapoRes.totalCodAmount).toBe('405000.00');
+    // COD equals cash collected from the buyer (net goods 430k + buyer shipping 30k), never reduced by seller fees.
+    expect(sapoRes.totalCodAmount).toBe('460000.00');
 
     const haravanAuthFail = createPosApiConnector('haravan', {
       fetchImpl: async () => jsonResponse({ error: 'unauthorized' }, 401),
@@ -339,6 +340,8 @@ describe('POS connectors runtime guardrails', () => {
               status: 1,
               subTotal: '500000',
               discount: '0',
+              platformFee: '20000',
+              shippingFee: '10000',
               totalPayment: '0',
               payments: [{ method: 'COD' }],
             },
@@ -361,8 +364,9 @@ describe('POS connectors runtime guardrails', () => {
       scope: { orgId: 'org-1', periodYm: '2026-12' },
       credentials: { platform: 'kiotviet', retailer: 'my-shop', clientId: 'cid', clientSecret: 'csec' },
     });
-    expect(res.orders[0]?.netPayout).toBe('500000.00');
+    expect(res.orders[0]?.netPayout).toBe('470000.00');
     expect(res.orders[0]?.customerPaidAmount).toBe('0.00');
+    // Buyer still owes full 500k COD regardless of seller-side fees.
     expect(res.orders[0]?.codAmount).toBe('500000.00');
     expect(res.orders[1]?.netPayout).toBe('460000.00');
     expect(res.orders[1]?.customerPaidAmount).toBe('500000.00');

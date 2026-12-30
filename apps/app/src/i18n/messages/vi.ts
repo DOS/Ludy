@@ -32672,6 +32672,7 @@ export const vi = {
       previewVariance: 'Chênh lệch đối chiếu',
       previewVariancePending: 'Chưa có dữ liệu sao kê ngân hàng',
       previewDraftLines: 'Số dòng bút toán nháp: {count}',
+      previewSkippedOrders: 'Số đơn bị bỏ qua: {count}',
       previewDoubleTaxWarning: 'Cảnh báo rủi ro tính trùng thuế: cần kế toán kiểm tra trước khi ghi sổ.',
       previewTruncated: 'Dữ liệu kỳ này đã chạm giới hạn số trang nên có thể chưa đầy đủ.',
       previewSignOffRequired: 'Cần kế toán xác nhận trước khi lập chứng từ chính thức.',

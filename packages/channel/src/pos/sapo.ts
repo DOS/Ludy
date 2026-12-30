@@ -24,6 +24,7 @@ import {
   MAX_POS_MAX_PAGES,
   MAX_POS_PAGE_SIZE,
   normalizeExpectedCurrency,
+  normalizeForStatusMatch,
   normalizePosDateToUtc7,
   normalizeSapoStoreDomain,
   parseExactDecimal,
@@ -288,11 +289,25 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
                 ? raw.payment_gateway_names[0].trim()
                 : undefined;
 
+          // COD is cash collected from the buyer (never reduced by seller-side fees or seller-borne shipping).
+          const isPaid = normalizeForStatusMatch(financialStatus) === 'paid';
+          const buyerGrossTotalDec =
+            raw.total_price !== undefined && raw.total_price !== null
+              ? decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'sapo'), refundDec)
+              : decimalAdd(decimalAdd(netRevDec, buyerShippingDec), taxDec);
+          const outstandingDec =
+            raw.total_outstanding !== undefined && raw.total_outstanding !== null
+              ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'sapo')
+              : isPaid
+                ? decimalZero()
+                : buyerGrossTotalDec;
           const codDec =
             raw.cod_amount !== undefined && raw.cod_amount !== null
               ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'sapo')
               : paymentMethod && isCodPaymentLabel(paymentMethod)
-                ? netPayoutDec
+                ? outstandingDec.value > 0n
+                  ? outstandingDec
+                  : decimalZero()
                 : decimalZero();
 
           const invoiceNumber =

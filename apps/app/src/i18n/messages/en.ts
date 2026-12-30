@@ -32643,6 +32643,7 @@ export const en = {
       previewVariance: 'Reconciled variance',
       previewVariancePending: 'No bank data yet',
       previewDraftLines: 'Draft journal lines: {count}',
+      previewSkippedOrders: 'Skipped orders: {count}',
       previewDoubleTaxWarning: 'Double-tax risk warning: accountant review is required before posting.',
       previewTruncated: 'This period pull reached the page limit and may be incomplete.',
       previewSignOffRequired: 'Accountant sign-off is required before creating a final voucher.',
