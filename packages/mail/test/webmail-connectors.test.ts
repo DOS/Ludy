@@ -495,7 +495,7 @@ describe('@ludy/mail webmail connectors', () => {
             JSON.stringify({
               id: 'msg-trash-1',
               threadId: 'thr-trash',
-              labelIds: ['Label_1', 'TRASH'],
+              labelIds: ['Label_1', 'SENT', 'TRASH'],
               internalDate: '1700000002000',
               raw: rawMsg('Trash Email'),
             }),
@@ -540,8 +540,9 @@ describe('@ludy/mail webmail connectors', () => {
     });
 
     // 2) Draining pendingIds keeps includeSpamTrash=true in the resumed listPageToken cursor.
+    // Spam drops custom label folders so labelled spam stays out of All mail and label views.
     const pass2 = await gmail.syncIncremental('access-tok', pass1.nextCursor, { maxMessages: 1 });
-    expect(pass2.upserts[0]?.providerFolderIds).toEqual(['SPAM', 'Label_1']);
+    expect(pass2.upserts[0]?.providerFolderIds).toEqual(['SPAM']);
     expect(JSON.parse(pass2.nextCursor ?? '{}')).toEqual({
       mode: 'initial',
       historyId: '500',
@@ -549,13 +550,13 @@ describe('@ludy/mail webmail connectors', () => {
       includeSpamTrash: true,
     });
 
-    // 3) Next initial page keeps includeSpamTrash=true and fetches Trash messages.
+    // 3) Next initial page keeps includeSpamTrash=true, ranks TRASH ahead of SENT, and omits custom labels.
     seenUrls.length = 0;
     const pass3 = await gmail.syncIncremental('access-tok', pass2.nextCursor, { maxMessages: 10 });
     const page2Url = new URL(seenUrls.find((u) => u.includes('/messages?'))!);
     expect(page2Url.searchParams.get('includeSpamTrash')).toBe('true');
     expect(page2Url.searchParams.get('pageToken')).toBe('spam-page-2');
-    expect(pass3.upserts[0]?.providerFolderIds).toEqual(['TRASH', 'Label_1']);
+    expect(pass3.upserts[0]?.providerFolderIds).toEqual(['TRASH', 'SENT']);
     expect(pass3.nextCursor).toBe('500');
 
     // 4) Legacy in-flight initial read (no includeSpamTrash flag) finishes without changing includeSpamTrash mid-pagination.

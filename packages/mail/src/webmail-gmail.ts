@@ -38,6 +38,16 @@ const GMAIL_SYSTEM_FOLDER_MAP: Readonly<Record<string, { kind: WebmailFolderKind
   TRASH: { kind: 'trash', name: 'Trash', sortOrder: 60 },
 };
 
+// Primary folder priority is distinct from sidebar sortOrder: Gmail keeps SENT (and sometimes other labels)
+// on trashed or spam messages, so TRASH/SPAM must rank first or sibling flag updates drop the Trash/Spam placement.
+const GMAIL_PRIMARY_FOLDER_PRIORITY: Readonly<Record<string, number>> = {
+  TRASH: 10,
+  SPAM: 20,
+  INBOX: 30,
+  SENT: 40,
+  DRAFT: 50,
+};
+
 const GMAIL_IGNORED_LABELS = new Set([
   'CHAT',
   'UNREAD',
@@ -327,8 +337,8 @@ export class LudyMailGmailConnector {
   }
 
   private mapGmailFolders(labelIds: readonly string[]): string[] {
-    // List system folders first (sorted by canonical folder order, e.g. INBOX before SENT) so a message's
-    // primary folder_id is never a custom label when a system folder is present (#13995).
+    // List system folders first (with TRASH/SPAM ahead of INBOX/SENT) so a message's primary folder_id
+    // is never a custom label when a system folder is present, and trashed sent mail keeps Trash (#13995).
     const systemIds: string[] = [];
     const customIds: string[] = [];
     for (const id of labelIds) {
@@ -339,9 +349,12 @@ export class LudyMailGmailConnector {
       }
     }
     const uniqueSystem = [...new Set(systemIds)].sort(
-      (a, b) => (GMAIL_SYSTEM_FOLDER_MAP[a]?.sortOrder ?? 0) - (GMAIL_SYSTEM_FOLDER_MAP[b]?.sortOrder ?? 0),
+      (a, b) => (GMAIL_PRIMARY_FOLDER_PRIORITY[a] ?? 99) - (GMAIL_PRIMARY_FOLDER_PRIORITY[b] ?? 99),
     );
-    const folderIds = [...uniqueSystem, ...new Set(customIds)];
+    const inSpamOrTrash = uniqueSystem.includes('SPAM') || uniqueSystem.includes('TRASH');
+    // Omit custom labels while a message is in Spam or Trash so labelled spam/deleted mail does not
+    // appear in All mail or label folders; Gmail keeps them and restores them when moved back.
+    const folderIds = inSpamOrTrash ? uniqueSystem : [...uniqueSystem, ...new Set(customIds)];
     if (folderIds.length === 0) folderIds.push('ARCHIVE');
     return folderIds;
   }
