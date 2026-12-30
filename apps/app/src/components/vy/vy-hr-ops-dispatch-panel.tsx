@@ -275,35 +275,38 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
                   data-testid="vy-hr-ops-bhxh-gl-badges"
                   className="flex flex-wrap gap-1.5"
                 >
-                  {!lastResult.pack.glAvailable ? (
+                  {lastResult.pack.glAvailable ? (
+                    <>
+                      <Badge variant="outline" className="tabular-nums">
+                        {t('bhxhGl.glBadge', {
+                          matched: String(lastResult.pack.accounts.filter((a) => a.status === 'matched').length),
+                          mismatch: String(lastResult.pack.accounts.filter((a) => a.status === 'mismatch').length),
+                          unposted: String(lastResult.pack.accounts.filter((a) => a.status === 'unposted').length),
+                        })}
+                      </Badge>
+                      <Badge
+                        variant={
+                          lastResult.pack.pitTieOut.status === 'mismatch'
+                            ? 'destructive'
+                            : lastResult.pack.pitTieOut.status === 'unposted'
+                              ? 'warning'
+                              : 'outline'
+                        }
+                      >
+                        {t('bhxhGl.pitBadge', {
+                          status: t(`bhxhGl.statuses.${lastResult.pack.pitTieOut.status}`),
+                        })}
+                      </Badge>
+                      <Badge variant="outline" className="tabular-nums">
+                        {t('bhxhGl.bhxhBadge', {
+                          mismatch: String(lastResult.pack.funds.filter((f) => f.status === 'mismatch').length),
+                          unposted: String(lastResult.pack.funds.filter((f) => f.status === 'unposted').length),
+                        })}
+                      </Badge>
+                    </>
+                  ) : (
                     <Badge variant="warning">{t('bhxhGl.glUnavailable')}</Badge>
-                  ) : null}
-                  <Badge variant="outline" className="tabular-nums">
-                    {t('bhxhGl.glBadge', {
-                      matched: String(lastResult.pack.accounts.filter((a) => a.status === 'matched').length),
-                      mismatch: String(lastResult.pack.accounts.filter((a) => a.status === 'mismatch').length),
-                      unposted: String(lastResult.pack.accounts.filter((a) => a.status === 'unposted').length),
-                    })}
-                  </Badge>
-                  <Badge
-                    variant={
-                      lastResult.pack.pitTieOut.status === 'mismatch'
-                        ? 'destructive'
-                        : lastResult.pack.pitTieOut.status === 'unposted'
-                          ? 'warning'
-                          : 'outline'
-                    }
-                  >
-                    {t('bhxhGl.pitBadge', {
-                      status: t(`bhxhGl.statuses.${lastResult.pack.pitTieOut.status}`),
-                    })}
-                  </Badge>
-                  <Badge variant="outline" className="tabular-nums">
-                    {t('bhxhGl.bhxhBadge', {
-                      mismatch: String(lastResult.pack.funds.filter((f) => f.status === 'mismatch').length),
-                      unposted: String(lastResult.pack.funds.filter((f) => f.status === 'unposted').length),
-                    })}
-                  </Badge>
+                  )}
                   <Badge variant="outline" className="tabular-nums">
                     {lastResult.pack.c12.imported
                       ? t('bhxhGl.c12Imported', {

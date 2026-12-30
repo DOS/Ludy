@@ -78,12 +78,13 @@ const JOURNEY_RE =
   /(?:onboarding|offboarding|nhan viec|nghi viec|hanh trinh|ban giao|journey|checklist)/;
 const ATTENDANCE_RE =
   /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
-// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account context
-// for bare numeric codes (141/334/338/3335) so headcounts or room numbers never collide.
+// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
+// for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
+const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
 const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl|doi\s+chieu)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
-  /(?:\bbhxh\b|\bbhyt\b|\bbhtn\b|\bkpcd\b|\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bang\s+)?(?:luong|so cai|bao hiem|bhxh)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bang\s+)?(?:luong|so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -269,7 +270,9 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
-  const matchedBhxhGl = BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text);
+  const matchedBhxhGl =
+    !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
+    (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
   // Allow "payroll-to-GL reconcile" and "doi chieu bang luong voi so cai" without colliding with PAYROLL_RE,
   // while keeping explicit dual-intent requests (e.g. "chot luong va doi chieu BHXH C12") ambiguous.
   if (PAYROLL_RE.test(text) && (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text))) {

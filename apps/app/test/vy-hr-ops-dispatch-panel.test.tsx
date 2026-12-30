@@ -391,6 +391,9 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(badges).not.toBeNull();
     expect(badges!.textContent).toContain('TK1-TS');
     expect(badges!.textContent).toContain('C12');
+    // Fixture has glAvailable: false, so GL/PIT/338x badges must be suppressed.
+    expect(badges!.textContent).not.toContain('05/KK-TNCN vs 3335');
+    expect(badges!.textContent).not.toContain('Quỹ 338x');
     expect(container.textContent).not.toContain('Hỏi Ly');
   });
 });

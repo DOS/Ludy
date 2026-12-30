@@ -112,13 +112,32 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         defaultMonth: '2026-12',
       }),
     ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
-    // Intentionally excludes 05/QTT-TNCN (#2535/#2536).
+    // Intentionally excludes 05/QTT-TNCN (#2535/#2536), even when mentioning an account code.
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Kiểm tra tờ khai 05/QTT-TNCN năm nay',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN với TK 3335',
+      }).kind,
+    ).toBeNull();
+    // Bare insurance mentions without reconcile intent must not hijack payroll or journey packs.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra bảng lương tháng 11 đã trừ BHXH chưa',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Checklist nhận việc: hồ sơ BHXH',
+      }).kind,
+    ).toBe('onboarding_offboarding_gaps_pack');
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,

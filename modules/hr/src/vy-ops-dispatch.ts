@@ -1180,9 +1180,13 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
           if (a.status === 'mismatch') mismatchCodes.add(a.accountCode);
           else if (a.status === 'unposted') unpostedCodes.add(a.accountCode);
         }
-        for (const f of pack.funds) {
-          if (f.status === 'mismatch') mismatchCodes.add(f.accountCode);
-          else if (f.status === 'unposted') unpostedCodes.add(f.accountCode);
+        // Only merge 338x fund statuses when books use a Vietnamese chart (tt133/tt99),
+        // because bhxh-fund-reconcile reduces other regimes to tt133 account codes.
+        if (pack.regime === 'tt133' || pack.regime === 'tt99') {
+          for (const f of pack.funds) {
+            if (f.status === 'mismatch') mismatchCodes.add(f.accountCode);
+            else if (f.status === 'unposted') unpostedCodes.add(f.accountCode);
+          }
         }
         for (const code of mismatchCodes) unpostedCodes.delete(code);
         const pitCode = pack.accounts.find((a) => a.kind === 'pit')?.accountCode ?? '3335';
@@ -1264,11 +1268,14 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       }
       const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
       const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
-      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
-      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
+      const useFunds = pack.regime === 'tt133' || pack.regime === 'tt99';
+      const bhxhMismatch = useFunds ? pack.funds.filter((f) => f.status === 'mismatch').length : 0;
+      const bhxhUnposted = useFunds ? pack.funds.filter((f) => f.status === 'unposted').length : 0;
+      const fundSummaryVi = useFunds ? `, quỹ 338x ${bhxhMismatch} lệch/${bhxhUnposted} chưa hạch toán` : '';
+      const fundSummaryEn = useFunds ? `, funds ${bhxhMismatch} mismatch/${bhxhUnposted} unposted` : '';
       return {
-        summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), quỹ 338x ${bhxhMismatch} lệch/${bhxhUnposted} chưa hạch toán, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
-        summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), funds ${bhxhMismatch} mismatch/${bhxhUnposted} unposted, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+        summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryVi}, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+        summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryEn}, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
       };
     }
   }
