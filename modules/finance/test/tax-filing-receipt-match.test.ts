@@ -313,6 +313,9 @@ describe('eTax email receipt match preview (#13900)', () => {
     const unclosedLessThan = '<'.repeat(128_000);
     parseEtaxNoticeTextOrXml(unclosedLessThan, { format: 'auto' });
 
+    const manyLtOneGt = `${'<'.repeat(127_999)}>`;
+    parseEtaxNoticeTextOrXml(manyLtOneGt, { format: 'auto' });
+
     expect(Date.now() - start).toBeLessThan(1_000);
   });
 
@@ -321,6 +324,7 @@ describe('eTax email receipt match preview (#13900)', () => {
       'TB01: Hồ sơ không được tiếp nhận do sai MST',
       'TB01: Hồ sơ chưa được tiếp nhận',
       'TB01: Hồ sơ không đủ điều kiện tiếp nhận',
+      'TB01/AC: hồ sơ không được cơ quan thuế chấp nhận',
       'Th&ocirc;ng b&aacute;o kh&ocirc;ng ch&#7845;p nh&#7853;n hồ sơ khai thuế TB01/AC',
       'TB01/AC: hồ sơ không&nbsp;chấp nhận',
     ]) {
@@ -376,5 +380,26 @@ describe('eTax email receipt match preview (#13900)', () => {
     expect(acRes.matchStatus).toBe('matched');
     expect(acRes.checks.amount).toBe('not_applicable');
     expect(acRes.warnings.some((w) => w.includes('does not match Vietnamese GNT'))).toBe(false);
+
+    // Late-interest-only GNT must NOT return 'matched'.
+    const interestOnly = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-INT-ONLY</soChungTu>
+        <ngayNop>15/10/2026</ngayNop>
+        <mst>0312345678</mst>
+        <tongTien>200000</tongTien>
+        <CTietNopTien><tieuMuc>4918</tieuMuc><kyThue>2026</kyThue><soTien>200000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const interestOnlyRes = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026',
+      expectedReturnKind: 'cit_03_tndn',
+      rawText: interestOnly,
+      filename: 'int-only.xml',
+      existingReceipts: [],
+    });
+    expect(interestOnlyRes.matchStatus).toBe('partial_match');
+    expect(interestOnlyRes.parsedAmount).toBe('0');
   });
 });

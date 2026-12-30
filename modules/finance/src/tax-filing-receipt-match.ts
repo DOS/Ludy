@@ -178,9 +178,12 @@ function stripLeadingComments(input: string): string {
  * Call decodeNumericXmlEntities AFTER this function so encoded `<`/`>` cannot erase rejection wording.
  * When `isXml` is false, an unclosed `<` is emitted verbatim instead of truncating trailing text.
  */
+const BLOCK_BREAK_TAG_RE = /^\/?(?:br|tr|p|div|li)(?:[\s/>]|$)/i;
+
 function stripMarkupLinear(input: string, isXml: boolean): string {
   let out = '';
   let i = 0;
+  let cachedGt = -1;
   const len = input.length;
   while (i < len) {
     if (input.startsWith('<!--', i)) {
@@ -206,21 +209,27 @@ function stripMarkupLinear(input: string, isXml: boolean): string {
       continue;
     }
     if (input[i] === '<') {
-      const close = input.indexOf('>', i + 1);
-      if (close === -1) {
+      // In non-XML mode, check the next character BEFORE searching for '>' so '<'.repeat(N)+'>' stays O(n).
+      if (!isXml) {
+        const next = input[i + 1] ?? '';
+        if (!((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next === '/' || next === '?' || next === '!')) {
+          out += '<';
+          i += 1;
+          continue;
+        }
+      }
+      if (cachedGt <= i) {
+        cachedGt = input.indexOf('>', i + 1);
+      }
+      if (cachedGt === -1) {
         if (!isXml) {
           out += input.slice(i);
         }
         break;
       }
-      const next = input[i + 1] ?? '';
-      if (!isXml && !/[A-Za-z/?!]/.test(next)) {
-        out += '<';
-        i += 1;
-        continue;
-      }
-      out += ' ';
-      i = close + 1;
+      const tagPreview = input.slice(i + 1, Math.min(cachedGt + 1, i + 12));
+      out += BLOCK_BREAK_TAG_RE.test(tagPreview) ? '\n' : ' ';
+      i = cachedGt + 1;
       continue;
     }
     out += input[i];
@@ -367,7 +376,7 @@ function normalizeNoticeNumber(raw: string | null | undefined): string | null {
 
 // Note: "kcn" is intentionally excluded from free-text checks because it commonly means "Khu cong nghiep" (Industrial Park).
 function isNegativeNoticeText(folded: string): boolean {
-  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?(?:chap|tiep)[-_\s]+nhan|khong[-_\s]+du[-_\s]+dieu[-_\s]+kien[-_\s]+tiep[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+hop[-_\s]+le|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
+  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?(?:[a-z0-9]+[-_\s]+){0,5}(?:chap|tiep)[-_\s]+nhan|khong[-_\s]+du[-_\s]+dieu[-_\s]+kien[-_\s]+tiep[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+hop[-_\s]+le|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
     folded,
   );
 }
@@ -731,8 +740,11 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
   // Exclude late-payment interest lines (e.g. 4918/4931/4917/4911) from principal tax amount comparisons.
   const principalItems = gnt.items.filter((it) => it.taxType !== 'late_interest');
   const hasLateInterestLines = principalItems.length !== gnt.items.length;
+  const lateInterestOnly = hasLateInterestLines && principalItems.length === 0;
   const activeGntItems = hasLateInterestLines && principalItems.length > 0 ? principalItems : gnt.items;
-  if (hasLateInterestLines && principalItems.length > 0) {
+  if (lateInterestOnly) {
+    warnings.push('Late-payment interest only receipt; no principal tax payment detected.');
+  } else if (hasLateInterestLines && principalItems.length > 0) {
     warnings.push('Late-payment interest lines excluded from principal tax amount comparison.');
   }
 
@@ -741,7 +753,7 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
   let parsedReturnKind: TaxFilingReturnKind | null =
     (activeGntItems[0]?.suggestedReturnKind ?? gnt.suggestedReturnKind) ?? notice.returnKind;
   let parsedPeriod: string | null = (activeGntItems[0]?.taxPeriod ?? gnt.taxPeriod) ?? notice.taxPeriod;
-  let parsedAmount: string | null = gnt.amount;
+  let parsedAmount: string | null = lateInterestOnly ? '0' : gnt.amount;
   if (hasLateInterestLines && principalItems.length > 0) {
     let sumPrincipal = money(0);
     for (const it of principalItems) sumPrincipal = sumPrincipal.plus(money(it.amount));
@@ -892,6 +904,8 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
   } else if (duplicateCheck === 'duplicate') {
     matchStatus = 'duplicate';
     warnings.push('Receipt number already exists in archived tax filing receipts for this legal entity.');
+  } else if (lateInterestOnly) {
+    matchStatus = 'partial_match';
   } else {
     const activeChecks: EtaxMatchCheckValue[] = [taxCodeCheck, periodCheck, returnKindCheck, amountCheck].filter(
       (c) => c !== 'not_applicable',

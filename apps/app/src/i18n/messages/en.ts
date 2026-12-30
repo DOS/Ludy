@@ -86169,7 +86169,7 @@ export const en = {
       decree_91_80pct_provisional_shortfall: 'Provisional CIT paid is below 80% of annual liability (Decree 91/2022 warning).',
       provisional_cit_paid_uses_raw_3334_debit: 'Provisional CIT paid [G1] fell back to raw TK 3334 debits; verify against GNT receipts.',
       cnkd_line_tax_is_before_threshold_and_vat_cut: 'Per-line tax figures are memo values before the annual revenue threshold and VAT reduction; use period payable totals.',
-      post_year_end_3334_unattributed: 'Some Jan-Mar post-year-end TK 3334 debits lack explicit tax-year attribution; verify manually.',
+      post_year_end_3334_unattributed: 'Some Jan-Mar TK 3334 debits (in the filing year or the following year) lack explicit tax-year attribution and were excluded from [G1]; verify manually.',
     },
     blockReasons: {
       tax_code_required: 'This legal entity is missing a valid tax code (10, 12, or 13 digits).',
