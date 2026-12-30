@@ -813,7 +813,13 @@ export async function computeCashflowTaxTrends(
   const notDeductibleByPeriod = monthlyNotDeductible ?? new Map<string, string>();
   const priorVatRows = openingVatRows?.rows ?? [];
   const activePriorPeriods = priorVatRows
-    .filter((r) => !money(r.input).isZero() || !money(r.output).isZero())
+    .filter(
+      (r) =>
+        /^\d{4}-\d{2}$/.test(r.period) &&
+        r.period >= '2000-01' &&
+        r.period <= '2100-12' &&
+        money(r.input).greaterThan(0),
+    )
     .map((r) => r.period);
   const priorNotDeductibleByPeriod =
     isVn && activePriorPeriods.length > 0
@@ -821,8 +827,9 @@ export async function computeCashflowTaxTrends(
       : new Map<string, string>();
 
   // Seed opening VAT credit from the greater of filed carry-forward and prior ledger credit
-  // rolled month-by-month with the exact same rule as the loop below so changing lookback
-  // window length (3 vs 6 months) keeps monthly vatPayable consistent.
+  // rolled month-by-month with the exact same rule as the loop below. When no filed return
+  // overrides the balance, changing lookback length (3 vs 6 months) keeps monthly vatPayable
+  // consistent.
   const filedCredit =
     openingCarryForward && money(openingCarryForward.amount).greaterThan(0)
       ? money(openingCarryForward.amount)

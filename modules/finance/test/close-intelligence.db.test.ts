@@ -691,6 +691,11 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
 
   it('rolls opening VAT carryover month-by-month across 3-month vs 6-month lookbacks (#13931)', async () => {
     const org = await makeOrg('vat-carryover-lookback');
+    // Pre-2000 historical VAT entry (nets to 0 credit) must not throw in loadMonthlyNotDeductibleVat (vatPeriod >= 2000).
+    await postEntry(org, '1999-12-15', 'Pre-2000 VAT entry', [
+      { account: '1331', debit: '100000', credit: '0' },
+      { account: '33311', debit: '0', credit: '100000' },
+    ]);
     // Month 1 (2026-01): output VAT 10M (payable 10M, carried credit 0).
     await postEntry(org, '2026-01-15', 'Jan sales VAT', [
       { account: '1121', debit: '110000000', credit: '0' },
