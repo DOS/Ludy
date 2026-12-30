@@ -558,6 +558,72 @@ describe('cashflow-tax-trends domain', () => {
     expect(vatSpike).toBeDefined();
     expect(vatSpike?.baselineValue).toBe('5000000');
   });
+
+  it('breaks a prior negative cashflow streak when a subsequent month records zero net cashflow', () => {
+    const res = analyzeCashflowTaxTrends({
+      legalEntityId: ENTITY,
+      endPeriod: '2026-05',
+      lookbackMonths: 3,
+      points: [
+        {
+          period: '2026-03',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '0',
+          bankOutflow: '10000000',
+          endingCash: '90000000',
+          revenue: null,
+          cogsOrExpense: '10000000',
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+        {
+          period: '2026-04',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '0',
+          bankOutflow: '8000000',
+          endingCash: '82000000',
+          revenue: null,
+          cogsOrExpense: '8000000',
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+        {
+          period: '2026-05',
+          hasJournalEntries: true,
+          hasBankFlows: true,
+          hasVatActivity: false,
+          bankInflow: '0',
+          bankOutflow: '0',
+          endingCash: '82000000',
+          revenue: null,
+          cogsOrExpense: null,
+          outputVat: null,
+          inputVat: null,
+          vatPayable: null,
+          receivablesClosing: null,
+          payablesClosing: null,
+        },
+      ],
+    });
+    const may = res.series.find((s) => s.period === '2026-05');
+    expect(may?.netCashflow).toBe('0');
+    expect(res.summary.periodsWithBank).toBe(3);
+    expect(res.summary.maxNegativeNetStreak).toBe(2);
+    expect(res.summary.currentNegativeNetStreak).toBe(0);
+    const streakAlert = res.alerts.find((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK');
+    expect(streakAlert?.severity).toBe('low');
+    expect(streakAlert?.period).toBe('2026-04');
+  });
 });
 
 describe('close-summary-draft domain', () => {

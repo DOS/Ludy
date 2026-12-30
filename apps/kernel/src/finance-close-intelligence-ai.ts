@@ -86,6 +86,19 @@ function toVarianceMemoOut(
   };
 }
 
+function keepEntry(
+  ai: VarianceMemoAi,
+  key: string,
+  entry: { prose: string; at: number; ok: boolean },
+): void {
+  ai.kept.delete(key);
+  if (ai.kept.size >= VARIANCE_MEMO_AI_KEEP_MAX) {
+    const oldest = ai.kept.keys().next().value;
+    if (oldest !== undefined) ai.kept.delete(oldest);
+  }
+  ai.kept.set(key, entry);
+}
+
 export async function enrichVarianceMemoWithAi(
   ai: VarianceMemoAi,
   orgId: string,
@@ -126,23 +139,16 @@ export async function enrichVarianceMemoWithAi(
   try {
     const result = await ai.reader.draftProse(facts);
     if (result.kind !== 'prose' || !result.prose.trim()) {
-      if (ai.kept.size >= VARIANCE_MEMO_AI_KEEP_MAX) {
-        const oldest = ai.kept.keys().next().value;
-        if (oldest !== undefined) ai.kept.delete(oldest);
-      }
-      ai.kept.set(key, { prose: '', at: now(), ok: false });
+      keepEntry(ai, key, { prose: '', at: now(), ok: false });
       return toVarianceMemoOut(memo, fallbackProse, 'failed', true);
     }
-    if (ai.kept.size >= VARIANCE_MEMO_AI_KEEP_MAX) {
-      const oldest = ai.kept.keys().next().value;
-      if (oldest !== undefined) ai.kept.delete(oldest);
-    }
-    ai.kept.set(key, { prose: result.prose, at: now(), ok: true });
+    keepEntry(ai, key, { prose: result.prose, at: now(), ok: true });
     return toVarianceMemoOut(memo, result.prose, 'used', false);
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {
       return toVarianceMemoOut(memo, fallbackProse, 'budget', true);
     }
+    keepEntry(ai, key, { prose: '', at: now(), ok: false });
     console.error(
       '[finance-close-intelligence] variance memo AI prose failed',
       error instanceof Error ? error.name : typeof error,
