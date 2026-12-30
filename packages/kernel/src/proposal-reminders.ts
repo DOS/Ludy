@@ -18,6 +18,7 @@ import { zId } from '@ludy/kernel-contract';
 import type { Db, MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { decideApproval } from './approval.ts';
+import { withRecurringTemplateCoAuthors } from './recurring-template-editors.ts';
 import { createMailMessage } from './mail.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 import { settleRoutineRunForProposal } from './vy-routines.ts';
@@ -128,10 +129,11 @@ export const proposalPolicySave = defineCommand({
 
 // The people who could approve the proposal's current revision now, by the same rules as the approve command: in the
 // snapshot taken at creation, still holding an approving role, and not stopped by four-eyes.
-export async function approversNow(ctx: CommandContext, proposal: { command: string; status: string; eligible_approvers: string[] | null; authors: unknown; co_authors: string[] | null }): Promise<string[]> {
+export async function approversNow(ctx: CommandContext, proposal: { id?: string; command: string; status: string; eligible_approvers: string[] | null; authors: unknown; co_authors: string[] | null }): Promise<string[]> {
+  const effectiveProposal = await withRecurringTemplateCoAuthors(ctx.trx, ctx.orgId, proposal.id, proposal);
   const out: string[] = [];
-  for (const userId of proposal.eligible_approvers ?? []) {
-    const decision = await decideApproval(ctx.trx, ctx.orgId, { type: 'user', userId, aal: 'aal2' }, proposal, { lock: false });
+  for (const userId of effectiveProposal.eligible_approvers ?? []) {
+    const decision = await decideApproval(ctx.trx, ctx.orgId, { type: 'user', userId, aal: 'aal2' }, effectiveProposal, { lock: false });
     if (decision.reason === 'ok') out.push(userId);
   }
   return out;

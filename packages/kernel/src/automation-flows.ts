@@ -671,6 +671,7 @@ interface FlowPreparedProposal {
     readonly templateId: string;
     readonly month: string;
     readonly legalEntityId: string;
+    readonly templateEditorIds: readonly string[];
   };
 }
 
@@ -1912,6 +1913,13 @@ async function resolveRunLineageUserActors(
   };
 }
 
+const FLOW_RECURRING_RUN_KEY_RE = /^sched:[0-9a-f-]{36}:rec:([0-9a-f]{32}):(20\d{2}-(?:0[1-9]|1[0-2]))(?::r\d+)?$/i;
+
+function compactHexToUuid(hex: string): string {
+  const h = hex.toLowerCase();
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
 async function prepareFinanceVoucherProposal(
   ctx: CommandContext,
   input: z.infer<typeof zFlowProposalRequestInput>,
@@ -1926,14 +1934,38 @@ async function prepareFinanceVoucherProposal(
   );
   // Strip recurring-flow linkage fields before zCashVoucherRequest validation, and normalize empty
   // interpolated partyId strings to omitted so bills without a supplier pass validation cleanly.
-  const rawTemplateId =
+  let rawTemplateId =
     typeof input.payload.templateId === 'string' && input.payload.templateId.trim().length > 0
       ? input.payload.templateId.trim()
       : null;
-  const rawMonth =
+  let rawMonth =
     typeof input.payload.month === 'string' && input.payload.month.trim().length > 0
       ? input.payload.month.trim()
       : null;
+  // Derive recurring template linkage from the verified flow run when a custom finance.recurring_expense.due
+  // step omits templateId or month (and verify consistency if either field was supplied).
+  const flowRunMeta = await ctx.trx
+    .selectFrom('ludy_kernel.automation_flow_run')
+    .select(['trigger_event_type', 'idempotency_key'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.flowRunId)
+    .executeTakeFirst();
+  if (flowRunMeta?.trigger_event_type === 'finance.recurring_expense.due') {
+    const keyMatch = FLOW_RECURRING_RUN_KEY_RE.exec(flowRunMeta.idempotency_key);
+    const runTemplateId = keyMatch ? compactHexToUuid(keyMatch[1]!) : null;
+    const runMonth = keyMatch ? keyMatch[2]! : null;
+    if (runTemplateId && rawTemplateId && rawTemplateId.toLowerCase() !== runTemplateId.toLowerCase()) {
+      throw new DomainError('VALIDATION', 422, 'Recurring expense templateId does not match the triggering flow run');
+    }
+    if (runMonth && rawMonth && rawMonth !== runMonth) {
+      throw new DomainError('VALIDATION', 422, 'Recurring expense month does not match the triggering flow run');
+    }
+    if (!rawTemplateId && runTemplateId) rawTemplateId = runTemplateId;
+    if (!rawMonth && runMonth) rawMonth = runMonth;
+    if (keyMatch && (!rawTemplateId || !rawMonth)) {
+      throw new DomainError('VALIDATION', 422, 'Missing recurring expense linkage metadata for recurring trigger flow');
+    }
+  }
   let recurringGeneration: FlowPreparedProposal['recurringGeneration'];
   const sanitizedPayload: Record<string, unknown> = { ...input.payload };
   delete sanitizedPayload.templateId;
@@ -1948,7 +1980,7 @@ async function prepareFinanceVoucherProposal(
     }
     const tpl = await ctx.trx
       .selectFrom('ludy_finance.recurring_expense_template')
-      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code'])
+      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code', 'created_by', 'editor_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', rawTemplateId)
       .executeTakeFirst();
@@ -1979,6 +2011,7 @@ async function prepareFinanceVoucherProposal(
         AND g.legal_entity_id = ${tpl.legal_entity_id}::uuid
         AND g.template_id = ${tpl.id}::uuid
         AND g.period_ym = ${rawMonth}
+        AND pr.source_flow_run_id IS DISTINCT FROM ${input.flowRunId}::uuid
         AND pr.status IN (${sql.join(FLOW_RECURRING_BLOCKING_STATUSES)})
       LIMIT 1`.execute(ctx.trx);
     if (blocking[0]) {
@@ -1988,10 +2021,17 @@ async function prepareFinanceVoucherProposal(
         'A pending or posted voucher proposal already exists for this recurring expense template and month',
       );
     }
+    const templateEditorIds = Array.from(
+      new Set([
+        ...(tpl.created_by ? [tpl.created_by] : []),
+        ...(tpl.editor_user_ids ?? []),
+      ]),
+    );
     recurringGeneration = {
       templateId: tpl.id,
       month: rawMonth,
       legalEntityId: tpl.legal_entity_id,
+      templateEditorIds,
     };
   }
 
@@ -2210,6 +2250,11 @@ export const flowProposalRequest = defineCommand({
         for (const aid of pf.logic_author_ids ?? []) {
           proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: aid });
         }
+      }
+    }
+    if (prepared.recurringGeneration) {
+      for (const editorId of prepared.recurringGeneration.templateEditorIds) {
+        proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: editorId });
       }
     }
     const proposal = await ctx.trx
@@ -5649,6 +5694,27 @@ export const flowDispatch = defineCommand({
           typeof step.config.title === 'string'
             ? resolveStepString(step.config.title, snapshot, taintedStepIds, 200)
             : null;
+        if (
+          flow.trigger_event === 'finance.recurring_expense.due' &&
+          step.actionType === 'finance.voucher.record'
+        ) {
+          const trigTemplateId = triggerMap.get('recurring.templateId');
+          const trigMonth = triggerMap.get('recurring.month');
+          if (
+            typeof trigTemplateId === 'string' &&
+            trigTemplateId.length > 0 &&
+            (proposalPayload.templateId === undefined || proposalPayload.templateId === '' || proposalPayload.templateId === null)
+          ) {
+            proposalPayload.templateId = trigTemplateId;
+          }
+          if (
+            typeof trigMonth === 'string' &&
+            trigMonth.length > 0 &&
+            (proposalPayload.month === undefined || proposalPayload.month === '' || proposalPayload.month === null)
+          ) {
+            proposalPayload.month = trigMonth;
+          }
+        }
         const stepTainted = resolved.tainted || (rawTitle?.tainted ?? false) || taintedStepIds.size > 0;
         const entityFromConfig = isUuid(step.config.legalEntityId)
           ? step.config.legalEntityId

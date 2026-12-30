@@ -18,6 +18,7 @@ import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
+import { mergeRecurringCoAuthors, recurringTemplateEditorIdsForProposals } from './recurring-template-editors.ts';
 import { filterReadableMentionUserIds } from './conversations.ts';
 import { uploaderEntity } from './extraction.ts';
 import { offAppsOf } from './org-apps.ts';
@@ -1168,7 +1169,9 @@ export const notificationDesktopFeed = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', proposalIds)
         .execute();
-      for (const p of proposals) readableProposals.set(p.id, p);
+      const voucherProposalIds = proposals.filter((p) => p.command === 'finance.voucher.record').map((p) => p.id);
+      const editorsByProposal = await recurringTemplateEditorIdsForProposals(ctx.trx, ctx.orgId, voucherProposalIds);
+      for (const p of proposals) readableProposals.set(p.id, mergeRecurringCoAuthors(p, editorsByProposal.get(p.id)));
     }
 
     const conversationIds = [...new Set(
