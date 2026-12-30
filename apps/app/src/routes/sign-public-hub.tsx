@@ -544,7 +544,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedTemplateId || viewState?.state !== 'ready') return;
+    if (starting || !selectedTemplateId || viewState?.state !== 'ready') return;
     const activeTemplateId = selectedTemplateId;
     const session = itemSessionRef.current;
     const snapshotView = viewState;

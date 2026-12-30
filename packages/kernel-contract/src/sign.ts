@@ -681,6 +681,8 @@ export type SignPublicView =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       signers?: SignPublicSignerProgress[];
       deposit: SignPublicDepositSummary | null;
       installments?: SignPublicInstallmentItem[];
@@ -713,6 +715,8 @@ export type SignPublicView =
         formulaFieldKey: string;
         depositPercent: number;
       } | null;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       commentsEnabled?: boolean;
       comments?: SignPublicCommentItem[];
       installments?: SignPublicInstallmentItem[];
@@ -766,6 +770,8 @@ export interface SignPublicSubmitResult {
   completed: boolean;
   inPerson?: boolean;
   signedAt: string;
+  hasCountersigner?: boolean;
+  countersignerRoleLabel?: string | null;
   deposit?: SignPublicDepositSummary | null;
 }
 
