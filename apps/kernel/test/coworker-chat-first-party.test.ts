@@ -304,19 +304,89 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
 
     // Built-in Finance setup guidance using real Ludy screen/menu names.
     expect(block).toContain('Never claim Ludy lacks setup documentation for its own built-in apps');
+    expect(block).toContain('owner/admin access is required');
     expect(block).toContain('Apps & AI > Apps');
     expect(block).toContain('Settings > Apps');
     expect(block).toContain('Settings > Accounting and tax');
     expect(block).toContain('Settings > Connections');
     expect(block).toContain('Finance > Bank');
-    expect(block).toContain('Finance > More > Journal > Import opening balances');
+    expect(block).toContain('Finance > More > Ledgers > Journal tab > More > Import opening balances');
+    expect(block).toContain('Tài chính > Thêm > Sổ sách > thẻ Bút toán > Thêm > Nhập số dư đầu kỳ');
     expect(block).toContain('Finance > Documents > Pending approval');
+    expect(block).toContain('Apps & AI > AI coworkers (Ứng dụng & AI > Đồng nghiệp AI; page title: AI team / Đội ngũ AI)');
 
     // Clean scrubbing via stripFirstPartyOrgContext with the full updated envelope.
     const userPrompt = 'Giờ cần thiết lập app kế toán thì làm sao?';
     const framed = appendFirstPartyOrgContext(userPrompt, block);
     expect(Buffer.byteLength(framed, 'utf8')).toBeLessThanOrEqual(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
     expect(stripFirstPartyOrgContext(framed)).toBe(userPrompt);
+  });
+
+  it('retains today.items, topItems, and taxMarkers for a busy org payload near the previous 6 KB limit (#13970)', async () => {
+    const busyToday: TodayList = {
+      items: Array.from({ length: 12 }, (_, i) => ({
+        kind: 'deadline' as const,
+        app: 'finance' as const,
+        id: `busy-${i}`,
+        title: { key: `finance.deadline_${i}` },
+        amount: '15000000',
+        currency: 'VND',
+        dueAt: '2027-01-30T17:00:00+07:00',
+      })),
+      coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' },
+      dropped: 0,
+      truncated: 0,
+      failed: 0,
+    };
+    const busyForecast: CashForecast = {
+      ...SAMPLE_CASH_FORECAST,
+      topItems: Array.from({ length: 5 }, (_, i) => ({
+        kind: 'payable' as const,
+        date: `2027-01-${String(10 + i).padStart(2, '0')}`,
+        amount: '12000000',
+        estimated: false,
+      })),
+      taxEstimates: Array.from({ length: 4 }, (_, i) => ({
+        kind: 'vat_payable' as const,
+        obligation: 'vat_return' as const,
+        period: `2026-Q${i + 1}`,
+        dueDate: '2027-01-30',
+        amount: '4500000',
+        source: 'derived_tax' as const,
+      })),
+      taxMarkers: Array.from({ length: 4 }, (_, i) => ({
+        obligation: 'vat_return' as const,
+        period: `2026-Q${i + 1}`,
+        dueDate: '2027-01-30',
+      })),
+    };
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        switch (name) {
+          case 'kernel.org.get':
+            return { countryCode: 'VN', localizationPack: 'vn', baseCurrency: 'VND' };
+          case 'kernel.today':
+            return busyToday;
+          case 'finance.home_money':
+            return SAMPLE_HOME_MONEY;
+          case 'finance.overview':
+            return SAMPLE_OVERVIEW;
+          case 'finance.cash_forecast':
+            return busyForecast;
+          case 'kernel.inbox.list':
+            return [{ kind: 'finance.purchase_document', status: 'pending' }];
+          default:
+            throw new Error(`Unexpected query ${name}`);
+        }
+      }),
+    } as unknown as Runtime;
+
+    const block = await buildFirstPartyVyOrgContext({ runtime, actor: ACTOR, orgId: ORG_ID });
+    expect(block).not.toBeNull();
+    expect(Buffer.byteLength(block!, 'utf8')).toBeLessThanOrEqual(FIRST_PARTY_ORG_CONTEXT_MAX_BYTES);
+    expect(block).toContain('"items":[');
+    expect(block).toContain('"topItems":[');
+    expect(block).toContain('"taxMarkers":[');
   });
 
   it('skips finance.overview and finance.cash_forecast when finance.home_money returns available=false (caller role/le_scope gate)', async () => {
