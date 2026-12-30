@@ -548,6 +548,13 @@ import {
   zCustomsXmlPreviewOut,
 } from './finance-customs.ts';
 import {
+  zEtaxReceiptMatchPreviewAsk,
+  zEtaxReceiptMatchPreviewOut,
+  zHtkkDraftCit03Ask,
+  zHtkkDraftCnkdAsk,
+  zHtkkDraftXmlOut,
+} from './finance-htkk-draft.ts';
+import {
   zFinanceMonthEndSummaryAsk,
   zFinanceMonthEndSummaryOut,
   zManagerialPnlAsk,
@@ -1911,6 +1918,13 @@ export const financeContractParts = {
     reconcile: oc.input(zCustomsReconcileAsk).output(zCustomsReconcileOut),
     stageProposal: oc.input(zCustomsStageProposalAsk).output(zCustomsStageProposalOut),
     xmlPreview: oc.input(zCustomsXmlPreviewAsk).output(zCustomsXmlPreviewOut),
+  },
+  // Wave 39-4b (Refs #13900): clearly labeled BAN NHAP HTKK XML drafts (01/CNKD & 03/TNDN only;
+  // 05/QTT-TNCN out of scope #2535/#2536) and read-only eTax email receipt match preview (#8257 upload-only).
+  financeHtkkDraft: {
+    cnkd: oc.input(zHtkkDraftCnkdAsk).output(zHtkkDraftXmlOut),
+    cit03: oc.input(zHtkkDraftCit03Ask).output(zHtkkDraftXmlOut),
+    matchEtaxReceipt: oc.input(zEtaxReceiptMatchPreviewAsk).output(zEtaxReceiptMatchPreviewOut),
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {

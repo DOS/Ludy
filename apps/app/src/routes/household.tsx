@@ -33,6 +33,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DateInput } from '../components/date-input.tsx';
+import { HtkkXmlDraftCard } from '../components/finance/htkk-xml-draft-card.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -1620,6 +1621,13 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
             </ul>
           )}
           {!held && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
+          <HtkkXmlDraftCard
+            form="01/CNKD"
+            legalEntityId={entityId}
+            cnkdInput={valid && !badDeduction ? worksheetInput : undefined}
+            defaultPeriod={periodSlug}
+            defaultExpectedAmount={data.due ?? undefined}
+          />
         </>
       )}
     </Card>

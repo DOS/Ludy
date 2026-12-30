@@ -178,6 +178,7 @@ import {
   type TaxAuditDossierVerifiedOriginalsGrant,
 } from './tax-audit-dossier.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
+import { taxFilingReceiptMatchQueries } from './tax-filing-receipt-match.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
 import { carryForwardCommands, carryForwardQueries } from './carry-forward.ts';
@@ -663,6 +664,18 @@ export * from './domain/bank-match.ts';
 export * from './domain/open-banking-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
+export * from './domain/htkk-draft-suite.ts';
+export {
+  evaluateEtaxReceiptMatch,
+  financeTaxEntityTaxpayer,
+  parseEtaxNoticeTextOrXml,
+  taxFilingReceiptMatchPreview,
+  taxFilingReceiptMatchQueries,
+  type EntityTaxpayerInfo,
+  type EtaxNoticeClassification,
+  type EvaluateEtaxReceiptMatchInput,
+  type ExistingReceiptSummary,
+} from './tax-filing-receipt-match.ts';
 export {
   parseUploadedTaxFilingReceipt,
   readVerifiedTaxFilingReceipt,
@@ -954,6 +967,7 @@ export const financeQueries: FinanceQueryList = [
   ...taxAuditDossierQueries,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
+  ...taxFilingReceiptMatchQueries,
   ...taxRiskExplanationQueries,
   ...ownerTaxBriefQueries,
   ...closeIntelligenceQueries,

@@ -282,6 +282,7 @@ export type StreamCloseReason = (typeof STREAM_CLOSE_REASONS)[number];
 export * from './fixed-asset.ts';
 export * from './member-nav-prefs.ts';
 export * from './statements-htkk.ts';
+export * from './finance-htkk-draft.ts';
 export * from './brand.ts';
 export * from './calendar.ts';
 export * from './crm.ts';
