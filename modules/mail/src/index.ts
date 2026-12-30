@@ -61,7 +61,11 @@ export {
   type DigestAttachmentRow,
   type DigestMessageRow,
 } from './ai.ts';
-export { MAIL_MAILBOX_SYNC_REQUESTED_EVENT, MAIL_THREAD_TRIAGE_REQUESTED_EVENT } from './sync.ts';
+export {
+  MAIL_MAILBOX_SYNC_REQUESTED_EVENT,
+  MAIL_THREAD_TRIAGE_REQUESTED_EVENT,
+  resolveRemovedFolderIds,
+} from './sync.ts';
 export const mailCommands = [
   ...mailboxCommands,
   ...hostedDomainCommands,

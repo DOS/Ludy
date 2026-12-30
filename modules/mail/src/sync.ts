@@ -30,6 +30,18 @@ const MAX_TRIAGE_EMITS_PER_SYNC = 50;
 // Mail filed long ago in the user's own folders is history: triaging it on first sync would only spend AI budget.
 const CUSTOM_FOLDER_TRIAGE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
+export function resolveRemovedFolderIds(
+  removedProviderFolderIds: readonly string[],
+  folderIdByProvider: ReadonlyMap<string, string>,
+): Set<string> {
+  const removedIds = new Set<string>();
+  for (const pfid of removedProviderFolderIds) {
+    const fid = folderIdByProvider.get(pfid);
+    if (fid !== undefined) removedIds.add(fid);
+  }
+  return removedIds;
+}
+
 function assertOrgMailKey(orgId: string, key: string, expectedSha256?: string): void {
   const prefix = `mail/${orgId.toLowerCase()}/`;
   const lower = key.toLowerCase();
@@ -691,7 +703,7 @@ export const mailSyncApply = defineCommand({
         // they stay unless Gmail says they were taken off (#13992).
         const keptLabelIds: string[] = [];
         if (upd.removedProviderFolderIds && siblingFolders.length > 0) {
-          const removedIds = new Set(upd.removedProviderFolderIds.map((pfid) => folderIdByProvider.get(pfid)));
+          const removedIds = resolveRemovedFolderIds(upd.removedProviderFolderIds, folderIdByProvider);
           const placements = await ctx.trx
             .selectFrom('ludy_mail.thread_folder')
             .select('folder_id')
