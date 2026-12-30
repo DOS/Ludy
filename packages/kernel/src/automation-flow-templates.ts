@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (27 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14046, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (28 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14046, #14047, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1306,6 +1306,57 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát phiếu thu/chi giá trị lớn',
           description:
             'Đã ghi nhận phiếu thu/chi vượt ngưỡng rà soát (mã phiếu: {{trigger.voucher.id}}). Vui lòng mở Ludy Tài chính để kiểm tra chứng từ gốc, đối tượng và định khoản. Không gọi AI và thông báo chỉ kèm liên kết.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'payable_overdue_review',
+    titleVi: 'Công nợ phải trả TK 331 quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue payables (331) -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các nhóm công nợ phải trả nhà cung cấp (TK 331) quá hạn theo từng pháp nhân, bỏ qua đơn vị chưa có dữ liệu (#13707). Ly tóm tắt số lượng tổng hợp (có mẫu dự phòng khi tắt AI, không gửi tên nhà cung cấp hay số tài khoản ngân hàng cho AI), tạo đầu việc rà soát R1 để lập lịch thanh toán chờ duyệt và gửi thông báo chỉ kèm liên kết. Không tự động tạo phiếu chi hay chuyển tiền.',
+    descriptionEn:
+      'Automatically detects overdue supplier payable buckets (TK 331) per legal entity, skipping empty entities (#13707). Summarizes aggregate counts (deterministic fallback when AI is off, excluding supplier names and bank account numbers from AI facts), creates an R1 review task to schedule payment for human approval, and sends a link-only notice. Zero automatic supplier payment or bank transfer creation.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.payable.overdue',
+    triggerConfig: { minOverdueDays: 1 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_payable_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình công nợ phải trả TK 331 quá hạn dựa trên số lượng tổng hợp và nhóm tuổi nợ. Tuyệt đối không nêu tên nhà cung cấp, số tài khoản ngân hàng hay thông tin thanh toán.',
+          fallbackText:
+            'Cảnh báo công nợ phải trả TK 331 quá hạn ({{trigger.payableOverdue.bucketLabel}}, tính đến {{trigger.payableOverdue.asOfDate}}): {{trigger.payableOverdue.bucketDocumentCount}} hóa đơn của {{trigger.payableOverdue.bucketSupplierCount}} nhà cung cấp (tối đa {{trigger.payableOverdue.maxDaysOverdue}} ngày, hạn cũ nhất {{trigger.payableOverdue.oldestDueDate}}). Tổng toàn bộ quá hạn: {{trigger.payableOverdue.totalOverdueDocumentCount}} hóa đơn, {{trigger.payableOverdue.totalOverdueSupplierCount}} nhà cung cấp ({{trigger.payableOverdue.totalOverdueAmount}} {{trigger.payableOverdue.currency}}). Không tự động chi tiền.',
+        },
+      },
+      {
+        id: 'create_payable_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát công nợ TK 331 {{trigger.payableOverdue.bucketLabel}}',
+          description:
+            '{{steps.summarize_payable_overdue.summary}}\nMở Ludy Tài chính để đối chiếu hóa đơn mua hàng, kiểm tra hạn thanh toán và lập lịch thanh toán nhà cung cấp chờ phê duyệt. Hệ thống không tự động tạo lệnh chi hay chuyển tiền.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
