@@ -876,7 +876,6 @@ export const moveIntakeItemPeriod = defineCommand({
       from_period: fromPeriod,
       to_period: input.targetPeriod,
       cleared_warnings: clearedWarnings,
-      has_reason: Boolean(input.reason),
     });
 
     return {

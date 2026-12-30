@@ -78871,7 +78871,7 @@ export const en = {
     },
     periodMismatch: {
       title: 'Period-mismatch review queue',
-      subtitle: 'Documents whose dates differ from the intake accounting period are held out of quick batch approval until moved to the right period, unlocked, or split and re-uploaded.',
+      subtitle: 'Mismatched files pause quick approval until moved or resolved.',
       countBadge: '{count} mismatched',
       infoLabel: 'Explain period-mismatch protection',
       infoTitle: 'Accounting period lock protection',
@@ -78901,7 +78901,7 @@ export const en = {
       moveBtn: 'Move period',
       movingBtn: 'Moving...',
       confirmTitle: 'Move document to {to}?',
-      confirmDesc: '"{filename}" will move from {from} to {to}. The period-mismatch warning clears only when the destination matches the detected period; the original invoice issue date stays unchanged for audit.',
+      confirmDesc: 'Move "{filename}" from {from} to {to}. The warning clears only when dates match; the original issue date stays unchanged.',
       confirmBtn: 'Confirm move',
       moveSuccess: 'Moved document to period {period} and cleared mismatch warning.',
       moveSuccessWithWarning: 'Moved document to period {period}. The mismatch warning remains because the detected date still differs from the target period.',

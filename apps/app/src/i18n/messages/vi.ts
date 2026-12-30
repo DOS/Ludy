@@ -78904,7 +78904,7 @@ export const vi = {
     },
     periodMismatch: {
       title: 'Hàng đợi rà soát lệch kỳ kế toán',
-      subtitle: 'Các chứng từ có ngày phát sinh khác với kỳ tiếp nhận sẽ tạm dừng duyệt nhanh cho đến khi được chuyển đúng kỳ, mở khóa kỳ hoặc tách tệp tải lại.',
+      subtitle: 'Chứng từ lệch kỳ tạm dừng duyệt nhanh cho đến khi xử lý xong.',
       countBadge: '{count} tệp lệch kỳ',
       infoLabel: 'Giải thích cơ chế bảo vệ lệch kỳ',
       infoTitle: 'Bảo vệ khóa kỳ kế toán',
@@ -78934,7 +78934,7 @@ export const vi = {
       moveBtn: 'Chuyển kỳ',
       movingBtn: 'Đang chuyển...',
       confirmTitle: 'Chuyển chứng từ sang tháng {to}?',
-      confirmDesc: 'Chứng từ "{filename}" sẽ được chuyển từ tháng {from} sang tháng {to}. Cảnh báo lệch kỳ chỉ được gỡ nếu kỳ đích khớp ngày chứng từ; ngày hóa đơn gốc luôn được giữ nguyên để kiểm toán.',
+      confirmDesc: 'Chuyển "{filename}" từ {from} sang {to}. Cảnh báo chỉ gỡ khi khớp ngày chứng từ; ngày hóa đơn gốc giữ nguyên.',
       confirmBtn: 'Xác nhận chuyển kỳ',
       moveSuccess: 'Đã chuyển chứng từ sang tháng {period} và gỡ cảnh báo lệch kỳ.',
       moveSuccessWithWarning: 'Đã chuyển chứng từ sang tháng {period}. Cảnh báo lệch kỳ vẫn giữ lại vì ngày chứng từ khác tháng đích.',
