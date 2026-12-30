@@ -299,7 +299,8 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
       rt.query('kernel.pos.preview_ref', { connectionId }, { actor: asUser(limitedMember), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Content-addressed preview matches schema and asserts zero auto-posting / inventory writes.
+    // Content-addressed preview matches schema, is protected from orphan blob sweeps via ludy_kernel.file,
+    // and asserts zero auto-posting / inventory writes.
     const rawPreview = await readVerified(
       store,
       { key: fileKey(orgA.orgId, syncOutcome.previewSha256), sha256: syncOutcome.previewSha256, generation: null },
@@ -311,6 +312,19 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     expect(preview.inventoryMutated).toBe(false);
     expect(preview.posWritesPerformed).toBe(0);
     expect(preview.orderCount).toBe(1);
+
+    const fileRowCount = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2 AND source = 'import' AND content_type = 'application/json'`,
+              [orgA.orgId, syncOutcome.previewSha256],
+            )
+          ).rows[0]?.n ?? '0',
+        ),
+    );
+    expect(fileRowCount).toBe(1);
 
     const journalCount = await admin(
       async (c) =>
