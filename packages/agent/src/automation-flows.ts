@@ -900,6 +900,44 @@ export function validateFlowSummarizeOutput(
 const REMINDER_DISREGARD_CLAUSE_RE =
   /(?:n(?:ếu|eu)\s+(?:anh\/ch(?:ị|i)|qu(?:ý|y)\s+kh(?:ách|ach)|b(?:ạn|an))\s+[d\u0111](?:ã|a)\s+(?:chuy(?:ển|en)\s+kho(?:ản|an)|thanh\s+to(?:án|an))(?:\s+(?:tr(?:ước|uoc)\s+[d\u0111](?:ó|o)|r(?:ồi|oi)))?\s*,?\s*(?:xin\s+)?vui\s+l(?:òng|ong)\s+b(?:ỏ|o)\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,?\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
 
+const AMOUNT_BEFORE_CURRENCY_RE =
+  /(\d+(?:[.,]\d+)*)\s*(?:vn[d\u0111]|\u0111|[d\u0111](?:ồng|ong)|usd|eur|gbp|jpy)(?![\p{L}\p{N}])/giu;
+const CURRENCY_PREFIX_AMOUNT_RE =
+  /(?:\$|€|£|¥|\b(?:usd|eur|gbp|jpy|vnd|vn\u0111))\s*(\d+(?:[.,]\d+)*)/giu;
+const LABELED_AMOUNT_RE =
+  /(?:s(?:ố|o)\s+ti(?:ền|en)(?:\s+c(?:ần|an)\s+thanh\s+to(?:án|an))?|amount(?:\s+due)?)\s*:?\s*(\d+(?:[.,]\d+)*)/giu;
+
+function hasMismatchedInstallmentAmount(
+  text: string,
+  facts: Readonly<Record<string, string | number | boolean | null>>,
+): boolean {
+  const rawExpected = facts['installment.amount'];
+  let expectedCanonical: string | null = null;
+  if (typeof rawExpected === 'string' && rawExpected.trim().length > 0) {
+    try {
+      const dec = new Decimal(rawExpected.trim());
+      if (dec.isFinite() && dec.gt(0)) {
+        const [intPart = '0', fracPart] = dec.toFixed(4).split('.');
+        expectedCanonical = normalizeDecimalParts(intPart, fracPart);
+      }
+    } catch {
+      expectedCanonical = null;
+    }
+  }
+  const nfkc = text.normalize('NFKC');
+  for (const re of [AMOUNT_BEFORE_CURRENCY_RE, CURRENCY_PREFIX_AMOUNT_RE, LABELED_AMOUNT_RE]) {
+    re.lastIndex = 0;
+    for (const match of nfkc.matchAll(re)) {
+      const tok = match[1];
+      if (!tok) continue;
+      if (expectedCanonical === null || !canonicalNumberValues(tok).includes(expectedCanonical)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function validateFlowDraftOutput(
   raw: z.infer<typeof zDraftSchema>,
   req: FlowAiDraftRequest,
@@ -921,9 +959,13 @@ export function validateFlowDraftOutput(
     }
   }
 
+  const combined = subject ? `${subject}\n${body}` : body;
+  if (req.purpose === 'sign_installment_reminder' && hasMismatchedInstallmentAmount(combined, req.facts)) {
+    return null;
+  }
+
   const forbidNewNumbers = req.forbidNewNumbers !== false;
   if (forbidNewNumbers) {
-    const combined = subject ? `${subject}\n${body}` : body;
     if (hasUngroundedDigits(combined, req.sourceText, req.facts)) return null;
   }
 

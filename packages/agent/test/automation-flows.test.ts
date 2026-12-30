@@ -259,6 +259,35 @@ describe('Ludy Flows AI prompt fencing', () => {
       },
     );
     expect(rejected).toBeNull();
+
+    // Regression: installment.seq (2) or due-date day (25) must never pass as the VND payment amount.
+    for (const wrongAmountBody of [
+      'Số tiền cần thanh toán: 2 VND.',
+      'Số tiền cần thanh toán: 2 đ.',
+      'Số tiền cần thanh toán: 2 đồng.',
+      'Số tiền: 25 VND.',
+      'Amount due: 2.',
+      'Amount due: VND 2.',
+    ]) {
+      const badAmt = validateFlowDraftOutput(
+        { subject: 'Nhắc thanh toán đợt 2', body: wrongAmountBody },
+        {
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 VND, due 2026-12-25).',
+          facts: {
+            'installment.seq': 2,
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(badAmt, wrongAmountBody).toBeNull();
+    }
   });
 
   it('executes FlowAiWriter sign_installment_reminder through sign.installment_reminder_draft meter and guards', async () => {
@@ -386,6 +415,31 @@ describe('Ludy Flows AI prompt fencing', () => {
       expect(rejectedOut.reasonCode).toBe('AI_OUTPUT_REJECTED');
       expect(rejectedOut.tokensIn).toBe(40);
       expect(rejectedOut.tokensOut).toBe(20);
+
+      // 3b. Wrong amount reusing installment.seq (2) is rejected cleanly as AI_OUTPUT_REJECTED.
+      nextJson = {
+        subject: 'Nhắc thanh toán đợt 2',
+        body: 'Số tiền cần thanh toán: 2 VND.',
+      };
+      const seqAsAmountOut = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.executeStep({
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (crm_quote, amount 5000000 VND, due 2026-12-25).',
+          facts: {
+            'envelope.sourceKind': 'crm_quote',
+            'installment.seq': 2,
+            'installment.bucket': 'overdue',
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+        }),
+      );
+      expect(seqAsAmountOut.mode).toBe('ai_fallback');
+      expect(seqAsAmountOut.reasonCode).toBe('AI_OUTPUT_REJECTED');
 
       // 4. Fractional VND and non-VND amounts short-circuit before calling the model.
       const hitsBefore = hits;
