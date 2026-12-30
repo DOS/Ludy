@@ -712,6 +712,34 @@ export interface PosConnectionActionsState {
   readonly actionError: { readonly platform: PosPlatformKey; readonly error: unknown } | null;
 }
 
+/**
+ * Picks at most one newest-synced active POS connection per platform.
+ * Uses parsed timestamps with id tie-breaking so selection stays deterministic
+ * and never falls back to an older shop when the newest shop's preview is missing, loading, or errored.
+ */
+export function selectLatestSyncedPosByPlatform(
+  connections: readonly PosConnectionSummary[],
+): Map<PosPlatformKey, PosConnectionSummary> {
+  const latest = new Map<PosPlatformKey, PosConnectionSummary>();
+  for (const conn of connections) {
+    if (conn.status !== 'active' || conn.lastSyncedAt === null) continue;
+    const existing = latest.get(conn.platform);
+    if (!existing) {
+      latest.set(conn.platform, conn);
+      continue;
+    }
+    const nextMs = Date.parse(conn.lastSyncedAt);
+    const prevMs = Date.parse(existing.lastSyncedAt ?? '');
+    const isNewer =
+      Number.isFinite(nextMs) && Number.isFinite(prevMs)
+        ? nextMs > prevMs || (nextMs === prevMs && conn.id > existing.id)
+        : conn.lastSyncedAt > (existing.lastSyncedAt ?? '') ||
+          (conn.lastSyncedAt === existing.lastSyncedAt && conn.id > existing.id);
+    if (isNewer) latest.set(conn.platform, conn);
+  }
+  return latest;
+}
+
 const POS_TEST_WATCH_TIMEOUT_MS = 45_000;
 const POS_SYNC_WATCH_TIMEOUT_MS = 120_000;
 
@@ -742,17 +770,18 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   listRef.current = list;
   const prevSyncedAtRef = useRef<Map<string, string | null>>(new Map());
 
-  // Invalidate preview query for every connection whose lastSyncedAt changes (even if another click replaced pendingNotice).
+  // Invalidate preview query for every connection whose lastSyncedAt or lastPreviewSha256 changes (even if another click replaced pendingNotice).
   useEffect(() => {
     const prevMap = prevSyncedAtRef.current;
     for (const conn of list) {
+      const stamp = `${conn.lastSyncedAt ?? ''}:${conn.lastPreviewSha256 ?? ''}`;
       const prev = prevMap.get(conn.id);
-      if (prev !== undefined && conn.lastSyncedAt !== null && conn.lastSyncedAt !== prev) {
+      if (prev !== undefined && conn.lastSyncedAt !== null && stamp !== prev) {
         void queryClient.invalidateQueries({
           queryKey: orpc.marketplace.pos.preview.queryKey({ input: { id: conn.id } }),
         });
       }
-      prevMap.set(conn.id, conn.lastSyncedAt);
+      prevMap.set(conn.id, stamp);
     }
   }, [list]);
 
@@ -839,9 +868,12 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
     return () => window.clearInterval(timer);
   }, [list, pendingNotice]);
 
-  const syncedActive = list.filter((c) => c.status === 'active' && c.lastSyncedAt !== null);
+  const latestSyncedByPlatform = selectLatestSyncedPosByPlatform(list);
+  const selectedForPreview = [...latestSyncedByPlatform.values()]
+    .filter((conn) => Boolean(conn.lastPreviewSha256))
+    .sort((a, b) => a.platform.localeCompare(b.platform));
   const previewQueries = useQueries({
-    queries: syncedActive.map((conn) => ({
+    queries: selectedForPreview.map((conn) => ({
       ...orpc.marketplace.pos.preview.queryOptions({ input: { id: conn.id } }),
       staleTime: 10_000,
       retry: false,
@@ -852,20 +884,17 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   const previewConnectionIds: Partial<Record<PosPlatformKey, string>> = {};
   const previewFetchingByPlatform: Partial<Record<PosPlatformKey, boolean>> = {};
   const previewErrorByPlatform: Partial<Record<PosPlatformKey, boolean>> = {};
-  const newestSyncByPlatform = new Map<PosPlatformKey, string>();
-  syncedActive.forEach((conn, idx) => {
+  for (const [platform, conn] of latestSyncedByPlatform) {
+    previewConnectionIds[platform] = conn.id;
+  }
+  selectedForPreview.forEach((conn, idx) => {
     const q = previewQueries[idx];
-    const data = q?.data;
-    if (!data) return;
-    const syncStamp = conn.lastSyncedAt ?? '';
-    const existingStamp = newestSyncByPlatform.get(conn.platform);
-    if (existingStamp === undefined || syncStamp > existingStamp) {
-      newestSyncByPlatform.set(conn.platform, syncStamp);
-      previews[conn.platform] = data;
-      previewConnectionIds[conn.platform] = conn.id;
-      previewFetchingByPlatform[conn.platform] = Boolean(q?.isFetching);
-      previewErrorByPlatform[conn.platform] = Boolean(q?.isError);
+    previewConnectionIds[conn.platform] = conn.id;
+    if (q?.data) {
+      previews[conn.platform] = q.data;
     }
+    previewFetchingByPlatform[conn.platform] = Boolean(q?.isFetching);
+    previewErrorByPlatform[conn.platform] = Boolean(q?.isError);
   });
 
   const testMutation = useMutation(
@@ -1228,6 +1257,7 @@ function PosDraftProposalCta({
   platform,
   connectionId,
   expectedPreviewSha256,
+  previewReady,
   previewFetching = false,
   previewError = false,
   orgSlug,
@@ -1235,6 +1265,7 @@ function PosDraftProposalCta({
   platform: PosPlatformKey;
   connectionId: string;
   expectedPreviewSha256?: string | null | undefined;
+  previewReady: boolean;
   previewFetching?: boolean | undefined;
   previewError?: boolean | undefined;
   orgSlug?: string | undefined;
@@ -1258,7 +1289,7 @@ function PosDraftProposalCta({
           size="sm"
           className="min-h-11"
           loading={propose.isPending}
-          disabled={propose.isPending || previewFetching || previewError}
+          disabled={propose.isPending || !previewReady || previewFetching || previewError}
           data-testid={`pos-propose-draft-${platform}`}
           onClick={() =>
             propose.mutate({
@@ -1312,7 +1343,7 @@ function PosDraftProposalCta({
   );
 }
 
-function PosPlatformDetailsBody({
+export function PosPlatformDetailsBody({
   platform,
   connections,
   preview,
@@ -1344,6 +1375,11 @@ function PosPlatformDetailsBody({
   const t = useTranslations('marketplaceConnections.pos');
   const f = useFormat();
   const platformName = t(`platforms.${platform}.name` as never);
+  const selectedConn =
+    previewConnectionId !== undefined
+      ? connections.find((c) => c.id === previewConnectionId && c.status === 'active')
+      : selectLatestSyncedPosByPlatform(connections).get(platform);
+  const matchedPreview = selectedConn && preview && preview.platform === platform ? preview : undefined;
   return (
     <div className="min-w-0 space-y-3 overflow-x-hidden">
       <div className="flex flex-wrap items-center gap-2">
@@ -1402,86 +1438,85 @@ function PosPlatformDetailsBody({
       )}
       {actionError && actionError.platform === platform && <ErrorText>{errorMessage(actionError.error)}</ErrorText>}
       {canManage && <PosConnectForm platform={platform} />}
-      {preview && (
+      {matchedPreview && selectedConn && (
         <div
           className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs"
           data-testid={`pos-preview-${platform}`}
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-foreground">{t('previewTitle', { period: preview.periodYm })}</span>
+            <span className="font-semibold text-foreground">{t('previewTitle', { period: matchedPreview.periodYm })}</span>
             <Badge variant="outline">{t('previewDraftBadge')}</Badge>
+            <span
+              className="text-xs font-medium text-muted-foreground break-words"
+              data-testid={`pos-preview-shop-${platform}`}
+            >
+              {selectedConn.displayName} ({selectedConn.externalAccountId})
+            </span>
           </div>
           <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewGross')}</dt>
-              <dd className="font-medium tabular-nums">{preview.grossRevenue} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.grossRevenue} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewDiscounts')}</dt>
-              <dd className="font-medium tabular-nums">{preview.returnsAndDiscounts} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.returnsAndDiscounts} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewNetRevenue')}</dt>
-              <dd className="font-medium tabular-nums">{preview.netRevenue} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.netRevenue} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewFees')}</dt>
-              <dd className="font-medium tabular-nums">{preview.platformFees} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.platformFees} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewShipping')}</dt>
-              <dd className="font-medium tabular-nums">{preview.shippingFees} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.shippingFees} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewNetPayout')}</dt>
-              <dd className="font-medium tabular-nums">{preview.netPayout} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.netPayout} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewCod')}</dt>
-              <dd className="font-medium tabular-nums">{preview.totalCodAmount} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">{matchedPreview.totalCodAmount} {matchedPreview.currencyCode}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewVariance')}</dt>
               <dd className="font-medium tabular-nums">
-                {preview.reconciledVariance === null
+                {matchedPreview.reconciledVariance === null
                   ? t('previewVariancePending')
-                  : `${preview.reconciledVariance} ${preview.currencyCode}`}
+                  : `${matchedPreview.reconciledVariance} ${matchedPreview.currencyCode}`}
               </dd>
             </div>
           </dl>
-          <p className="text-muted-foreground">{t('previewDraftLines', { count: String(preview.draftLines.length) })}</p>
-          {preview.skippedOrderCount > 0 && (
-            <p className="text-muted-foreground">{t('previewSkippedOrders', { count: String(preview.skippedOrderCount) })}</p>
+          <p className="text-muted-foreground">{t('previewDraftLines', { count: String(matchedPreview.draftLines.length) })}</p>
+          {matchedPreview.skippedOrderCount > 0 && (
+            <p className="text-muted-foreground">{t('previewSkippedOrders', { count: String(matchedPreview.skippedOrderCount) })}</p>
           )}
-          {preview.truncated && <p className="font-medium text-warning">{t('previewTruncated')}</p>}
-          {preview.doubleTaxWarning && <p className="font-medium text-warning">{t('previewDoubleTaxWarning')}</p>}
-          {preview.warnings.length > 0 && (
+          {matchedPreview.truncated && <p className="font-medium text-warning">{t('previewTruncated')}</p>}
+          {matchedPreview.doubleTaxWarning && <p className="font-medium text-warning">{t('previewDoubleTaxWarning')}</p>}
+          {matchedPreview.warnings.length > 0 && (
             <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
-              {preview.warnings.map((warning, idx) => (
+              {matchedPreview.warnings.map((warning, idx) => (
                 <li key={`${idx}-${warning.slice(0, 24)}`} className="break-words">{warning}</li>
               ))}
             </ul>
           )}
-          {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
-          {canPropose && (() => {
-            const targetConn =
-              (previewConnectionId ? connections.find((c) => c.id === previewConnectionId) : undefined) ??
-              connections
-                .filter((c) => c.status === 'active' && c.lastSyncedAt !== null)
-                .sort((a, b) => (b.lastSyncedAt ?? '').localeCompare(a.lastSyncedAt ?? ''))[0];
-            if (!targetConn) return null;
-            return (
-              <PosDraftProposalCta
-                key={`${targetConn.id}:${targetConn.lastPreviewSha256 ?? preview.periodYm}:${preview.netPayout}`}
-                platform={platform}
-                connectionId={targetConn.id}
-                expectedPreviewSha256={targetConn.lastPreviewSha256}
-                previewFetching={previewFetching}
-                previewError={previewError}
-                orgSlug={orgSlug}
-              />
-            );
-          })()}
+          {matchedPreview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
+          {canPropose && (
+            <PosDraftProposalCta
+              key={`${selectedConn.id}:${selectedConn.lastPreviewSha256 ?? matchedPreview.periodYm}:${matchedPreview.netPayout}`}
+              platform={platform}
+              connectionId={selectedConn.id}
+              expectedPreviewSha256={selectedConn.lastPreviewSha256}
+              previewReady={Boolean(matchedPreview)}
+              previewFetching={previewFetching}
+              previewError={previewError}
+              orgSlug={orgSlug}
+            />
+          )}
         </div>
       )}
     </div>

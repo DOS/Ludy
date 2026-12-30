@@ -297,11 +297,13 @@ export {
   posShopKey,
   refuseSecondPosPreviewProposal,
   resolvePosDraftAccounts,
+  verifyPosPreviewConnectionCurrent,
   withPosPreviewProposalAuth,
   type BuiltPosDraftProposal,
   type ExistingPosPreviewProposal,
   type PosDraftAccounts,
   type PosPreviewProposalGrant,
+  type PosPreviewProposalGrantRef,
 } from './pos-preview-proposal.ts';
 export { marketplaceVatRateAt, marketplaceVatRateEntries, pickMarketplaceVatRate } from './marketplace-vat-rate.ts';
 export { resolveVatRates } from './marketplace-settlement-vat.ts';

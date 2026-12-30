@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   JOURNAL_VOUCHER_COMMAND,
+  POS_PROVIDER_KEYS,
   zId,
   type AccountingRegime,
   type JournalVoucherLineRequest,
@@ -20,6 +21,7 @@ import {
   type PosPlatformKey,
   type PosReconciliationPreview,
 } from '@ludy/kernel-contract';
+import { decodePosStatusState } from '@ludy/kernel';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { journalIsBalanced, money, toMoney } from '@ludy/l10n-vn';
 import { z } from 'zod';
@@ -33,6 +35,7 @@ export const POS_PREVIEW_TAG_PREFIX = '[POS-PREVIEW:';
 const POS_PREVIEW_TAG_RE = /\[POS-PREVIEW:([0-9a-f]{24}):(\d{4}-(?:0[1-9]|1[0-2]))\]/i;
 const PERIOD_YM_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const SHOP_KEY_RE = /^[0-9a-f]{24}$/i;
+const POS_SHA256_RE = /^[0-9a-f]{64}$/i;
 
 /**
  * Stable per-shop identity derived from (provider, externalAccountId), or for Haravan, from the
@@ -69,6 +72,8 @@ const POS_PLATFORM_LABELS: Readonly<Record<PosPlatformKey, string>> = {
 export interface PosPreviewProposalGrant {
   readonly orgId: string;
   readonly userId: string;
+  readonly connectionId: string;
+  readonly expectedPreviewSha256: string;
   readonly shopKey: string;
   readonly periodYm: string;
   readonly legalEntityId: string;
@@ -77,9 +82,16 @@ export interface PosPreviewProposalGrant {
   readonly lines: readonly JournalVoucherLineRequest[];
 }
 
+export interface PosPreviewProposalGrantRef {
+  readonly connectionId: string;
+  readonly expectedPreviewSha256: string;
+}
+
 interface PosPreviewProposalGrantState {
   readonly orgId: string;
   readonly userId: string;
+  readonly connectionId: string;
+  readonly expectedPreviewSha256: string;
   readonly shopKey: string;
   readonly periodYm: string;
   readonly legalEntityId: string;
@@ -90,9 +102,12 @@ interface PosPreviewProposalGrantState {
 }
 
 // Keyed by the FULL canonical payload tuple (orgId, userId, shopKey, periodYm, legalEntityId, date,
-// description, linesDigest) inside a per-key Set so concurrent overlapping calls cannot clobber each
-// other or steal a grant for modified lines, while avoiding AsyncLocalStorage.run() (job-egress rule).
+// description, linesDigest) inside a per-key Set so overlapping calls never clobber each other or steal
+// a grant for modified lines, while avoiding AsyncLocalStorage.run() (job-egress rule).
+// Per-key execution is serialized via posPreviewGrantQueues so two overlapping calls with the exact same
+// payload tuple but different connectionId/expectedPreviewSha256 can never consume each other's grant.
 const posPreviewGrants = new Map<string, Set<PosPreviewProposalGrantState>>();
+const posPreviewGrantQueues = new Map<string, Promise<void>>();
 
 function posPreviewGrantKey(
   orgId: string,
@@ -165,12 +180,22 @@ export async function withPosPreviewProposalAuth<T>(
   grant: PosPreviewProposalGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
-  // Validate shopKey and periodYm upfront.
+  // Validate shopKey, periodYm, connectionId, and expectedPreviewSha256 upfront.
   posPreviewTag(grant.shopKey, grant.periodYm);
+  const parsedConnectionId = zId.safeParse(grant.connectionId);
+  if (!parsedConnectionId.success) {
+    throw new DomainError('INVALID', 400, 'Mã kết nối POS không hợp lệ');
+  }
+  const normalizedSha = grant.expectedPreviewSha256.trim().toLowerCase();
+  if (!POS_SHA256_RE.test(normalizedSha)) {
+    throw new DomainError('POS_PREVIEW_STALE', 409, 'Mã băm bản xem trước POS không hợp lệ; hãy tải lại trước khi lập đề xuất');
+  }
   const linesDigest = canonicalLinesDigest(grant.lines);
   const state: PosPreviewProposalGrantState = {
     orgId: grant.orgId.toLowerCase(),
     userId: grant.userId.toLowerCase(),
+    connectionId: parsedConnectionId.data.toLowerCase(),
+    expectedPreviewSha256: normalizedSha,
     shopKey: grant.shopKey.toLowerCase(),
     periodYm: grant.periodYm,
     legalEntityId: grant.legalEntityId.toLowerCase(),
@@ -189,6 +214,14 @@ export async function withPosPreviewProposalAuth<T>(
     state.description,
     linesDigest,
   );
+  const previous = posPreviewGrantQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  posPreviewGrantQueues.set(key, tail);
+  await previous;
   let set = posPreviewGrants.get(key);
   if (!set) {
     set = new Set();
@@ -200,6 +233,10 @@ export async function withPosPreviewProposalAuth<T>(
   } finally {
     set.delete(state);
     if (set.size === 0) posPreviewGrants.delete(key);
+    release();
+    if (posPreviewGrantQueues.get(key) === tail) {
+      posPreviewGrantQueues.delete(key);
+    }
   }
 }
 
@@ -207,13 +244,13 @@ export function consumePosPreviewProposalGrant(
   ctx: Pick<QueryContext, 'actor' | 'orgId'>,
   request: Pick<JournalVoucherRequest, 'date' | 'description' | 'legalEntityId' | 'lines'>,
   resolvedLegalEntityId: string,
-): void {
+): PosPreviewProposalGrantRef | null {
   const parsed = parsePosPreviewTag(request.description);
   if (parsed === null) {
     if (request.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
       throw posPreviewTagReserved();
     }
-    return;
+    return null;
   }
   if (ctx.actor.type !== 'user') {
     throw posPreviewTagReserved();
@@ -235,10 +272,48 @@ export function consumePosPreviewProposalGrant(
   for (const state of set) {
     if (!state.consumed) {
       state.consumed = true;
-      return;
+      return {
+        connectionId: state.connectionId,
+        expectedPreviewSha256: state.expectedPreviewSha256,
+      };
     }
   }
   throw posPreviewTagReserved();
+}
+
+/**
+ * Re-verifies inside the proposal-creation transaction (FOR SHARE) that the POS connection
+ * is still active and its stored preview SHA-256 matches the snapshot validated before AI ran.
+ */
+export async function verifyPosPreviewConnectionCurrent(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  expected: PosPreviewProposalGrantRef,
+): Promise<void> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['status', 'status_reason'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', expected.connectionId)
+    .where('provider', 'in', POS_PROVIDER_KEYS)
+    .forShare()
+    .executeTakeFirst();
+  if (!row || row.status !== 'active') {
+    throw new DomainError(
+      'POS_PREVIEW_STALE',
+      409,
+      'Kết nối POS đã thay đổi hoặc ngắt kết nối trong lúc lập đề xuất; hãy tải lại trước khi thử lại',
+      { connectionId: expected.connectionId, reason: row ? row.status : 'missing' },
+    );
+  }
+  const state = decodePosStatusState(row.status, row.status_reason);
+  if (!state.previewSha256 || state.previewSha256.toLowerCase() !== expected.expectedPreviewSha256.toLowerCase()) {
+    throw new DomainError(
+      'POS_PREVIEW_STALE',
+      409,
+      'Bản xem trước POS đã thay đổi trong lúc lập đề xuất; hãy tải lại trước khi lập đề xuất mới',
+      { connectionId: expected.connectionId },
+    );
+  }
 }
 
 export interface PosDraftAccounts {

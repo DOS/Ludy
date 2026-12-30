@@ -20,6 +20,8 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
 const PARTY_ID = '33333333-3333-4333-8333-333333333333';
 const LE_ID = '66666666-6666-4666-8666-666666666666';
+const CONNECTION_ID = '77777777-7777-4777-8777-777777777777';
+const PREVIEW_SHA256 = 'a'.repeat(64);
 const SHOP_KEY = posShopKey('pos_kiotviet', 'kiotviet:shop-demo');
 const SHOP_KEY_2 = posShopKey('pos_kiotviet', 'kiotviet:shop-other');
 
@@ -298,7 +300,18 @@ describe('POS preview tag capability guard', () => {
     ).toThrow();
 
     await withPosPreviewProposalAuth(
-      { orgId: ORG_ID, userId: USER_ID, shopKey: SHOP_KEY, periodYm: '2026-12', legalEntityId: LE_ID, date: built.date, description: built.description, lines: built.lines },
+      {
+        orgId: ORG_ID,
+        userId: USER_ID,
+        connectionId: CONNECTION_ID.toUpperCase(),
+        expectedPreviewSha256: PREVIEW_SHA256.toUpperCase(),
+        shopKey: SHOP_KEY,
+        periodYm: '2026-12',
+        legalEntityId: LE_ID,
+        date: built.date,
+        description: built.description,
+        lines: built.lines,
+      },
       async () => {
         expect(() =>
           consumePosPreviewProposalGrant(
@@ -307,12 +320,95 @@ describe('POS preview tag capability guard', () => {
             LE_ID,
           ),
         ).toThrow();
-        consumePosPreviewProposalGrant({ actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID }, req, LE_ID);
+        const consumed = consumePosPreviewProposalGrant(
+          { actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID },
+          req,
+          LE_ID,
+        );
+        expect(consumed).toEqual({
+          connectionId: CONNECTION_ID,
+          expectedPreviewSha256: PREVIEW_SHA256,
+        });
         expect(() =>
           consumePosPreviewProposalGrant({ actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID }, req, LE_ID),
         ).toThrow();
       },
     );
+
+    await expect(
+      withPosPreviewProposalAuth(
+        {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          connectionId: CONNECTION_ID,
+          expectedPreviewSha256: 'not-a-sha256',
+          shopKey: SHOP_KEY,
+          periodYm: '2026-12',
+          legalEntityId: LE_ID,
+          date: built.date,
+          description: built.description,
+          lines: built.lines,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toMatchObject({ code: 'POS_PREVIEW_STALE', status: 409 });
+
+    // Two overlapping calls with identical voucher payload but different preview hashes must each
+    // consume only their own grant (never cross-consume out of order).
+    const olderSha = 'c'.repeat(64);
+    const newerSha = 'd'.repeat(64);
+    const observed: string[] = [];
+    const callA = withPosPreviewProposalAuth(
+      {
+        orgId: ORG_ID,
+        userId: USER_ID,
+        connectionId: CONNECTION_ID,
+        expectedPreviewSha256: olderSha,
+        shopKey: SHOP_KEY,
+        periodYm: '2026-12',
+        legalEntityId: LE_ID,
+        date: built.date,
+        description: built.description,
+        lines: built.lines,
+      },
+      async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        const consumed = consumePosPreviewProposalGrant(
+          { actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID },
+          req,
+          LE_ID,
+        );
+        observed.push(consumed?.expectedPreviewSha256 ?? '');
+        throw new Error('simulated stale failure');
+      },
+    );
+    const callB = withPosPreviewProposalAuth(
+      {
+        orgId: ORG_ID,
+        userId: USER_ID,
+        connectionId: CONNECTION_ID,
+        expectedPreviewSha256: newerSha,
+        shopKey: SHOP_KEY,
+        periodYm: '2026-12',
+        legalEntityId: LE_ID,
+        date: built.date,
+        description: built.description,
+        lines: built.lines,
+      },
+      async () => {
+        const consumed = consumePosPreviewProposalGrant(
+          { actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID },
+          req,
+          LE_ID,
+        );
+        observed.push(consumed?.expectedPreviewSha256 ?? '');
+        return 'ok';
+      },
+    );
+    const [resA, resB] = await Promise.allSettled([callA, callB]);
+    expect(resA.status).toBe('rejected');
+    expect(resB).toEqual({ status: 'fulfilled', value: 'ok' });
+    expect(observed).toEqual([olderSha, newerSha]);
   });
 });
 
