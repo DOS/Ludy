@@ -394,7 +394,9 @@ describe('mail-worker P1 hardening (#13572)', () => {
     const runtimeTransient = {
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
-        if (name === 'mail.sync.outlook_state') return { folders: [] };
+        if (name === 'mail.sync.outlook_state') {
+          return { syncCursor: ctxView.syncCursor, lastSyncedAt: ctxView.lastSyncedAt, folders: [] };
+        }
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: Record<string, unknown>) {
@@ -633,7 +635,9 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
         if (name === 'mail.sync.imap_state') return imapState ?? { folders: [] };
-        if (name === 'mail.sync.outlook_state') return { folders: [] };
+        if (name === 'mail.sync.outlook_state') {
+          return { syncCursor: ctxView.syncCursor, lastSyncedAt: ctxView.lastSyncedAt, folders: [] };
+        }
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: MailSyncApplyInput) {
@@ -1667,7 +1671,9 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       },
       async query(name: string) {
         if (name === 'mail.mailbox.worker_context') return ctxView;
-        if (name === 'mail.sync.outlook_state') return { folders: [] };
+        if (name === 'mail.sync.outlook_state') {
+          return { syncCursor: ctxView.syncCursor, lastSyncedAt: ctxView.lastSyncedAt, folders: [] };
+        }
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: MailSyncApplyInput) {
@@ -1939,6 +1945,8 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
         if (name === 'mail.mailbox.worker_context') return outlookCtx;
         if (name === 'mail.sync.outlook_state') {
           return {
+            syncCursor: outlookCtx.syncCursor,
+            lastSyncedAt: outlookCtx.lastSyncedAt,
             folders: [
               {
                 providerFolderId: 'cust-1',
@@ -2006,9 +2014,90 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(applyCalls).toHaveLength(1);
     const call = applyCalls[0]!;
     expect(call.clearedDeltaFolderIds).toEqual(['gone']);
+    expect(call.expectedSyncCursor).toBe(outlookCtx.syncCursor);
+    expect(call.expectedLastSyncedAt).toBe(outlookCtx.lastSyncedAt);
     expect(call.nextCursor).toBe('{}');
     expect(call.folders.find((f) => f.providerFolderId === 'inbox-1')?.deltaLink).toContain('fresh-in');
     expect(call.folders.find((f) => f.providerFolderId === 'cust-1')?.deltaLink).toContain('fresh-c1');
+  });
+
+  it('sends clearedDeltaFolderIds and only changed delta links on multi-chunk Outlook flushes (#13917)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const baseCtx = makeOAuthCtx(broker, 'outlook');
+    const outlookCtx: MailMailboxWorkerContextView = { ...baseCtx, syncCursor: '{}', lastSyncedAt: '2026-12-30T00:00:00.000Z' };
+    const applyCalls: MailSyncApplyInput[] = [];
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return outlookCtx;
+        if (name === 'mail.sync.outlook_state') {
+          return { syncCursor: '{}', lastSyncedAt: '2026-12-30T00:00:00.000Z', folders: [] };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        applyCalls.push(parsed);
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    const upserts = Array.from({ length: 50 }, (_, idx) => ({
+      providerMessageId: `m-${idx}`,
+      providerThreadId: `t-${idx}`,
+      providerFolderIds: ['inbox-1'],
+      rawRfc822: new Uint8Array(Buffer.from(`Subject: M${idx}\r\n\r\nHi`, 'utf8')),
+      isRead: false,
+      isFlagged: false,
+      internalDate: '2026-12-30T01:00:00Z',
+    }));
+    const outlookStub = {
+      provider: 'outlook' as const,
+      async syncIncremental() {
+        return {
+          folders: [
+            { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+            { providerFolderId: 'unchanged', name: 'Unchanged', kind: 'custom' as const, sortOrder: 100 },
+          ],
+          upserts,
+          deletedProviderMessageIds: [],
+          flagUpdates: [],
+          folderDeltaLinks: {
+            'inbox-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=new',
+            gone: null,
+          },
+          nextCursor: '{"customFolderOffset":1}',
+        };
+      },
+    } as unknown as LudyMailOutlookConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          outlook: outlookStub,
+          imapSmtp: {} as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    const lastCall = applyCalls[applyCalls.length - 1]!;
+    expect(lastCall.clearedDeltaFolderIds).toEqual(['gone']);
+    expect(lastCall.expectedSyncCursor).toBe('{}');
+    expect(lastCall.expectedLastSyncedAt).toBe('2026-12-30T00:00:00.000Z');
+    expect(lastCall.nextCursor).toBe('{"customFolderOffset":1}');
+    if (applyCalls.length > 1) {
+      expect(lastCall.folders.map((f) => f.providerFolderId)).toEqual(['inbox-1']);
+    }
   });
 
   it('sanitizes non-conforming inbound Message-IDs on sync & reply and tracks updated_at + created_at in AI thread digest', async () => {

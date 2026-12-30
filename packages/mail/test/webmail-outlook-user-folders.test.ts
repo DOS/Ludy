@@ -339,4 +339,49 @@ describe('Outlook sync of the user own folders (#13844)', () => {
     });
     expect(hugeBatch.folderDeltaLinks?.['huge']).toBeNull();
   });
+
+  it('rolls back an advanced folder delta link when pendingItems overflow MAX_CURSOR_BYTES (#13917)', async () => {
+    const storedLink = `${GRAPH}/cust-1/messages/delta?$deltatoken=page0`;
+    const advancedLink = `${GRAPH}/cust-1/messages/delta?$deltatoken=page1`;
+    const bigItems = Array.from({ length: 180 }, (_, idx) => ({
+      id: `m-${idx}-${'a'.repeat(300)}`,
+      conversationId: `c-${idx}-${'b'.repeat(80)}`,
+      isRead: false,
+      parentFolderId: 'cust-1',
+    }));
+    const reply = (status: number, body: unknown) => ({
+      status,
+      headers: {},
+      body: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8'),
+    });
+    const requestFn = async (url: string) => {
+      const lookup = /\/mailFolders\/([a-z]+)\?\$select=id$/.exec(url)?.[1];
+      if (lookup) {
+        const hit = [...SYSTEM].find((f) => f.wellKnown === lookup);
+        return hit ? reply(200, { id: hit.id }) : reply(404, {});
+      }
+      if (/\/me\/messages\/[^/]+\/\$value$/.test(url)) return reply(200, 'Subject: ok\r\n\r\nBody');
+      if (url.includes('/cust-1/messages/delta')) {
+        return reply(200, { value: bigItems, '@odata.deltaLink': advancedLink });
+      }
+      if (/\/mailFolders\/([^/]+)\/messages\/delta/.test(url)) {
+        const id = /\/mailFolders\/([^/]+)\/messages\/delta/.exec(url)![1]!;
+        return reply(200, { value: [], '@odata.deltaLink': `${GRAPH}/${id}/messages/delta?$deltatoken=ok` });
+      }
+      if (/\/childFolders\?/.test(url)) return reply(200, { value: [] });
+      return reply(200, {
+        value: [...SYSTEM, { id: 'cust-1', name: 'Cust 1' }].map((f) => ({
+          id: f.id,
+          displayName: f.name,
+          childFolderCount: 0,
+        })),
+      });
+    };
+    const connector = new LudyMailOutlookConnector({ clientId: 'c', clientSecret: 's', requestFn: requestFn as never });
+    const batch = await connector.syncIncremental('tok', null, {
+      maxMessages: 1,
+      folderDeltaLinks: { 'cust-1': storedLink },
+    });
+    expect(batch.folderDeltaLinks).not.toHaveProperty('cust-1');
+  });
 });

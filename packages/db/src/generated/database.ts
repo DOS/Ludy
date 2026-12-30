@@ -9838,11 +9838,11 @@ export interface MailFolderTable {
   imap_uidvalidity: string | null;
   imap_uidnext: string | null;
   imap_highestmodseq: string | null;
-  delta_link: string | null;
   unread_count: Generated<number>;
   sort_order: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  delta_link: string | null;
 }
 
 /** ludy_mail.hosted_domain */

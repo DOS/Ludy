@@ -702,6 +702,8 @@ export const zMailSyncApplyInput = z.strictObject({
     .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
   clearedDeltaFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  expectedSyncCursor: z.string().max(65536).nullable().optional(),
+  expectedLastSyncedAt: z.iso.datetime().nullable().optional(),
   nextCursor: z.string().max(65536).nullable().optional(),
   mailboxStatus: z.enum(['active', 'needs_reauth']).optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
@@ -734,6 +736,8 @@ export const zMailSyncOutlookStateInput = z.strictObject({
 export type MailSyncOutlookStateInput = z.infer<typeof zMailSyncOutlookStateInput>;
 
 export const zMailSyncOutlookStateView = z.strictObject({
+  syncCursor: z.string().max(65536).nullable(),
+  lastSyncedAt: z.iso.datetime().nullable(),
   folders: z.array(
     z.strictObject({
       providerFolderId: z.string(),

@@ -116,6 +116,13 @@ export const mailSyncOutlookState = defineQuery({
   handler: async (ctx, input): Promise<MailSyncOutlookStateView> => {
     requireSystemMailActor(ctx);
 
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['sync_cursor', 'last_synced_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst();
+
     const folders = await ctx.trx
       .selectFrom('ludy_mail.folder')
       .select(['provider_folder_id', 'delta_link'])
@@ -125,6 +132,8 @@ export const mailSyncOutlookState = defineQuery({
       .execute();
 
     return zMailSyncOutlookStateView.parse({
+      syncCursor: mailbox?.sync_cursor ?? null,
+      lastSyncedAt: mailbox?.last_synced_at ? mailbox.last_synced_at.toISOString() : null,
       folders: folders
         .filter((f): f is { provider_folder_id: string; delta_link: string } => typeof f.delta_link === 'string')
         .map((f) => ({
@@ -147,7 +156,7 @@ export const mailSyncApply = defineCommand({
 
     const mailbox = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'status', 'auto_ai_triage_enabled'])
+      .select(['id', 'status', 'auto_ai_triage_enabled', 'sync_cursor', 'last_synced_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
       .forUpdate()
@@ -168,6 +177,20 @@ export const mailSyncApply = defineCommand({
           pg_catalog.decode(${input.refreshedCredential.envelope}, 'base64'),
           ${tokenExpiresAt}::timestamptz
         )`.execute(ctx.trx);
+    }
+
+    const cursorMismatch =
+      input.expectedSyncCursor !== undefined && (mailbox.sync_cursor ?? null) !== input.expectedSyncCursor;
+    const currentLastSyncedMs = mailbox.last_synced_at ? mailbox.last_synced_at.getTime() : null;
+    const expectedLastSyncedMs = input.expectedLastSyncedAt ? Date.parse(input.expectedLastSyncedAt) : null;
+    const lastSyncedMismatch =
+      input.expectedLastSyncedAt !== undefined && currentLastSyncedMs !== expectedLastSyncedMs;
+    if (cursorMismatch || lastSyncedMismatch) {
+      ctx.audit({
+        mailboxId: mailbox.id,
+        skippedReason: 'sync_state_conflict',
+      });
+      return { mailboxId: input.mailboxId, upserted: 0, deleted: 0, flagUpdated: 0 };
     }
 
     const folderIdByProvider = new Map<string, string>();
@@ -742,15 +765,21 @@ export const mailSyncApply = defineCommand({
       input.deletedProviderMessageIds.length === 0 &&
       input.deletedProviderUids.length === 0 &&
       input.flagUpdates.length === 0 &&
+      input.clearedDeltaFolderIds.length === 0 &&
       input.nextCursor === undefined &&
       input.mailboxStatus === undefined;
+
+    // Defer last_synced_at advancement on intermediate guarded flushes so the final chunk still matches
+    // expectedLastSyncedAt and atomically advances cursor, folder delta links, and last_synced_at together.
+    const isIntermediateGuardedFlush =
+      input.expectedLastSyncedAt !== undefined && input.nextCursor === undefined && input.mailboxStatus === undefined;
 
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
         ...(input.nextCursor !== undefined ? { sync_cursor: input.nextCursor } : {}),
         ...(input.mailboxStatus !== undefined ? { status: input.mailboxStatus } : {}),
-        ...(isCredentialOnlySave ? {} : { last_synced_at: ctx.now }),
+        ...(isCredentialOnlySave || isIntermediateGuardedFlush ? {} : { last_synced_at: ctx.now }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)

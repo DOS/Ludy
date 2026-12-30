@@ -585,8 +585,12 @@ export class LudyMailOutlookConnector {
         return;
       }
       nextDeltaByFolder[folderId] = url;
-      if (perFolderMode && externalDeltaByFolder[folderId] !== url) {
-        dirtyFolderLinks[folderId] = url;
+      if (perFolderMode) {
+        if (externalDeltaByFolder[folderId] === url) {
+          delete dirtyFolderLinks[folderId];
+        } else {
+          dirtyFolderLinks[folderId] = url;
+        }
       }
     };
     const clearFolderLink = (folderId: string): void => {
