@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   MailAiDraftReplyResult,
   MailAttachmentFinderItem,
@@ -40,7 +40,7 @@ const apiMockState = vi.hoisted(() => ({
   folders: [] as MailFolderView[],
   threadListHandler: (_input: Record<string, unknown>): MailThreadListResult => ({ items: [], nextCursor: null }),
   threadGetHandler: (_threadId: string): MailThreadDetailView | null => null,
-  threadMoveHandler: (_input: Record<string, unknown>): MailThreadSummaryView => {
+  threadMoveHandler: (_input: Record<string, unknown>): MailThreadSummaryView | Promise<MailThreadSummaryView> => {
     throw new Error('threadMoveHandler not configured');
   },
   draftDiscardHandler: (_input: Record<string, unknown>): {
@@ -1817,9 +1817,9 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     });
   };
 
-  const mountRoute = async (initialSearch: Record<string, unknown> = {}) => {
+  beforeEach(() => {
     routeMockState.slug = 'acme';
-    routeMockState.search = { ...initialSearch };
+    routeMockState.search = {};
     routeMockState.navigate.mockReset();
     routeMockState.back.mockReset();
     apiMockState.threadListCalls = [];
@@ -1837,6 +1837,10 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     apiMockState.folders = FOLDERS;
     workspaceCapture.latest = null;
     mockQueryClient.clear();
+  });
+
+  const mountRoute = async (initialSearch: Record<string, unknown> = {}) => {
+    routeMockState.search = { ...initialSearch };
 
     originalMatchMedia = (globalThis as Record<string, unknown>).matchMedia;
     (globalThis as Record<string, unknown>).matchMedia = () => ({
@@ -2070,5 +2074,70 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     const afterDiscard = workspaceCapture.latest?.threads.find((item) => item.id === 't-2');
     expect(afterDiscard).toBeDefined();
     expect(afterDiscard?.folderIds).toEqual(['f-inbox']);
+  });
+
+  it('closes and drops a trashed thread even when the quick filter changes while the move is in flight', async () => {
+    let resolveMove: ((row: MailThreadSummaryView) => void) | undefined;
+    let trashed = false;
+    apiMockState.threadListHandler = () => ({ items: trashed ? [] : [T1], nextCursor: null });
+    apiMockState.threadMoveHandler = () =>
+      new Promise<MailThreadSummaryView>((resolve) => {
+        resolveMove = resolve;
+      });
+
+    const { rerender } = await mountRoute({ thread: 't-1' });
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+
+    await act(async () => {
+      workspaceCapture.latest!.onTrashThreads?.(['t-1']);
+      workspaceCapture.latest!.onQuickFilterChange?.('unread');
+    });
+    await rerender();
+    expect(routeMockState.search.filter).toBe('unread');
+    expect(routeMockState.search.thread).toBe('t-1');
+
+    const { folderIds: _ignoredFolderIds, ...movedBase } = T1;
+    await act(async () => {
+      trashed = true;
+      resolveMove!(movedBase);
+    });
+    await flush(40);
+    await rerender();
+
+    expect(routeMockState.search.thread).toBeUndefined();
+    expect(workspaceCapture.latest?.threads.find((item) => item.id === 't-1')).toBeUndefined();
+  });
+
+  it('fetches folders when archiving a paged whole-mailbox row to a lazily created Archive folder', async () => {
+    const cursor = { lastMessageAt: T1.lastMessageAt, id: T1.id };
+    apiMockState.folders = FOLDERS.filter((f) => f.kind !== 'archive');
+    apiMockState.threadListHandler = (input) =>
+      input.cursor ? { items: [T2], nextCursor: null } : { items: [T1], nextCursor: cursor };
+    apiMockState.threadMoveHandler = () => {
+      // Simulate server creating the missing Archive folder during mail.thread.move.
+      apiMockState.folders = FOLDERS;
+      const { folderIds: _ignoredFolderIds, ...movedBase } = T2;
+      return movedBase;
+    };
+
+    await mountRoute();
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+
+    await act(async () => {
+      workspaceCapture.latest!.onLoadMoreThreads?.();
+    });
+    await flush(40);
+
+    await act(async () => {
+      workspaceCapture.latest!.onArchiveThreads?.(['t-2']);
+    });
+    await flush(60);
+
+    const afterArchive = workspaceCapture.latest?.threads.find((item) => item.id === 't-2');
+    expect(afterArchive).toBeDefined();
+    expect(afterArchive?.folderIds).toEqual(['f-drafts', 'f-archive']);
   });
 });

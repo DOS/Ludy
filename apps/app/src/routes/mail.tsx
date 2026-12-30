@@ -497,6 +497,10 @@ export function MailPage() {
     chosen: chosenSearchScope,
     folderKind: activeFolder?.kind,
   });
+  const searchThreadRef = useRef(search.thread);
+  searchThreadRef.current = search.thread;
+  const searchViewRef = useRef(search.view);
+  searchViewRef.current = search.view;
   const activeFolderKind = activeFolder?.kind;
   const activeFolderKindRef = useRef(activeFolderKind);
   activeFolderKindRef.current = activeFolderKind;
@@ -1065,10 +1069,9 @@ export function MailPage() {
     }: {
       threadIds: string[];
       targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
-      requestKey?: string;
     }) =>
       Promise.allSettled(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind }))),
-    onSuccess: (results, { threadIds, targetFolderKind, requestKey }) => {
+    onSuccess: async (results, { threadIds, targetFolderKind }) => {
       // One failure must not keep the threads that did move in the list.
       const movedById = new Map<string, ContractMailThreadSummaryView>();
       results.forEach((result, index) => {
@@ -1076,35 +1079,47 @@ export function MailPage() {
           movedById.set(threadIds[index]!, result.value);
         }
       });
-      const currentSearchesMailbox = searchesMailboxRef.current;
-      const currentFolderKind = activeFolderKindRef.current;
-      const currentFolders = rawFoldersRef.current;
-      const staysInView = currentSearchesMailbox
+      const initialStaysInView = searchesMailboxRef.current
         ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
-        : currentFolderKind === targetFolderKind;
-      const sameView = requestKey === undefined || threadQueryKeyRef.current === requestKey;
-      if (sameView) {
-        setExtraThreads((prev) =>
-          reconcileMovedHeldThreads({
-            threads: prev,
-            movedById,
-            folders: currentFolders,
-            targetFolderKind,
-            staysInView,
-          }),
-        );
-        setKeptThreads((prev) =>
-          reconcileMovedHeldThreads({
-            threads: prev,
-            movedById,
-            folders: currentFolders,
-            targetFolderKind,
-            staysInView,
-          }),
-        );
+        : activeFolderKindRef.current === targetFolderKind;
+      let currentFolders = rawFoldersRef.current;
+      const mailboxId = activeMailboxIdRef.current;
+      if (initialStaysInView && mailboxId && !currentFolders.some((f) => f.kind === targetFolderKind)) {
+        // The server lazily creates a missing default target folder on move; fetch it so kept paged rows show its badge.
+        try {
+          currentFolders = await queryClient.fetchQuery({
+            ...orpc.mail.folderList.queryOptions({ input: { mailboxId } }),
+            staleTime: 0,
+          });
+        } catch {
+          // Keep currentFolders if refresh fails; invalidateMailQueries() retries below.
+        }
       }
+      const staysInView = searchesMailboxRef.current
+        ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
+        : activeFolderKindRef.current === targetFolderKind;
+      setExtraThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
+      setKeptThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
       // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one when it leaves the view.
-      if (sameView && !staysInView && search.thread && !search.view && movedById.has(search.thread)) closeOpened();
+      if (!staysInView && searchThreadRef.current && !searchViewRef.current && movedById.has(searchThreadRef.current)) {
+        closeOpened();
+      }
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
@@ -2000,8 +2015,8 @@ export function MailPage() {
   const discardDraftMutation = useMutation({
     mutationFn: async (
       target:
-        | { kind: 'saved'; messageId: string; draftVersion: number; requestKey?: string }
-        | { kind: 'composer'; sessionId: number; draft: MailComposerDraft | null; chainToken: number | null; requestKey?: string },
+        | { kind: 'saved'; messageId: string; draftVersion: number }
+        | { kind: 'composer'; sessionId: number; draft: MailComposerDraft | null; chainToken: number | null },
     ) => {
       if (target.kind === 'saved') {
         return client.mail.draftDiscard({ messageId: target.messageId, expectedDraftVersion: target.draftVersion });
@@ -2014,11 +2029,10 @@ export function MailPage() {
       ]);
       return saved ? client.mail.draftDiscard(saved) : null;
     },
-    onSuccess: (res, target) => {
+    onSuccess: (res) => {
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftDiscarded') });
-      const sameView = target.requestKey === undefined || threadQueryKeyRef.current === target.requestKey;
-      if (res && sameView) {
+      if (res) {
         const currentSearchesMailbox = searchesMailboxRef.current;
         const currentFolderKind = activeFolderKindRef.current;
         const currentFolders = rawFoldersRef.current;
@@ -2042,7 +2056,7 @@ export function MailPage() {
           }),
         );
       }
-      if (res?.threadEmptied && search.thread === res.threadId && !search.view) closeOpened();
+      if (res?.threadEmptied && searchThreadRef.current === res.threadId && !searchViewRef.current) closeOpened();
       invalidateMailQueries();
     },
     onError: (err) => {
@@ -2054,9 +2068,8 @@ export function MailPage() {
 
   const handleConfirmDiscard = () => {
     if (!pendingDiscard || discardDraftMutation.isPending) return;
-    const requestKey = threadQueryKeyRef.current;
     if (pendingDiscard.kind === 'saved') {
-      discardDraftMutation.mutate({ ...pendingDiscard, requestKey });
+      discardDraftMutation.mutate(pendingDiscard);
       return;
     }
     // Only a send of this draft blocks it, not one still running for another mailbox.
@@ -2070,7 +2083,6 @@ export function MailPage() {
       ...pendingDiscard,
       draft: latestDraftRef.current,
       chainToken: activeChainTokenRef.current,
-      requestKey,
     };
     // End the composer session first, so no autosave or upload still waiting can write the draft again.
     if (autosaveTimerRef.current) {
@@ -3861,19 +3873,19 @@ export function MailPage() {
             }}
             onRestoreThreads={(threadIds) => {
               flushComposerDraftEdits();
-              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'inbox', requestKey: threadQueryKeyRef.current });
+              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'inbox' });
             }}
             onSpamThreads={(threadIds) => {
               flushComposerDraftEdits();
-              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'spam', requestKey: threadQueryKeyRef.current });
+              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'spam' });
             }}
             onArchiveThreads={(threadIds) => {
               flushComposerDraftEdits();
-              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'archive', requestKey: threadQueryKeyRef.current });
+              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'archive' });
             }}
             onTrashThreads={(threadIds) => {
               flushComposerDraftEdits();
-              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash', requestKey: threadQueryKeyRef.current });
+              moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash' });
             }}
             onComposerDraftChange={(draft) => {
               if (draft) flushPendingUndoSend();
