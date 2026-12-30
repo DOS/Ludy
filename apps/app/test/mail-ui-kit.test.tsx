@@ -1059,7 +1059,12 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     );
     expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
 
-    // A search over the whole mailbox lists threads of any folder: the reader still follows the open one (#13965).
+    // A search over the whole mailbox lists threads of any folder, so the list offers every move (#13965).
+    await rerender(<MailWorkspace {...props} selectedFolderId="f-trash" />);
+    expect(byId('mail-thread-quick-trash-th-1')).toBeNull();
+    await rerender(<MailWorkspace {...props} selectedFolderId="f-trash" searchScope="mailbox" />);
+    expect(byId('mail-thread-quick-trash-th-1')).not.toBeNull();
+    // The reader still follows the open thread.
     await rerender(
       <MailWorkspace
         {...props}

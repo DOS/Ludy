@@ -3303,6 +3303,15 @@ export function MailPage() {
   const threadUnavailable =
     (threadDetailQuery.data === undefined && threadDetailQuery.errorUpdateCount > 0) ||
     (threadDetailQuery.data !== undefined && threadDetailQuery.data.thread.mailboxId !== activeMailboxId);
+  // A reply to the thread the list opened by default keeps that thread when a search changes the list.
+  const keepReplyThreadOpen = () => {
+    const replyThreadId =
+      composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
+    if (replyThreadId && !search.thread && !search.view && isWideMailLayout()) {
+      updateSearch({ thread: replyThreadId }, { replace: true });
+    }
+  };
+
   const pendingThreadState = !search.thread ? undefined : threadUnavailable ? 'unavailable' : 'loading';
 
   // Starts a composer session from a stored message, keeping the reply headers it was written with.
@@ -3673,16 +3682,12 @@ export function MailPage() {
             flushComposerDraftEdits();
             setSearchInput(query);
             if (!query.trim()) return;
-            // A reply to the thread opened by default keeps that thread while the results load.
-            const replyThreadId =
-              composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
-            if (replyThreadId && !search.thread && !search.view && isWideMailLayout()) {
-              updateSearch({ thread: replyThreadId }, { replace: true });
-            }
+            keepReplyThreadOpen();
           }}
           searchScope={searchScope}
           onSearchScopeChange={(scope) => {
             flushComposerDraftEdits();
+            keepReplyThreadOpen();
             setChosenSearchScope(scope);
           }}
           quickFilter={quickFilter}

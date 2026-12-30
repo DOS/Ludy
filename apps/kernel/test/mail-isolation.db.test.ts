@@ -857,6 +857,14 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(keys(inbox)).toEqual(['half', 'inbox']);
     expect(inbox.items.every((item) => item.folderIds === undefined)).toBe(true);
 
+    // A conversation we answered stays in Sent when it is moved to Trash or Spam: it still leaves the results.
+    const sent = found.items.find((item) => item.providerThreadId === 'sent')!;
+    for (const targetFolderKind of ['trash', 'spam']) {
+      await api.execute('mail.thread.move', { threadId: sent.id, targetFolderKind }, { actor: asUser(owner.id), orgId });
+      expect(keys(await list(owner.id, { folder: 'all_mail', search: 'bao gia' }))).toEqual(['archive', 'custom', 'half', 'inbox']);
+      expect(keys(await list(owner.id, { folder: 'sent', search: 'bao gia' }))).toEqual(['sent']);
+    }
+
     // The owner's private reply puts the archived conversation in Drafts too: only the owner is shown that.
     const archived = found.items.find((item) => item.providerThreadId === 'archive')!;
     await api.execute(

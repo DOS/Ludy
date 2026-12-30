@@ -67,7 +67,7 @@ const DEFAULT_LIST_LABELS: MailThreadListLabels = {
   searchScopeAria: 'Phạm vi tìm kiếm',
   searchScopeMailbox: 'Cả hộp thư',
   searchScopeMailboxNote: 'Không gồm thư mục thư rác và thùng rác.',
-  searchScopeFolderEmpty: 'Chỉ tìm trong thư mục này. Bấm Cả hộp thư để tìm ở mọi thư mục.',
+  searchScopeFolderEmpty: 'Chỉ tìm trong thư mục này. Bấm Cả hộp thư để tìm ở các thư mục khác.',
 };
 
 export interface MailThreadListProps {

@@ -666,7 +666,8 @@ export const mailThreadList = defineQuery({
             AND m.status = 'draft'
         )`);
       } else if (input.folder === 'all_mail') {
-        // A thread also kept outside Spam and Trash is listed: one deleted email must not hide the rest (#13965).
+        // One deleted email must not hide a conversation still kept in another folder. Sent and Drafts do not count as
+        // such a folder: moving a conversation to Spam or Trash leaves those placements in place (#13965).
         q = q.where(sql<boolean>`EXISTS (
           SELECT 1
           FROM ludy_mail.thread_folder tf
@@ -679,6 +680,21 @@ export const mailThreadList = defineQuery({
             AND tf.thread_id = t.id
             AND f.kind NOT IN ('spam', 'trash')
             AND ${placementVisible}
+            AND (
+              f.kind NOT IN ('sent', 'drafts')
+              OR NOT EXISTS (
+                SELECT 1
+                FROM ludy_mail.thread_folder gone
+                JOIN ludy_mail.folder gone_folder
+                  ON gone_folder.org_id = gone.org_id
+                 AND gone_folder.mailbox_id = gone.mailbox_id
+                 AND gone_folder.id = gone.folder_id
+                WHERE gone.org_id = t.org_id
+                  AND gone.mailbox_id = t.mailbox_id
+                  AND gone.thread_id = t.id
+                  AND gone_folder.kind IN ('spam', 'trash')
+              )
+            )
         )`);
       } else {
         const folderKind: MailFolderKind = input.folder;

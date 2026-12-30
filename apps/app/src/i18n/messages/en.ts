@@ -86132,7 +86132,7 @@ export const en = {
     searchScopeAria: 'Search in',
     searchScopeMailbox: 'Whole mailbox',
     searchScopeMailboxNote: 'Spam and Trash are not included.',
-    searchScopeFolderEmpty: 'Only this folder was searched. Choose Whole mailbox to search every folder.',
+    searchScopeFolderEmpty: 'Only this folder was searched. Choose Whole mailbox to search the other folders.',
     expandAllMessages: 'Expand all',
     collapseAllMessages: 'Collapse all',
     threadMessagesCount: '{count, number} messages',
