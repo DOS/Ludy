@@ -646,20 +646,24 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
   const SHARE = 'button[data-testid="mail-composer-share-btn"]';
 
   it('shares a draft and lets its author take it back', async () => {
-    const onDraftChange = vi.fn();
+    const onSaveDraft = vi.fn();
     const container = await render(
-      <MailComposer initialDraft={SAMPLE_DRAFT} shareable onSend={() => undefined} onDraftChange={onDraftChange} />,
+      <MailComposer initialDraft={SAMPLE_DRAFT} shareable onSend={() => undefined} onSaveDraft={onSaveDraft} />,
     );
+    const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
 
     await act(async () => {
       clickNode(container.querySelector(SHARE)!);
     });
-    expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
+    // Saved at once, and not reported as shared before the server confirms it.
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
+    expect(badge()).toBe('Chưa lưu quyền xem');
 
     await act(async () => {
       clickNode(container.querySelector(SHARE)!);
     });
-    expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    expect(badge()).toBe('Nháp riêng tư');
   });
 
   it('offers no take-back on a colleague draft and no control outside a shared mailbox', async () => {

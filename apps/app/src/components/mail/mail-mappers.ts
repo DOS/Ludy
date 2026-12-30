@@ -566,6 +566,7 @@ export function mapFailedMessageToComposer(msg: ContractMailMessageView, resetNo
     draftId: null,
     draftVersion: 1,
     draftContentHash: '',
+    authorUserId: undefined,
     visibility: 'author_only',
   };
 }
@@ -606,7 +607,6 @@ export function mergeComposerFieldChange(
       threadId: prev.threadId ?? nextDraft.threadId ?? null,
       draftVersion: prev.draftVersion,
       draftContentHash: prev.draftContentHash,
-      visibility: prev.visibility,
       attachments: prev.attachments,
       cautionNote: nextDraft.cautionNote ?? prev.cautionNote ?? null,
     };

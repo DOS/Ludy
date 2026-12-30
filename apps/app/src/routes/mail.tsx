@@ -126,6 +126,7 @@ import type {
   MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
+  MailDraftVisibility,
   MailComposerSendPayload,
   MailDraftConflict,
   MailQuickFilter,
@@ -241,6 +242,10 @@ export function MailPage() {
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [remoteImagesMap, setRemoteImagesMap] = useState<Record<string, boolean>>({});
   const [composerDraft, setComposerDraft] = useState<MailComposerDraft | null>(null);
+  const [savedDraftVisibility, setSavedDraftVisibility] = useState<{
+    draftId: string;
+    visibility: MailDraftVisibility;
+  } | null>(null);
   const [restoredDraftNonce, setRestoredDraftNonce] = useState<number | null>(null);
   const [composerConflict, setComposerConflict] = useState<MailDraftConflict | null>(null);
   const [pendingSend, setPendingSend] = useState<{
@@ -1478,6 +1483,7 @@ export function MailPage() {
       }
     },
     onSuccess: (res, vars) => {
+      setSavedDraftVisibility({ draftId: res.message.id, visibility: res.draftVisibility });
       if (vars.parkedOrigin) {
         const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
         if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
@@ -2211,6 +2217,7 @@ export function MailPage() {
         current.signatureId,
         nextSessionId,
       );
+      setSavedDraftVisibility(null);
       setComposerDraft(next);
       latestDraftRef.current = next;
       activeDraftTokenRef.current = null;
@@ -3584,6 +3591,7 @@ export function MailPage() {
           contactSuggestions={contactSuggestions}
           composerDraft={composerDraft}
           currentUserId={currentUserId}
+          savedDraftVisibility={savedDraftVisibility}
           restoredDraftNonce={restoredDraftNonce}
           composerConflict={composerConflict}
           composerSending={sendMessageMutation.isPending}
@@ -3760,6 +3768,8 @@ export function MailPage() {
           }}
           onComposerDraftChange={(draft) => {
             if (draft) flushPendingUndoSend();
+            // A newly loaded draft states its own visibility (#13987).
+            setSavedDraftVisibility(null);
             if (autosaveTimerRef.current) {
               clearTimeout(autosaveTimerRef.current);
               autosaveTimerRef.current = null;

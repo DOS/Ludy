@@ -60,6 +60,7 @@ import type {
   MailComposerSendPayload,
   MailDraftConflict,
   MailSignatureOption,
+  MailDraftVisibility,
 } from './types.ts';
 
 export interface MailComposerLabels {
@@ -124,6 +125,8 @@ export interface MailComposerProps {
   /** The draft is in a shared mailbox the person can send from, so it can be shared with its members (#13987). */
   shareable?: boolean | undefined;
   currentUserId?: string | null | undefined;
+  /** The visibility the server last confirmed for a draft, after a save made here. */
+  savedVisibility?: { draftId: string; visibility: MailDraftVisibility } | null | undefined;
   attachmentSlot?: ReactNode | undefined;
   labels?: Partial<MailComposerLabels> | undefined;
   onSend: (payload: MailComposerSendPayload) => void;
@@ -363,6 +366,7 @@ export function MailComposer({
   readOnly = false,
   shareable = false,
   currentUserId = null,
+  savedVisibility = null,
   attachmentSlot,
   labels,
   onSend,
@@ -392,6 +396,11 @@ export function MailComposer({
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [visibility, setVisibility] = useState(initialDraft.visibility);
+  const [openedVisibility] = useState(initialDraft.visibility);
+  // Until the server confirms a change, others may still see (or not yet see) the draft.
+  const confirmedVisibility =
+    savedVisibility && savedVisibility.draftId === initialDraft.draftId ? savedVisibility.visibility : openedVisibility;
+  const visibilityPending = visibility !== confirmedVisibility;
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -572,7 +581,7 @@ export function MailComposer({
     }
   };
 
-  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict;
+  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict && !visibilityPending;
 
   useEffect(() => {
     if (!canDropAttachments && isDraggingFiles) {
@@ -872,7 +881,7 @@ export function MailComposer({
           <h2 className="text-sm font-semibold text-foreground">{MODE_TITLES[initialDraft.mode]}</h2>
           <span role="status">
             <Badge variant="outline" data-testid="mail-composer-visibility-badge">
-              {visibility === 'shared' ? 'Nháp chung' : 'Nháp riêng tư'}
+              {visibilityPending ? 'Chưa lưu quyền xem' : visibility === 'shared' ? 'Nháp chung' : 'Nháp riêng tư'}
             </Badge>
           </span>
           {shareable && !readOnly && (visibility === 'author_only' || canUnshare) && (
@@ -880,9 +889,13 @@ export function MailComposer({
               type="button"
               size="xs"
               variant="ghost"
-              className="min-h-11 sm:min-h-0"
               disabled={sending || Boolean(conflict)}
-              onClick={() => setVisibility(visibility === 'shared' ? 'author_only' : 'shared')}
+              onClick={() => {
+                const next = visibility === 'shared' ? 'author_only' : 'shared';
+                setVisibility(next);
+                // Saved at once: closing the composer drops a pending autosave.
+                onSaveDraft?.({ ...currentDraftState(), visibility: next });
+              }}
               data-testid="mail-composer-share-btn"
             >
               {visibility === 'shared' ? 'Đặt lại riêng tư' : 'Chia sẻ nháp'}
@@ -941,7 +954,7 @@ export function MailComposer({
         >
           <Badge variant="proposal">Gợi ý AI</Badge>
           <span>
-            Bản nháp do AI đề xuất (chỉ mình bạn thấy). Hãy kiểm tra kỹ nội dung và người nhận trước khi bấm Gửi email.
+            Bản nháp do AI đề xuất{visibility === 'author_only' && !visibilityPending ? ' (chỉ mình bạn thấy)' : ''}. Hãy kiểm tra kỹ nội dung và người nhận trước khi bấm Gửi email.
             {initialDraft.cautionNote ? ` (${initialDraft.cautionNote})` : ''}
           </span>
         </div>
@@ -1345,7 +1358,7 @@ export function MailComposer({
               type="button"
               size="sm"
               variant="outline"
-              disabled={readOnly || sending}
+              disabled={readOnly || sending || visibilityPending}
               onClick={onAttachFiles}
               data-testid="mail-composer-attach-btn"
             >

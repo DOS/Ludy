@@ -44,6 +44,7 @@ import type {
   MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
+  MailDraftVisibility,
   MailComposerMode,
   MailComposerSendPayload,
   MailDraftConflict,
@@ -117,6 +118,7 @@ export interface MailThreadReaderProps {
   onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
   shareable?: boolean | undefined;
   currentUserId?: string | null | undefined;
+  savedDraftVisibility?: { draftId: string; visibility: MailDraftVisibility } | null | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
@@ -185,6 +187,7 @@ export function MailThreadReader({
   onDraftChange,
   shareable,
   currentUserId,
+  savedDraftVisibility,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
@@ -850,7 +853,7 @@ export function MailThreadReader({
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="proposal">Bản nháp gợi ý AI</Badge>
               <span className="text-xs text-foreground">
-                Có sẵn bản nháp trả lời riêng tư để bạn xem, chỉnh sửa và tự bấm Gửi email.
+                Có sẵn bản nháp trả lời{thread.aiReplyDraft.visibility === 'author_only' ? ' riêng tư' : ''} để bạn xem, chỉnh sửa và tự bấm Gửi email.
               </span>
             </div>
             {onOpenAiDraft && (
@@ -1030,6 +1033,7 @@ export function MailThreadReader({
               readOnly={!canSend}
               shareable={shareable}
               currentUserId={currentUserId}
+              savedVisibility={savedDraftVisibility}
               attachmentSlot={attachmentSlot}
               labels={composerLabels}
               onSend={onSendEmail}
