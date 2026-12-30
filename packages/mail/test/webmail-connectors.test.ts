@@ -375,6 +375,209 @@ describe('@ludy/mail webmail connectors', () => {
     expect(drained.nextCursor).toBe('201');
   });
 
+  it('orders Gmail system folders ahead of custom labels, includes 14d Spam/Trash on new initial syncs, preserves legacy pageTokens, and clears removedLabels on 404 reset (#13995)', async () => {
+    const rawMsg = (subject: string) =>
+      Buffer.from(`From: customer@example.com\r\nTo: owner@example.com\r\nSubject: ${subject}\r\n\r\nBody`, 'utf8').toString('base64url');
+    const seenUrls: string[] = [];
+    let historyPage = 0;
+
+    const mockRequest = async (url: string) => {
+      seenUrls.push(url);
+      if (url.endsWith('/labels')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              labels: [
+                { id: 'INBOX', name: 'INBOX', type: 'system' },
+                { id: 'SENT', name: 'SENT', type: 'system' },
+                { id: 'SPAM', name: 'SPAM', type: 'system' },
+                { id: 'TRASH', name: 'TRASH', type: 'system' },
+                { id: 'Label_1', name: 'VIP', type: 'user' },
+                { id: 'Label_2', name: 'Urgent', type: 'user' },
+              ],
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.endsWith('/profile')) {
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ historyId: '500' }), 'utf8') };
+      }
+      if (url.includes('/messages?')) {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('pageToken') === 'legacy-page-2') {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from(JSON.stringify({ messages: [{ id: 'msg-legacy-2' }] }), 'utf8'),
+          };
+        }
+        if (parsed.searchParams.get('pageToken') === 'spam-page-2') {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from(JSON.stringify({ messages: [{ id: 'msg-trash-1' }] }), 'utf8'),
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              messages: [{ id: 'msg-labelled-inbox' }, { id: 'msg-spam-1' }],
+              nextPageToken: 'spam-page-2',
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('/history?')) {
+        historyPage += 1;
+        if (historyPage === 1) {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from(
+              JSON.stringify({
+                historyId: '600',
+                nextPageToken: 'hist-p2',
+                history: [
+                  {
+                    labelsRemoved: [{ message: { id: 'msg-stale-removed' }, labelIds: ['Label_1'] }],
+                  },
+                ],
+              }),
+              'utf8',
+            ),
+          };
+        }
+        return { status: 404, headers: {}, body: Buffer.from('{}', 'utf8') };
+      }
+      if (url.includes('/msg-labelled-inbox?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'msg-labelled-inbox',
+              threadId: 'thr-1',
+              labelIds: ['Label_2', 'SENT', 'INBOX', 'Label_1', 'INBOX', 'UNREAD'],
+              internalDate: '1700000000000',
+              raw: rawMsg('Labelled Inbox'),
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('/msg-spam-1?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'msg-spam-1',
+              threadId: 'thr-spam',
+              labelIds: ['Label_1', 'SPAM'],
+              internalDate: '1700000001000',
+              raw: rawMsg('Spam Email'),
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('/msg-trash-1?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'msg-trash-1',
+              threadId: 'thr-trash',
+              labelIds: ['Label_1', 'SENT', 'TRASH'],
+              internalDate: '1700000002000',
+              raw: rawMsg('Trash Email'),
+            }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('/msg-legacy-2?')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'msg-legacy-2',
+              threadId: 'thr-legacy',
+              labelIds: ['Label_1', 'INBOX'],
+              internalDate: '1700000003000',
+              raw: rawMsg('Legacy Page 2'),
+            }),
+            'utf8',
+          ),
+        };
+      }
+      throw new Error(`unexpected gmail url ${url}`);
+    };
+
+    const gmail = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: mockRequest as never });
+
+    // 1) New initial read sets includeSpamTrash=true with 14d query, orders system folders first, and persists flag in cursor.
+    const pass1 = await gmail.syncIncremental('access-tok', null, { maxMessages: 1 });
+    const firstListUrl = new URL(seenUrls.find((u) => u.includes('/messages?'))!);
+    expect(firstListUrl.searchParams.get('includeSpamTrash')).toBe('true');
+    expect(firstListUrl.searchParams.get('q')).toBe('newer_than:14d -in:drafts');
+    expect(pass1.upserts[0]?.providerFolderIds).toEqual(['INBOX', 'SENT', 'Label_2', 'Label_1']);
+    const cursor1 = JSON.parse(pass1.nextCursor ?? '{}') as Record<string, unknown>;
+    expect(cursor1).toMatchObject({
+      mode: 'initial',
+      historyId: '500',
+      pendingIds: ['msg-spam-1'],
+      listPageToken: 'spam-page-2',
+      includeSpamTrash: true,
+    });
+
+    // 2) Draining pendingIds keeps includeSpamTrash=true in the resumed listPageToken cursor.
+    // Spam drops custom label folders so labelled spam stays out of All mail and label views.
+    const pass2 = await gmail.syncIncremental('access-tok', pass1.nextCursor, { maxMessages: 1 });
+    expect(pass2.upserts[0]?.providerFolderIds).toEqual(['SPAM']);
+    expect(JSON.parse(pass2.nextCursor ?? '{}')).toEqual({
+      mode: 'initial',
+      historyId: '500',
+      listPageToken: 'spam-page-2',
+      includeSpamTrash: true,
+    });
+
+    // 3) Next initial page keeps includeSpamTrash=true, ranks TRASH ahead of SENT, and omits custom labels.
+    seenUrls.length = 0;
+    const pass3 = await gmail.syncIncremental('access-tok', pass2.nextCursor, { maxMessages: 10 });
+    const page2Url = new URL(seenUrls.find((u) => u.includes('/messages?'))!);
+    expect(page2Url.searchParams.get('includeSpamTrash')).toBe('true');
+    expect(page2Url.searchParams.get('pageToken')).toBe('spam-page-2');
+    expect(pass3.upserts[0]?.providerFolderIds).toEqual(['TRASH', 'SENT']);
+    expect(pass3.nextCursor).toBe('500');
+
+    // 4) Legacy in-flight initial read (no includeSpamTrash flag) finishes without changing includeSpamTrash mid-pagination.
+    seenUrls.length = 0;
+    const legacyCursor = JSON.stringify({ mode: 'initial', historyId: '400', listPageToken: 'legacy-page-2' });
+    const legacyPass = await gmail.syncIncremental('access-tok', legacyCursor, { maxMessages: 10 });
+    const legacyUrl = new URL(seenUrls.find((u) => u.includes('/messages?'))!);
+    expect(legacyUrl.searchParams.has('includeSpamTrash')).toBe(false);
+    expect(legacyUrl.searchParams.get('pageToken')).toBe('legacy-page-2');
+    expect(legacyPass.upserts[0]?.providerFolderIds).toEqual(['INBOX', 'Label_1']);
+    expect(legacyPass.nextCursor).toBe('400');
+
+    // 5) History 404 mid-pagination triggers full re-sync, clears removedLabels, and sets includeSpamTrash=true.
+    seenUrls.length = 0;
+    const resetPass = await gmail.syncIncremental('access-tok', '450', { maxMessages: 10 });
+    const resetListUrl = new URL(seenUrls.find((u) => u.includes('/messages?'))!);
+    expect(resetListUrl.searchParams.get('includeSpamTrash')).toBe('true');
+    expect(resetPass.flagUpdates).toEqual([]);
+    expect(seenUrls.some((u) => u.includes('msg-stale-removed'))).toBe(false);
+  });
+
   it('bounds IMAP UID SEARCH across >13k-UID folders without overflowing the 65,536-byte line buffer and enforces maxRawBytes (#13572)', async () => {
     // Case 1: 15,000-message folder with EXISTS + UIDNEXT -> uses immutable UID ranges (UID 1:4000 .. UID 12001:15000).
     const TOTAL_UIDS = 15_000;

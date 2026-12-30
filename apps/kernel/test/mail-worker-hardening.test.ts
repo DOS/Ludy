@@ -31,6 +31,7 @@ import {
 } from '@ludy/mail';
 import {
   digestVisibleMessages,
+  resolveRemovedFolderIds,
   sanitizeInboundThreadingHeader,
   sanitizeThreadingHeader,
   type DigestMessageRow,
@@ -2472,5 +2473,15 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       v: 1,
       flagOffsets: { INBOX: 0, Sent: 0, Archive: 0 },
     });
+  });
+
+  it('omits unmapped provider folder ids when resolving removed Gmail label folders (#13995)', () => {
+    const folderIdByProvider = new Map<string, string>([
+      ['Label_1', 'folder-vip'],
+      ['Label_2', 'folder-urgent'],
+    ]);
+    const removed = resolveRemovedFolderIds(['Label_1', 'Label_missing', 'Label_2', 'Label_missing'], folderIdByProvider);
+    expect([...removed]).toEqual(['folder-vip', 'folder-urgent']);
+    expect(removed.has(undefined as unknown as string)).toBe(false);
   });
 });

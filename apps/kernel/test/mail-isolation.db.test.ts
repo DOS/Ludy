@@ -1012,6 +1012,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
           mailboxId: mailbox.id,
           folders: [
             { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+            { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
             { providerFolderId: 'Label_1', name: customerLabel, kind: 'custom', sortOrder: 100 },
             { providerFolderId: 'Label_2', name: 'Gấp', kind: 'custom', sortOrder: 101 },
           ],
@@ -1053,6 +1054,25 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
     await update('a-1', ['INBOX', 'Label_1'], ['Label_2']);
     expect(await labelsOf()).toEqual(['Khách quen']);
+
+    // Trashing both messages drops custom label placements so the thread leaves All mail and its label folder,
+    // and restoring one brings the label back (#13995).
+    const folders = await api.query<MailFolderView[]>('mail.folder.list', { mailboxId: mailbox.id }, actor);
+    const label1FolderId = folders.find((f) => f.name === 'Khách quen')!.id;
+    await update('a-1', ['TRASH'], ['INBOX']);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(true);
+    await update('a-2', ['TRASH'], ['INBOX']);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(false);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(false);
+    expect((await list({ folder: 'trash' })).has('labelled')).toBe(true);
+    await update('a-1', ['INBOX', 'Label_1'], ['TRASH']);
+    expect((await list({ folder: 'all_mail' })).get('labelled')!.labels).toEqual(['Khách quen']);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(true);
+
+    // Full re-sync upsert moving the last non-trash message to Trash also drops stale custom label placements (#13995).
+    await sync('Khách quen', [mail('a-1', 'labelled', ['TRASH'])]);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(false);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(false);
 
     // Elsewhere a custom folder is a folder, not a label.
     await setProvider('outlook');

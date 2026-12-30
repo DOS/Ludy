@@ -38,6 +38,16 @@ const GMAIL_SYSTEM_FOLDER_MAP: Readonly<Record<string, { kind: WebmailFolderKind
   TRASH: { kind: 'trash', name: 'Trash', sortOrder: 60 },
 };
 
+// Primary folder priority is distinct from sidebar sortOrder: Gmail keeps SENT (and sometimes other labels)
+// on trashed or spam messages, so TRASH/SPAM must rank first or sibling flag updates drop the Trash/Spam placement.
+const GMAIL_PRIMARY_FOLDER_PRIORITY: Readonly<Record<string, number>> = {
+  TRASH: 10,
+  SPAM: 20,
+  INBOX: 30,
+  SENT: 40,
+  DRAFT: 50,
+};
+
 const GMAIL_IGNORED_LABELS = new Set([
   'CHAT',
   'UNREAD',
@@ -327,16 +337,26 @@ export class LudyMailGmailConnector {
   }
 
   private mapGmailFolders(labelIds: readonly string[]): string[] {
-    const folderIds: string[] = [];
+    // List system folders first (with TRASH/SPAM ahead of INBOX/SENT) so a message's primary folder_id
+    // is never a custom label when a system folder is present, and trashed sent mail keeps Trash (#13995).
+    const systemIds: string[] = [];
+    const customIds: string[] = [];
     for (const id of labelIds) {
       if (GMAIL_SYSTEM_FOLDER_MAP[id]) {
-        folderIds.push(id);
+        systemIds.push(id);
       } else if (!GMAIL_IGNORED_LABELS.has(id)) {
-        folderIds.push(id);
+        customIds.push(id);
       }
     }
+    const uniqueSystem = [...new Set(systemIds)].sort(
+      (a, b) => (GMAIL_PRIMARY_FOLDER_PRIORITY[a] ?? 99) - (GMAIL_PRIMARY_FOLDER_PRIORITY[b] ?? 99),
+    );
+    const inSpamOrTrash = uniqueSystem.includes('SPAM') || uniqueSystem.includes('TRASH');
+    // Omit custom labels while a message is in Spam or Trash so labelled spam/deleted mail does not
+    // appear in All mail or label folders; Gmail keeps them and restores them when moved back.
+    const folderIds = inSpamOrTrash ? uniqueSystem : [...uniqueSystem, ...new Set(customIds)];
     if (folderIds.length === 0) folderIds.push('ARCHIVE');
-    return [...new Set(folderIds)];
+    return folderIds;
   }
 
   private async getMessageRaw(accessToken: string, providerMessageId: string): Promise<WebmailSyncedRawMessage | null> {
@@ -447,6 +467,7 @@ export class LudyMailGmailConnector {
       pendingIds?: string[];
       pageToken?: string;
       listPageToken?: string;
+      includeSpamTrash?: boolean;
       targetHistoryId?: string;
     }
 
@@ -464,6 +485,7 @@ export class LudyMailGmailConnector {
               ...(Array.isArray(obj.pendingIds) ? { pendingIds: obj.pendingIds.filter((x): x is string => typeof x === 'string') } : {}),
               ...(typeof obj.pageToken === 'string' && obj.pageToken.length > 0 ? { pageToken: obj.pageToken } : {}),
               ...(typeof obj.listPageToken === 'string' && obj.listPageToken.length > 0 ? { listPageToken: obj.listPageToken } : {}),
+              ...(obj.mode === 'initial' && obj.includeSpamTrash === true ? { includeSpamTrash: true } : {}),
               ...(typeof obj.targetHistoryId === 'string' && /^\d+$/.test(obj.targetHistoryId) ? { targetHistoryId: obj.targetHistoryId } : {}),
             };
           }
@@ -504,6 +526,7 @@ export class LudyMailGmailConnector {
           pendingIds: remainingIds,
           ...(parsedCursor.pageToken ? { pageToken: parsedCursor.pageToken } : {}),
           ...(parsedCursor.listPageToken ? { listPageToken: parsedCursor.listPageToken } : {}),
+          ...(parsedCursor.mode === 'initial' && parsedCursor.includeSpamTrash ? { includeSpamTrash: true } : {}),
           ...(parsedCursor.targetHistoryId ? { targetHistoryId: parsedCursor.targetHistoryId } : {}),
         });
       } else if (parsedCursor.mode === 'initial' && parsedCursor.listPageToken) {
@@ -511,6 +534,7 @@ export class LudyMailGmailConnector {
           mode: 'initial' as const,
           historyId: parsedCursor.historyId,
           listPageToken: parsedCursor.listPageToken,
+          ...(parsedCursor.includeSpamTrash ? { includeSpamTrash: true } : {}),
         });
       } else if (parsedCursor.pageToken) {
         resumedCursor = JSON.stringify({
@@ -538,6 +562,7 @@ export class LudyMailGmailConnector {
     let latestHistoryId: string | null = parsedCursor?.targetHistoryId ?? null;
     let remainingPageToken: string | undefined;
     let remainingListPageToken: string | undefined;
+    let includeSpamTrashInInitialList = false;
     let needsFullSync = !parsedCursor || parsedCursor.mode === 'initial';
 
     if (!needsFullSync && parsedCursor) {
@@ -636,6 +661,7 @@ export class LudyMailGmailConnector {
       addedIds.clear();
       deletedIds.clear();
       labelChangedIds.clear();
+      removedLabels.clear();
       flagUpdatesMap.clear();
       remainingPageToken = undefined;
 
@@ -661,10 +687,22 @@ export class LudyMailGmailConnector {
       }
       latestHistoryId = baselineHistoryId;
 
+      // Include the last 14 days of Spam and Trash on new initial reads (and 404 full re-syncs).
+      // If an older initial read without includeSpamTrash is already mid-pagination, keep the same
+      // query parameter so its saved pageToken finishes cleanly without changing pagination (#13995).
+      const isLegacyInitialResume =
+        parsedCursor?.mode === 'initial' &&
+        Boolean(parsedCursor.listPageToken) &&
+        parsedCursor.includeSpamTrash !== true;
+      includeSpamTrashInInitialList = !isLegacyInitialResume;
+
       const listParams = new URLSearchParams({
         maxResults: String(maxMessages),
         q: 'newer_than:14d -in:drafts',
       });
+      if (includeSpamTrashInInitialList) {
+        listParams.set('includeSpamTrash', 'true');
+      }
       if (parsedCursor?.mode === 'initial' && parsedCursor.listPageToken) {
         listParams.set('pageToken', parsedCursor.listPageToken);
       }
@@ -746,6 +784,7 @@ export class LudyMailGmailConnector {
         historyId: latestHistoryId,
         ...(overflowIds.length > 0 ? { pendingIds: overflowIds } : {}),
         ...(remainingListPageToken ? { listPageToken: remainingListPageToken } : {}),
+        ...(includeSpamTrashInInitialList ? { includeSpamTrash: true } : {}),
       };
       const serialized = JSON.stringify(structured);
       finalCursor = serialized.length <= MAX_CURSOR_BYTES ? serialized : cursor;
