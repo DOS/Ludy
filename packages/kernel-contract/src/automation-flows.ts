@@ -2,6 +2,11 @@
 // Contracts, schemas, registries, and oRPC definitions for Ludy Flows (#13408, Refs #13365, docs/plan/ludy-flows.md).
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import {
+  HR_JOURNEY_KINDS,
+  HR_JOURNEY_MILESTONES,
+  HR_JOURNEY_OWNER_ROLES,
+} from './hr-journey.ts';
 import { zId } from './schemas.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
@@ -85,6 +90,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.tax_deadline.approaching',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
+  'hr.journey.overdue',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -645,6 +651,36 @@ export const zHrFlowLifecycleCandidate = z.strictObject({
   art20CapReached: z.boolean(),
 });
 export type HrFlowLifecycleCandidate = z.infer<typeof zHrFlowLifecycleCandidate>;
+
+export const HR_JOURNEY_OVERDUE_BUCKETS = ['d1', 'd7', 'd14'] as const;
+export type HrJourneyOverdueBucket = (typeof HR_JOURNEY_OVERDUE_BUCKETS)[number];
+
+export const zHrFlowOverdueJourneyCandidatesInput = z.strictObject({
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  legalEntityId: zId.nullable().optional(),
+  minDaysOverdue: z.number().int().min(1).max(89).default(1),
+  journeyKind: z.enum(HR_JOURNEY_KINDS).nullable().optional(),
+  journeyItemId: zId.nullable().optional(),
+  excludeRunKeys: z.array(z.string().max(180)).max(2000).optional(),
+  afterDueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  afterItemId: zId.nullable().optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+export type HrFlowOverdueJourneyCandidatesInput = z.input<typeof zHrFlowOverdueJourneyCandidatesInput>;
+
+// Strictly non-PII candidate projection for Ludy Flows hr.journey.overdue trigger (#14048).
+// Contains non-sensitive item metadata ONLY (zero title, description, employeeId, names, salary, CCCD, or BHXH).
+export const zHrFlowOverdueJourneyCandidate = z.strictObject({
+  journeyItemId: zId,
+  legalEntityId: zId,
+  journeyKind: z.enum(HR_JOURNEY_KINDS),
+  milestone: z.enum(HR_JOURNEY_MILESTONES),
+  ownerRole: z.enum(HR_JOURNEY_OWNER_ROLES),
+  dueOn: z.string(),
+  daysOverdue: z.number().int().min(1),
+  bucket: z.enum(HR_JOURNEY_OVERDUE_BUCKETS),
+});
+export type HrFlowOverdueJourneyCandidate = z.infer<typeof zHrFlowOverdueJourneyCandidate>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 

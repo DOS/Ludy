@@ -1333,6 +1333,7 @@ export const en = {
       hr_payslip_published: 'Payslips published',
       hr_probation_ending_soon: 'Probation ending soon (scheduled)',
       hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
+      hr_journey_overdue: 'Onboarding/exit journey step overdue (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       social_variant_outperforming: 'Social post outperforming',
       schedule_cron: 'Recurring schedule',
@@ -66635,6 +66636,7 @@ export const en = {
       },
       flow: {
         lifecycle_candidates: 'List non-PII probation and fixed-term contract candidates for Ludy Flows',
+        overdue_journey_candidates: 'List non-PII overdue onboarding and disclosed exit journey candidates for Ludy Flows',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',

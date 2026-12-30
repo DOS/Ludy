@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (29 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (30 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1398,6 +1398,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát công nợ TK 331 {{trigger.payableOverdue.bucketLabel}}',
           description:
             '{{steps.summarize_payable_overdue.summary}}\nMở Ludy Tài chính để đối chiếu hóa đơn mua hàng, kiểm tra hạn thanh toán và lập lịch thanh toán nhà cung cấp chờ phê duyệt. Hệ thống không tự động tạo lệnh chi hay chuyển tiền.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_journey_overdue_followup',
+    titleVi: 'Bước hội nhập/nghỉ việc quá hạn -> Tạo việc & nhắc nội bộ',
+    titleEn: 'Overdue onboarding/exit journey step -> Follow-up task & link-only notice',
+    descriptionVi:
+      'Định kỳ quét các bước hội nhập (ngày 1/30/60/90) hoặc nghỉ việc đã công bố bị quá hạn (mốc 1/7/14 ngày). Tự động loại trừ mục nhạy cảm, nhân sự đã xóa và nghỉ việc chưa công bố (#13735); tạo đầu việc nhắc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI và không tự chấm dứt hợp đồng.',
+    descriptionEn:
+      'Periodically scans overdue onboarding (day 1/30/60/90) or disclosed exit journey steps (1/7/14-day buckets). Strictly excludes sensitive items, erased employees, and undisclosed exits (#13735); creates a content-free R1 internal review task and dispatches a link-only notice. Zero AI calls and zero auto-termination.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.journey.overdue',
+    triggerConfig: { minDaysOverdue: 1 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_journey_followup_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra bước hành trình nhân sự quá hạn',
+          description:
+            'Có bước checklist hội nhập hoặc nghỉ việc đã quá hạn cần rà soát. Mở Ludy Nhân sự để kiểm tra chi tiết và cập nhật tiến độ. Thông báo này không chứa tên nhân viên, tiêu đề mục, nội dung nhạy cảm hay mã hồ sơ; không tự động chấm dứt hợp đồng.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

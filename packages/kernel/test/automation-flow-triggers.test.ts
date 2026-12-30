@@ -1112,3 +1112,93 @@ describe('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
     expect(evalEnv([])).toBe(false);
   });
 });
+
+describe('Wave 42-5 PDPL-safe hr.journey.overdue trigger and template (#14048)', () => {
+  const ITEM_ID = '00000000-0000-4000-8000-000000000601';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000602';
+  const EMP_ID = '00000000-0000-4000-8000-000000000603';
+
+  it('marks hr.journey.overdue confidential with strictly non-PII filter fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.journey.overdue'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'journey.bucket',
+      'journey.daysOverdue',
+      'journey.journeyItemId',
+      'journey.journeyKind',
+      'journey.legalEntityId',
+      'journey.milestone',
+      'journey.ownerRole',
+    ]);
+  });
+
+  it('normalizes hr.journey.overdue (camelCase & snake_case) while stripping titles, descriptions, employeeId, and PII', () => {
+    const res = normalizeTriggerEvent('hr.journey.overdue', {
+      journey_item_id: ITEM_ID,
+      legal_entity_id: ENTITY_ID,
+      journey_kind: 'onboarding',
+      milestone: 'day_30',
+      owner_role: 'it',
+      due_on: '2026-12-20',
+      days_overdue: 10,
+      bucket: 'd7',
+      employeeId: EMP_ID,
+      title: 'Secret Laptop Provisioning',
+      description: 'Sensitive employee note',
+      displayName: 'Nguyen Van Secret',
+      baseWage: '50000000',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.journey.overdue',
+      recordId: ITEM_ID,
+      ids: { journeyItemId: ITEM_ID, legalEntityId: ENTITY_ID },
+      scalars: {
+        journeyKind: 'onboarding',
+        milestone: 'day_30',
+        ownerRole: 'it',
+        dueOn: '2026-12-20',
+        daysOverdue: 10,
+        bucket: 'd7',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain(EMP_ID);
+    expect(serialized).not.toContain('Secret Laptop Provisioning');
+    expect(serialized).not.toContain('Sensitive employee note');
+    expect(serialized).not.toContain('Nguyen Van Secret');
+    expect(serialized).not.toContain('50000000');
+
+    // Rejects unknown bucket values.
+    const invalidBucket = normalizeTriggerEvent('hr.journey.overdue', {
+      journeyItemId: ITEM_ID,
+      legalEntityId: ENTITY_ID,
+      bucket: 'd99',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+  });
+
+  it('registers hr_journey_overdue_followup with hasAiStep=false, static content-free task, link-only notice, and zero Ask Ly copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_journey_overdue_followup');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.journey.overdue');
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
