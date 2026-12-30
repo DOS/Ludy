@@ -83468,6 +83468,12 @@ export const vi = {
           instruction: 'Kiểm tra nhanh 5 nhóm chốt sổ lõi tháng trước và nhắc mở màn hình Chốt sổ cuối tháng (không tự ghi sổ hay khóa kỳ).',
           scheduleLabel: 'Ngày 1 hàng tháng, 08:00',
         },
+        weekly_cash_risk_check: {
+          name: 'Rà soát rủi ro dòng tiền hàng tuần',
+          description: '{gm} phối hợp {finance} rà điểm thấp tiền, ngày quỹ âm, sao kê chưa hạch toán và khoản chi chờ (chỉ đọc, không tự chuyển tiền).',
+          instruction: 'Rà điểm thấp tiền, ngày quỹ âm, sao kê chưa hạch toán và khoản chi/FX chờ giải ngân. Chỉ đọc số liệu, không chuyển tiền hay ghi sổ.',
+          scheduleLabel: 'Thứ Ba, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',
