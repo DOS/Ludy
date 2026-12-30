@@ -12357,7 +12357,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           org_id: o.id,
           id: attachmentId,
           channel_id: channelId,
-          message_id: messageId,
           author_user_id: o.owner,
           filename: `rls-${tag()}.png`,
           content_type: 'image/png',
@@ -12366,6 +12365,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           storage_key: `messenger/${o.id}/${attachmentId}`,
         },
       };
+    },
+    update: {
+      set: 'message_id = (SELECT m.id FROM ludy_messenger.message m WHERE m.org_id = ludy_messenger.message_attachment.org_id AND m.channel_id = ludy_messenger.message_attachment.channel_id AND m.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 1)',
     },
   },
   // Definer-only machinery (#13802 Slice 2 Step 0b): async BlobStore delete queue for Messenger attachments (mirroring ludy_projects.task_attachment_blob_cleanup); zero login role grants; lands in PENDING_TABLES before its migration.
