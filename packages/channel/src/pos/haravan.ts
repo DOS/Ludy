@@ -49,9 +49,9 @@ async function verifyHaravanShopId(params: {
   readonly fetchImpl: NonNullable<PosApiConnectorOptions['fetchImpl']>;
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
-}): Promise<void> {
+}): Promise<string | undefined> {
   const expected = params.expectedShopId.trim().toLowerCase();
-  if (!expected) return;
+  if (!expected) return undefined;
   const shopUrl = new URL('/com/shop.json', params.baseOrigin);
   const payload = await executePinnedGetJson({
     platform: 'haravan',
@@ -88,6 +88,15 @@ async function verifyHaravanShopId(params: {
       { status: 403, platform: 'haravan' },
     );
   }
+  const canonicalId = shop.id !== undefined && shop.id !== null ? String(shop.id).trim() : '';
+  if (!/^\d+$/.test(canonicalId)) {
+    throw new PosConnectorError(
+      'POS_INVALID_RESPONSE',
+      'Haravan /com/shop.json response is missing a numeric shop.id.',
+      { status: 502, platform: 'haravan' },
+    );
+  }
+  return canonicalId;
 }
 
 export function createHaravanConnector(options: PosApiConnectorOptions = {}): PosApiConnector {
@@ -173,8 +182,9 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
       ).origin;
       const secretsToScrub = [validated.accessToken];
 
+      let canonicalShopId: string | undefined;
       if (validated.shopId) {
-        await verifyHaravanShopId({
+        canonicalShopId = await verifyHaravanShopId({
           baseOrigin,
           expectedShopId: validated.shopId,
           accessToken: validated.accessToken,
@@ -406,6 +416,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
         orders,
         currencyCode,
         sourceDocumentId: buildPosSourceDocumentId('haravan', scope, input.sourceDocumentId),
+        ...(canonicalShopId ? { canonicalShopId } : {}),
         syncedAt: input.syncedAt ?? cfg.now().toISOString(),
         warnings,
       });

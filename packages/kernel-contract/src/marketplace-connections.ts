@@ -282,6 +282,7 @@ export const zPosReconciliationPreview = z.object({
   provider: zPosProvider,
   periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
   sourceDocumentId: z.string().min(1).max(120),
+  canonicalShopId: z.string().regex(/^\d+$/).max(64).optional(),
   status: z.literal('draft_proposal'),
   readOnly: z.literal(true),
   autoPosted: z.literal(false),

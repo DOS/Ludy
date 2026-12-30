@@ -78,6 +78,13 @@ describe('buildPosPreviewJournalLines', () => {
     expect(withoutParty.description).toContain(posPreviewTag(SHOP_KEY, '2026-12'));
     expect(withoutParty.description).not.toContain(posPreviewTag(SHOP_KEY_2, '2026-12'));
     expect(posShopKey('POS_KIOTVIET', ' KiotViet:Shop-Demo ')).toBe(SHOP_KEY);
+    // All four Haravan shopId aliases must collapse to the exact same canonical shopKey.
+    const h1 = posShopKey('pos_haravan', 'haravan:12345', '12345');
+    const h2 = posShopKey('pos_haravan', 'haravan:myshop.myharavan.com', '12345');
+    const h3 = posShopKey('pos_haravan', 'haravan:myshop', '12345');
+    const h4 = posShopKey('pos_haravan', 'haravan:shop.example.com', '12345');
+    expect(new Set([h1, h2, h3, h4]).size).toBe(1);
+    expect(() => posShopKey('pos_haravan', 'haravan:myshop')).toThrow(/shop\.id/);
 
     const withParty = buildPosPreviewJournalLines(makePreview(), {
       shopKey: SHOP_KEY,

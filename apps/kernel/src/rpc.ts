@@ -15893,7 +15893,12 @@ export function createRpcHandler(
               bookCurrency: string;
             }>(
               'finance.pos_preview.proposal_context',
-              { provider: row.provider, externalAccountId: row.externalAccountId, periodYm: preview.periodYm },
+              {
+                provider: row.provider,
+                externalAccountId: row.externalAccountId,
+                ...(preview.canonicalShopId ? { canonicalShopId: preview.canonicalShopId } : {}),
+                periodYm: preview.periodYm,
+              },
               { actor, orgId },
             );
             const built = buildPosPreviewJournalLines(preview, {

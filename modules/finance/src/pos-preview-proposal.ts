@@ -35,11 +35,28 @@ const PERIOD_YM_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const SHOP_KEY_RE = /^[0-9a-f]{24}$/i;
 
 /**
- * Stable per-shop identity derived from (provider, externalAccountId), surviving disconnect/reconnect
- * where ludy_kernel.channel_connection receives a new UUID.
+ * Stable per-shop identity derived from (provider, externalAccountId), or for Haravan, from the
+ * upstream-verified canonical numeric shop.id so aliases (id, myharavan.com domain, slug, custom domain)
+ * always hash to the exact same key and never double-book a month's revenue.
  */
-export function posShopKey(provider: string, externalAccountId: string): string {
-  const normalized = `${provider.trim().toLowerCase()}\0${externalAccountId.trim().toLowerCase()}`;
+export function posShopKey(
+  provider: string,
+  externalAccountId: string,
+  canonicalShopId?: string | null,
+): string {
+  const normalizedProvider = provider.trim().toLowerCase();
+  if (normalizedProvider === 'pos_haravan') {
+    const cid = canonicalShopId?.trim() ?? '';
+    if (!/^\d+$/.test(cid)) {
+      throw new DomainError(
+        'POS_PREVIEW_STALE',
+        409,
+        'Bản xem trước Haravan chưa có mã cửa hàng gốc (shop.id). Hãy kéo lại bản xem trước trước khi lập đề xuất.',
+      );
+    }
+    return createHash('sha256').update(`pos_haravan\0haravan:${cid}`, 'utf8').digest('hex').slice(0, 24);
+  }
+  const normalized = `${normalizedProvider}\0${externalAccountId.trim().toLowerCase()}`;
   return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 24);
 }
 
@@ -561,6 +578,7 @@ export const posPreviewProposalContextQuery = defineQuery({
   input: z.strictObject({
     provider: z.string().min(1).max(64),
     externalAccountId: z.string().min(1).max(200),
+    canonicalShopId: z.string().regex(/^\d+$/).max(64).optional(),
     periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
     legalEntityId: zId.optional(),
   }),
@@ -570,7 +588,7 @@ export const posPreviewProposalContextQuery = defineQuery({
     if (!scope[0]?.whole) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có phạm vi toàn tổ chức mới lập được đề xuất từ bản xem trước POS');
     }
-    const shopKey = posShopKey(input.provider, input.externalAccountId);
+    const shopKey = posShopKey(input.provider, input.externalAccountId, input.canonicalShopId);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const date = periodLastDay(input.periodYm);
     const [existing, books, bookCurrency] = await Promise.all([

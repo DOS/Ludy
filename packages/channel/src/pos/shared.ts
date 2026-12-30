@@ -199,6 +199,7 @@ export interface PosSyncResult {
   readonly totalCodAmount: string;
   readonly currencyCode: string;
   readonly sourceDocumentId: string;
+  readonly canonicalShopId?: string;
   readonly filename: string;
   readonly syncedAt: string;
   readonly orders: readonly PosNormalizedOrderRow[];
@@ -1156,10 +1157,11 @@ export function finalizePosSyncResult(params: {
   readonly orders: readonly PosNormalizedOrderRow[];
   readonly currencyCode: string;
   readonly sourceDocumentId: string;
+  readonly canonicalShopId?: string;
   readonly syncedAt: string;
   readonly warnings: string[];
 }): PosSyncResult {
-  const { scope, platform, pagesFetched, truncated, skippedOrderCount, orders, currencyCode, sourceDocumentId, syncedAt, warnings } = params;
+  const { scope, platform, pagesFetched, truncated, skippedOrderCount, orders, currencyCode, sourceDocumentId, canonicalShopId, syncedAt, warnings } = params;
 
   let totalGross = ZERO_DECIMAL;
   let totalDiscounts = ZERO_DECIMAL;
@@ -1213,6 +1215,7 @@ export function finalizePosSyncResult(params: {
     totalCodAmount: formatExactDecimal2(totalCod),
     currencyCode,
     sourceDocumentId,
+    ...(canonicalShopId ? { canonicalShopId } : {}),
     filename: `${platform}-api-${scope.periodYm}.json`,
     syncedAt,
     orders,

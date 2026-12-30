@@ -382,6 +382,7 @@ export function buildPosReconciliationPreview(
     provider: sync.provider,
     periodYm: sync.periodYm,
     sourceDocumentId: sync.sourceDocumentId,
+    ...(sync.canonicalShopId ? { canonicalShopId: sync.canonicalShopId } : {}),
     status: 'draft_proposal',
     readOnly: true,
     autoPosted: false,
