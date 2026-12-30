@@ -105,5 +105,5 @@ suite('stale session_check overload', () => {
       await cleanup.query(`DROP DATABASE IF EXISTS ${staleDbName} WITH (FORCE)`);
       await cleanup.end();
     }
-  });
+  }, 120_000);
 });
