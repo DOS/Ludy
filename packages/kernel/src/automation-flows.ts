@@ -3351,21 +3351,29 @@ async function hydrateTriggerSnapshot(
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       // Strictly omit title and all counterparty prose; derive all metadata from the DB.
-      const env = await trx
-        .selectFrom('ludy_sign.envelope')
-        .select([
-          'id',
-          'status',
-          'source_kind',
-          'declined_at',
-          'decline_acknowledged_at',
-          'updated_at',
-          'version',
-          'retained_org_visible',
-        ])
-        .where('org_id', '=', orgId)
-        .where('id', '=', envelopeId)
-        .executeTakeFirst();
+      const { rows: envRows } = await sql<{
+        id: string;
+        status: string;
+        source_kind: string;
+        declined_at: Date | null;
+        decline_acknowledged_at: Date | null;
+        updated_at: Date;
+        retained_org_visible: boolean | null;
+        decline_bucket: string;
+      }>`
+        SELECT
+          e.id,
+          e.status,
+          e.source_kind,
+          e.declined_at,
+          e.decline_acknowledged_at,
+          e.updated_at,
+          e.retained_org_visible,
+          pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS decline_bucket
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = ${orgId}::uuid
+          AND e.id = ${envelopeId}::uuid`.execute(trx);
+      const env = envRows[0];
       if (!env) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const isConfidential =
         env.source_kind === 'hr_contract' ||
@@ -3382,28 +3390,35 @@ async function hydrateTriggerSnapshot(
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
         }
         eventTs = env.declined_at ?? env.updated_at;
-        bucket = new Date(eventTs).toISOString().slice(0, 10).replaceAll('-', '');
+        bucket = env.decline_bucket;
       } else {
         if (env.status !== 'sent' && env.status !== 'in_progress') {
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
         }
-        const { rows: crRows } = await sql<{ cnt: number; latest_created_at: Date | null }>`
+        // Compute bucket from MAX(created_at) across ALL change requests (any status) at millisecond
+        // precision so resolving the newest request never moves the key backwards, same-day follow-up
+        // requests fire once, and unrelated envelope.version bumps never re-fire.
+        const { rows: crRows } = await sql<{
+          cnt: number;
+          latest_created_at: Date | null;
+          bucket: string | null;
+        }>`
           SELECT
-            pg_catalog.count(*)::int AS cnt,
-            pg_catalog.max(ecr.created_at) AS latest_created_at
+            pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+            pg_catalog.max(ecr.created_at) AS latest_created_at,
+            pg_catalog.to_char(pg_catalog.max(ecr.created_at) AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
           FROM ludy_sign.envelope_change_request ecr
           WHERE ecr.org_id = ${orgId}::uuid
-            AND ecr.envelope_id = ${env.id}::uuid
-            AND ecr.status = 'open'`.execute(trx);
+            AND ecr.envelope_id = ${env.id}::uuid`.execute(trx);
         const cnt = Number(crRows[0]?.cnt ?? 0);
         const latestCreatedAt = crRows[0]?.latest_created_at ?? null;
-        if (cnt <= 0 || latestCreatedAt === null) {
+        const crBucket = crRows[0]?.bucket ?? null;
+        if (cnt <= 0 || latestCreatedAt === null || !crBucket) {
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
         }
         openChangeRequestCount = cnt;
         eventTs = latestCreatedAt;
-        const dayKey = new Date(eventTs).toISOString().slice(0, 10).replaceAll('-', '');
-        bucket = `${dayKey}-v${String(env.version)}`;
+        bucket = crBucket;
       }
       const daysSinceEvent = Math.max(
         0,
@@ -8084,6 +8099,11 @@ async function loadDryRunSamples(
       if (effectiveEntityIds !== null) {
         return [];
       }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+      if (!appRows[0]?.enabled) {
+        return [];
+      }
       const lookbackDays =
         typeof triggerConfig?.lookbackDays === 'number' &&
         Number.isFinite(triggerConfig.lookbackDays) &&
@@ -8116,7 +8136,6 @@ async function loadDryRunSamples(
             pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
           FROM ludy_sign.envelope e
           WHERE e.org_id = ${ctx.orgId}::uuid
-            AND ludy_kernel.org_app_on(e.org_id, 'sign')
             AND e.status = 'declined'
             AND e.decline_acknowledged_at IS NULL
             AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
@@ -8129,24 +8148,24 @@ async function loadDryRunSamples(
             'change_request_open'::text AS reason,
             cr.cnt AS open_cr_count,
             cr.latest_created_at AS event_at,
-            pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDD') || '-v' || e.version::text AS bucket
-          FROM ludy_sign.envelope e
-          CROSS JOIN LATERAL (
+            pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+          FROM (
             SELECT
-              pg_catalog.count(*)::int AS cnt,
+              ecr.org_id,
+              ecr.envelope_id,
+              pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
               pg_catalog.max(ecr.created_at) AS latest_created_at
             FROM ludy_sign.envelope_change_request ecr
-            WHERE ecr.org_id = e.org_id
-              AND ecr.envelope_id = e.id
-              AND ecr.status = 'open'
+            WHERE ecr.org_id = ${ctx.orgId}::uuid
+            GROUP BY ecr.org_id, ecr.envelope_id
+            HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
           ) cr
+          JOIN ludy_sign.envelope e
+            ON e.org_id = cr.org_id AND e.id = cr.envelope_id
           WHERE e.org_id = ${ctx.orgId}::uuid
-            AND ludy_kernel.org_app_on(e.org_id, 'sign')
             AND e.status IN ('sent', 'in_progress')
             AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
             AND e.retained_org_visible IS DISTINCT FROM false
-            AND cr.cnt > 0
-            AND cr.latest_created_at IS NOT NULL
         ) el
         ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
         LIMIT ${limit}`.execute(ctx.trx);
@@ -10459,7 +10478,18 @@ export const flowScheduleCandidates = defineCommand({
           break;
         }
         const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
-        if (!actorCtx || !actorCtx.activeMember || !actorCtx.accountActive || !actorCtx.wholeOrg) {
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          !actorCtx.wholeOrg ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+        if (!appRows[0]?.enabled) {
           break;
         }
         const lookbackDays =
@@ -10468,8 +10498,12 @@ export const flowScheduleCandidates = defineCommand({
             : 14;
         const cutoff = new Date(ctx.now.getTime() - lookbackDays * 86_400_000);
         const keyPrefix = `sched:${flow.id}:attn:`;
-        // Dedupe by (envelopeId, reason, day/revision bucket). Strictly exclude HR contracts,
-        // meeting minutes, private retained envelopes, and all untrusted counterparty comment/clause text.
+        // Dedupe by (envelopeId, reason, day/revision bucket). For change_request_open, key by
+        // MAX(created_at) across ALL change requests (any status) at millisecond precision so
+        // resolving the newest request never moves the key backwards, same-day follow-up requests
+        // fire once, and unrelated envelope.version bumps never re-fire.
+        // Strictly exclude HR contracts, meeting minutes, private retained envelopes, and all
+        // untrusted counterparty comment/clause text.
         const { rows: attentionRows } = await sql<{
           id: string;
           reason: 'declined' | 'change_request_open';
@@ -10486,7 +10520,6 @@ export const flowScheduleCandidates = defineCommand({
               pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
             FROM ludy_sign.envelope e
             WHERE e.org_id = ${ctx.orgId}::uuid
-              AND ludy_kernel.org_app_on(e.org_id, 'sign')
               AND e.status = 'declined'
               AND e.decline_acknowledged_at IS NULL
               AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
@@ -10498,24 +10531,24 @@ export const flowScheduleCandidates = defineCommand({
               'change_request_open'::text AS reason,
               cr.cnt AS open_cr_count,
               cr.latest_created_at AS event_at,
-              pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDD') || '-v' || e.version::text AS bucket
-            FROM ludy_sign.envelope e
-            CROSS JOIN LATERAL (
+              pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+            FROM (
               SELECT
-                pg_catalog.count(*)::int AS cnt,
+                ecr.org_id,
+                ecr.envelope_id,
+                pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
                 pg_catalog.max(ecr.created_at) AS latest_created_at
               FROM ludy_sign.envelope_change_request ecr
-              WHERE ecr.org_id = e.org_id
-                AND ecr.envelope_id = e.id
-                AND ecr.status = 'open'
+              WHERE ecr.org_id = ${ctx.orgId}::uuid
+              GROUP BY ecr.org_id, ecr.envelope_id
+              HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
             ) cr
+            JOIN ludy_sign.envelope e
+              ON e.org_id = cr.org_id AND e.id = cr.envelope_id
             WHERE e.org_id = ${ctx.orgId}::uuid
-              AND ludy_kernel.org_app_on(e.org_id, 'sign')
               AND e.status IN ('sent', 'in_progress')
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
               AND e.retained_org_visible IS DISTINCT FROM false
-              AND cr.cnt > 0
-              AND cr.latest_created_at IS NOT NULL
           )
           SELECT el.id, el.reason, el.open_cr_count, el.event_at, el.bucket
           FROM eligible el

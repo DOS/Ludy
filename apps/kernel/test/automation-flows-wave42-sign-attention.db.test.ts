@@ -565,29 +565,147 @@ suite('Wave 42-3 sign.envelope.attention_needed trigger and recovery template (#
     );
     expect(sweep2.candidates).toEqual([]);
 
-    // Adding a newer open change request today advances the day bucket and re-emits once.
+    // Unrelated envelope.version bumps must NOT re-fire an already-dispatched change request.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_sign.envelope SET version = version + 1 WHERE org_id = $1 AND id = $2`,
+        [orgA, envChangeReqOpenId],
+      ),
+    );
+    const sweepAfterVersionBump = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepAfterVersionBump.candidates).toEqual([]);
+
+    // Same-UTC-day follow-up revision: resolve A then open B on the exact same UTC day -> fires once.
+    // Anchor timestamps to yesterday 12:00 UTC so tests are always in the past and never cross midnight.
+    const sameDayBaseMs = Date.UTC(
+      new Date().getUTCFullYear(),
+      new Date().getUTCMonth(),
+      new Date().getUTCDate() - 1,
+      12,
+      0,
+      0,
+      0,
+    );
+    let signerId = '';
+    let crAId = '';
+    let crBId = '';
+    let crCId = '';
+    const insertCrAt = async (tsMs: number): Promise<string> =>
+      admin(async (c) => {
+        const res = await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope_change_request (
+             org_id, envelope_id, signer_id, page_number, clause_excerpt, comment, author_label,
+             status, created_at, updated_at
+           ) VALUES ($1, $2, $3, 2, $4, $5, $6, 'open', $7, $7)
+           RETURNING id`,
+          [orgA, envChangeReqOpenId, signerId, TOXIC_CLAUSE, TOXIC_COMMENT, TOXIC_AUTHOR, new Date(tsMs)],
+        );
+        return res.rows[0]!.id;
+      });
+
     await admin(async (c) => {
       const signerRow = await c.query<{ id: string }>(
         `SELECT id FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2 LIMIT 1`,
         [orgA, envChangeReqOpenId],
       );
-      await seedChangeRequest(c, {
-        orgId: orgA,
-        envelopeId: envChangeReqOpenId,
-        signerId: signerRow.rows[0]!.id,
-        status: 'open',
-        createdDaysAgo: 0,
-      });
+      signerId = signerRow.rows[0]!.id;
     });
-    const sweep3 = await worker.execute<FlowScheduleCandidatesResult>(
+
+    crAId = await insertCrAt(sameDayBaseMs);
+    const sweepA = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 25 },
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
-    expect(sweep3.candidates).toHaveLength(1);
-    expect(sweep3.candidates[0]!.rawPayload.envelopeId).toBe(envChangeReqOpenId);
-    expect(sweep3.candidates[0]!.rawPayload.openChangeRequestCount).toBe(2);
-    expect(sweep3.candidates[0]!.idempotencyKey).not.toBe(crCand.idempotencyKey);
+    expect(sweepA.candidates).toHaveLength(1);
+    const candA = sweepA.candidates[0]!;
+    expect(candA.rawPayload.envelopeId).toBe(envChangeReqOpenId);
+    expect(candA.idempotencyKey).not.toBe(crCand.idempotencyKey);
+    const dispatchA = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: candA.triggerEventId,
+        triggerEventType: 'sign.envelope.attention_needed',
+        rawPayload: candA.rawPayload,
+        idempotencyKey: candA.idempotencyKey,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatchA.status).toBe('succeeded');
+
+    // Resolve A and open B 5 seconds later on the same UTC day -> exactly one new candidate.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_sign.envelope_change_request SET status = 'addressed' WHERE org_id = $1 AND id = $2`,
+        [orgA, crAId],
+      ),
+    );
+    crBId = await insertCrAt(sameDayBaseMs + 5_000);
+    const sweepB = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepB.candidates).toHaveLength(1);
+    const candB = sweepB.candidates[0]!;
+    expect(candB.rawPayload.envelopeId).toBe(envChangeReqOpenId);
+    expect(candB.rawPayload.openChangeRequestCount).toBe(2);
+    expect(candB.idempotencyKey).not.toBe(candA.idempotencyKey);
+    const dispatchB = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: candB.triggerEventId,
+        triggerEventType: 'sign.envelope.attention_needed',
+        rawPayload: candB.rawPayload,
+        idempotencyKey: candB.idempotencyKey,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatchB.status).toBe('succeeded');
+
+    // Open C (newer than B), dispatch C, then dismiss ONLY C leaving B open -> zero false re-alerts.
+    crCId = await insertCrAt(sameDayBaseMs + 10_000);
+    expect(crCId).not.toBe(crBId);
+    const sweepC = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepC.candidates).toHaveLength(1);
+    const candC = sweepC.candidates[0]!;
+    expect(candC.rawPayload.openChangeRequestCount).toBe(3);
+    expect(candC.idempotencyKey).not.toBe(candB.idempotencyKey);
+    const dispatchC = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: candC.triggerEventId,
+        triggerEventType: 'sign.envelope.attention_needed',
+        rawPayload: candC.rawPayload,
+        idempotencyKey: candC.idempotencyKey,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatchC.status).toBe('succeeded');
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_sign.envelope_change_request SET status = 'dismissed' WHERE org_id = $1 AND id = $2`,
+        [orgA, crCId],
+      ),
+    );
+    const sweepAfterDismissNewest = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepAfterDismissNewest.candidates).toEqual([]);
 
     // Direct dispatch of confidential, cross-org, acknowledged, closed-CR, or invalid-reason rows fails closed.
     const blockedCases: Array<{ envelopeId: string; reason: string; tag: string }> = [

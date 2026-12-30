@@ -565,7 +565,7 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
       reason: 'change_request_open',
       openChangeRequestCount: 2.9,
       daysSinceEvent: 1.7,
-      bucket: '20261230-v1',
+      bucket: '20261230141530123',
       sourceKind: 'crm_quote',
       comment: 'TOXIC-COUNTERPARTY-COMMENT',
       clauseExcerpt: 'TOXIC-CLAUSE-EXCERPT',
@@ -579,7 +579,7 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
       reason: 'change_request_open',
       openChangeRequestCount: 2,
       daysSinceEvent: 1,
-      bucket: '20261230-v1',
+      bucket: '20261230141530123',
     });
 
     const badRef = normalizeTriggerEvent('sign.envelope.attention_needed', {
