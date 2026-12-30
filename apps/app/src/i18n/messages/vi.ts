@@ -82100,6 +82100,7 @@ export const vi = {
       imageTooLarge: 'Ảnh "{name}" vượt quá giới hạn 10 MB.',
       fileTooLarge: 'Tệp "{name}" vượt quá giới hạn 20 MB.',
       tooManyFiles: 'Mỗi tin nhắn chỉ đính kèm tối đa {max} tệp.',
+      mergedAttachmentsDropped: 'Không thể giữ hết tệp sau khi gửi lỗi (tối đa {max} tệp). Đã bỏ {count} tệp.',
       unsupportedType: 'Chỉ hỗ trợ ảnh (JPG, PNG, WebP, GIF) và tài liệu an toàn (PDF, DOCX, XLSX, ZIP, TXT, CSV, MD).',
       removeAttachment: 'Bỏ tệp {name}',
       loadingPreview: 'Đang tải ảnh xem trước...',
