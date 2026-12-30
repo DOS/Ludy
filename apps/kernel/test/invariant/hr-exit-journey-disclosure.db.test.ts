@@ -443,7 +443,8 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       ).rejects.toMatchObject({ code: '42501' });
     });
 
-    // Write-once NULL -> custom date backfill is allowed, then locked against further changes.
+    // Write-once NULL -> custom date backfill is allowed, then locked against further changes
+    // in the same transaction (withTenantContext rolls back on exit).
     await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
       const updated = await client.query<{ anchor_date: string }>(
         `UPDATE ${ids.schema('hr')}.employee_journey_item
@@ -453,8 +454,8 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
         [o.orgId, unanchoredItemId],
       );
       expect(updated.rows[0]?.anchor_date).toBe('2026-12-15');
-    });
-    await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
+
+      await client.query('SAVEPOINT sp_anchor_immutable');
       await expect(
         client.query(
           `UPDATE ${ids.schema('hr')}.employee_journey_item
@@ -463,6 +464,18 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
           [o.orgId, unanchoredItemId],
         ),
       ).rejects.toMatchObject({ code: '42501' });
+      await client.query('ROLLBACK TO SAVEPOINT sp_anchor_immutable');
+
+      await client.query('SAVEPOINT sp_anchor_clear');
+      await expect(
+        client.query(
+          `UPDATE ${ids.schema('hr')}.employee_journey_item
+              SET anchor_date = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, unanchoredItemId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await client.query('ROLLBACK TO SAVEPOINT sp_anchor_clear');
     });
   });
 });
