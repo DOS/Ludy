@@ -131,6 +131,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'shared batched referral counter (#8184) used by kernel.mcp.parties, kernel.mcp.party_timeline, and CRM contacts reads ludy_crm.deal and ludy_crm.pipeline_stage under caller RLS; migrations always create the tables and zero rows yield { customers: 0, won: 0 } when CRM is off',
   },
+  'packages/kernel/src/recurring-template-editors.ts': {
+    modules: ['finance'],
+    why: 'shared separation-of-duties helper (#13776) used by kernel.inbox.get, notifications, proposal reminders, and finance.voucher.record reads ludy_finance.recurring_expense_generation and ludy_finance.recurring_expense_template under caller RLS; migrations always create the tables and zero rows apply no extra co-author restriction when finance is off',
+  },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543), and provides kernel-owned subscribed-marketing-email and sequence contact_point helpers so CRM lifecycle reminders (#12846) never name ludy_email.* directly',

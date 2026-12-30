@@ -588,7 +588,8 @@ async function assertRecurringTemplateEditorSeparation(ctx: CommandContext): Pro
     // proposal_approve already moved status from 'pending' to 'approved' inside this transaction.
     status: 'pending',
   });
-  if ((effective.co_authors?.length ?? 0) <= (prop.co_authors?.length ?? 0)) return;
+  const actorId = ctx.actor.userId.toLowerCase();
+  if (!(effective.co_authors ?? []).some((id) => id.toLowerCase() === actorId)) return;
 
   const decision = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, effective, { lock: false });
   if (decision.reason === 'four_eyes') {

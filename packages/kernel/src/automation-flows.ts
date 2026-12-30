@@ -1962,7 +1962,7 @@ async function prepareFinanceVoucherProposal(
     }
     if (!rawTemplateId && runTemplateId) rawTemplateId = runTemplateId;
     if (!rawMonth && runMonth) rawMonth = runMonth;
-    if (!rawTemplateId || !rawMonth) {
+    if (keyMatch && (!rawTemplateId || !rawMonth)) {
       throw new DomainError('VALIDATION', 422, 'Missing recurring expense linkage metadata for recurring trigger flow');
     }
   }
