@@ -2968,17 +2968,37 @@ export function MyWorkPage() {
     ) {
       return;
     }
+    let pendingOpenFrame: number | null = null;
+    const cancelPendingOpen = () => {
+      if (pendingOpenFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingOpenFrame);
+      }
+      pendingOpenFrame = null;
+    };
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposing(event)) return;
       const action = matchMyWorkKeyboardShortcut(event, {
         shortcutsDialogOpen: shortcutsOpenRef.current,
       });
       const handler = action ? shortcuts.current[action] : undefined;
       if (!handler) return;
       event.preventDefault();
+      event.stopPropagation();
+      cancelPendingOpen();
+      // Defer opening the detail modal until the next frame so the triggering keystroke
+      // (e.g. `e`) finishes before modal/title autofocus moves focus into the title input.
+      if (action === 'open' && typeof requestAnimationFrame === 'function') {
+        pendingOpenFrame = requestAnimationFrame(() => {
+          pendingOpenFrame = null;
+          handler();
+        });
+        return;
+      }
       handler();
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      cancelPendingOpen();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('keydown', onKey);
       }
