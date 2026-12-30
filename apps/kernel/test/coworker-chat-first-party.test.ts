@@ -332,6 +332,7 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
         amount: '15000000',
         currency: 'VND',
         dueAt: '2027-01-30T17:00:00+07:00',
+        href: '/vat',
       })),
       coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' },
       dropped: 0,
