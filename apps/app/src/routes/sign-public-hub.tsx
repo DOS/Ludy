@@ -26,6 +26,8 @@ import {
 } from '../lib/sign-api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { filterPublicHubTemplates } from '../lib/sign-bulk-public-ux.ts';
+import { resolveAppOriginForOrgSubdomain } from '../lib/public-portal-url.ts';
+import { buildSigningUrl } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 import {
   handoffDirectSigningToken,
@@ -576,6 +578,12 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         hasCountersigner: Boolean(snapshotView.hasCountersigner),
         countersignerRoleLabel: snapshotView.countersignerRoleLabel ?? null,
       });
+      const ceremonyAppOrigin = resolveAppOriginForOrgSubdomain();
+      if (ceremonyAppOrigin && typeof window !== 'undefined') {
+        // Signing ceremonies stay on APP_URL because /api/sign/{view,pdf,submit} are not exposed on org subdomains (#13922).
+        window.location.replace(buildSigningUrl(started.signingToken, ceremonyAppOrigin));
+        return;
+      }
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
     } catch (error) {
       if (itemSessionRef.current !== session) return;

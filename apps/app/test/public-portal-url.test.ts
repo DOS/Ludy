@@ -7,13 +7,17 @@
 // - TanStack Router rewrite adapter (inbound + outbound round-trip preserving query & hash)
 // - ?embed=1 preservation, dual-domain split embed snippet resolution, reserved-slug fallback, and SSR empty origin.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { initialChunksForPath } from '../src/i18n/chunk-manifest.ts';
+import { buildSigningUrl } from '../src/lib/sign-hash.ts';
 import {
   createPublicSubdomainRewrite,
   parsePublicSubdomainBase,
   parsePublicSubdomainMap,
   publicPortalUrl,
   resolveActiveOrgSubdomain,
+  resolveAppOriginForOrgSubdomain,
   resolvePublicSubdomainBase,
+  resolveSubdomainInternalPathname,
 } from '../src/lib/public-portal-url.ts';
 
 vi.mock('../src/lib/api.ts', () => {
@@ -129,7 +133,7 @@ describe('public-portal-url config parsers (#13922)', () => {
 });
 
 describe('createPublicSubdomainRewrite (#13922)', () => {
-  const map = parsePublicSubdomainMap('https://app.ludy.so=ludy.so');
+  const map = parsePublicSubdomainMap('https://app.ludy.vn=ludy.vn,https://app.ludy.so=ludy.so');
   const rewrite = createPublicSubdomainRewrite('ludy.vn', map);
 
   it('rewrites all 6 portal SPA paths inbound and outbound while preserving query and hash', () => {
@@ -150,6 +154,27 @@ describe('createPublicSubdomainRewrite (#13922)', () => {
       const rewrittenOut = rewrite.output({ url: rewrittenIn! });
       expect(rewrittenOut?.href, prettyHref).toBe(incoming.href);
     }
+  });
+
+  it('resolves APP_URL for eSign handoff and skips /sign rewrite when no exact map entry exists', () => {
+    expect(resolveAppOriginForOrgSubdomain('https://acme.ludy.so', 'ludy.vn', map)).toBe('https://app.ludy.so');
+    expect(buildSigningUrl('tok_123', resolveAppOriginForOrgSubdomain('https://acme.ludy.so', 'ludy.vn', map)!)).toBe(
+      'https://app.ludy.so/-/sign#tok_123',
+    );
+    const unmappedRewrite = createPublicSubdomainRewrite('ludy.vn', new Map());
+    expect(resolveAppOriginForOrgSubdomain('https://acme.ludy.vn', 'ludy.vn', new Map())).toBeNull();
+    expect(unmappedRewrite.input({ url: new URL('https://acme.ludy.vn/sign') })).toBeUndefined();
+    expect(unmappedRewrite.output({ url: new URL('https://acme.ludy.vn/-/sign/p/acme') })).toBeUndefined();
+  });
+
+  it('maps pretty subdomain pathnames before initialChunksForPath so public pages never load core', () => {
+    for (const pathname of ['/help', '/help/bao-hanh', '/book/tu-van', '/roadmap', '/roadmap/product', '/careers', '/sign']) {
+      const internal = resolveSubdomainInternalPathname(pathname, 'https://acme.ludy.vn', 'ludy.vn', map);
+      const chunks = initialChunksForPath(internal);
+      expect(chunks, `${pathname} -> ${internal}`).not.toContain('core');
+      expect(chunks[0], `${pathname} -> ${internal}`).toBe('public-core');
+    }
+    expect(resolveSubdomainInternalPathname('/help', 'https://app.ludy.vn', 'ludy.vn', map)).toBe('/help');
   });
 
   it('ignores non-subdomain hosts, default-board /roadmap, /api/*, and cross-org internal paths', () => {

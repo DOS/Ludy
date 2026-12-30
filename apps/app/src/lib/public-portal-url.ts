@@ -139,6 +139,42 @@ export function resolveActiveOrgSubdomain(
   return parseOrgSubdomainHost(url.host, bases);
 }
 
+/**
+ * Resolves the canonical workspace `APP_URL` origin matching an active org subdomain host via reverse
+ * lookup in `VITE_PUBLIC_SUBDOMAIN_MAP` (for example `https://acme.ludy.so` -> `https://app.ludy.so`).
+ * Returns `null` when not on a configured org subdomain or when no exact `<appOrigin>=<base>` entry exists.
+ */
+export function resolveAppOriginForOrgSubdomain(
+  pageOrigin: string | undefined = typeof window !== 'undefined' ? window.location?.origin : undefined,
+  fallbackBase: string | null = defaultBase,
+  aliasMap: ReadonlyMap<string, string> = subdomainMap,
+): string | null {
+  const active = resolveActiveOrgSubdomain(pageOrigin, fallbackBase, aliasMap);
+  if (!active) return null;
+  for (const [appOrigin, base] of aliasMap.entries()) {
+    if (base === active.base) return appOrigin;
+  }
+  return null;
+}
+
+/**
+ * Maps a pretty subdomain pathname (for example `/help/bao-hanh` or `/book/tu-van`) to its internal
+ * SPA pathname (`/-/help/<orgSlug>/bao-hanh` or `/-/b/<orgSlug>/tu-van`) when `pageOrigin` is a valid
+ * configured org subdomain, so `initialChunksForPath()` loads public locale chunks instead of `core`.
+ */
+export function resolveSubdomainInternalPathname(
+  pathname: string,
+  pageOrigin: string | undefined = typeof window !== 'undefined' ? window.location?.origin : undefined,
+  fallbackBase: string | null = defaultBase,
+  aliasMap: ReadonlyMap<string, string> = subdomainMap,
+): string {
+  const active = resolveActiveOrgSubdomain(pageOrigin, fallbackBase, aliasMap);
+  if (!active) return pathname;
+  const mapped = mapOrgSubdomainPath(active.orgSlug, pathname);
+  if (!mapped || mapped.kind !== 'spa') return pathname;
+  return mapped.targetPath;
+}
+
 function toPrettyOrgSubdomainPath(orgSlug: string, internalPathname: string): string | null {
   const clean =
     internalPathname.length > 1 && internalPathname.endsWith('/')
@@ -174,6 +210,7 @@ function toPrettyOrgSubdomainPath(orgSlug: string, internalPathname: string): st
  * TanStack Router `rewrite` adapter for `<orgSlug>.<base>` origins (#13922).
  * Translates pretty browser paths (`/roadmap/<board>`, `/book/<type>`, `/careers`, `/help`, `/help/<article>`, `/sign`)
  * to existing internal routes on input and back to pretty paths on output, preserving query strings and `#` fragments.
+ * `/sign` is rewritten only when `VITE_PUBLIC_SUBDOMAIN_MAP` names the matching `APP_URL` for signing-ceremony handoff.
  * Returns `undefined` on non-subdomain origins (and when env vars are unset).
  */
 export function createPublicSubdomainRewrite(
@@ -189,6 +226,12 @@ export function createPublicSubdomainRewrite(
       if (!active) return undefined;
       const mapped = mapOrgSubdomainPath(active.orgSlug, url.pathname);
       if (!mapped || mapped.kind !== 'spa' || mapped.defaultRoadmapBoard) return undefined;
+      if (
+        mapped.targetPath === `/-/sign/p/${active.orgSlug}` &&
+        resolveAppOriginForOrgSubdomain(url.origin, fallbackBase, aliasMap) === null
+      ) {
+        return undefined;
+      }
       const next = new URL(url.href);
       next.pathname = mapped.targetPath;
       return next;
@@ -198,6 +241,12 @@ export function createPublicSubdomainRewrite(
       if (!active) return undefined;
       const pretty = toPrettyOrgSubdomainPath(active.orgSlug, url.pathname);
       if (!pretty) return undefined;
+      if (
+        pretty === '/sign' &&
+        resolveAppOriginForOrgSubdomain(url.origin, fallbackBase, aliasMap) === null
+      ) {
+        return undefined;
+      }
       const next = new URL(url.href);
       next.pathname = pretty;
       return next;
