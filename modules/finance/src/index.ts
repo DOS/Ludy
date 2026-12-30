@@ -280,6 +280,26 @@ export {
   type MarketplaceStockWriter,
 } from './marketplace-stock-writer.ts';
 import { marketplaceVatRateCommands, marketplaceVatRateQueries } from './marketplace-vat-rate.ts';
+import { posPreviewProposalQueries } from './pos-preview-proposal.ts';
+export {
+  POS_PREVIEW_TAG_PREFIX,
+  buildPosPreviewJournalLines,
+  consumePosPreviewProposalGrant,
+  findPosPreviewProposal,
+  isPosPeriodClosedAt,
+  parsePosPreviewTag,
+  periodLastDay,
+  posPreviewTag,
+  posPreviewTagReserved,
+  posShopKey,
+  refuseSecondPosPreviewProposal,
+  resolvePosDraftAccounts,
+  withPosPreviewProposalAuth,
+  type BuiltPosDraftProposal,
+  type ExistingPosPreviewProposal,
+  type PosDraftAccounts,
+  type PosPreviewProposalGrant,
+} from './pos-preview-proposal.ts';
 export { marketplaceVatRateAt, marketplaceVatRateEntries, pickMarketplaceVatRate } from './marketplace-vat-rate.ts';
 export { resolveVatRates } from './marketplace-settlement-vat.ts';
 import { misaAmisConnectionCommands, misaAmisConnectionQueries } from './misa-amis-connections.ts';
@@ -1066,6 +1086,7 @@ export const financeQueries: FinanceQueryList = [
   ...marketplaceConnectionQueries,
   ...marketplaceStockWritebackQueries,
   ...marketplaceVatRateQueries,
+  ...posPreviewProposalQueries,
   ...misaAmisConnectionQueries,
   ...misaAmisMatchQueries, ...misaAmisItemLookupQueries,
   ...misaAmisPushQueries,

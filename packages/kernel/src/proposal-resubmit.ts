@@ -132,6 +132,14 @@ export function resubmitSource(p: ResubmitFacts): ResubmitSource | null {
   if (p.payload !== null && typeof p.payload === 'object' && 'fixedAssetEnd' in p.payload && (p.payload as { fixedAssetEnd?: unknown }).fixedAssetEnd !== undefined) {
     return null;
   }
+  if (
+    p.payload !== null &&
+    typeof p.payload === 'object' &&
+    typeof (p.payload as { description?: unknown }).description === 'string' &&
+    (p.payload as { description: string }).description.toUpperCase().includes('[POS-PREVIEW:')
+  ) {
+    return null;
+  }
   if (isRequestable(p.command)) return p.request_input === null || p.request_input === undefined ? null : 'request';
   return p.source_file_id !== null && p.extraction_id !== null ? 'file' : null;
 }

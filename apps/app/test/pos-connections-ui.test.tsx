@@ -152,8 +152,13 @@ describe('PosConnectionsSection UI', () => {
     expect(src).toContain('orpc.marketplace.pos.test');
     expect(src).toContain('orpc.marketplace.pos.syncPreview');
     expect(src).toContain('orpc.marketplace.pos.preview');
+    expect(src).toContain('orpc.marketplace.pos.proposeDraft');
+    expect(src).toContain('expectedPreviewSha256');
     expect(src).toContain('orpc.marketplace.pos.disconnect');
+    expect(src).toContain('PosDraftProposalCta');
     expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+    expect(catalog('vi').aiMeter.features.finance_pos_draft_memo.trim()).not.toBe('');
+    expect(catalog('en').aiMeter.features.finance_pos_draft_memo.trim()).not.toBe('');
 
     const integrationsSrc = readFileSync(resolve(import.meta.dirname, '../src/routes/integrations.tsx'), 'utf8');
     expect(integrationsSrc).toContain('PosConnectionsSection');
@@ -182,6 +187,15 @@ describe('PosConnectionsSection UI', () => {
       'POS_INVALID_MONEY',
       'POS_INVALID_CREDENTIALS',
       'POS_UNSUPPORTED_PLATFORM',
+      'POS_PREVIEW_NOT_FOUND',
+      'POS_PREVIEW_STALE',
+      'POS_PREVIEW_EMPTY',
+      'POS_PREVIEW_CURRENCY_MISMATCH',
+      'POS_PREVIEW_TAG_RESERVED',
+      'POS_PREVIEW_ALREADY_PROPOSED',
+      'POS_PREVIEW_PERIOD_OPEN',
+      'POS_PREVIEW_TRUNCATED',
+      'POS_PREVIEW_FRACTIONAL_AMOUNT',
     ]) {
       expect(kernelErrorsSrc, code).toContain(`'${code}'`);
     }

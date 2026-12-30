@@ -215,6 +215,8 @@ export const AI_FEATURES = {
   'finance.stock_expiry_alert': 'finance',
   // The accounting coworker's plain-language brief on marketplace stock write-back blockers, zero-out warnings, and failed/ambiguous pushes (#7362, Refs #2525, #2499; Build 14e-3).
   'finance.marketplace_stock_anomaly': 'finance',
+  // The accounting coworker's plain-language review memo for unposted POS preview -> R3 draft voucher proposals (Wave 41-3, Refs #14018).
+  'finance.pos_draft_memo': 'finance',
   // The accounting coworker's proposal of the reason code of an adjusting or replacing e-invoice (#3690): the model answers a number into the list of Appendix XVII codes it is shown, so a code outside
   // the list cannot come out; its one-line why is refused when it states a figure the note, the lines or the labels do not hold. A person confirms by starting the correction.
   'finance.einvoice_reason_suggest': 'finance',

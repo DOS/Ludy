@@ -356,6 +356,7 @@ function createStubRuntime() {
     stockTransferSuggest: async () => ({ output: { sentence: 'Nen chuyen 10 goi Ca phe rang xay tu Kho chinh sang Kho chi nhanh de tranh het hang.' }, usage: zeroUsage }),
     stockExpiryAlert: async () => ({ output: { sentence: 'Co 1 lo het han va 1 lo sap het han trong 30 ngay; can tach rieng lo LO-01 va uu tien FEFO lo LO-02.' }, usage: zeroUsage }),
     marketplaceStockAnomaly: async () => ({ output: { sentence: 'Shopee co 1 SKU bi chan va 1 canh bao dua ton ve 0; can kiem tra SP01 truoc khi xac nhan.' }, usage: zeroUsage }),
+    posDraftMemo: async () => ({ output: { sentence: 'KiotViet ky 2026-12 co 10 don voi doanh thu thuan 4800000 VND va phi 200000 VND; can kiem tra trung thue truoc khi duyet R3.' }, usage: zeroUsage }),
     einvoiceReason: async () => ({ output: { choice: 1, why: 'Mo ta noi sai thong tin khach hang.' }, usage: zeroUsage }),
     laborCheck: async () => ({
       output: {

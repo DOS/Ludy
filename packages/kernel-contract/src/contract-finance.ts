@@ -203,6 +203,8 @@ import {
   zMarketplaceTestDraft,
   zPosConnectInput,
   zPosConnectionSummary,
+  zPosDraftProposalInput,
+  zPosDraftProposalResult,
   zPosProvider,
   zPosReconciliationPreview,
   zPosTestDraftResult,
@@ -1501,6 +1503,7 @@ export const financeContractParts = {
         .input(z.strictObject({ id: zId, periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }))
         .output(z.object({ queued: z.literal(true), periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) })),
       preview: oc.input(z.strictObject({ id: zId })).output(zPosReconciliationPreview.nullable()),
+      proposeDraft: oc.input(zPosDraftProposalInput).output(zPosDraftProposalResult),
     },
     // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525, #2499): per-connection opt-in, explicit SKU listing mappings,
     // deterministic preview + SHA-256 batchDigest, digest-bound R2 external push queue, and batch history.

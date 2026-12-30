@@ -5,9 +5,10 @@
 // the card writes no order and moves no stock. A platform no adapter serves stays on the report file ("nhập file báo cáo"), with no connect button.
 // The server enforces every rule; the screen offers only what can succeed and shows the server's reason otherwise.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosDraftProposalResult, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -612,6 +613,7 @@ export function MarketplaceConnectionsCard({
         {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
           <PosConnectionsSection
             role={role}
+            orgSlug={orgSlug}
             nested
             connections={posConnections}
             previews={posPreviews}
@@ -662,6 +664,7 @@ export function MarketplaceConnectionsCard({
         {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
           <PosConnectionsSection
             role={role}
+            orgSlug={orgSlug}
             nested
             connections={posConnections}
             previews={posPreviews}
@@ -686,15 +689,19 @@ const refreshPos = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.list.key() });
 };
 
-function currentVietnamPeriodYm(): string {
+function previousVietnamPeriodYm(): string {
   const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
   const year = vn.getUTCFullYear();
-  const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
+  const month = vn.getUTCMonth(); // 0-indexed: month equals previous 1-indexed month (except Jan -> Dec of prior year).
+  if (month === 0) return `${year - 1}-12`;
+  return `${year}-${String(month).padStart(2, '0')}`;
 }
 
 export interface PosConnectionActionsState {
   readonly previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>>;
+  readonly previewConnectionIds: Partial<Record<PosPlatformKey, string>>;
+  readonly previewFetchingByPlatform: Partial<Record<PosPlatformKey, boolean>>;
+  readonly previewErrorByPlatform: Partial<Record<PosPlatformKey, boolean>>;
   readonly onTest: (connectionId: string) => void;
   readonly onSyncPreview: (connectionId: string) => void;
   readonly pendingNotice: {
@@ -842,15 +849,22 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   });
 
   const previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>> = {};
+  const previewConnectionIds: Partial<Record<PosPlatformKey, string>> = {};
+  const previewFetchingByPlatform: Partial<Record<PosPlatformKey, boolean>> = {};
+  const previewErrorByPlatform: Partial<Record<PosPlatformKey, boolean>> = {};
   const newestSyncByPlatform = new Map<PosPlatformKey, string>();
   syncedActive.forEach((conn, idx) => {
-    const data = previewQueries[idx]?.data;
+    const q = previewQueries[idx];
+    const data = q?.data;
     if (!data) return;
     const syncStamp = conn.lastSyncedAt ?? '';
     const existingStamp = newestSyncByPlatform.get(conn.platform);
     if (existingStamp === undefined || syncStamp > existingStamp) {
       newestSyncByPlatform.set(conn.platform, syncStamp);
       previews[conn.platform] = data;
+      previewConnectionIds[conn.platform] = conn.id;
+      previewFetchingByPlatform[conn.platform] = Boolean(q?.isFetching);
+      previewErrorByPlatform[conn.platform] = Boolean(q?.isError);
     }
   });
 
@@ -901,13 +915,16 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
 
   return {
     previews,
+    previewConnectionIds,
+    previewFetchingByPlatform,
+    previewErrorByPlatform,
     onTest: (connectionId) => {
       setActionError(null);
       testMutation.mutate({ id: connectionId });
     },
     onSyncPreview: (connectionId) => {
       setActionError(null);
-      syncMutation.mutate({ id: connectionId, periodYm: currentVietnamPeriodYm() });
+      syncMutation.mutate({ id: connectionId, periodYm: previousVietnamPeriodYm() });
     },
     pendingNotice: pendingNotice
       ? {
@@ -1199,10 +1216,98 @@ function PosConnectionRowActions({
             ? t('testQueuedNotice')
             : rowNotice.kind === 'still_running'
               ? t('syncStillRunningNotice')
-              : t('syncPreviewQueuedNotice', { period: rowNotice.periodYm ?? currentVietnamPeriodYm() })}
+              : t('syncPreviewQueuedNotice', { period: rowNotice.periodYm ?? previousVietnamPeriodYm() })}
         </p>
       )}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function PosDraftProposalCta({
+  platform,
+  connectionId,
+  expectedPreviewSha256,
+  previewFetching = false,
+  previewError = false,
+  orgSlug,
+}: {
+  platform: PosPlatformKey;
+  connectionId: string;
+  expectedPreviewSha256?: string | null | undefined;
+  previewFetching?: boolean | undefined;
+  previewError?: boolean | undefined;
+  orgSlug?: string | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const locale = useLocale();
+  const [result, setResult] = useState<PosDraftProposalResult | null>(null);
+  const propose = useMutation(
+    orpc.marketplace.pos.proposeDraft.mutationOptions({
+      onSuccess: (data) => {
+        setResult(data);
+      },
+    }),
+  );
+
+  return (
+    <div className="space-y-2 border-t pt-2.5" data-testid={`pos-draft-proposal-${platform}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11"
+          loading={propose.isPending}
+          disabled={propose.isPending || previewFetching || previewError}
+          data-testid={`pos-propose-draft-${platform}`}
+          onClick={() =>
+            propose.mutate({
+              id: connectionId,
+              ...(expectedPreviewSha256 ? { expectedPreviewSha256 } : {}),
+              lang: locale.startsWith('en') ? 'en' : 'vi',
+            })
+          }
+        >
+          {propose.isPending ? t('proposeDraftPending') : t('proposeDraftAction')}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">{t('proposeDraftNoAutoPostNote')}</p>
+      {propose.error && <ErrorText>{errorMessage(propose.error)}</ErrorText>}
+      {result && (
+        <div
+          role="status"
+          className="space-y-1.5 rounded-md border bg-background p-2.5 text-xs"
+          data-testid={`pos-draft-proposal-result-${platform}`}
+        >
+          <p className="font-medium text-foreground">
+            {result.alreadyPosted
+              ? t('proposeDraftAlreadyPosted')
+              : result.duplicate
+                ? t('proposeDraftDuplicate')
+                : t('proposeDraftCreated')}
+          </p>
+          {!result.alreadyPosted && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">{t('proposeDraftMemoLabel')}</span>
+                <Badge variant={result.ai === 'used' ? 'secondary' : 'outline'}>
+                  {result.ai === 'used' ? t('proposeDraftMemoAiBadge') : t('proposeDraftMemoFallbackBadge')}
+                </Badge>
+              </div>
+              <p className="leading-relaxed text-muted-foreground break-words">{result.memo}</p>
+            </>
+          )}
+          {orgSlug && (
+            <Link
+              to="/$slug/inbox/$id"
+              params={{ slug: orgSlug, id: result.proposalId }}
+              className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-primary underline underline-offset-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('proposeDraftOpenInbox')}
+            </Link>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1211,7 +1316,12 @@ function PosPlatformDetailsBody({
   platform,
   connections,
   preview,
+  previewConnectionId,
+  previewFetching,
+  previewError,
   canManage,
+  canPropose,
+  orgSlug,
   onTest,
   onSyncPreview,
   pendingNotice,
@@ -1220,7 +1330,12 @@ function PosPlatformDetailsBody({
   platform: PosPlatformKey;
   connections: readonly PosConnectionSummary[];
   preview?: PosReconciliationPreview | undefined;
+  previewConnectionId?: string | undefined;
+  previewFetching?: boolean | undefined;
+  previewError?: boolean | undefined;
   canManage: boolean;
+  canPropose: boolean;
+  orgSlug?: string | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
   pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync' | 'still_running'; readonly periodYm?: string } | null | undefined;
@@ -1348,6 +1463,25 @@ function PosPlatformDetailsBody({
             </ul>
           )}
           {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
+          {canPropose && (() => {
+            const targetConn =
+              (previewConnectionId ? connections.find((c) => c.id === previewConnectionId) : undefined) ??
+              connections
+                .filter((c) => c.status === 'active' && c.lastSyncedAt !== null)
+                .sort((a, b) => (b.lastSyncedAt ?? '').localeCompare(a.lastSyncedAt ?? ''))[0];
+            if (!targetConn) return null;
+            return (
+              <PosDraftProposalCta
+                key={`${targetConn.id}:${targetConn.lastPreviewSha256 ?? preview.periodYm}:${preview.netPayout}`}
+                platform={platform}
+                connectionId={targetConn.id}
+                expectedPreviewSha256={targetConn.lastPreviewSha256}
+                previewFetching={previewFetching}
+                previewError={previewError}
+                orgSlug={orgSlug}
+              />
+            );
+          })()}
         </div>
       )}
     </div>
@@ -1361,18 +1495,26 @@ function PosPlatformDetailsBody({
  */
 export function PosConnectionsSection({
   role,
+  orgSlug,
   nested = false,
   connections = [],
   previews,
+  previewConnectionIds,
+  previewFetchingByPlatform,
+  previewErrorByPlatform,
   onTest,
   onSyncPreview,
   pendingNotice,
   actionError,
 }: {
   role: Role;
+  orgSlug?: string | undefined;
   nested?: boolean;
   connections?: readonly PosConnectionSummary[] | undefined;
   previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  previewConnectionIds?: Partial<Record<PosPlatformKey, string>> | undefined;
+  previewFetchingByPlatform?: Partial<Record<PosPlatformKey, boolean>> | undefined;
+  previewErrorByPlatform?: Partial<Record<PosPlatformKey, boolean>> | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
   pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync' | 'still_running'; readonly periodYm?: string } | null | undefined;
@@ -1383,6 +1525,7 @@ export function PosConnectionsSection({
   const headingId = useId();
   const [activePlatform, setActivePlatform] = useState<PosPlatformKey | null>(null);
   const canManage = role === 'owner' || role === 'admin';
+  const canPropose = role === 'owner' || role === 'admin' || role === 'member';
 
   const statusForPlatform = (platform: PosPlatformKey) => {
     const items = connections.filter((c) => c.platform === platform && c.status !== 'revoked');
@@ -1445,7 +1588,12 @@ export function PosConnectionsSection({
                       platform={platform}
                       connections={items}
                       preview={previews?.[platform]}
+                      previewConnectionId={previewConnectionIds?.[platform]}
+                      previewFetching={previewFetchingByPlatform?.[platform]}
+                      previewError={previewErrorByPlatform?.[platform]}
                       canManage={canManage}
+                      canPropose={canPropose}
+                      orgSlug={orgSlug}
                       onTest={onTest}
                       onSyncPreview={onSyncPreview}
                       pendingNotice={pendingNotice}
@@ -1489,7 +1637,12 @@ export function PosConnectionsSection({
             platform={activePlatform}
             connections={statusForPlatform(activePlatform).items}
             preview={previews?.[activePlatform]}
+            previewConnectionId={previewConnectionIds?.[activePlatform]}
+            previewFetching={previewFetchingByPlatform?.[activePlatform]}
+            previewError={previewErrorByPlatform?.[activePlatform]}
             canManage={canManage}
+            canPropose={canPropose}
+            orgSlug={orgSlug}
             onTest={onTest}
             onSyncPreview={onSyncPreview}
             pendingNotice={pendingNotice}
