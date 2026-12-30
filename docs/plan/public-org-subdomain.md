@@ -78,7 +78,8 @@ When the request host matches `^([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)\.<base>$`
 | `/api/booking/<orgSlug>/<type>*` | Upstream kernel API (same path) | Same host-slug === path-slug guard. |
 | `/api/hr/careers/<orgSlug>*` | Upstream kernel API (same path) | Same host-slug === path-slug guard (allow 10 MB CV multipart body). |
 | `/api/help-center/<orgSlug>*` | Upstream kernel API (same path) | Same host-slug === path-slug guard. |
-| `/api/sign/hub/<orgSlug>*` | Upstream kernel API (same path) | Same host-slug === path-slug guard. |
+| `/api/sign/public-hub/<orgSlug>` | Upstream kernel API (same path) | Same host-slug === path-slug guard. |
+| `/api/config` | Upstream kernel API (same path) | Exact match only; zero-tenant-data SPA bootstrap config required by `bootApp()`. |
 | `/assets/*`, `/favicon.svg` | Static SPA assets from `apps/app` | Served cleanly with immutable caching on `/assets/h/*`. |
 | Any other path (`/login`, `/settings`, `/api/rpc`, `/o/...`, `/auth/v1/*`, `/mcp`, etc.) | **Opaque `404`** | Never serve the workspace auth shell, RPC API, OAuth endpoints, or admin routes from an org subdomain. |
 

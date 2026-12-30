@@ -57,6 +57,16 @@ describe('public-org-subdomain helpers (#13922)', () => {
     expect(parseOrgSubdomainHost('dos.ludy.vn', bases)).toEqual({ orgSlug: 'dos', base: 'ludy.vn' });
     expect(parseOrgSubdomainHost('DOS.LUDY.SO', bases)).toEqual({ orgSlug: 'dos', base: 'ludy.so' });
     expect(parseOrgSubdomainHost('cong-ty-abc.ludy.vn', bases)).toEqual({ orgSlug: 'cong-ty-abc', base: 'ludy.vn' });
+    // Longest-suffix-first matching works regardless of config order while rejecting deeper nesting.
+    expect(parseOrgSubdomainHost('dos.portal.ludy.vn', ['ludy.vn', 'portal.ludy.vn'])).toEqual({
+      orgSlug: 'dos',
+      base: 'portal.ludy.vn',
+    });
+    expect(parseOrgSubdomainHost('dos.portal.ludy.vn', ['portal.ludy.vn', 'ludy.vn'])).toEqual({
+      orgSlug: 'dos',
+      base: 'portal.ludy.vn',
+    });
+    expect(parseOrgSubdomainHost('a.b.portal.ludy.vn', ['ludy.vn', 'portal.ludy.vn'])).toBeNull();
 
     for (const spoof of [
       '',
@@ -136,7 +146,11 @@ describe('public-org-subdomain helpers (#13922)', () => {
       targetPath: '/favicon.svg',
     });
 
-    // Org-matched public APIs.
+    // Org-matched public APIs and zero-tenant-data SPA bootstrap config.
+    expect(mapOrgSubdomainPath('dos', '/api/config')).toEqual({
+      kind: 'api',
+      targetPath: '/api/config',
+    });
     expect(mapOrgSubdomainPath('dos', `/api/projects/public-roadmap/dos/${ROADMAP_DEFAULT_BOARD_SENTINEL}`)).toEqual({
       kind: 'api',
       targetPath: '/api/projects/public-roadmap/dos/-',
@@ -206,6 +220,7 @@ describe('public-org-subdomain helpers (#13922)', () => {
       '/mcp',
       '/api/rpc',
       '/api/rpc/me/get',
+      '/api/config/extra',
       '/api/projects/public-roadmap/other/main',
       '/api/projects/public-roadmap/dos/-/votes',
       '/api/projects/public-roadmap/dos/-/ideas',
@@ -276,5 +291,25 @@ describe('public-org-subdomain helpers (#13922)', () => {
         fallbackPath: '/careers/dos',
       }),
     ).toBe('https://app.ludy.vn/careers/dos');
+
+    // Backslashes and whitespace/control chars fail closed.
+    expect(
+      buildPublicPortalUrl({
+        origin: 'https://app.ludy.vn',
+        orgSlug: 'dos',
+        subdomainBase: 'ludy.vn',
+        portalPath: '/\\evil.example',
+        fallbackPath: '/-/roadmap/dos/main',
+      }),
+    ).toBe('https://app.ludy.vn/-/roadmap/dos/main');
+    expect(
+      buildPublicPortalUrl({
+        origin: 'https://app.ludy.vn',
+        orgSlug: 'dos',
+        subdomainBase: undefined,
+        portalPath: '/roadmap',
+        fallbackPath: '/bad path\n',
+      }),
+    ).toBe('https://app.ludy.vn/');
   });
 });

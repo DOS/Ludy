@@ -17,6 +17,7 @@ const HOST_FORBIDDEN_RE = /[\s/\\@?#,:[\]*]|\p{Cc}|\p{Cf}/u;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALL_NUMERIC_LABEL_RE = /^\d+$/;
 const UNSAFE_PATH_RE = /[\s\\?#]|\p{Cc}|\p{Cf}|%(?:2f|5c|2e)/iu;
+const UNSAFE_URL_PATH_RE = /[\s\\]|\p{Cc}|\p{Cf}/u;
 const BOOKING_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const HELP_ARTICLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -85,18 +86,24 @@ export function parseOrgSubdomainHost(
   bases: readonly string[],
 ): ParsedOrgSubdomainHost | null {
   if (typeof host !== 'string' || bases.length === 0) return null;
-  if (host.length === 0 || host.length > 255) return null;
+  if (host.length === 0 || host.length > PUBLIC_SUBDOMAIN_MAX_LENGTH) return null;
   if (HOST_FORBIDDEN_RE.test(host)) return null;
   if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return null;
 
-  const lower = host.toLowerCase();
+  const normalizedBases: string[] = [];
   for (const rawBase of bases) {
     const base = normalizePublicSubdomainBase(rawBase);
-    if (!base) continue;
+    if (base && !normalizedBases.includes(base)) normalizedBases.push(base);
+  }
+  // Match longest (most specific) suffix first so nested base aliases like portal.ludy.vn are not shadowed by ludy.vn.
+  normalizedBases.sort((a, b) => b.length - a.length);
+
+  const lower = host.toLowerCase();
+  for (const base of normalizedBases) {
     const suffix = `.${base}`;
     if (!lower.endsWith(suffix)) continue;
     const label = lower.slice(0, -suffix.length);
-    if (label.length === 0 || label.includes('.')) return null;
+    if (label.length === 0 || label.includes('.')) continue;
     if (!isValidOrgSlugFormat(label)) return null;
     if (isReservedOrgSlug(label)) return null;
     return { orgSlug: label, base };
@@ -129,6 +136,11 @@ function stripSingleTrailingSlash(pathname: string): string {
 }
 
 function mapAllowlistedApiPath(orgSlug: string, pathname: string): OrgSubdomainRewrite | null {
+  // Public zero-tenant-data SPA bootstrap config required by bootApp() on every origin.
+  if (pathname === '/api/config') {
+    return { kind: 'api', targetPath: '/api/config' };
+  }
+
   if (pathname.startsWith(ROADMAP_API_PREFIX)) {
     const rest = pathname.slice(ROADMAP_API_PREFIX.length);
     const parts = rest.split('/');
@@ -293,9 +305,13 @@ export function buildPublicPortalUrl(input: BuildPublicPortalUrlInput): string {
   const normalizedBase = normalizePublicSubdomainBase(input.subdomainBase);
   const normalizedSlug = normalizeOrgSlug(input.orgSlug);
   const validPortalPath =
-    input.portalPath.startsWith('/') && !input.portalPath.startsWith('//');
+    input.portalPath.startsWith('/') &&
+    !input.portalPath.startsWith('//') &&
+    !UNSAFE_URL_PATH_RE.test(input.portalPath);
   const validFallbackPath =
-    input.fallbackPath.startsWith('/') && !input.fallbackPath.startsWith('//');
+    input.fallbackPath.startsWith('/') &&
+    !input.fallbackPath.startsWith('//') &&
+    !UNSAFE_URL_PATH_RE.test(input.fallbackPath);
 
   if (
     normalizedBase !== null &&

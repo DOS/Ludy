@@ -6,7 +6,9 @@
 // - Reserved slug mirror in apps/desktop stays strictly identical to RESERVED_ORG_SLUGS.
 // - Every Set-Cookie formatter in apps/kernel remains strictly host-only (zero Domain= attribute).
 // - buildPublicPortalUrl falls back to origin + fallbackPath when subdomainBase is unset (self-hosted docker compose up).
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -192,34 +194,113 @@ describe('public org subdomain security invariants (#13922)', () => {
   });
 
   it('returns opaque 404 on default roadmap sentinel when projects is unavailable or returns null', async () => {
-    const config = loadConfig({ ...BASE_ENV, PUBLIC_URL: 'http://localhost:8080' });
-    const http = createHttpApp({
-      config,
-      runtime: {
-        installed: (mod: string) => mod === 'kernel' || mod === 'projects',
-        modules: () => ['kernel', 'projects'],
-        orgless: async () => null,
-      } as unknown as Runtime,
-      store: {} as BlobStore,
-      authenticate: async () => {
-        throw new DomainError('UNAUTHENTICATED', 401, 'no session');
-      },
-      pool: {} as pg.Pool,
-      aiEnabled: false,
-    });
+    const tmpWebDist = mkdtempSync(join(tmpdir(), 'ludy-subdomain-web-'));
+    writeFileSync(join(tmpWebDist, 'index.html'), '<!doctype html><html><body>Ludy</body></html>', 'utf8');
+    try {
+      const config = loadConfig({ ...BASE_ENV, PUBLIC_URL: 'http://localhost:8080', WEB_DIST: tmpWebDist });
+      const activeBoard = {
+        orgId: '01950000-0000-7000-8000-000000000001',
+        boardId: '01950000-0000-7000-8000-000000000002',
+        boardSlug: 'feedback',
+        origins: ['https://portal.example.com'],
+        voterEmailHash: null,
+        hasSubscriber: false,
+      };
+      const buildApp = (opts: { installed: boolean; entitled: boolean; resolved: unknown }) =>
+        createHttpApp({
+          config,
+          runtime: {
+            installed: (mod: string) => mod === 'kernel' || (opts.installed && mod === 'projects'),
+            modules: () => (opts.installed ? ['kernel', 'projects'] : ['kernel']),
+            orgless: async (fn: (db: unknown) => Promise<unknown>) =>
+              fn({
+                getExecutor: () => ({
+                  transformQuery: (node: unknown) => node,
+                  compileQuery: (node: unknown) => ({ query: node, sql: JSON.stringify(node), parameters: [] }),
+                  executeQuery: async (compiled: { sql: string }) => {
+                    if (compiled.sql.includes('public_roadmap_resolve_board')) {
+                      return { rows: [{ resolved: opts.resolved }] };
+                    }
+                    return {
+                      rows: [
+                        {
+                          view: opts.resolved
+                            ? {
+                                orgId: activeBoard.orgId,
+                                board: {
+                                  id: activeBoard.boardId,
+                                  slug: activeBoard.boardSlug,
+                                  title: 'Feedback',
+                                  description: null,
+                                  allowSubmissions: true,
+                                  allowVoting: true,
+                                  requireModeration: true,
+                                  orgName: 'DOS',
+                                },
+                                viewer: { verified: false, maskedEmail: null, notifyOnShip: false },
+                                items: [],
+                                announcements: [],
+                              }
+                            : null,
+                        },
+                      ],
+                    };
+                  },
+                }),
+              }),
+          } as unknown as Runtime,
+          store: {} as BlobStore,
+          authenticate: async () => {
+            throw new DomainError('UNAUTHENTICATED', 401, 'no session');
+          },
+          pool: {} as pg.Pool,
+          aiEnabled: false,
+          billing: { entitlements: async () => (opts.entitled ? ['full'] : []) },
+        });
 
-    const missingDefault = await http.request('/api/projects/public-roadmap/no-such-org/-');
-    expect(missingDefault.status).toBe(404);
-    expect(missingDefault.headers.get('cache-control')).toBe('no-store');
-    expect(missingDefault.headers.get('referrer-policy')).toBe('no-referrer');
-    expect(missingDefault.headers.get('x-content-type-options')).toBe('nosniff');
+      const appMissing = buildApp({ installed: true, entitled: true, resolved: null });
+      const missingDefault = await appMissing.request('/api/projects/public-roadmap/no-such-org/-');
+      expect(missingDefault.status).toBe(404);
+      expect(missingDefault.headers.get('cache-control')).toBe('no-store');
+      expect(missingDefault.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(missingDefault.headers.get('x-content-type-options')).toBe('nosniff');
 
-    const mutationOnSentinel = await http.request('/api/projects/public-roadmap/no-such-org/-/votes', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'upvote' }),
-    });
-    expect(mutationOnSentinel.status).toBe(404);
+      const missingSpa = await appMissing.request('/-/roadmap/no-such-org?embed=1');
+      expect(missingSpa.status).toBe(404);
+      expect(missingSpa.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+      // Unentitled org with an active DB board MUST still get opaque 404 and frame-ancestors 'none'.
+      const appUnentitled = buildApp({ installed: true, entitled: false, resolved: activeBoard });
+      expect((await appUnentitled.request('/api/projects/public-roadmap/dos/-')).status).toBe(404);
+      const unentitledSpa = await appUnentitled.request('/-/roadmap/dos?embed=1');
+      expect(unentitledSpa.status).toBe(404);
+      expect(unentitledSpa.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+      // Entitled org with active board redirects /-/roadmap/dos?embed=1 -> concrete /-/roadmap/dos/feedback?embed=1,
+      // emits validated CSP frame-ancestors, strips X-Frame-Options, and still blocks sentinel mutations.
+      const appLive = buildApp({ installed: true, entitled: true, resolved: activeBoard });
+      const liveDefault = await appLive.request('/api/projects/public-roadmap/dos/-');
+      expect(liveDefault.status).toBe(200);
+      expect(((await liveDefault.json()) as { board: { slug: string } }).board.slug).toBe('feedback');
+
+      const liveSpa = await appLive.request('/-/roadmap/dos?embed=1');
+      expect(liveSpa.status).toBe(302);
+      expect(liveSpa.headers.get('location')).toBe('/-/roadmap/dos/feedback?embed=1');
+      expect(liveSpa.headers.get('content-security-policy')).toContain('frame-ancestors https://portal.example.com');
+      expect(liveSpa.headers.get('x-frame-options')).toBeNull();
+
+      const mutationOnSentinel = await appLive.request('/api/projects/public-roadmap/dos/-/votes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'upvote' }),
+      });
+      expect(mutationOnSentinel.status).toBe(404);
+
+      const appModuleOff = buildApp({ installed: false, entitled: true, resolved: activeBoard });
+      expect((await appModuleOff.request('/api/projects/public-roadmap/dos/-')).status).toBe(404);
+    } finally {
+      rmSync(tmpWebDist, { recursive: true, force: true });
+    }
   });
 
   it('prefers pretty subdomain URL when configured and falls back cleanly when unset', () => {

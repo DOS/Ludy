@@ -2033,6 +2033,7 @@ suite('Projects Public Roadmap Slice 1 (#4399)', () => {
     expect(noneRes.status).toBe(404);
     assertPublicHeaders(noneRes);
     const noneEmbed = await app.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(noneEmbed.status).toBe(404);
     expect(noneEmbed.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
 
     // Create a disabled board -> still opaque 404.
@@ -2048,7 +2049,7 @@ suite('Projects Public Roadmap Slice 1 (#4399)', () => {
     );
     expect((await getBoard(app, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' })).status).toBe(404);
 
-    // Enable board -> sentinel resolves the sole enabled board and preserves embed CSP.
+    // Enable board -> sentinel resolves the sole enabled board and preserves embed CSP without X-Frame-Options.
     await runtime.execute(
       'projects.roadmap.board.update',
       { boardId: board.board.id, enabled: true },
@@ -2061,11 +2062,20 @@ suite('Projects Public Roadmap Slice 1 (#4399)', () => {
     expect(payload.board.slug).toBe('feedback');
 
     const liveEmbed = await app.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(liveEmbed.status).toBe(302);
+    expect(liveEmbed.headers.get('location')).toBe(`${ROADMAP_PAGE_PREFIX}/${emptySlug}/feedback?embed=1`);
     expect(liveEmbed.headers.get('content-security-policy')).toContain('frame-ancestors https://portal.example.com');
+    expect(liveEmbed.headers.get('x-frame-options')).toBeNull();
+
+    const targetEmbed = await app.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}/feedback?embed=1`, { method: 'GET' });
+    expect(targetEmbed.status).toBe(200);
+    expect(targetEmbed.headers.get('content-security-policy')).toContain('frame-ancestors https://portal.example.com');
+    expect(targetEmbed.headers.get('x-frame-options')).toBeNull();
 
     // Unentitled org -> opaque 404 and frame-ancestors 'none'.
     expect((await getBoard(appUnentitled, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' })).status).toBe(404);
     const unentitledEmbed = await appUnentitled.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(unentitledEmbed.status).toBe(404);
     expect(unentitledEmbed.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
 
     // Mutations must always name a concrete board slug, never the sentinel.
