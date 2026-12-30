@@ -389,7 +389,8 @@ export const journeyCreateFromTemplate = defineCommand({
       .where('employee_id', '=', emp.id)
       .where('journey_kind', '=', input.journeyKind)
       .execute();
-    const persistedAnchor = input.anchorDate ?? pickPersistedAnchorDate(existingRows);
+    const existingPersistedAnchor = pickPersistedAnchorDate(existingRows);
+    const persistedAnchor = existingPersistedAnchor ?? input.anchorDate ?? null;
     const anchorDate =
       persistedAnchor ??
       (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
@@ -398,6 +399,18 @@ export const journeyCreateFromTemplate = defineCommand({
     const toInsert = templates.filter((entry) => !existingKeys.has(entry.templateKey));
     if (toInsert.length > 0 && existingRows.length + toInsert.length > JOURNEY_READ_LIMIT) {
       throw journeyLimitReached();
+    }
+    if (existingPersistedAnchor === null && input.anchorDate !== undefined && existingRows.length > 0) {
+      // Backfill NULL-anchored existing rows so deleting newly inserted items cannot drop the custom anchorDate.
+      await ctx.trx
+        .updateTable('ludy_hr.employee_journey_item')
+        .set({ anchor_date: input.anchorDate, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', emp.legal_entity_id)
+        .where('employee_id', '=', emp.id)
+        .where('journey_kind', '=', input.journeyKind)
+        .where('anchor_date', 'is', null)
+        .execute();
     }
     let insertedCount = 0;
     if (toInsert.length > 0) {

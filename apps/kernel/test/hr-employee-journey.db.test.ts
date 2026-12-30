@@ -642,6 +642,104 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       exitAfterReseed.items.find((i) => i.templateKey === 'exit_final_pay_settle')?.dueOn,
     ).toBe('2027-01-17');
 
+    // Re-seeding with a different anchorDate does NOT override the already-persisted custom anchorDate.
+    const accessRevoke = exitAfterReseed.items.find((i) => i.templateKey === 'exit_access_revoke');
+    await o.exec(o.admin, 'hr.journey.remove_item', { itemId: accessRevoke!.id });
+    const reseedOverride = await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: o.employeeId,
+        journeyKind: 'exit',
+        anchorDate: '2027-02-01',
+        language: 'en',
+      },
+    );
+    expect(reseedOverride.insertedCount).toBe(1);
+    const exitAfterOverride = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(exitAfterOverride.anchorDate).toBe('2027-01-10');
+    expect(
+      exitAfterOverride.items.find((i) => i.templateKey === 'exit_access_revoke')?.dueOn,
+    ).toBe('2027-01-10');
+
+    // Direct tenant UPDATE attempting to change a non-null anchor_date fails with 42501.
+    const guardClient = await adminPool.connect();
+    let guardBroken = false;
+    try {
+      await guardClient.query('BEGIN');
+      await guardClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'admin',
+          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.admin],
+      );
+      await guardClient.query('SET LOCAL ROLE ludy_tenant');
+      await expect(
+        guardClient.query(
+          `UPDATE ludy_hr.employee_journey_item SET anchor_date = '2027-03-01' WHERE org_id = $1 AND id = $2`,
+          [o.orgId, exitAfterOverride.items[0]!.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await guardClient.query('ROLLBACK');
+    } catch (err) {
+      await guardClient.query('ROLLBACK').catch(() => {
+        guardBroken = true;
+      });
+      throw err;
+    } finally {
+      guardClient.release(guardBroken);
+    }
+
+    // 1b. Partial journey seeded with NULL anchor_date, then seeded with custom anchorDate:
+    //     backfills existing NULL rows so deleting the newly inserted item still preserves anchorDate.
+    const partialOrg = await setupOrg();
+    await partialOrg.exec<HrJourneyCreateFromTemplateResult>(
+      partialOrg.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: partialOrg.employeeId,
+        journeyKind: 'exit',
+        language: 'en',
+      },
+    );
+    const partialBefore = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    const removedBeforeCustom = partialBefore.items.find((i) => i.templateKey === 'exit_admin_clearance')!;
+    await partialOrg.exec(partialOrg.admin, 'hr.journey.remove_item', { itemId: removedBeforeCustom.id });
+    const partialReseed = await partialOrg.exec<HrJourneyCreateFromTemplateResult>(
+      partialOrg.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: partialOrg.employeeId,
+        journeyKind: 'exit',
+        anchorDate: '2027-02-10',
+        language: 'en',
+      },
+    );
+    expect(partialReseed.insertedCount).toBe(1);
+    const partialAfterSeed = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    const fifthItem = partialAfterSeed.items.find((i) => i.templateKey === 'exit_admin_clearance')!;
+    expect(fifthItem.dueOn).toBe('2027-02-24');
+    await partialOrg.exec(partialOrg.admin, 'hr.journey.remove_item', { itemId: fifthItem.id });
+    const partialAfterDelete = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    expect(partialAfterDelete.total).toBe(4);
+    expect(partialAfterDelete.anchorDate).toBe('2027-02-10');
+
     // 2. Onboarding journey seeded with custom anchorDate overriding effective_from ('2026-12-01').
     await o.exec<HrJourneyCreateFromTemplateResult>(
       o.admin,

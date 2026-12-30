@@ -106,12 +106,6 @@ export function HrEmployeeJourneyPanel({
       client.hr.journey.createFromTemplate({
         employeeId,
         journeyKind,
-        anchorDate:
-          journeyKind === 'exit' &&
-          defaultExitDate &&
-          /^\d{4}-\d{2}-\d{2}$/.test(defaultExitDate)
-            ? defaultExitDate
-            : undefined,
         language: locale,
       }),
     onSuccess: async (res) => {

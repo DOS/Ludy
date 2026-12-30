@@ -6418,7 +6418,7 @@ export interface HrEmployeeJourneyItemTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  anchor_date: ColumnType<string | null, string | null, NotGranted>;
+  anchor_date: string | null;
 }
 
 /** ludy_hr.employee_lifecycle_change */
