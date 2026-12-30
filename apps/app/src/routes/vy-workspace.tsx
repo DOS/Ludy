@@ -1206,8 +1206,6 @@ export function VyWorkspacePage() {
         key={`ly-dispatch-${orgId}`}
         orgId={orgId}
         slug={slug}
-        gmName={coworkers.gm}
-        financeName={coworkers.finance}
         canManageCoworkers={canDecideExternalMcp}
         isAdminOrOwner={isLyAdminOrOwner}
       />

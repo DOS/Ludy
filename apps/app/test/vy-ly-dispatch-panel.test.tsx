@@ -77,8 +77,6 @@ function renderPanel(
           <VyLyDispatchPanel
             orgId="11111111-1111-4111-8111-111111111111"
             slug="acme"
-            gmName="Vy"
-            financeName="Ly"
             canManageCoworkers={opts.canManageCoworkers ?? true}
             isAdminOrOwner={opts.isAdminOrOwner}
             defaultOpen={opts.defaultOpen}

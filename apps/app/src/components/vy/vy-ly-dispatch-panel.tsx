@@ -33,8 +33,6 @@ import { ErrorText } from '../ui.tsx';
 export interface VyLyDispatchPanelProps {
   orgId: string;
   slug: string;
-  gmName: string;
-  financeName: string;
   canManageCoworkers: boolean;
   isAdminOrOwner?: boolean | undefined;
   defaultOpen?: boolean | undefined;
@@ -66,8 +64,6 @@ function packNeedsDate(kind: VyLyDispatchKind): boolean {
 export function VyLyDispatchPanel({
   orgId,
   slug,
-  gmName,
-  financeName,
   canManageCoworkers,
   isAdminOrOwner = true,
   defaultOpen = false,
@@ -100,6 +96,7 @@ export function VyLyDispatchPanel({
   const resetIntent = () => {
     setIntentKey(createIdempotencyKey());
     setValidationError(null);
+    setOutcome(null);
   };
 
   const readinessQuery = useQuery({
@@ -116,7 +113,7 @@ export function VyLyDispatchPanel({
 
   const entities = entitiesQuery.data ?? [];
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
-  const effectiveEntityId = legalEntityId || (entities.length > 1 ? defaultEntityId : '');
+  const effectiveEntityId = legalEntityId || defaultEntityId;
 
   const availableKinds: readonly VyLyDispatchKind[] = isAdminOrOwner
     ? VY_LY_DISPATCH_KINDS
@@ -124,6 +121,9 @@ export function VyLyDispatchPanel({
 
   const dispatchMutation = useMutation(
     orpc.financeVyLy.dispatch.mutationOptions({
+      onMutate: () => {
+        setOutcome(null);
+      },
       onSuccess: (res) => {
         setOutcome(res);
         setValidationError(null);
@@ -141,7 +141,7 @@ export function VyLyDispatchPanel({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (dispatchMutation.isPending) return;
+    if (dispatchMutation.isPending || entitiesQuery.isPending || entitiesQuery.isError) return;
     setValidationError(null);
 
     const entityField = effectiveEntityId ? { legalEntityId: effectiveEntityId } : {};
@@ -156,8 +156,6 @@ export function VyLyDispatchPanel({
         taskText: trimmed,
         idempotencyKey: intentKey,
         language: lang,
-        todayIso: initialToday,
-        defaultMonth: initialMonth,
         ...entityField,
       });
       return;
@@ -261,8 +259,6 @@ export function VyLyDispatchPanel({
       taskText: '',
       idempotencyKey: intentKey,
       language: lang,
-      todayIso: initialToday,
-      defaultMonth: initialMonth,
       explicitRequest,
       ...entityField,
     });
@@ -281,7 +277,7 @@ export function VyLyDispatchPanel({
 
   return (
     <section
-      aria-label={t('sectionLabel', { gm: gmName, finance: financeName })}
+      aria-label={t('sectionLabel')}
       data-testid="vy-ly-dispatch-panel"
       className="min-w-0 w-full overflow-x-hidden"
     >
@@ -298,7 +294,7 @@ export function VyLyDispatchPanel({
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <NavIcon name="ledger" className="size-3.5 shrink-0" />
-          <span className="truncate">{t('trigger', { gm: gmName, finance: financeName })}</span>
+          <span className="truncate">{t('trigger')}</span>
         </span>
         <NavIcon
           name="expand"
@@ -313,7 +309,7 @@ export function VyLyDispatchPanel({
         <div
           id={`${idBase}-body`}
           data-testid="vy-ly-dispatch-body"
-          className="mt-2 min-w-0 space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-2.5"
+          className="mt-2 max-h-[50vh] min-w-0 space-y-2.5 overflow-y-auto rounded-lg border border-border/70 bg-muted/20 p-2.5"
         >
           {readinessQuery.isPending ? (
             <div aria-busy="true" className="space-y-2" data-testid="vy-ly-dispatch-loading">
@@ -343,8 +339,8 @@ export function VyLyDispatchPanel({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant="outline">
                   {readiness.readiness === 'unhired'
-                    ? t('status.unhired', { finance: financeName })
-                    : t('status.disabled', { finance: financeName })}
+                    ? t('status.unhired')
+                    : t('status.disabled')}
                 </Badge>
               </div>
               <p className="break-words">{readinessHint}</p>
@@ -357,14 +353,14 @@ export function VyLyDispatchPanel({
                     PHONE_TARGET,
                   )}
                 >
-                  {t('openAgentsSettings', { finance: financeName })}
+                  {t('openAgentsSettings')}
                 </Link>
               ) : null}
             </div>
           ) : readiness ? (
             <form onSubmit={handleSubmit} className="min-w-0 space-y-2.5" data-testid="vy-ly-dispatch-form">
               <p className="break-words text-xs text-muted-foreground">
-                {t('safetyNote', { gm: gmName, finance: financeName })}
+                {t('safetyNote')}
               </p>
 
               {readiness.killSwitched ? (
@@ -424,7 +420,7 @@ export function VyLyDispatchPanel({
               {mode === 'auto' ? (
                 <div className="min-w-0 space-y-1">
                   <label htmlFor={`${idBase}-task`} className="block text-xs font-medium text-foreground">
-                    {t('fields.taskText', { gm: gmName, finance: financeName })}
+                    {t('fields.taskText')}
                   </label>
                   <Input
                     id={`${idBase}-task`}
@@ -573,6 +569,21 @@ export function VyLyDispatchPanel({
                 </div>
               )}
 
+              {entitiesQuery.isError ? (
+                <div role="alert" data-testid="vy-ly-dispatch-entities-error" className="space-y-1.5">
+                  <ErrorText>{errorMessage(entitiesQuery.error)}</ErrorText>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void entitiesQuery.refetch()}
+                    className={cn('h-8 text-xs', PHONE_TARGET)}
+                  >
+                    {tc('retry')}
+                  </Button>
+                </div>
+              ) : null}
+
               {validationError ? (
                 <p role="alert" data-testid="vy-ly-dispatch-validation-error" className="break-words text-xs text-destructive">
                   {validationError}
@@ -589,13 +600,13 @@ export function VyLyDispatchPanel({
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={dispatchMutation.isPending}
+                  disabled={dispatchMutation.isPending || entitiesQuery.isPending || entitiesQuery.isError}
                   data-testid="vy-ly-dispatch-submit"
                   className={cn('min-w-0 flex-1 text-xs', PHONE_TARGET)}
                 >
                   {dispatchMutation.isPending
-                    ? t('submitting', { finance: financeName })
-                    : t('submit', { gm: gmName, finance: financeName })}
+                    ? t('submitting')
+                    : t('submit')}
                 </Button>
                 {outcome ? (
                   <Button
@@ -627,8 +638,8 @@ export function VyLyDispatchPanel({
                 <>
                   <Badge variant="outline">
                     {outcome.status === 'unhired'
-                      ? t('status.unhired', { finance: financeName })
-                      : t('status.disabled', { finance: financeName })}
+                      ? t('status.unhired')
+                      : t('status.disabled')}
                   </Badge>
                   <p className="break-words text-muted-foreground">
                     {lang === 'en' ? outcome.actionHintEn : outcome.actionHintVi}
@@ -642,7 +653,7 @@ export function VyLyDispatchPanel({
                         PHONE_TARGET,
                       )}
                     >
-                      {t('openAgentsSettings', { finance: financeName })}
+                      {t('openAgentsSettings')}
                     </Link>
                   ) : null}
                 </>
@@ -686,6 +697,7 @@ export function VyLyDispatchPanel({
                       <Badge variant="outline">{t('taintedBadge')}</Badge>
                     ) : null}
                   </div>
+                  <p className="font-medium text-foreground">{t(`packs.${outcome.result.kind}`)}</p>
                   <p className="break-words text-muted-foreground">{outcome.rationale}</p>
                   {outcome.status === 'empty' ? (
                     <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
