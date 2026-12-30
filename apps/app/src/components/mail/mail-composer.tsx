@@ -34,10 +34,13 @@ import {
 } from './mail-composer-format.ts';
 import {
   MAIL_CONTACT_SOURCE_LABELS,
+  extractActiveRecipientToken,
   filterMailContactSuggestions,
+  mergeMailContactSuggestions,
   splitRecipientInputPrefix,
   type MailContactSuggestion,
 } from './mail-contact-suggestions.ts';
+import { useMailRecipientSearch } from './mail-recipient-search-context.ts';
 import {
   MailAlertIcon,
   MailLinkIcon,
@@ -181,46 +184,57 @@ function RecipientChipField({
   const errorId = `${inputId}-error`;
   const listboxId = `${inputId}-suggestions`;
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  // Kept by email, not by position: a server result that arrives late must not move the highlight to another person.
+  const [activeEmail, setActiveEmail] = useState<string | null>(null);
+  const { onTokenChange, found } = useMailRecipientSearch();
 
   const filteredSuggestions = useMemo(
     () =>
-      disabled || contactSuggestions.length === 0
+      disabled
         ? []
-        : filterMailContactSuggestions(contactSuggestions, inputValue, excludeEmails, 8),
-    [contactSuggestions, disabled, excludeEmails, inputValue],
+        : filterMailContactSuggestions(
+            mergeMailContactSuggestions(contactSuggestions, found),
+            inputValue,
+            excludeEmails,
+            8,
+          ),
+    [contactSuggestions, disabled, excludeEmails, found, inputValue],
   );
+  const activeIndex = filteredSuggestions.findIndex((item) => item.email === activeEmail);
   const showSuggestions = dropdownOpen && filteredSuggestions.length > 0;
 
   useEffect(() => {
-    // Keep activeIndex at -1 until the user explicitly navigates with Arrow keys or hovers,
+    // Keep nothing highlighted until the user explicitly navigates with Arrow keys or hovers,
     // so pressing Enter on a valid typed email (e.g. "an@example.com") never swaps in a substring match ("lan@example.com").
-    setActiveIndex(-1);
-  }, [filteredSuggestions.length, inputValue]);
+    setActiveEmail(null);
+  }, [inputValue]);
 
   const handleSelectSuggestion = (item: MailContactSuggestion) => {
     onPickSuggestion(item.email);
+    onTokenChange('');
     setDropdownOpen(false);
-    setActiveIndex(-1);
+    setActiveEmail(null);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;
     if (showSuggestions && event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filteredSuggestions.length);
+      setActiveEmail(filteredSuggestions[(activeIndex + 1) % filteredSuggestions.length]!.email);
       return;
     }
     if (showSuggestions && event.key === 'ArrowUp') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev <= 0 ? filteredSuggestions.length - 1 : prev - 1));
+      setActiveEmail(
+        filteredSuggestions[activeIndex <= 0 ? filteredSuggestions.length - 1 : activeIndex - 1]!.email,
+      );
       return;
     }
     if (showSuggestions && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       setDropdownOpen(false);
-      setActiveIndex(-1);
+      setActiveEmail(null);
       return;
     }
     if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
@@ -283,15 +297,20 @@ function RecipientChipField({
           aria-describedby={errorText ? errorId : undefined}
           placeholder="Nhập email rồi nhấn Enter..."
           data-testid={`mail-composer-${fieldKey}-input`}
-          onFocus={() => setDropdownOpen(true)}
+          onFocus={() => {
+            setDropdownOpen(true);
+            onTokenChange(extractActiveRecipientToken(inputValue));
+          }}
           onChange={(e) => {
             onInputChange(e.target.value);
+            onTokenChange(extractActiveRecipientToken(e.target.value));
             setDropdownOpen(true);
           }}
           onKeyDown={handleKeyDown}
           onBlur={(e) => {
             setDropdownOpen(false);
-            setActiveIndex(-1);
+            setActiveEmail(null);
+            onTokenChange('');
             onCommitInput(e.currentTarget.value);
           }}
           className="h-7 min-w-40 flex-1 border-0 bg-transparent px-1 py-0 shadow-none focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
@@ -319,7 +338,7 @@ function RecipientChipField({
                   event.preventDefault();
                 }}
                 onMouseMove={() => {
-                  if (activeIndex !== idx) setActiveIndex(idx);
+                  if (!isActive) setActiveEmail(item.email);
                 }}
                 onClick={() => handleSelectSuggestion(item)}
                 className={cn(
