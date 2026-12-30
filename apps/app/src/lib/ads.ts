@@ -11,12 +11,17 @@ export const ADS_RANGES = ['thisMonth', 'lastMonth', 'last3Months', 'last13Month
 export type AdsRangeKind = (typeof ADS_RANGES)[number];
 export const DEFAULT_ADS_RANGE: AdsRangeKind = 'thisMonth';
 
+export const ADS_SETTINGS_TABS = ['account', 'running', 'alerts'] as const;
+export type AdsSettingsTab = (typeof ADS_SETTINGS_TABS)[number];
+
 // ?account= is the ad account shown and ?range= the period; each is left out for its default (the first account, this month).
 export interface AdsSearch {
   account?: string;
   range?: AdsRangeKind;
   // ?settings=true is the Ads settings (#3640): the connections, thresholds, running ads and the account's own settings, apart from the figures. Left out for the figures.
   settings?: true;
+  // ?tab= selects a tab inside Ads settings (#13894): account, running (caps), or alerts (thresholds).
+  tab?: AdsSettingsTab;
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -27,6 +32,7 @@ export function parseAdsSearch(search: Record<string, unknown>): AdsSearch {
   if (typeof search.account === 'string' && ID.test(search.account)) out.account = search.account.toLowerCase();
   if (typeof search.range === 'string' && (ADS_RANGES as readonly string[]).includes(search.range)) out.range = search.range as AdsRangeKind;
   if (search.settings === true || search.settings === 'true' || search.settings === 1) out.settings = true;
+  if (typeof search.tab === 'string' && (ADS_SETTINGS_TABS as readonly string[]).includes(search.tab)) out.tab = search.tab as AdsSettingsTab;
   return out;
 }
 
