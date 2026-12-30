@@ -40,8 +40,16 @@ interface Call {
   body: Buffer;
 }
 
-/** A fake Graph; `answer` can take over a request by returning a status, or throw to drop the connection. */
-function fakeGraph(answer: (call: Call) => number | undefined = () => undefined, uploadUrl = UPLOAD_URL) {
+type ForcedAnswer = number | { status: number; data?: unknown };
+
+const parseContentRange = (header: string | undefined): { start: number; end: number; total: number } | null => {
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(header ?? '');
+  if (!match) return null;
+  return { start: Number(match[1]), end: Number(match[2]), total: Number(match[3]) };
+};
+
+/** A fake Graph; `answer` can take over a request by returning a status (or status and JSON body), or throw to drop the connection. */
+function fakeGraph(answer: (call: Call) => ForcedAnswer | undefined = () => undefined, uploadUrl = UPLOAD_URL) {
   const calls: Call[] = [];
   const requestFn = (async (
     url: string,
@@ -57,14 +65,19 @@ function fakeGraph(answer: (call: Call) => number | undefined = () => undefined,
       if (body.byteLength > options.maxBytes) throw new EgressError('too_large', 'the response is too large');
       return { status, headers: {}, body };
     };
-    if (forced !== undefined) return json(forced);
+    if (forced !== undefined) return typeof forced === 'number' ? json(forced) : json(forced.status, forced.data);
     if (url.endsWith('/createUploadSession')) return json(201, { uploadUrl });
     if (url.endsWith('/me/messages')) return json(201, { id: 'draft/1=', body: { content: call.body.toString() } });
     // Graph answers with the attachment it stored, content included.
     if (url.endsWith('/attachments')) return json(201, JSON.parse(call.body.toString()));
     if (url.endsWith('/send') || url.endsWith('/sendMail')) return json(202);
     if (req.method === 'DELETE') return json(204);
-    return json(req.method === 'PUT' ? 200 : 201, {});
+    if (req.method === 'PUT') {
+      const range = parseContentRange(call.headers['content-range']);
+      if (range && range.end + 1 < range.total) return json(200, { nextExpectedRanges: [`${range.end + 1}-`] });
+      return json(201, {});
+    }
+    return json(201, {});
   }) as never;
   const connector = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn });
   const send = (rawRfc822: string) => connector.sendMime({ accessToken: 'graph-token', rawRfc822 });
@@ -174,6 +187,53 @@ describe('Outlook send of large emails (#13982)', () => {
     const error = await graph.send(build([file('a.pdf', 5 * MB)])).then(() => null, (e: unknown) => e as Error);
     expect(error).toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true } });
     expect(error!.message).not.toContain('authtoken');
+    expect(graph.steps().at(-1)).toBe(`DELETE ${DRAFT}`);
+    expect(graph.steps()).not.toContain(`POST ${DRAFT}/send`);
+  });
+
+  it('fails and removes the draft when the final upload chunk returns 200 with pending nextExpectedRanges (#13998)', async () => {
+    const graph = fakeGraph((call) => {
+      if (call.method !== 'PUT') return undefined;
+      const range = parseContentRange(call.headers['content-range']);
+      if (range && range.end + 1 === range.total) {
+        return { status: 200, data: { nextExpectedRanges: ['4194304-'] } };
+      }
+      return undefined;
+    });
+    const error = await graph.send(build([file('a.pdf', 5 * MB)])).then(() => null, (e: unknown) => e as Error);
+    expect(error).toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 200 } });
+    expect(error!.message).toContain('incomplete upload (HTTP 200)');
+    expect(error!.message).not.toContain('authtoken');
+    expect(graph.steps().at(-1)).toBe(`DELETE ${DRAFT}`);
+    expect(graph.steps()).not.toContain(`POST ${DRAFT}/send`);
+  });
+
+  it('fails and removes the draft when the final upload chunk returns 200 with an empty body (#13998)', async () => {
+    const graph = fakeGraph((call) => {
+      if (call.method !== 'PUT') return undefined;
+      const range = parseContentRange(call.headers['content-range']);
+      if (range && range.end + 1 === range.total) return { status: 200, data: {} };
+      return undefined;
+    });
+    const error = await graph.send(build([file('a.pdf', 5 * MB)])).then(() => null, (e: unknown) => e as Error);
+    expect(error).toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 200 } });
+    expect(error!.message).toContain('incomplete upload (HTTP 200)');
+    expect(error!.message).not.toContain('authtoken');
+    expect(graph.steps().at(-1)).toBe(`DELETE ${DRAFT}`);
+    expect(graph.steps()).not.toContain(`POST ${DRAFT}/send`);
+  });
+
+  it('fails and removes the draft when a non-final upload chunk returns 201 prematurely (#13998)', async () => {
+    const graph = fakeGraph((call) => {
+      if (call.method !== 'PUT') return undefined;
+      const range = parseContentRange(call.headers['content-range']);
+      if (range && range.end + 1 < range.total) return 201;
+      return undefined;
+    });
+    const error = await graph.send(build([file('a.pdf', 5 * MB)])).then(() => null, (e: unknown) => e as Error);
+    expect(error).toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 201 } });
+    expect(error!.message).not.toContain('authtoken');
+    expect(graph.calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
     expect(graph.steps().at(-1)).toBe(`DELETE ${DRAFT}`);
     expect(graph.steps()).not.toContain(`POST ${DRAFT}/send`);
   });

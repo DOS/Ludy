@@ -590,7 +590,15 @@ export class LudyMailOutlookConnector {
           ...this.egressOverrides,
         },
       );
-      if (res.status < 200 || res.status >= 300) throw definiteSendFailure('upload', `HTTP ${res.status}`, res.status);
+      const isFinalChunk = start + chunk.byteLength >= total;
+      if (isFinalChunk) {
+        // Microsoft Graph answers 201 Created only once the final chunk completes the upload session.
+        if (res.status !== 201) {
+          throw definiteSendFailure('upload', `incomplete upload (HTTP ${res.status})`, res.status);
+        }
+      } else if (res.status !== 200 && res.status !== 202) {
+        throw definiteSendFailure('upload', `HTTP ${res.status}`, res.status);
+      }
     }
   }
 
