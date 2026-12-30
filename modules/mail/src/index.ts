@@ -3,7 +3,7 @@
 import { hostedDomainCommands, hostedDomainQueries } from './hosted-domains.ts';
 import { mailboxCommands, mailboxQueries } from './mailboxes.ts';
 import { threadCommands, threadQueries } from './threads.ts';
-import { draftSendCommands } from './drafts-send.ts';
+import { draftSendCommands, draftSendQueries } from './drafts-send.ts';
 import { syncCommands, syncQueries } from './sync.ts';
 import { aiCommands, aiQueries } from './ai.ts';
 import { crossAppCommands, crossAppQueries } from './cross-app.ts';
@@ -53,6 +53,7 @@ export {
   MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT,
   MAIL_MESSAGE_SEND_FAILED_EVENT,
   computeDraftContentHash,
+  hasControlChar,
   sanitizeInboundThreadingHeader,
   sanitizeThreadingHeader,
 } from './drafts-send.ts';
@@ -79,6 +80,7 @@ export const mailQueries = [
   ...mailboxQueries,
   ...hostedDomainQueries,
   ...threadQueries,
+  ...draftSendQueries,
   ...syncQueries,
   ...aiQueries,
   ...crossAppQueries,

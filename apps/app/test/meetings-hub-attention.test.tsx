@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +30,56 @@ const mockState = vi.hoisted(() => ({
   fetchedRoutes: [] as string[],
   resolveQueries: false,
 }));
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      createElement('div', { 'data-slot': 'popover-title', ...rest }, children),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -478,41 +528,30 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
       });
 
       expect(mockState.fetchedRoutes).not.toContain('meetings.today.facts');
-      const bar = container.querySelector('[data-testid="meetings-hub-attention-bar"]');
-      expect(bar).not.toBeNull();
-      expect(container.querySelector('[data-testid="meetings-attention-open-count"]')?.textContent).toContain('201 open actions');
-      expect(container.querySelector('[data-testid="meetings-attention-meetings-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
+      expect(container.querySelector('[data-testid="meetings-utility-strip"]')).toBeNull();
       expect(container.querySelector('[data-testid="meetings-tab-actions"]')?.textContent).toContain('201');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(2);
 
-      const jumpLinks = container.querySelectorAll('[data-testid="meetings-attention-jump-link"]');
-      expect(jumpLinks).toHaveLength(1);
-      expect(jumpLinks[0]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_1_ID}`);
-
-      const filterToggle = container.querySelector('[data-testid="meetings-attention-filter-open"]');
-      const presetOpen = container.querySelector('[data-testid="meetings-preset-open-actions"]');
-      expect(filterToggle?.getAttribute('aria-pressed')).toBe('false');
-      expect(presetOpen?.getAttribute('aria-pressed')).toBe('false');
-
+      // Open the unified Filter & Group popover to toggle open actions filter.
+      const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      expect(filterTrigger).not.toBeNull();
       await act(async () => {
-        filterToggle?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        filterTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
 
-      expect(filterToggle?.getAttribute('aria-pressed')).toBe('true');
+      const presetOpen = container.querySelector('[data-testid="meetings-preset-open-actions"]');
+      expect(presetOpen?.getAttribute('aria-pressed')).toBe('false');
+      await act(async () => {
+        presetOpen?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
       expect(presetOpen?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
       expect(container.querySelector('[data-testid="meeting-row"]')?.textContent).toContain('Follow-up call');
       expect(loc.search).toContain('open=1');
 
-      const dismissBtn = container.querySelector('[data-testid="meetings-attention-dismiss"]');
-      await act(async () => {
-        dismissBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      });
-      expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
-      expect(document.activeElement).toBe(presetOpen);
-      expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
-
-      // Switching tabs (Recorded -> Today -> Recorded) keeps the strip dismissed in the same workspace.
+      // Switching tabs (Recorded -> Today -> Recorded) hides Recorded toolbar and restores active filter cleanly.
       const todayTab = container.querySelector('[data-testid="meetings-tab-today"]');
       const recordedTab = container.querySelector('[data-testid="meetings-tab-recorded"]');
       expect(todayTab).not.toBeNull();
@@ -520,12 +559,11 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
       await act(async () => {
         todayTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
-      expect(container.querySelector('[data-testid="meetings-utility-strip"]')).toBeNull();
+      expect(container.querySelector('[data-testid="meetings-tool-panels"]')).toBeNull();
       await act(async () => {
         recordedTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
-      expect(container.querySelector('[data-testid="meetings-utility-strip"]')).not.toBeNull();
-      expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
+      expect(container.querySelector('[data-testid="meetings-tool-panels"]')).not.toBeNull();
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
     } finally {
       if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;

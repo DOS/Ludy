@@ -52,6 +52,7 @@ const JOURNEY_INSERT_COLS = [
   'description',
   'owner_role',
   'assigned_user_id',
+  'anchor_date',
   'due_on',
   'status',
   'is_sensitive',
@@ -106,6 +107,7 @@ interface RawJourneyRow {
   description: string | null;
   owner_role: string;
   assigned_user_id: string | null;
+  anchor_date: Date | string | null;
   due_on: Date | string | null;
   status: string;
   is_sensitive: boolean;
@@ -191,6 +193,46 @@ function buildJourneyListResult(
   };
 }
 
+function pickPersistedAnchorDate(
+  rows: ReadonlyArray<Pick<RawJourneyRow, 'id' | 'anchor_date' | 'created_at'>>,
+): string | null {
+  let latestIso: string | null = null;
+  let latestTs = -Infinity;
+  let latestId = '';
+  for (const row of rows) {
+    if (row.anchor_date === null) continue;
+    const ts = new Date(row.created_at).getTime();
+    if (latestIso === null || ts > latestTs || (ts === latestTs && row.id > latestId)) {
+      latestIso = iso(row.anchor_date);
+      latestTs = ts;
+      latestId = row.id;
+    }
+  }
+  return latestIso;
+}
+
+async function loadPersistedAnchorDate(
+  ctx: QueryContext,
+  legalEntityId: string,
+  employeeId: string,
+  journeyKind: HrJourneyKind,
+): Promise<string | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_hr.employee_journey_item')
+    .select('anchor_date')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('employee_id', '=', employeeId)
+    .where('journey_kind', '=', journeyKind)
+    .where(legalEntityScopeSql('legal_entity_id'))
+    .where('anchor_date', 'is not', null)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return row && row.anchor_date !== null ? iso(row.anchor_date) : null;
+}
+
 async function resolveDefaultAnchorDate(
   ctx: QueryContext,
   emp: { id: string; ended_on: Date | string | null },
@@ -253,6 +295,7 @@ async function loadJourneyRows(
       'description',
       'owner_role',
       'assigned_user_id',
+      'anchor_date',
       'due_on',
       'status',
       'is_sensitive',
@@ -284,10 +327,10 @@ export const journeyList = defineQuery({
   handler: async (ctx, input): Promise<HrJourneyListResult> => {
     const emp = await requireScopedEmployee(ctx, input.employeeId);
     const todayIso = vietnamDay(new Date());
-    const [anchorDate, rows] = await Promise.all([
-      resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso),
-      loadJourneyRows(ctx, input.employeeId, input.journeyKind, false),
-    ]);
+    const rows = await loadJourneyRows(ctx, input.employeeId, input.journeyKind, false);
+    const anchorDate =
+      pickPersistedAnchorDate(rows) ??
+      (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
     return buildJourneyListResult(input.employeeId, input.journeyKind, todayIso, anchorDate, rows);
   },
 });
@@ -312,11 +355,11 @@ export const journeySelfList = defineQuery({
     if (input.journeyKind === 'exit' && (!empRow || empRow.ended_on === null)) {
       return buildJourneyListResult(emp.id, input.journeyKind, todayIso, null, []);
     }
-    const anchorDate = empRow
-      ? await resolveDefaultAnchorDate(ctx, empRow, input.journeyKind, todayIso)
-      : todayIso;
     // Double defense-in-depth with RLS employee_journey_item_select (is_sensitive = false).
     const rows = await loadJourneyRows(ctx, emp.id, input.journeyKind, true);
+    const anchorDate =
+      pickPersistedAnchorDate(rows) ??
+      (empRow ? await resolveDefaultAnchorDate(ctx, empRow, input.journeyKind, todayIso) : todayIso);
     return buildJourneyListResult(emp.id, input.journeyKind, todayIso, anchorDate, rows);
   },
 });
@@ -336,23 +379,69 @@ export const journeyCreateFromTemplate = defineCommand({
     const emp = await requireScopedEmployee(ctx, input.employeeId);
     if (emp.erased_at !== null) throw employeeErased();
     const todayIso = vietnamDay(ctx.now);
-    const anchorDate =
-      input.anchorDate ??
-      (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
 
     const templates = HR_JOURNEY_CLOSED_CATALOG.filter((entry) => entry.journeyKind === input.journeyKind);
     const existingRows = await ctx.trx
       .selectFrom('ludy_hr.employee_journey_item')
-      .select('template_key')
+      .select(['id', 'template_key', 'anchor_date', 'due_on', 'status', 'created_at'])
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', emp.legal_entity_id)
       .where('employee_id', '=', emp.id)
       .where('journey_kind', '=', input.journeyKind)
       .execute();
+    const existingPersistedAnchor = pickPersistedAnchorDate(existingRows);
+    const customAnchorDate = input.anchorDate ?? null;
+    const persistedAnchor = existingPersistedAnchor ?? customAnchorDate;
+    const anchorDate =
+      persistedAnchor ??
+      (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
     const existingKeys = new Set(existingRows.map((r) => r.template_key).filter((k): k is string => k !== null));
 
     const toInsert = templates.filter((entry) => !existingKeys.has(entry.templateKey));
     if (toInsert.length > 0 && existingRows.length + toInsert.length > JOURNEY_READ_LIMIT) {
       throw journeyLimitReached();
+    }
+    if (existingPersistedAnchor === null && customAnchorDate !== null && existingRows.length > 0) {
+      // Backfill NULL-anchored existing rows so deleting newly inserted items cannot drop the custom anchorDate.
+      await ctx.trx
+        .updateTable('ludy_hr.employee_journey_item')
+        .set({ anchor_date: customAnchorDate, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', emp.legal_entity_id)
+        .where('employee_id', '=', emp.id)
+        .where('journey_kind', '=', input.journeyKind)
+        .where('anchor_date', 'is', null)
+        .execute();
+
+      // Also populate missing due_on on pending template rows in a single statement (e.g. exit journeys
+      // pre-seeded before ended_on was set) without overwriting any explicit or completed item dates.
+      const pendingTemplateBackfills = existingRows.flatMap((row) => {
+        if (row.status !== 'pending' || row.due_on !== null || row.template_key === null) return [];
+        const entry = HR_JOURNEY_CATALOG_BY_KEY.get(row.template_key);
+        if (!entry || entry.journeyKind !== input.journeyKind) return [];
+        return [{ key: entry.templateKey, dueOn: addIsoDays(customAnchorDate, entry.offsetDays) }];
+      });
+      if (pendingTemplateBackfills.length > 0) {
+        const dueCase = sql<string>`CASE template_key ${sql.join(
+          pendingTemplateBackfills.map((b) => sql`WHEN ${b.key} THEN ${b.dueOn}::date`),
+          sql` `,
+        )} END`;
+        await ctx.trx
+          .updateTable('ludy_hr.employee_journey_item')
+          .set({ due_on: dueCase, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('journey_kind', '=', input.journeyKind)
+          .where('status', '=', 'pending')
+          .where('due_on', 'is', null)
+          .where(
+            'template_key',
+            'in',
+            pendingTemplateBackfills.map((b) => b.key),
+          )
+          .execute();
+      }
     }
     let insertedCount = 0;
     if (toInsert.length > 0) {
@@ -371,6 +460,7 @@ export const journeyCreateFromTemplate = defineCommand({
             description: input.language === 'en' ? entry.descriptionEn : entry.descriptionVi,
             owner_role: entry.ownerRole,
             assigned_user_id: null,
+            anchor_date: persistedAnchor,
             due_on: anchorDate === null ? null : addIsoDays(anchorDate, entry.offsetDays),
             status: 'pending',
             is_sensitive: entry.isSensitive,
@@ -424,6 +514,7 @@ export const journeyAddItem = defineCommand({
     let category = input.category;
     let ownerRole = input.ownerRole;
     let isSensitive = input.isSensitive;
+    let templateOffsetDays: number | undefined;
     if (input.templateKey !== undefined) {
       const entry = HR_JOURNEY_CATALOG_BY_KEY.get(input.templateKey);
       if (!entry || entry.journeyKind !== input.journeyKind) {
@@ -446,6 +537,7 @@ export const journeyAddItem = defineCommand({
       category = entry.category;
       ownerRole = entry.ownerRole;
       isSensitive = entry.isSensitive;
+      templateOffsetDays = entry.offsetDays;
     }
 
     if (input.assignedUserId !== undefined) {
@@ -469,6 +561,22 @@ export const journeyAddItem = defineCommand({
       throw journeyLimitReached();
     }
 
+    const persistedAnchor = await loadPersistedAnchorDate(
+      ctx,
+      emp.legal_entity_id,
+      emp.id,
+      input.journeyKind,
+    );
+    let dueOn: string | null = input.dueOn ?? null;
+    if (dueOn === null && templateOffsetDays !== undefined) {
+      const effectiveAnchor =
+        persistedAnchor ??
+        (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, vietnamDay(ctx.now)));
+      if (effectiveAnchor !== null) {
+        dueOn = addIsoDays(effectiveAnchor, templateOffsetDays);
+      }
+    }
+
     const row = (await ctx.trx
       .insertInto('ludy_hr.employee_journey_item')
       .values({
@@ -483,7 +591,8 @@ export const journeyAddItem = defineCommand({
         description: input.description ?? null,
         owner_role: ownerRole,
         assigned_user_id: input.assignedUserId ?? null,
-        due_on: input.dueOn ?? null,
+        anchor_date: persistedAnchor,
+        due_on: dueOn,
         status: 'pending',
         is_sensitive: isSensitive,
         sort_order: input.sortOrder,
@@ -501,6 +610,7 @@ export const journeyAddItem = defineCommand({
         'description',
         'owner_role',
         'assigned_user_id',
+        'anchor_date',
         'due_on',
         'status',
         'is_sensitive',

@@ -93,6 +93,8 @@ export interface WebmailSyncedRawMessage {
   rawRfc822: Uint8Array;
   isRead: boolean;
   isFlagged: boolean;
+  /** Set by Gmail only: its IMPORTANT label. */
+  isImportant?: boolean;
   labels?: string[];
   internalDate?: string | null;
   direction?: 'inbound' | 'outbound';

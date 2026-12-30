@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail Gmail OAuth 2.0 PKCE connector (#13414, ADR-0071).
 // All outbound calls go strictly through @ludy/kernel-runtime guardedRequest on official Google hosts.
+import { randomUUID } from 'node:crypto';
 import { DomainError, EgressError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
 import {
   extractBareEmail,
@@ -59,6 +60,23 @@ const GMAIL_IGNORED_LABELS = new Set([
   'CATEGORY_UPDATES',
   'CATEGORY_FORUMS',
 ]);
+
+// A larger email goes to Gmail's upload address, which takes 35 MB (36,700,160 bytes in the API description). The JSON
+// address is for small ones (#14033).
+const GMAIL_JSON_SEND_MAX_BYTES = 3 * 1024 * 1024;
+const GMAIL_UPLOAD_SEND_TIMEOUT_MS = 2 * 60_000;
+
+/** The email as a multipart/related upload: the conversation id first, then the email itself. */
+function gmailUploadBody(raw: Buffer, threadId: string | null | undefined): { contentType: string; body: Buffer } {
+  const boundary = `ludy-${randomUUID()}`;
+  const head =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(threadId ? { threadId } : {})}\r\n` +
+    `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`;
+  return {
+    contentType: `multipart/related; boundary=${boundary}`,
+    body: Buffer.concat([Buffer.from(head, 'utf8'), raw, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]),
+  };
+}
 
 export class LudyMailGmailConnector {
   readonly provider = 'gmail' as const;
@@ -299,25 +317,35 @@ export class LudyMailGmailConnector {
     rawRfc822: string;
     providerThreadId?: string | null;
   }): Promise<WebmailRawSendResult> {
-    const payload: Record<string, string> = {
-      raw: Buffer.from(args.rawRfc822, 'utf8').toString('base64url'),
-    };
-    if (args.providerThreadId) {
-      payload.threadId = args.providerThreadId;
-    }
+    const raw = Buffer.from(args.rawRfc822, 'utf8');
+    const large = raw.byteLength > GMAIL_JSON_SEND_MAX_BYTES;
+    const { contentType, body } = large
+      ? gmailUploadBody(raw, args.providerThreadId)
+      : {
+          contentType: 'application/json',
+          body: Buffer.from(
+            JSON.stringify({
+              raw: raw.toString('base64url'),
+              ...(args.providerThreadId ? { threadId: args.providerThreadId } : {}),
+            }),
+            'utf8',
+          ),
+        };
     const res = await providerOAuthJsonRequest<{ id?: string; threadId?: string }>(
       'gmail',
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+      large
+        ? 'https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart'
+        : 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
       {
         method: 'POST',
         headers: {
           authorization: `Bearer ${args.accessToken}`,
-          'content-type': 'application/json',
+          'content-type': contentType,
         },
-        body: Buffer.from(JSON.stringify(payload), 'utf8'),
+        body,
       },
       this.requestFn,
-      this.egressOverrides,
+      large ? { timeoutMs: GMAIL_UPLOAD_SEND_TIMEOUT_MS, ...this.egressOverrides } : this.egressOverrides,
       'Ludy-Mail/1',
     );
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
@@ -419,6 +447,7 @@ export class LudyMailGmailConnector {
       rawRfc822: Buffer.from(res.data.raw, 'base64url'),
       isRead: !labelIds.includes('UNREAD'),
       isFlagged: labelIds.includes('STARRED'),
+      isImportant: labelIds.includes('IMPORTANT'),
       labels: labelIds.filter((l) => !GMAIL_IGNORED_LABELS.has(l)).slice(0, 50),
       internalDate: internalMs !== null ? new Date(internalMs).toISOString() : null,
       direction: isSent ? 'outbound' : 'inbound',

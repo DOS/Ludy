@@ -344,7 +344,7 @@ describe('@ludy/mail webmail connectors', () => {
       return {
         status: 200,
         headers: {},
-        body: Buffer.from(JSON.stringify({ id, threadId: `thr-${id}`, labelIds: ['INBOX', 'UNREAD'], internalDate: '1700000002000', raw: rawMsg(`Inbox ${id}`) }), 'utf8'),
+        body: Buffer.from(JSON.stringify({ id, threadId: `thr-${id}`, labelIds: ['INBOX', 'UNREAD', ...(id === 'msg-inbox-1' ? ['IMPORTANT'] : [])], internalDate: '1700000002000', raw: rawMsg(`Inbox ${id}`) }), 'utf8'),
       };
     };
 
@@ -357,6 +357,10 @@ describe('@ludy/mail webmail connectors', () => {
       ['msg-inbox-1', 'inbound'],
       ['msg-sent-1', 'outbound'],
     ]);
+    // Gmail's IMPORTANT label is a mark on the email, not a folder or a label (#14024).
+    expect(initial.upserts.map((m) => m.isImportant)).toEqual([true, false]);
+    expect(initial.upserts[0]!.providerFolderIds).toEqual(['INBOX']);
+    expect(initial.upserts[0]!.labels).toEqual(['INBOX']);
 
     // 2) History sync skips DRAFT messagesAdded (inline and without labelIds) and DRAFT label updates.
     seenUrls.length = 0;

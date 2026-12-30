@@ -506,6 +506,16 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
     expect(mockState.fetchedRoutes).not.toContain('meetings.today.facts');
     expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(3);
 
+    // Open the unified Filter & Group popover to access smart chips, grouping, saved views, and reel CTA
+    const openFilterPopover = async () => {
+      const trigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      expect(trigger).not.toBeNull();
+      await act(async () => {
+        if (trigger) clickNode(trigger);
+      });
+    };
+    await openFilterPopover();
+
     // Click linked_crm chip -> filters to 1 row
     const crmChip = container.querySelector('[data-testid="meetings-smart-chip-linked_crm"]');
     expect(crmChip?.getAttribute('aria-pressed')).toBe('false');
@@ -525,11 +535,7 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
     expect(container.querySelector('[data-testid="meetings-group-linked"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="meetings-group-unlinked"]')).toBeNull();
 
-    // Save current view via popover
-    const saveTrigger = container.querySelector('[data-testid="meetings-save-view-trigger"]');
-    await act(async () => {
-      if (saveTrigger) clickNode(saveTrigger);
-    });
+    // Save current view directly inside the unified Filter & Group popover
     const nameInput = container.querySelector('[data-testid="meetings-save-view-name-input"]');
     expect(nameInput).not.toBeNull();
     await act(async () => {
@@ -557,7 +563,7 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
     expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(3);
     expect(container.querySelector('[data-testid="meetings-grouped-list"]')).toBeNull();
 
-    // Re-apply Saved View -> restores linked_crm + link_status grouping
+    // Re-apply Saved View -> restores linked_crm + link_status grouping and closes popover
     const applyBtn = container.querySelector(`[data-testid="meetings-saved-view-apply-${savedViewId}"]`);
     expect(applyBtn).not.toBeNull();
     await act(async () => {
@@ -565,7 +571,10 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
     });
     expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="meetings-group-linked"]')).not.toBeNull();
-    expect(applyBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Reopen popover to verify active pressed state, compile filtered reel, and delete saved view
+    await openFilterPopover();
+    expect(container.querySelector(`[data-testid="meetings-saved-view-apply-${savedViewId}"]`)?.getAttribute('aria-pressed')).toBe('true');
 
     // Click Compile Filtered Reel CTA -> navigates to /$slug/meetings/reel with filtered ID
     const reelBtn = container.querySelector('[data-testid="meetings-compile-filtered-reel"]');
@@ -580,7 +589,8 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
       search: { meetingIds: makeUuid(1) },
     });
 
-    // Delete Saved View
+    // Delete Saved View (reopen popover since clicking reel closes it)
+    await openFilterPopover();
     const deleteBtn = container.querySelector(`[data-testid="meetings-saved-view-delete-${savedViewId}"]`);
     expect(deleteBtn).not.toBeNull();
     await act(async () => {
@@ -612,6 +622,11 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
       );
     });
 
+    const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+    expect(filterTrigger).not.toBeNull();
+    await act(async () => {
+      if (filterTrigger) clickNode(filterTrigger);
+    });
     const reelBtn = container.querySelector('[data-testid="meetings-compile-filtered-reel"]');
     expect(reelBtn?.textContent).toContain('50/60');
     await act(async () => {
@@ -621,7 +636,7 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
     const sentIds = String((mockState.navigateCalls[0]?.search as { meetingIds?: string })?.meetingIds ?? '').split(',');
     expect(sentIds).toHaveLength(50);
 
-    // Switch role to viewer -> CTA must disappear completely
+    // Switch role to viewer and open popover -> CTA must disappear completely
     seedHub(sixtyMeetings, 'viewer');
     await act(async () => {
       root.render(
@@ -632,6 +647,11 @@ describe('MeetingsPage Smart Views integration: chips, grouping, Saved Views CRU
         </QueryClientProvider>,
       );
     });
+    if (filterTrigger) {
+      await act(async () => {
+        clickNode(filterTrigger);
+      });
+    }
     expect(container.querySelector('[data-testid="meetings-compile-filtered-reel"]')).toBeNull();
   });
 });

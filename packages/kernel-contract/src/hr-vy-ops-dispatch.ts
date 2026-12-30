@@ -4,14 +4,25 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 4 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   and day buckets. Zero salaries, zero CCCDs, zero names, zero employee UUIDs, zero hr_contract text,
-//   zero sensitive journey items, and zero undisclosed exit journey items (#13735).
+// - All 5 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, and day buckets. Zero salaries, zero CCCDs, zero names, zero employee UUIDs,
+//   zero insurance_number_sealed values, zero hr_contract text, zero sensitive journey items, and zero undisclosed
+//   exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
+import {
+  HR_BHXH_FUND_CODES,
+  HR_BHXH_FUND_STATUSES,
+} from './hr-bhxh-reconcile.ts';
+import {
+  HR_GL_RECONCILE_ACCOUNT_KINDS,
+  HR_GL_RECONCILE_ACCOUNT_STATUSES,
+  HR_GL_RECONCILE_MAP_STATUSES,
+  HR_GL_RECONCILE_PIT_STATUSES,
+} from './hr-gl-reconcile.ts';
 import { HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES } from './hr-journey.ts';
 import { HR_GUIDED_PAYROLL_CHECK_CODES, HR_GUIDED_PAYROLL_CHECK_SEVERITIES, HR_GUIDED_PAYROLL_OBSTACLES, HR_GUIDED_PAYROLL_RUN_STATES, HR_GUIDED_TIMESHEET_STATES } from './hr-stage42.ts';
-import { zHrMonth } from './hr-payroll.ts';
+import { PAYROLL_REGIMES, zHrMonth } from './hr-payroll.ts';
 import { zId } from './schemas.ts';
 
 export const HR_VY_OPS_READINESS_QUERY = 'hr.vy_ops.readiness' as const;
@@ -22,6 +33,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'probation_contract_renewal_pack',
   'onboarding_offboarding_gaps_pack',
   'attendance_approval_triage_pack',
+  'bhxh_gl_reconcile_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -57,13 +69,14 @@ export const zHrVyOpsDispatchKey = z
 
 export const zHrVyOpsReadinessInput = z.strictObject({
   legalEntityId: zId.optional(),
-  // Optional owner guard matching hr_operations_pulse cross-admin (403) / null-owner (409) semantics.
+  // Optional client-supplied owner guard matching hr_operations_pulse cross-admin (403) / null-owner (409)
+  // semantics (known 0-migration v1 limitation: provenance is caller-supplied until routine/server binding).
   expectedOwnerUserId: zId.nullable().optional(),
 });
 export type HrVyOpsReadinessInput = z.input<typeof zHrVyOpsReadinessInput>;
 
 export const zHrVyOpsReadinessResult = z.strictObject({
-  coworkerKey: z.literal('finance'),
+  coworkerKey: z.literal('gm'),
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
@@ -202,11 +215,95 @@ export const zHrVyOpsAttendanceTriagePack = z.strictObject({
 });
 export type HrVyOpsAttendanceTriagePack = z.infer<typeof zHrVyOpsAttendanceTriagePack>;
 
+export const zHrVyOpsBhxhGlReconcilePack = z.strictObject({
+  kind: z.literal('bhxh_gl_reconcile_pack'),
+  month: zHrMonth,
+  quarter: z.string().regex(/^\d{4}-Q[1-4]$/),
+  regime: z.enum(PAYROLL_REGIMES),
+  mapStatus: z.enum(HR_GL_RECONCILE_MAP_STATUSES),
+  glAvailable: z.boolean(),
+  frozenRunCount: z.number().int().nonnegative(),
+  totals: z.strictObject({
+    expectedAccrued: z.string(),
+    glPeriodCredit: z.string(),
+    glPeriodDebit: z.string(),
+    accrualDelta: z.string(),
+    unpaidRemaining: z.string(),
+    expectedExpenseDebit: z.string(),
+    glExpenseDebit: z.string(),
+    expenseDelta: z.string(),
+  }),
+  proposals: z.strictObject({
+    pendingPostingCount: z.number().int().nonnegative(),
+    approvedPostingCount: z.number().int().nonnegative(),
+    pendingPaymentCount: z.number().int().nonnegative(),
+    approvedPaymentCount: z.number().int().nonnegative(),
+  }),
+  accounts: z.array(
+    z.strictObject({
+      accountCode: z.string().min(1).max(16),
+      kind: z.enum(HR_GL_RECONCILE_ACCOUNT_KINDS),
+      expectedAccrued: z.string(),
+      glPeriodCredit: z.string(),
+      glPeriodDebit: z.string(),
+      accrualDelta: z.string(),
+      unpaidRemaining: z.string(),
+      status: z.enum(HR_GL_RECONCILE_ACCOUNT_STATUSES),
+    }),
+  ).max(12),
+  pitTieOut: z.strictObject({
+    quarter: z.string().regex(/^\d{4}-Q[1-4]$/),
+    monthExpectedPit: z.string(),
+    monthGl3335Credit: z.string(),
+    monthDelta: z.string(),
+    quarterExpectedPit: z.string(),
+    quarterGl3335Credit: z.string(),
+    quarterDelta: z.string(),
+    status: z.enum(HR_GL_RECONCILE_PIT_STATUSES),
+  }),
+  funds: z.array(
+    z.strictObject({
+      fund: z.enum(HR_BHXH_FUND_CODES),
+      accountCode: z.string().min(1).max(16),
+      payrollTotal: z.string(),
+      glCredit: z.string(),
+      glDebit: z.string(),
+      delta: z.string(),
+      unpaidRemaining: z.string(),
+      status: z.enum(HR_BHXH_FUND_STATUSES),
+    }),
+  ).max(8),
+  c12: z.strictObject({
+    imported: z.boolean(),
+    status: z.enum(['previewed', 'confirmed']).nullable(),
+    c12Total: z.string(),
+    payrollBhxhTotal: z.string(),
+    diffTotal: z.string(),
+    missingCount: z.number().int().nonnegative(),
+    extraCount: z.number().int().nonnegative(),
+    diffCount: z.number().int().nonnegative(),
+  }),
+  movements: z.strictObject({
+    d02Increase: z.number().int().nonnegative(),
+    d02Adjust: z.number().int().nonnegative(),
+    d02Decrease: z.number().int().nonnegative(),
+    d02Total: z.number().int().nonnegative(),
+  }),
+  tk1ts: z.strictObject({
+    activeEmployeeCount: z.number().int().nonnegative(),
+    withInsuranceCount: z.number().int().nonnegative(),
+    missingInsuranceCount: z.number().int().nonnegative(),
+    erasedCount: z.number().int().nonnegative(),
+  }),
+});
+export type HrVyOpsBhxhGlReconcilePack = z.infer<typeof zHrVyOpsBhxhGlReconcilePack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
   zHrVyOpsJourneyGapsPack,
   zHrVyOpsAttendanceTriagePack,
+  zHrVyOpsBhxhGlReconcilePack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 
@@ -224,24 +321,19 @@ export const zHrVyOpsDispatchInput = z.strictObject({
 });
 export type HrVyOpsDispatchInput = z.input<typeof zHrVyOpsDispatchInput>;
 
-export const zHrVyOpsDispatchRpcInput = z
-  .strictObject({
-    kind: zHrVyOpsDispatchKind.optional(),
-    taskText: z.string().max(HR_VY_OPS_TASK_MAX_CHARS).optional(),
-    legalEntityId: zId.optional(),
-    month: zHrMonth.optional(),
-    // Keep optional without defaults so natural-language routing preserves extracted horizon/filter.
-    horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).optional(),
-    journeyFilter: z.enum(['all', 'onboarding', 'exit']).optional(),
-    stageTasks: z.boolean().default(false),
-    language: z.enum(['vi', 'en']).default('vi'),
-    idempotencyKey: zHrVyOpsDispatchKey.optional(),
-    expectedOwnerUserId: zId.nullable().optional(),
-  })
-  .refine((v) => v.idempotencyKey === undefined || v.kind !== undefined, {
-    message: 'kind is required when idempotencyKey is supplied',
-    path: ['kind'],
-  });
+export const zHrVyOpsDispatchRpcInput = z.strictObject({
+  kind: zHrVyOpsDispatchKind.optional(),
+  taskText: z.string().max(HR_VY_OPS_TASK_MAX_CHARS).optional(),
+  legalEntityId: zId.optional(),
+  month: zHrMonth.optional(),
+  // Keep optional without defaults so natural-language routing preserves extracted horizon/filter.
+  horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).optional(),
+  journeyFilter: z.enum(['all', 'onboarding', 'exit']).optional(),
+  stageTasks: z.boolean().default(false),
+  language: z.enum(['vi', 'en']).default('vi'),
+  idempotencyKey: zHrVyOpsDispatchKey.optional(),
+  expectedOwnerUserId: zId.nullable().optional(),
+});
 export type HrVyOpsDispatchRpcInput = z.input<typeof zHrVyOpsDispatchRpcInput>;
 
 export const zHrVyOpsDispatchResult = z.strictObject({

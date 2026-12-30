@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read-only KiotViet Open API adapter (https://public.kiotapi.com/invoices, OAuth https://id.kiotviet.vn/connect/token
 // with read-only PublicApi.Access scope). Never mutates inventory or orders; drops buyer PII at the edge (Refs #13903).
+import { type DecimalValue } from '@ludy/l10n-vn';
 import { requestSignal, type Fetch } from '../oauth.ts';
 import {
   assertAllowedPosApiUrl,
@@ -9,9 +10,6 @@ import {
   buildConnectorBaseConfig,
   buildPosSourceDocumentId,
   clampBoundedInt,
-  decimalAdd,
-  decimalSub,
-  decimalZero,
   DEFAULT_POS_MAX_PAGES,
   DEFAULT_POS_PAGE_SIZE,
   executePinnedGetJson,
@@ -34,7 +32,7 @@ import {
   resolvePeriodDateBounds,
   scrubPosErrorMessage,
   validatePosCredentials,
-  type ExactDecimal,
+  ZERO_POS_DECIMAL,
   type KiotVietCredentials,
   type PosApiConnector,
   type PosApiConnectorOptions,
@@ -379,16 +377,16 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
           const hasSubTotal = raw.subTotal !== undefined && raw.subTotal !== null;
           const totalDec = parseExactDecimal(raw.total, 'total', 'kiotviet');
 
-          let grossDec: ExactDecimal;
-          let netRevDec: ExactDecimal;
+          let grossDec: DecimalValue;
+          let netRevDec: DecimalValue;
           if (hasSubTotal) {
             grossDec = parseExactDecimal(raw.subTotal, 'subTotal', 'kiotviet');
-            netRevDec = decimalSub(decimalSub(grossDec, discountDec), returnDec);
+            netRevDec = grossDec.minus(discountDec).minus(returnDec);
           } else {
-            netRevDec = decimalSub(totalDec, returnDec);
-            grossDec = decimalAdd(totalDec, discountDec);
+            netRevDec = totalDec.minus(returnDec);
+            grossDec = totalDec.plus(discountDec);
           }
-          const returnsAndDiscountsDec = decimalAdd(discountDec, returnDec);
+          const returnsAndDiscountsDec = discountDec.plus(returnDec);
 
           const delivery = isObjectRecord(raw.invoiceDelivery) ? raw.invoiceDelivery : null;
           const shippingDec =
@@ -396,7 +394,7 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
               ? parseExactDecimal(raw.shippingFee, 'shippingFee', 'kiotviet')
               : delivery
                 ? parseExactDecimal(delivery.price, 'invoiceDelivery.price', 'kiotviet')
-                : decimalZero();
+                : ZERO_POS_DECIMAL;
 
           const platformFeeDec =
             raw.platformFee !== undefined && raw.platformFee !== null
@@ -405,7 +403,7 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
 
           // Always derive netPayout from net revenue less platform and shipping fees;
           // KiotViet totalPayment is customer cash collected so far, not net settlement payout.
-          const netPayoutDec = decimalSub(decimalSub(netRevDec, platformFeeDec), shippingDec);
+          const netPayoutDec = netRevDec.minus(platformFeeDec).minus(shippingDec);
           const hasTotalPayment = raw.totalPayment !== undefined && raw.totalPayment !== null;
           const customerPaidDec = hasTotalPayment
             ? parseExactDecimal(raw.totalPayment, 'totalPayment', 'kiotviet')
@@ -422,16 +420,16 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
           // In KiotViet /invoices, invoiceDelivery.price is the carrier shipping fee (not added to buyer COD).
           const explicitCod = delivery?.priceCodPayment ?? delivery?.priceCod ?? raw.codAmount;
           const outstandingDec = customerPaidDec
-            ? decimalSub(netRevDec, customerPaidDec)
+            ? netRevDec.minus(customerPaidDec)
             : netRevDec;
           const codDec =
             explicitCod !== undefined && explicitCod !== null
               ? parseExactDecimal(explicitCod, 'priceCod', 'kiotviet')
               : hasCodPayment
-                ? outstandingDec.value > 0n
+                ? outstandingDec.greaterThan(0)
                   ? outstandingDec
-                  : decimalZero()
-                : decimalZero();
+                  : ZERO_POS_DECIMAL
+                : ZERO_POS_DECIMAL;
 
           const invoiceNumber =
             typeof raw.eInvoiceCode === 'string' && raw.eInvoiceCode.trim()

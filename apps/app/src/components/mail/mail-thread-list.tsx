@@ -14,6 +14,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   MailArchiveIcon,
   MailComposeIcon,
+  MailImportantIcon,
   MailInboxIcon,
   MailPaperclipIcon,
   MailReadIcon,
@@ -44,6 +45,7 @@ export interface MailThreadListLabels {
   tokenUnread: string;
   tokenFlagged: string;
   tokenImportant: string;
+  markImportant: string;
   tokenFromPrefix: string;
   activeFiltersAria: string;
   searchResultsTitle: string;
@@ -61,6 +63,7 @@ const DEFAULT_LIST_LABELS: MailThreadListLabels = {
   tokenUnread: 'Chưa đọc',
   tokenFlagged: 'Gắn sao',
   tokenImportant: 'Quan trọng',
+  markImportant: 'Đánh dấu hội thoại quan trọng',
   tokenFromPrefix: 'Từ',
   activeFiltersAria: 'Các bộ lọc đang áp dụng trong từ khóa',
   searchResultsTitle: 'Kết quả tìm kiếm',
@@ -90,6 +93,7 @@ export interface MailThreadListProps {
   onQuickFilterChange: (filter: MailQuickFilter) => void;
   onSelectThread: (threadId: string) => void;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
+  onToggleImportant?: ((threadId: string, nextImportant: boolean) => void) | undefined;
   onToggleBulkSelect?: ((threadId: string, checked: boolean) => void) | undefined;
   onToggleSelectAll?: ((checked: boolean) => void) | undefined;
   onBulkArchive?: ((threadIds: string[]) => void) | undefined;
@@ -120,10 +124,12 @@ function ThreadRowSummary({
   thread,
   aiEnabled,
   folderNames,
+  importantLabel,
 }: {
   thread: MailThreadSummaryView;
   aiEnabled: boolean;
   folderNames: Readonly<Record<string, string>> | undefined;
+  importantLabel: string;
 }) {
   const isUnread = thread.unreadCount > 0;
   const senderText = formatParticipantLabel(thread.participants);
@@ -188,9 +194,9 @@ function ThreadRowSummary({
             AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
           </Badge>
         )}
-        {aiEnabled && thread.isImportant && thread.aiTainted && (
-          <Badge variant="warning" data-testid={`mail-thread-ai-priority-${thread.id}`}>
-            Ưu tiên cao
+        {thread.isImportant && (
+          <Badge variant="warning" data-testid={`mail-thread-important-${thread.id}`}>
+            {importantLabel}
           </Badge>
         )}
         {thread.labels
@@ -228,6 +234,7 @@ export function MailThreadList({
   onQuickFilterChange,
   onSelectThread,
   onToggleStar,
+  onToggleImportant,
   onToggleBulkSelect,
   onToggleSelectAll,
   onBulkArchive,
@@ -290,7 +297,7 @@ export function MailThreadList({
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
   const hasBulkSelection = selectedIds.length > 0;
   const hasRowControls = Boolean(onToggleBulkSelect || onToggleStar);
-  const hasQuickActions = Boolean(onBulkArchive || onBulkTrash || onBulkMarkRead || onBulkMarkUnread);
+  const hasQuickActions = Boolean(onBulkArchive || onBulkTrash || onBulkMarkRead || onBulkMarkUnread || onToggleImportant);
 
   const handleSelectAllChange = (checked: boolean) => {
     if (onToggleSelectAll) {
@@ -669,7 +676,12 @@ export function MailThreadList({
                       data-testid={`mail-thread-select-${thread.id}`}
                       className="flex w-full min-w-0 flex-col gap-1 text-left max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
-                      <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} folderNames={rowFolderNames} />
+                      <ThreadRowSummary
+                        thread={thread}
+                        aiEnabled={aiEnabled}
+                        folderNames={rowFolderNames}
+                        importantLabel={listLabels.tokenImportant}
+                      />
                     </button>
                   </div>
 
@@ -701,6 +713,23 @@ export function MailThreadList({
                           ) : (
                             <MailUnreadIcon className="size-3.5" />
                           )}
+                        </Button>
+                      )}
+                      {onToggleImportant && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={listLabels.markImportant}
+                          aria-pressed={thread.isImportant}
+                          data-testid={`mail-thread-quick-important-${thread.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onToggleImportant(thread.id, !thread.isImportant);
+                          }}
+                          className={thread.isImportant ? 'text-warning' : undefined}
+                        >
+                          <MailImportantIcon filled={thread.isImportant} className="size-3.5" />
                         </Button>
                       )}
                       {onBulkArchive && (
@@ -781,7 +810,12 @@ export function MailThreadList({
                     isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
                   )}
                 >
-                  <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} folderNames={rowFolderNames} />
+                  <ThreadRowSummary
+                    thread={thread}
+                    aiEnabled={aiEnabled}
+                    folderNames={rowFolderNames}
+                    importantLabel={listLabels.tokenImportant}
+                  />
                 </button>
               );
             })}

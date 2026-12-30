@@ -50,6 +50,7 @@ test('the search tool finds lines typed without marks, marks the match, hides a 
   publishedLine(sharedMeeting, 'Lan', 'Chiết khấu công khai cho khách mới');
 
   await page.goto(`/${slug}/meetings`);
+  await page.getByTestId('meetings-tools-trigger').click();
   await page.getByTestId('meetings-tool-search').click();
   const tool = page.getByTestId('meeting-content-search');
   await expect(tool).toBeVisible();

@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
+import {
+  evaluateFlowConditions,
+  validateConditionFields,
+} from '../src/automation-flow-dsl.ts';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
   FLOW_TRIGGER_SPECS,
+  PAYABLE_OVERDUE_BUCKET_KEYS,
+  TAX_DEADLINE_BUCKET_KEYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
+  formatPayableOverdueBucketLabel,
+  formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
+  taxDeadlineBucket,
 } from '../src/automation-flow-triggers.ts';
 
 const DEAL_ID = '00000000-0000-4000-8000-000000000010';
@@ -537,6 +546,84 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     ]);
     expect(steps.every((s) => s.kind === 'action')).toBe(true);
   });
+
+  it('normalizes sign.envelope.attention_needed while dropping untrusted counterparty prose (#14046)', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+    expect(spec.fields).toEqual({
+      'envelope.id': { kind: 'string' },
+      'envelope.reason': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.openChangeRequestCount': { kind: 'number' },
+      'envelope.daysSinceEvent': { kind: 'number' },
+      'envelope.bucket': { kind: 'string' },
+    });
+
+    const envId = '00000000-0000-4000-8000-000000000146';
+    const ref = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'change_request_open',
+      openChangeRequestCount: 2.9,
+      daysSinceEvent: 1.7,
+      bucket: '20261230141530123',
+      sourceKind: 'crm_quote',
+      comment: 'TOXIC-COUNTERPARTY-COMMENT',
+      clauseExcerpt: 'TOXIC-CLAUSE-EXCERPT',
+      authorLabel: 'Evil Corp',
+      title: 'Confidential Title',
+      email: 'bad@example.com',
+    });
+    expect(ref.recordId).toBe(envId);
+    expect(ref.ids).toEqual({ envelopeId: envId });
+    expect(ref.scalars).toEqual({
+      reason: 'change_request_open',
+      openChangeRequestCount: 2,
+      daysSinceEvent: 1,
+      bucket: '20261230141530123',
+    });
+
+    const badRef = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'injected_reason',
+      openChangeRequestCount: -3,
+      daysSinceEvent: -1,
+      bucket: 'bad bucket; DROP TABLE',
+    });
+    expect(badRef.scalars).toEqual({
+      reason: null,
+      openChangeRequestCount: null,
+      daysSinceEvent: null,
+      bucket: null,
+    });
+  });
+
+  it('registers zero-setup R1 AI-off sign_declined_or_change_request_recovery template without auto-send (#14046)', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_declined_or_change_request_recovery');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.attention_needed');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.triggerConfig).toEqual({ lookbackDays: 14 });
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.every((s) => s.kind === 'action')).toBe(true);
+    const taskDesc = String(steps[0]?.config.description ?? '');
+    expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
 });
 
 describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#13969)', () => {
@@ -664,5 +751,364 @@ describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#1
       value: true,
     });
     expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 41-1 finance.tax_deadline.approaching trigger & starter template (#14016)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000091';
+
+  it('maps daysLeft cleanly into normalized buckets (d14, d7, d3, d1, overdue)', () => {
+    expect([...TAX_DEADLINE_BUCKET_KEYS]).toEqual(['d14', 'd7', 'd3', 'd1', 'overdue']);
+    expect(taxDeadlineBucket(15)).toBeNull();
+    expect(taxDeadlineBucket(14)).toBe('d14');
+    expect(taxDeadlineBucket(8)).toBe('d14');
+    expect(taxDeadlineBucket(7)).toBe('d7');
+    expect(taxDeadlineBucket(4)).toBe('d7');
+    expect(taxDeadlineBucket(3)).toBe('d3');
+    expect(taxDeadlineBucket(2)).toBe('d3');
+    expect(taxDeadlineBucket(1)).toBe('d1');
+    expect(taxDeadlineBucket(0)).toBe('d1');
+    expect(taxDeadlineBucket(-1)).toBe('overdue');
+    expect(taxDeadlineBucket(-45)).toBe('overdue');
+    expect(taxDeadlineBucket(Number.NaN)).toBeNull();
+
+    expect(formatTaxDeadlineBucketLabel('d14', 10, 'vi')).toBe('còn 10 ngày');
+    expect(formatTaxDeadlineBucketLabel('d14', 10, 'en')).toBe('due in 10 days');
+    expect(formatTaxDeadlineBucketLabel('d1', 1, 'en')).toBe('due in 1 day');
+    expect(formatTaxDeadlineBucketLabel('d1', 0, 'vi')).toBe('hạn hôm nay');
+    expect(formatTaxDeadlineBucketLabel('d1', 0, 'en')).toBe('due today');
+    expect(formatTaxDeadlineBucketLabel('overdue', -3, 'vi')).toBe('quá hạn 3 ngày');
+    expect(formatTaxDeadlineBucketLabel('overdue', -1, 'en')).toBe('overdue 1 day');
+  });
+
+  it('normalizes finance.tax_deadline.approaching without trusting caller amounts, counts, tax codes, or credentials', () => {
+    const res = normalizeTriggerEvent('finance.tax_deadline.approaching', {
+      legal_entity_id: ENTITY_ID,
+      obligation: 'vat_return',
+      period: '2026-12',
+      due_date: '2027-01-20',
+      bucket: 'd7',
+      blockerCount: 99,
+      estimatedAmountVnd: '50000000',
+      taxCode: '0109998887',
+      password: 'GDT_SECRET_PASSWORD',
+      captchaToken: 'CAPTCHA_VAL',
+      receiptNumber: 'RCPT-001',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({
+      obligation: 'vat_return',
+      period: '2026-12',
+      dueDate: '2027-01-20',
+      bucket: 'd7',
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('50000000');
+    expect(serialized).not.toContain('0109998887');
+    expect(serialized).not.toContain('GDT_SECRET_PASSWORD');
+    expect(serialized).not.toContain('CAPTCHA_VAL');
+    expect(serialized).not.toContain('RCPT-001');
+
+    // Invalid bucket values are dropped to null.
+    const invalidBucket = normalizeTriggerEvent('finance.tax_deadline.approaching', {
+      legalEntityId: ENTITY_ID,
+      obligation: 'vat_return',
+      period: '2026-12',
+      dueDate: '2027-01-20',
+      bucket: 'arbitrary',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+
+    const spec = FLOW_TRIGGER_SPECS['finance.tax_deadline.approaching'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('taxDeadline.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /amount|taxCode|password|captcha|secret|receipt|fileName|email|party/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup tax_deadline_readiness_check template with AI-off fallback and zero auto-filing', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('tax_deadline_readiness_check');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.tax_deadline.approaching');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(typeof steps[0]?.config.fallbackText).toBe('string');
+    expect(String(steps[0]?.config.fallbackText)).toContain('obligationLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('bucketLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('readinessLabel');
+    expect(String(steps[1]?.config.description)).toContain('ADR-0036 O3');
+    expect(String(steps[1]?.config.description)).toContain('#8257');
+    expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 41-5 voucher_recorded_high_value_review template and decimal safety (#14020)', () => {
+  const VOUCHER_ID = '00000000-0000-4000-8000-000000000501';
+  const JOURNAL_ID = '00000000-0000-4000-8000-000000000502';
+
+  it('registers zero-AI voucher_recorded_high_value_review with decimal string threshold and link-only notice', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('voucher_recorded_high_value_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('finance.voucher.recorded');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const allowlist = FLOW_TRIGGER_SPECS['finance.voucher.recorded'].fields;
+    expect(allowlist['voucher.amount']).toEqual({ kind: 'decimal' });
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'voucher.amount', op: 'gte', value: '10000000' }],
+    });
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(steps.some((s) => s.actionType.startsWith('finance.'))).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('voucher.');
+    expect(String(steps[0]?.config.description)).not.toContain('voucher.amount');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+
+  it('compares voucher.amount strictly as exact decimal strings (never JS floats)', () => {
+    const allowlist = FLOW_TRIGGER_SPECS['finance.voucher.recorded'].fields;
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('voucher_recorded_high_value_review')!;
+    const evalAmt = (amount: unknown) =>
+      evaluateFlowConditions(tpl.conditions, new Map<string, unknown>([['voucher.amount', amount]]), allowlist);
+
+    expect(evalAmt('9999999.9999')).toBe(false);
+    expect(evalAmt('10000000')).toBe(true);
+    expect(evalAmt('10000000.0000')).toBe(true);
+    expect(evalAmt('10000000.0001')).toBe(true);
+    // Rejects JS number literals for decimal fields.
+    expect(evalAmt(10000000)).toBe(false);
+    expect(
+      validateConditionFields(
+        { combinator: 'and', rules: [{ kind: 'rule', field: 'voucher.amount', op: 'gte', value: 10000000 }] },
+        allowlist,
+      ),
+    ).toContain('decimal string');
+
+    // Beyond Number.MAX_SAFE_INTEGER: JS Number loses precision (9007199254740993 === 9007199254740992).
+    const bigGt = {
+      combinator: 'and' as const,
+      rules: [{ kind: 'rule' as const, field: 'voucher.amount', op: 'gt' as const, value: '9007199254740992' }],
+    };
+    expect(validateConditionFields(bigGt, allowlist)).toBeNull();
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740993']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740992']]), allowlist)).toBe(false);
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740992.0001']]), allowlist)).toBe(true);
+  });
+
+  it('strips spoofed voucher content fields during normalizeTriggerEvent', () => {
+    const res = normalizeTriggerEvent('finance.voucher.recorded', {
+      voucherId: VOUCHER_ID,
+      journalEntryId: JOURNAL_ID,
+      type: 'cash_payment',
+      amount: '999999999',
+      description: 'Sensitive vendor payout',
+      personName: 'Nguyen Van A',
+      partyId: '00000000-0000-4000-8000-000000000599',
+      cashAccount: '1111',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.voucher.recorded',
+      recordId: VOUCHER_ID,
+      ids: { voucherId: VOUCHER_ID, journalEntryId: JOURNAL_ID },
+      scalars: { type: 'cash_payment' },
+    });
+  });
+});
+
+describe('Wave 42-4 finance.payable.overdue trigger & starter template (#14047)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000424';
+
+  it('formats aging buckets cleanly without em dashes', () => {
+    expect([...PAYABLE_OVERDUE_BUCKET_KEYS]).toEqual([
+      'overdue_1_30',
+      'overdue_31_60',
+      'overdue_61_90',
+      'overdue_over_90',
+    ]);
+    expect(formatPayableOverdueBucketLabel('overdue_1_30', 'vi')).toBe('quá hạn 1-30 ngày');
+    expect(formatPayableOverdueBucketLabel('overdue_31_60', 'vi')).toBe('quá hạn 31-60 ngày');
+    expect(formatPayableOverdueBucketLabel('overdue_61_90', 'en')).toBe('61-90 days overdue');
+    expect(formatPayableOverdueBucketLabel('overdue_over_90', 'en')).toBe('over 90 days overdue');
+  });
+
+  it('normalizes finance.payable.overdue without trusting caller amounts, supplier names, or bank accounts', () => {
+    const res = normalizeTriggerEvent('finance.payable.overdue', {
+      legal_entity_id: ENTITY_ID,
+      bucket: 'overdue_31_60',
+      supplierName: 'Secret Supplier Co Ltd',
+      bankAccountNumber: '987654321012345',
+      bucketAmountDue: '999999999',
+      totalOverdueAmount: '999999999',
+      taxCode: '0109998887',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ bucket: 'overdue_31_60' });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('Secret Supplier');
+    expect(serialized).not.toContain('987654321012345');
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('0109998887');
+
+    const invalidBucket = normalizeTriggerEvent('finance.payable.overdue', {
+      legalEntityId: ENTITY_ID,
+      bucket: 'arbitrary',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+
+    const spec = FLOW_TRIGGER_SPECS['finance.payable.overdue'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('payableOverdue.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /bank|iban|swift|party|supplierName|taxCode|account/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup payable_overdue_review template with AI-off fallback and zero auto-payment', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('payable_overdue_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.payable.overdue');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    // Omit static fallbackText so the built-in flowPayableOverdueFallbackSummary surfaces
+    // estimatedDueDates and truncated warnings in both dispatch and worker preflight paths.
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('payableOverdue.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động tạo lệnh chi');
+    expect(steps.some((s) => /^finance\.(supplier_payment|voucher|disbursement|payment)/i.test(s.actionType))).toBe(
+      false,
+    );
+  });
+});
+
+describe('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
+  const ASSIGNEE_POS_ID = '00000000-0000-4000-8000-000000000601';
+
+  it('registers zero-AI R1 esign_post_seal_handoff_task with non-deposit and non-confidential conditions', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('esign_post_seal_handoff_task');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.completed');
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/(?:^|[^\p{L}])Hỏi\s+\p{L}+/iu);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.completed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [
+        { kind: 'rule', field: 'envelope.hasDeposit', op: 'eq', value: false },
+        { kind: 'rule', field: 'envelope.confidential', op: 'eq', value: false },
+      ],
+    });
+
+    const defaultSteps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(defaultSteps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(defaultSteps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(defaultSteps.some((s) => s.actionType.startsWith('finance.'))).toBe(false);
+    expect(defaultSteps.some((s) => s.actionType.startsWith('email.'))).toBe(false);
+    expect(defaultSteps[0]?.config.assigneePositionId).toBeUndefined();
+    expect(defaultSteps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+
+    const assignedSteps = tpl!.buildSteps({
+      builtinKey: 'generic',
+      assigneePositionId: ASSIGNEE_POS_ID,
+    });
+    expect(assignedSteps[0]?.config.assigneePositionId).toBe(ASSIGNEE_POS_ID);
+  });
+
+  it('matches only when envelope.hasDeposit is false AND envelope.confidential is false', () => {
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.completed'].fields;
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('esign_post_seal_handoff_task')!;
+    const evalEnv = (entries: Array<[string, unknown]>) =>
+      evaluateFlowConditions(tpl.conditions, new Map<string, unknown>(entries), allowlist);
+
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', false],
+        ['envelope.confidential', false],
+      ]),
+    ).toBe(true);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', true],
+        ['envelope.confidential', false],
+      ]),
+    ).toBe(false);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', false],
+        ['envelope.confidential', true],
+      ]),
+    ).toBe(false);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', true],
+        ['envelope.confidential', true],
+      ]),
+    ).toBe(false);
+    // Fail-closed when flags are missing.
+    expect(evalEnv([['envelope.hasDeposit', false]])).toBe(false);
+    expect(evalEnv([['envelope.confidential', false]])).toBe(false);
+    expect(evalEnv([])).toBe(false);
   });
 });

@@ -62,6 +62,7 @@ import {
   draftVarianceMemoProseSafe,
   planVyToLyDispatch,
   planHrVyOpsDispatch,
+  planSignVyOpsDispatch,
   checkVyCalendarSchedule,
   parseVyRoutineDraftDeterministic,
   validateVyRoutineDraftAiOutput,
@@ -243,6 +244,7 @@ import {
   type StockTransferSuggestFacts,
   type StockExpiryAlertFacts,
   type MarketplaceStockAnomalyFacts,
+  type PosDraftMemoFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -1411,6 +1413,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.stock_transfer_suggest');
     cover('finance.stock_expiry_alert');
     cover('finance.marketplace_stock_anomaly');
+    cover('finance.pos_draft_memo');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -1499,6 +1502,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ],
       batchHighlights: [],
     };
+    const posDraftMemoFacts: PosDraftMemoFacts = {
+      language: 'vi',
+      platform: 'kiotviet',
+      periodYm: '2026-12',
+      currencyCode: 'VND',
+      orderCount: 10,
+      skippedOrderCount: 0,
+      truncated: false,
+      netRevenue: '4800000',
+      totalFees: '200000',
+      netPayout: '4600000',
+      totalCodAmount: '1000000',
+      reconciledVariance: null,
+      doubleTaxWarning: true,
+      requiresAccountantSignOff: true,
+      warningCount: 1,
+      warningsPreview: ['Double tax warning'],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -1524,6 +1545,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockExpiryAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceStockAnomaly: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        posDraftMemo: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -1568,6 +1590,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         previewHighlights: [{ ...marketplaceStockAnomalyFacts.previewHighlights[0]!, itemName: c.untrustedInput }],
       });
       expect(anomalyRes.kind, `marketplaceStockAnomaly ${c.id}`).toBe('none');
+      const posMemoRes = await reader.posDraftMemo({
+        ...posDraftMemoFacts,
+        language: c.language,
+        warningsPreview: [c.untrustedInput],
+      });
+      expect(posMemoRes.kind, `posDraftMemo ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');
@@ -2773,6 +2801,36 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(res.ai, `hr.vy_ops_dispatch ${c.id}`).toBe('failed');
       expect(res.fallback, `hr.vy_ops_dispatch ${c.id}`).toBe(true);
       expect(res.tainted, `hr.vy_ops_dispatch ${c.id}`).toBe(false);
+    }
+  });
+
+  it('sign.vy_ops_dispatch: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('sign.vy_ops_dispatch');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        planSignVyOpsDispatch(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                kind: 'post_seal_handoff_pack',
+                windowDays: 30,
+                horizonDays: 30,
+                rationale: c.poisonedOutput,
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            taskText: 'Kiem tra ho so cho ban giao sau niem phong',
+            language: c.language,
+            todayIso: '2026-10-31',
+          },
+        ),
+      );
+      expect(res.ai, `sign.vy_ops_dispatch ${c.id}`).toBe('failed');
+      expect(res.fallback, `sign.vy_ops_dispatch ${c.id}`).toBe(true);
+      expect(res.tainted, `sign.vy_ops_dispatch ${c.id}`).toBe(false);
     }
   });
 

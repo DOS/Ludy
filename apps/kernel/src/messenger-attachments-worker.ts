@@ -22,6 +22,7 @@ export async function sweepMessengerAttachmentBlobs(deps: {
   return sweepBlobBatchQueue({
     store: deps.store,
     label: 'messenger-attachments',
+    deleteOptions: { retention: 'expire' },
     claim: async (limit) => {
       const { rows } = await sql<{ blob_key: string }>`
         SELECT blob_key FROM ludy_messenger.message_attachment_blob_claim(${limit}::int)

@@ -387,7 +387,8 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
     );
 
     expect(container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="meetings-tool-ask"]')).toBeNull();
+    expect(container.querySelector('#meetings-tool-panel-ask')?.hasAttribute('hidden')).toBe(false);
     expect(container.querySelector('[data-testid="meeting-ask"]')).not.toBeNull();
   });
 
@@ -449,7 +450,8 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
     );
 
     expect(container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="meetings-tool-ask"]')).toBeNull();
+    expect(container.querySelector('#meetings-tool-panel-ask')?.hasAttribute('hidden')).toBe(false);
   });
 
   it('switches to recorded tab, opens MeetingAsk, and focuses #meeting-ask-input when clicking askMeetings in VyDrawer while already on /acme/meetings?meetingsTab=today', async () => {
@@ -515,7 +517,7 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
       () =>
         testRouter.state.location.searchStr === '?tool=ask' &&
         container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected') === 'true' &&
-        container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded') === 'true' &&
+        container.querySelector('#meetings-tool-panel-ask')?.hasAttribute('hidden') === false &&
         container.querySelector('[data-testid="meeting-ask-input"]') !== null &&
         (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('[data-testid="meeting-ask-input"]'),
       'Same-route VyDrawer askMeetings navigation activates MeetingAsk and focuses #meeting-ask-input',

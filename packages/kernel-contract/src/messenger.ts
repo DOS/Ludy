@@ -12,6 +12,16 @@ export const MESSENGER_MAX_ATTACHMENTS = 5;
 export const MESSENGER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const MESSENGER_DOC_MAX_BYTES = 20 * 1024 * 1024;
 export const MESSENGER_ATTACHMENT_FILENAME_MAX = 255;
+// Decoded pixel budgets for inline Messenger images (#13911):
+// - 16,384 px max edge preserves tall/panoramic screenshots.
+// - 25 MP per image (~100 MB RGBA decoded) covers 6K screenshots (20.4 MP) and 24 MP photos.
+// - 64 MP aggregate per message (~256 MB RGBA worst case) fits five 12.2 MP smartphone photos (60.96 MP).
+export const MESSENGER_INLINE_IMAGE_MAX_DIMENSION = 16_384;
+export const MESSENGER_INLINE_IMAGE_MAX_PIXELS = 25_000_000;
+export const MESSENGER_MESSAGE_IMAGE_MAX_PIXELS = 64_000_000;
+// Bounded animated GIF limits (#13911): 60 frames and 40 MP cumulative frame pixels (~160 MB decode work).
+export const MESSENGER_GIF_MAX_FRAMES = 60;
+export const MESSENGER_GIF_MAX_TOTAL_PIXELS = 40_000_000;
 
 export const MESSENGER_INLINE_IMAGE_TYPES = [
   'image/jpeg',

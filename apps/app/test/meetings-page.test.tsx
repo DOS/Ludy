@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +47,56 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)), uploadMeetingMedia: vi.fn(), extractMeetingTranscriptDocx: vi.fn() };
 });
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      createElement('div', { 'data-slot': 'popover-title', ...rest }, children),
+  };
+});
+
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: ['kernel', 'crm', 'meetings'] }) }));
 vi.mock('../src/i18n/provider.tsx', () => ({
   useFormat: () => ({
@@ -167,11 +217,15 @@ describe('MeetingsPage (#4477)', () => {
     expect(html).toContain('data-testid="meetings-tab-recorded"');
     expect(html).toContain('data-testid="meetings-tab-today"');
     expect(html).toContain('data-testid="meetings-tab-upcoming"');
+    expect(html).toContain('data-testid="meetings-more-trigger"');
     expect(html).toContain('data-testid="meetings-settings-trigger"');
-    expect(html).toContain('data-testid="meetings-utility-strip"');
-    expect(html).toContain('data-testid="meetings-tool-digest"');
-    expect(html).toContain('data-testid="meetings-tool-ask"');
-    expect(html).toContain('data-testid="meetings-tool-search"');
+    expect(html).toContain('data-testid="meetings-tools-trigger"');
+    expect(html).not.toContain('data-testid="meetings-utility-strip"');
+    expect(html).not.toContain('data-testid="meetings-tool-ask"');
+    expect(html).not.toContain('data-testid="meetings-hub-quick-actions"');
+    expect(html).not.toContain('data-testid="meetings-hub-today"');
+    expect(html).not.toContain('data-testid="meetings-smart-views-bar"');
+    expect(html).not.toContain('data-testid="meetings-quick-triage"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('data-testid="meetings-toolbar"');
     expect(html).toContain('data-testid="meetings-filter-trigger"');
@@ -212,16 +266,49 @@ describe('MeetingsPage (#4477)', () => {
     expect(htmlVi).toContain('3 người đọc');
   });
 
-  it('offers the week\'s meeting load (#4770) to an owner and an admin only', () => {
+  it('offers the week\'s meeting load (#4770) to an owner and an admin only', async () => {
     client.current.setQueryData(['meetings', 'list', { limit: 200 }], [summary()]);
-    for (const [role, shown] of [['owner', true], ['admin', true], ['member', false], ['viewer', false]] as const) {
-      client.current.setQueryData(['org', 'get'], { role, members: [] });
-      const html = renderPage('en');
-      expect(html.includes('data-testid="meetings-tool-load"')).toBe(shown);
-      expect(html.includes('id="meetings-tool-panel-load"')).toBe(shown);
+    const harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    try {
+      for (const [role, shown] of [['owner', true], ['admin', true], ['member', false], ['viewer', false]] as const) {
+        client.current.setQueryData(['org', 'get'], { role, members: [] });
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+                <MeetingsPage />
+              </IntlProvider>
+            </QueryClientProvider>,
+          );
+        });
+        const toolsBtn = container.querySelector('[data-testid="meetings-tools-trigger"]');
+        if (toolsBtn && toolsBtn.getAttribute('aria-expanded') !== 'true') {
+          await act(async () => {
+            toolsBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+          });
+        }
+        expect(Boolean(container.querySelector('[data-testid="meetings-tool-load"]'))).toBe(shown);
+        expect(Boolean(container.querySelector('#meetings-tool-panel-load'))).toBe(shown);
+      }
+      client.current.removeQueries({ queryKey: ['org', 'get'] });
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingsPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      expect(container.querySelector('[data-testid="meetings-tool-load"]')).toBeNull();
+    } finally {
+      await harness.teardownScopedDom();
     }
-    client.current.removeQueries({ queryKey: ['org', 'get'] });
-    expect(renderPage('en')).not.toContain('data-testid="meetings-tool-load"');
   });
 
   // #8815: the badge is the server's total of open actions, not a sum over the at most 200 meetings of the list; and no badge until the total is read.

@@ -1189,6 +1189,38 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Không mở được email này');
   });
 
+  it('marks and unmarks a conversation important from the reader and the list, with AI off (#14024)', async () => {
+    const onToggleImportant = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      aiEnabled: false,
+      onToggleImportant,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+    expect(byId('mail-thread-important-th-1')!.textContent).toBe('Quan trọng');
+    expect(byId('mail-thread-important-th-2')).toBeNull();
+    expect(byId('mail-reader-important')).not.toBeNull();
+    expect(byId('mail-reader-important-btn')!.getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => clickNode(byId('mail-reader-important-btn')!));
+    expect(onToggleImportant).toHaveBeenLastCalledWith('th-1', false);
+    await act(async () => clickNode(byId('mail-thread-quick-important-th-2')!));
+    expect(onToggleImportant).toHaveBeenLastCalledWith('th-2', true);
+
+    // A viewer sees the mark but cannot change it.
+    await rerender(
+      <MailWorkspace {...props} mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))} />,
+    );
+    expect(byId('mail-reader-important')).not.toBeNull();
+    expect(byId('mail-reader-important-btn')).toBeNull();
+    expect(byId('mail-thread-quick-important-th-2')).toBeNull();
+  });
+
   it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {
     const onQuickFilterChange = vi.fn();
     const props: MailWorkspaceProps = {

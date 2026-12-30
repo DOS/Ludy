@@ -370,6 +370,12 @@ import {
   zSignBulkRetryFailedInput,
   zSignBulkRetryFailedResult,
 } from './sign-bulk-send.ts';
+import {
+  zSignVyOpsDispatchResult,
+  zSignVyOpsDispatchRpcInput,
+  zSignVyOpsReadinessInput,
+  zSignVyOpsReadinessResult,
+} from './sign-vy-ops-dispatch.ts';
 
   // Electronic signatures (docs/plan/esign.md, #3325). Off-switchable via LUDY_MODULES and org_app_on.
 export const signContract = {
@@ -666,5 +672,10 @@ export const signContract = {
   },
   counterparty: {
     lookup_mst: oc.input(zSignCounterpartyMstLookupInput).output(zSignCounterpartyMstLookupResult),
+  },
+  // Wave 41-2 (#14017): Vy -> eSign non-confidential operational dispatch v1 (whole-org owner/admin only).
+  vyOps: {
+    readiness: oc.input(zSignVyOpsReadinessInput).output(zSignVyOpsReadinessResult),
+    dispatch: oc.input(zSignVyOpsDispatchRpcInput).output(zSignVyOpsDispatchResult),
   },
 };

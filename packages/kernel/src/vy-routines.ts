@@ -16,13 +16,18 @@ import {
   PAYROLL_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
+  TAX_OBLIGATIONS,
+  VIETNAM_TIME_ZONE,
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_ROUTINE_MAX_PER_ORG,
+  addCalendarDays,
   columns,
   computeNextRoutineRunAt,
+  onOrAfterWorkingDay,
   tableWrite,
+  taxDues,
   validateRoutineSchedule,
   zId,
   zLocalDate,
@@ -45,6 +50,11 @@ import {
   zVyRoutineStepCoworker,
   zVyRoutineUpdateInput,
   type SignatureStatus,
+  type PitFilingPeriod,
+  type TaxCalendarObligation,
+  type TaxObligation,
+  type TaxProfileSettings,
+  type VatFilingPeriod,
   type VyRoutineDomainReadKey,
   type VyRoutineHaltReason,
   type VyRoutinePlanStep,
@@ -3216,6 +3226,311 @@ async function executeRoutineDomainReadSql(
           month_close_portal_lists_count: portalListsCount,
         },
         summary: closeSummary,
+        privateRead: false,
+      };
+    }
+    case 'finance_tax_calendar_readiness': {
+      if (offApps.has('finance')) {
+        return {
+          recordsReadCount: 0,
+          counts: { finance_app_disabled: true, tax_calendar_has_data: false, tax_calendar_band: 'no_data' },
+          summary: 'Ứng dụng Kế toán đang tắt; bỏ qua kiểm tra sẵn sàng lịch thuế',
+          privateRead: false,
+        };
+      }
+      if (hasEmptyEntityScope) {
+        return {
+          recordsReadCount: 0,
+          counts: { tax_calendar_has_data: false, tax_calendar_band: 'no_data' },
+          summary: 'Lịch thuế: chưa có phạm vi pháp nhân được phân quyền (no_data)',
+          privateRead: false,
+        };
+      }
+      const { rows: todayRows } = await sql<{ today: string }>`
+        SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD') AS today`.execute(
+        trx,
+      );
+      const todayVn = todayRows[0]?.today ?? new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+      const [tenantRow, profileRow, entities] = await Promise.all([
+        trx
+          .selectFrom('ludy_kernel.tenant')
+          .select(['vat_filing_period'])
+          .where('org_id', '=', orgId)
+          .executeTakeFirst(),
+        trx
+          .selectFrom('ludy_kernel.tax_profile')
+          .select(['obligations', 'pit_filing_period', 'fiscal_year_end_month', 'created_at'])
+          .where('org_id', '=', orgId)
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst(),
+        (() => {
+          let q = trx
+            .selectFrom('ludy_kernel.legal_entity')
+            .select(['id', 'kind', 'is_default', 'created_at'])
+            .where('org_id', '=', orgId);
+          if (targetLe !== null) {
+            q = q.where('id', '=', targetLe);
+          } else if (restrictedIds !== null) {
+            q = q.where('id', 'in', [...restrictedIds]);
+          }
+          return q.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(50).execute();
+        })(),
+      ]);
+
+      const activeEntityIds: string[] = [];
+      for (const ent of entities) {
+        const { rows: entDataRows } = await sql<{ has_data: boolean }>`
+          SELECT (
+            EXISTS (SELECT 1 FROM ludy_finance.fct_assessment fa WHERE fa.org_id = ${orgId}::uuid AND fa.legal_entity_id = ${ent.id}::uuid AND fa.status <> 'voided')
+            OR EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${orgId}::uuid AND e.legal_entity_id = ${ent.id}::uuid AND e.entry_date <= ${todayVn}::date)
+            OR EXISTS (
+              SELECT 1 FROM ludy_finance.bank_line bl
+              WHERE bl.org_id = ${orgId}::uuid
+                AND bl.legal_entity_id = ${ent.id}::uuid
+                AND bl.value_date <= ${todayVn}::date
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.bank_feed_account bfa
+                  WHERE bfa.org_id = bl.org_id
+                    AND bfa.legal_entity_id = bl.legal_entity_id
+                    AND bl.id = ANY (bfa.removed_line_ids)
+                )
+            )
+            OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = ${orgId}::uuid AND d.legal_entity_id = ${ent.id}::uuid AND d.invoice_date <= ${todayVn}::date)
+            OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${orgId}::uuid AND m.legal_entity_id = ${ent.id}::uuid AND m.move_date <= ${todayVn}::date)
+            OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${orgId}::uuid AND pl.legal_entity_id = ${ent.id}::uuid AND pl.status = 'done' AND pl.removed_at IS NULL)
+          ) AS has_data`.execute(trx);
+        if (entDataRows[0]?.has_data === true) {
+          activeEntityIds.push(ent.id);
+        }
+      }
+      if (activeEntityIds.length === 0) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            tax_calendar_has_data: false,
+            tax_calendar_band: 'no_data',
+            tax_overdue_count: 0,
+            tax_due_soon_7d_count: 0,
+            tax_due_soon_14d_count: 0,
+            tax_due_soon_30d_count: 0,
+            tax_fct_open_count: 0,
+            tax_total_open_count: 0,
+            tax_calendar_truncated: false,
+          },
+          summary: 'Lịch thuế: chưa có dữ liệu kế toán (no_data)',
+          privateRead: false,
+        };
+      }
+      const activeEntitySet = new Set(activeEntityIds);
+      const activeEntities = entities.filter((e) => activeEntitySet.has(e.id));
+
+      const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+      const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
+      const fiscalYearEndMonth = profileRow?.fiscal_year_end_month ?? 12;
+      const obligations = (profileRow?.obligations ?? []).filter(
+        (o): o is TaxObligation => (TAX_OBLIGATIONS as readonly string[]).includes(o) && o !== 'vat_return',
+      );
+      const profileSince = profileRow
+        ? new Date(new Date(profileRow.created_at).getTime() + 7 * 3_600_000).toISOString().slice(0, 10)
+        : null;
+      const settings: TaxProfileSettings = {
+        obligations,
+        vatFilingPeriod,
+        pitFilingPeriod,
+        fiscalYearEndMonth,
+      };
+      const overdueFloor = addCalendarDays(todayVn, -365);
+      const toDate = addCalendarDays(todayVn, 90);
+      const recurringFrom = profileSince
+        ? (profileSince > overdueFloor ? profileSince : overdueFloor) < todayVn
+          ? profileSince > overdueFloor
+            ? profileSince
+            : overdueFloor
+          : todayVn
+        : todayVn;
+      const dues = recurringFrom <= toDate ? taxDues(settings, recurringFrom, toDate) : [];
+      const periods = [...new Set(dues.map((d) => d.period))];
+
+      const [doneRows, rawReceiptRows, rawFctRows] = await Promise.all([
+        periods.length > 0
+          ? trx
+              .selectFrom('ludy_kernel.tax_obligation_done')
+              .select(['legal_entity_id', 'obligation', 'period'])
+              .where('org_id', '=', orgId)
+              .where('legal_entity_id', 'in', activeEntityIds)
+              .where('period', 'in', periods)
+              .execute()
+          : Promise.resolve([]),
+        sql<{
+          legal_entity_id: string;
+          return_kind: string;
+          period: string;
+          submitted_on: string;
+          id: string;
+          supersedes_receipt_id: string | null;
+          rn: number;
+        }>`
+          SELECT * FROM (
+            SELECT
+              r.legal_entity_id,
+              r.return_kind,
+              r.period,
+              pg_catalog.to_char(r.submitted_on, 'YYYY-MM-DD') AS submitted_on,
+              r.id,
+              r.supersedes_receipt_id,
+              ROW_NUMBER() OVER (
+                PARTITION BY r.legal_entity_id
+                ORDER BY r.submitted_on DESC, r.created_at DESC, r.id DESC
+              )::int AS rn
+            FROM ludy_finance.tax_filing_receipt r
+            WHERE r.org_id = ${orgId}::uuid
+              AND r.legal_entity_id = ANY(${activeEntityIds}::uuid[])
+              AND (r.return_kind = 'fct_01_ntnn' OR r.period = ANY(${periods}::text[]))
+          ) ranked
+          WHERE ranked.rn <= 501`.execute(trx).then((res) => res.rows),
+        sql<{
+          legal_entity_id: string;
+          period: string;
+          event_date: string;
+          rn: number;
+        }>`
+          SELECT * FROM (
+            SELECT
+              a.legal_entity_id,
+              a.period,
+              COALESCE(
+                (
+                  SELECT pg_catalog.to_char(
+                    COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) AT TIME ZONE ${VIETNAM_TIME_ZONE}::text,
+                    'YYYY-MM-DD'
+                  )
+                  FROM ludy_finance.supplier_payment sp
+                  WHERE sp.org_id = a.org_id
+                    AND sp.legal_entity_id = a.legal_entity_id
+                    AND sp.purchase_document_id = a.purchase_document_id
+                    AND sp.status IN ('approved', 'paid')
+                  ORDER BY COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) ASC NULLS LAST, sp.id ASC
+                  LIMIT 1
+                ),
+                pg_catalog.to_char(j.entry_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(a.created_at AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD')
+              ) AS event_date,
+              ROW_NUMBER() OVER (
+                PARTITION BY a.legal_entity_id
+                ORDER BY a.created_at DESC, a.id DESC
+              )::int AS rn
+            FROM ludy_finance.fct_assessment a
+            LEFT JOIN ludy_finance.journal_entry j
+              ON j.org_id = a.org_id AND j.id = a.journal_entry_id
+            LEFT JOIN ludy_finance.purchase_document d
+              ON d.org_id = a.org_id AND d.id = a.purchase_document_id
+            WHERE a.org_id = ${orgId}::uuid
+              AND a.legal_entity_id = ANY(${activeEntityIds}::uuid[])
+              AND a.status <> 'voided'
+          ) ranked
+          WHERE ranked.rn <= 501`.execute(trx).then((res) => res.rows),
+      ]);
+
+      const truncated =
+        rawReceiptRows.some((r) => r.rn > 500) || rawFctRows.some((r) => r.rn > 500);
+      const receiptRows = rawReceiptRows.filter((r) => r.rn <= 500);
+      const fctRows = rawFctRows.filter((r) => r.rn <= 500);
+
+      const doneSet = new Set(doneRows.map((r) => `${r.legal_entity_id}:${r.obligation}:${r.period}`));
+      const supersededReceipts = new Set(
+        receiptRows
+          .map((r) => r.supersedes_receipt_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      );
+      const receiptLatestByKey = new Map<string, string>();
+      for (const r of receiptRows) {
+        if (supersededReceipts.has(r.id)) continue;
+        const rk = `${r.legal_entity_id}:${r.return_kind}:${r.period}`;
+        const sub = String(r.submitted_on).slice(0, 10);
+        const prev = receiptLatestByKey.get(rk);
+        if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
+      }
+      const returnKindOf = (ob: TaxCalendarObligation, kind: string): string | null => {
+        switch (ob) {
+          case 'vat_return':
+            return kind === 'household' ? 'vat_01_cnkd' : 'vat_01_gtgt';
+          case 'pit_withholding':
+            return 'pit_05_kk';
+          case 'pit_finalization':
+            return 'pit_05_qtt';
+          case 'cit_finalization':
+            return 'cit_03_tndn';
+          case 'financial_statements':
+            return 'fs_annual';
+          case 'fct_withholding':
+            return 'fct_01_ntnn';
+          default:
+            return null;
+        }
+      };
+
+      const todayMs = Date.parse(`${todayVn}T00:00:00Z`);
+      let overdueCount = 0;
+      let dueSoon7dCount = 0;
+      let dueSoon14dCount = 0;
+      let dueSoon30dCount = 0;
+      let fctOpenCount = 0;
+      let totalOpenCount = 0;
+
+      for (const ent of activeEntities) {
+        const entCreatedVn = new Date(new Date(ent.created_at).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+        for (const d of dues) {
+          if (!ent.is_default && d.periodEnd < entCreatedVn) continue;
+          if (doneSet.has(`${ent.id}:${d.obligation}:${d.period}`)) continue;
+          const rk = returnKindOf(d.obligation, ent.kind);
+          if (rk && receiptLatestByKey.has(`${ent.id}:${rk}:${d.period}`)) continue;
+          const daysLeft = Math.round((Date.parse(`${d.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          totalOpenCount += 1;
+          if (daysLeft < 0) overdueCount += 1;
+          if (daysLeft >= 0 && daysLeft <= 7) dueSoon7dCount += 1;
+          if (daysLeft >= 0 && daysLeft <= 14) dueSoon14dCount += 1;
+          if (daysLeft >= 0 && daysLeft <= 30) dueSoon30dCount += 1;
+        }
+      }
+
+      const fctGroups = new Set<string>();
+      for (const f of fctRows) {
+        const dueDate = onOrAfterWorkingDay(addCalendarDays(f.event_date, 10));
+        if (dueDate < overdueFloor || dueDate > toDate) continue;
+        const directSub = receiptLatestByKey.get(`${f.legal_entity_id}:fct_01_ntnn:${f.period}`);
+        const monthSub = receiptLatestByKey.get(`${f.legal_entity_id}:fct_01_ntnn:${f.event_date.slice(0, 7)}`);
+        if ((directSub && directSub >= f.event_date) || (monthSub && monthSub >= f.event_date)) continue;
+        const gk = `${f.legal_entity_id}:${f.period}:${dueDate}`;
+        if (fctGroups.has(gk)) continue;
+        fctGroups.add(gk);
+        const daysLeft = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+        fctOpenCount += 1;
+        totalOpenCount += 1;
+        if (daysLeft < 0) overdueCount += 1;
+        if (daysLeft >= 0 && daysLeft <= 7) dueSoon7dCount += 1;
+        if (daysLeft >= 0 && daysLeft <= 14) dueSoon14dCount += 1;
+        if (daysLeft >= 0 && daysLeft <= 30) dueSoon30dCount += 1;
+      }
+
+      const band =
+        overdueCount > 0 ? 'overdue' : dueSoon7dCount > 0 ? 'due_soon' : dueSoon30dCount > 0 ? 'attention' : 'clear';
+      return {
+        recordsReadCount: totalOpenCount,
+        counts: {
+          tax_calendar_has_data: true,
+          tax_calendar_band: band,
+          tax_overdue_count: overdueCount,
+          tax_due_soon_7d_count: dueSoon7dCount,
+          tax_due_soon_14d_count: dueSoon14dCount,
+          tax_due_soon_30d_count: dueSoon30dCount,
+          tax_fct_open_count: fctOpenCount,
+          tax_total_open_count: totalOpenCount,
+          tax_calendar_truncated: truncated,
+        },
+        summary: `Lịch thuế (${band}): ${overdueCount} mục quá hạn, ${dueSoon7dCount} sắp đến hạn trong 7 ngày, ${dueSoon30dCount} trong 30 ngày, ${fctOpenCount} mục thuế nhà thầu đang mở (chỉ số đếm tổng hợp, không tự nộp tờ khai).`,
         privateRead: false,
       };
     }

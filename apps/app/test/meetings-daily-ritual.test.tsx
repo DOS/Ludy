@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +26,56 @@ const mockState = vi.hoisted(() => ({
   todayFacts: { enabled: false, totalMinutes: 0, items: [] } as MeetingsTodayFacts,
   upcomingAgenda: { enabled: false, events: [] as AgendaEvent[] },
 }));
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      createElement('div', { 'data-slot': 'popover-title', ...rest }, children),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -457,7 +507,7 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
 
       expect(mockState.fetchedRoutes).toContain('meetings.today.facts');
       expect(container.querySelector('[data-testid="meetings-tab-today"]')?.textContent).toContain('2');
-      expect(container.querySelector('[data-testid="meetings-daily-ritual-bar"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="meetings-daily-ritual-bar"]')).toBeNull();
 
       // Header primary CTA remains singular
       const primaryButtons = container
@@ -465,8 +515,13 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
         .filter((el) => el.className.includes('bg-primary'));
       expect(primaryButtons).toHaveLength(1);
 
-      // Filter toggle filters the list
-      const filterBtn = container.querySelector('[data-testid="meetings-ritual-filter-open"]');
+      // Filter toggle inside unified Filter & Group popover filters the list
+      const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      expect(filterTrigger).not.toBeNull();
+      await act(async () => {
+        filterTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      const filterBtn = container.querySelector('[data-testid="meetings-preset-open-actions"]');
       expect(filterBtn?.getAttribute('aria-pressed')).toBe('false');
       await act(async () => {
         filterBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -474,8 +529,8 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
       expect(filterBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
 
-      // Jump to Actions tab
-      const actionsBtn = container.querySelector('[data-testid="meetings-ritual-open-actions-tab"]');
+      // Jump to Actions tab directly
+      const actionsBtn = container.querySelector('[data-testid="meetings-tab-actions"]');
       await act(async () => {
         actionsBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });

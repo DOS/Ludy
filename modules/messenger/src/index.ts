@@ -20,6 +20,7 @@ export {
   type CoworkerSegmentInfo,
 } from './coworker-mention.ts';
 export { detectVyMention, extractVyPrompt } from './vy-mention.ts';
+export { assertMessengerMessageImagePixelBudget } from './messages.ts';
 export {
   enqueueMessengerOutgoingWebhookEvent,
   isMessengerWebhookBrokerAvailable,

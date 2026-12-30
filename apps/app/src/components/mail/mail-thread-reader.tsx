@@ -20,6 +20,7 @@ import {
   MailDownloadIcon,
   MailExpandAllIcon,
   MailForwardIcon,
+  MailImportantIcon,
   MailInboxIcon,
   MailPaperclipIcon,
   MailPrintIcon,
@@ -59,6 +60,8 @@ export interface MailThreadReaderLabels {
   printThreadAria: string;
   exportEml: string;
   exportEmlAria: string;
+  important: string;
+  markImportant: string;
 }
 
 const DEFAULT_READER_LABELS: MailThreadReaderLabels = {
@@ -69,6 +72,8 @@ const DEFAULT_READER_LABELS: MailThreadReaderLabels = {
   printThreadAria: 'Mở bản in hội thoại email',
   exportEml: 'Tải .eml',
   exportEmlAria: 'Tải xuống tệp .eml lưu trữ hội thoại',
+  important: 'Quan trọng',
+  markImportant: 'Đánh dấu hội thoại quan trọng',
 };
 
 export interface MailThreadReaderProps {
@@ -100,6 +105,7 @@ export interface MailThreadReaderProps {
   onOpenAiDraft?: ((proposal: MailAiReplyDraftProposal) => void) | undefined;
   onRequestAiSummary?: ((threadId: string) => void) | undefined;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
+  onToggleImportant?: ((threadId: string, nextImportant: boolean) => void) | undefined;
   onArchiveThread?: ((threadId: string) => void) | undefined;
   onTrashThread?: ((threadId: string) => void) | undefined;
   onRestoreThread?: ((threadId: string) => void) | undefined;
@@ -168,6 +174,7 @@ export function MailThreadReader({
   onOpenAiDraft,
   onRequestAiSummary,
   onToggleStar,
+  onToggleImportant,
   onArchiveThread,
   onTrashThread,
   onRestoreThread,
@@ -431,6 +438,20 @@ export function MailThreadReader({
                 <MailStarIcon filled={thread.isFlagged} />
               </Button>
             )}
+            {canSend && onToggleImportant && (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={readerLabels.markImportant}
+                aria-pressed={thread.isImportant}
+                onClick={() => onToggleImportant(thread.id, !thread.isImportant)}
+                data-testid="mail-reader-important-btn"
+                className={cn('max-md:min-h-11 max-md:min-w-11', thread.isImportant ? 'text-warning' : 'text-muted-foreground')}
+              >
+                <MailImportantIcon filled={thread.isImportant} />
+              </Button>
+            )}
             {canSend && onRestoreThread && (
               <Button
                 type="button"
@@ -512,9 +533,9 @@ export function MailThreadReader({
                 AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
               </Badge>
             )}
-            {aiEnabled && thread.isImportant && thread.aiTainted && (
-              <Badge variant="warning" data-testid="mail-reader-ai-priority">
-                Ưu tiên cao
+            {thread.isImportant && (
+              <Badge variant="warning" data-testid="mail-reader-important">
+                {readerLabels.important}
               </Badge>
             )}
             {thread.labels.map((label) => (

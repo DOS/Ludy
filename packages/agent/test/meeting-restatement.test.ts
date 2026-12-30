@@ -233,11 +233,39 @@ describe('the flagged lines of a call are found once, not once for each output (
   }, 60_000);
 
   it('a transcript with no flagged line pays one scan and nothing per output', () => {
-    const segments = pile().slice(0, -1);
+    // Deterministic check (#14035): count segment.text reads instead of timing checkSummary, which also runs legitimate O(segments * decisions) work in negationGuard and shared-pair posting lists.
+    const rawSegments = pile().slice(0, -1);
     const decisions = Array.from({ length: 40 }, (_, i) => honest(i + 1));
-    const started = Date.now();
-    const out = checkSummary(json({ summary: 'Họp về báo giá.', decisions, items: [] }), segments);
+    const withReadCounter = () => {
+      let reads = 0;
+      const segments = rawSegments.map((s) => ({
+        startSeconds: s.startSeconds,
+        endSeconds: s.endSeconds,
+        speakerLabel: s.speakerLabel,
+        get text() {
+          reads += 1;
+          return s.text;
+        },
+      }));
+      return { segments, count: () => reads };
+    };
+    const one = withReadCounter();
+    const first = checkSummary(json({ summary: 'Họp về báo giá.', decisions: [decisions[0]], items: [] }), one.segments);
+    expect(first.decisions.length).toBe(1);
+    const readsForOne = one.count();
+    expect(readsForOne).toBeGreaterThan(0);
+
+    const many = withReadCounter();
+    const out = checkSummary(json({ summary: 'Họp về báo giá.', decisions, items: [] }), many.segments);
     expect(out.decisions.length).toBe(40);
-    expect(Date.now() - started).toBeLessThan(1000);
-  });
+    expect(many.count()).toBe(readsForOne);
+
+    const direct = withReadCounter();
+    const guard = restatementGuard(direct.segments);
+    expect(guard(decisions[0] as string)).toBe(false);
+    const guardReadsAfterFirst = direct.count();
+    expect(guardReadsAfterFirst).toBeGreaterThan(0);
+    for (const decision of decisions.slice(1)) expect(guard(decision)).toBe(false);
+    expect(direct.count()).toBe(guardReadsAfterFirst);
+  }, 30_000);
 });

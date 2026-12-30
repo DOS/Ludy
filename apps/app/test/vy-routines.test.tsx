@@ -539,6 +539,48 @@ describe('Vy Routines helpers (#13543)', () => {
     });
     expect(isRoutineStarterActive(signStarter!, [unrelatedCustom, hrCustomActive])).toBe(false);
     expect(isRoutineStarterActive(signStarter!, [signCustomActive])).toBe(true);
+
+    // Wave 41-5 (#14020): monthly finance close check starter persists as 'custom' (0 migrations).
+    const closeStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_finance_close_check');
+    expect(closeStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(closeStarter!)).toBe(false);
+    expect(resolveStarterPersistedKind(closeStarter!)).toBe('custom');
+    expect(closeStarter!.scheduleKind).toBe('monthly');
+    expect(closeStarter!.scheduleCron).toBe('0 8 1 * *');
+    expect(closeStarter!.coworkerPlan).toEqual([
+      { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+    ]);
+    const closeCustomActive = makeRoutine({
+      id: 'r-custom-close',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'monthly',
+      scheduleCron: '0 8 1 * *',
+      coworkerPlan: [{ stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' }],
+    });
+    expect(isRoutineStarterActive(closeStarter!, [unrelatedCustom, signCustomActive])).toBe(false);
+    expect(isRoutineStarterActive(closeStarter!, [closeCustomActive])).toBe(true);
+
+    // Wave 42-1 (#14044): weekly cash-flow risk check starter persists as 'custom' (0 migrations).
+    const cashRiskStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_cash_risk_check');
+    expect(cashRiskStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(cashRiskStarter!)).toBe(false);
+    expect(resolveStarterPersistedKind(cashRiskStarter!)).toBe('custom');
+    expect(cashRiskStarter!.scheduleKind).toBe('weekly');
+    expect(cashRiskStarter!.scheduleCron).toBe('0 8 * * 2');
+    expect(cashRiskStarter!.coworkerPlan).toEqual([
+      { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
+    ]);
+    const cashRiskCustomActive = makeRoutine({
+      id: 'r-custom-cash-risk',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'weekly',
+      scheduleCron: '0 8 * * 2',
+      coworkerPlan: [{ stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' }],
+    });
+    expect(isRoutineStarterActive(cashRiskStarter!, [unrelatedCustom, closeCustomActive])).toBe(false);
+    expect(isRoutineStarterActive(cashRiskStarter!, [cashRiskCustomActive])).toBe(true);
   });
 });
 
@@ -749,6 +791,61 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
         timezone: 'Asia/Ho_Chi_Minh',
         coworkerPlan: [
           { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+
+    // Wave 41-1 (#14016): zero-setup tax calendar readiness starter persists as 'custom' (0 migrations).
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_tax_calendar_readiness"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+        ],
+      }),
+    );
+
+    // Wave 41-5 (#14020): monthly finance close check starter persists as 'custom' (0 migrations).
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-monthly_finance_close_check"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'monthly',
+        scheduleCron: '0 8 1 * *',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+        ],
+      }),
+    );
+
+    // Wave 42-1 (#14044): weekly cash-flow risk check starter persists as 'custom' (0 migrations).
+    const cashRiskCard = ownerContainer.querySelector('[data-testid="vy-starter-card-weekly_cash_risk_check"]');
+    expect(cashRiskCard).not.toBeNull();
+    expect(cashRiskCard?.textContent).not.toContain('Hỏi Ly');
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_cash_risk_check"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'weekly',
+        scheduleCron: '0 8 * * 2',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
         ],
       }),
     );

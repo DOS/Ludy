@@ -5,12 +5,14 @@ import { signCounterpartyMstLookupQueries } from './counterparty-mst-lookup.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
 import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
+import { signVyOpsDispatchQueries } from './vy-ops-dispatch.ts';
 
 export const signQueries: SignQueryList = [
   ...baseSignQueries,
   ...signCounterpartyLineageQueries,
   ...signCounterpartyMstLookupQueries,
   ...signSignerProgressQueries,
+  ...signVyOpsDispatchQueries,
 ];
 
 export {
@@ -27,6 +29,10 @@ export {
   sanitizeRenewalBrief,
   signFlowDraftCommands,
 } from './flow-draft.ts';
+export {
+  signVyOpsDispatchCommands,
+  signVyOpsDispatchQueries,
+} from './vy-ops-dispatch.ts';
 export { parseFieldCondition, parseFieldFormula } from './shared.ts';
 export {
   SIGN_EVENT_TYPES,

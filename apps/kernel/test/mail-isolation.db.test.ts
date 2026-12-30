@@ -592,11 +592,47 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync();
     expect(await rows('thread', open.threadId)).toBe(0);
 
-    // The thread is marked as the owner's own private one, yet holds a colleague's draft: that draft still survives.
+    // Taking a shared draft back in a draft-only thread keeps it visible to a colleague with their own private draft,
+    // without leaking the taken-back draft's text (#13989).
     const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', draftVisibility: 'shared' });
     const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý' });
-    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung', draftVisibility: 'author_only' });
-    expect((await discard(owner.id, narrowed.message.id, madePrivate.draftVersion)).threadEmptied).toBe(true);
+    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung bí mật', draftVisibility: 'author_only' });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(reader.id, shared.id)).not.toContain(narrowed.threadId);
+    const hiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(sender.id), orgId });
+    expect(hiddenView.thread).toMatchObject({ subject: '', snippet: '' });
+    expect(hiddenView.messages.map((m) => m.id)).toEqual([inside.message.id]);
+    // A follow-up autosave or mark_read by either member must keep the thread reachable and preserve a star set after take-back.
+    await api.execute('mail.thread.set_flagged', { threadId: narrowed.threadId, flagged: true }, { actor: asUser(owner.id), orgId });
+    const resaved = await save(owner.id, shared.id, {
+      messageId: narrowed.message.id,
+      subject: 'Nháp chung bí mật 2',
+      draftVisibility: 'author_only',
+      expectedDraftVersion: madePrivate.draftVersion,
+    });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    const afterResave = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(owner.id), orgId });
+    expect(afterResave.thread.isFlagged).toBe(true);
+    // A starred scrubbed draft-only thread must not appear as a blank row in a viewer's Starred list (#13989).
+    const readerStarred = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folder: 'starred' },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerStarred.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    const readerFlagged = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, flaggedOnly: true },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerFlagged.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(sender.id), orgId });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    expect((await discard(owner.id, narrowed.message.id, resaved.draftVersion)).threadEmptied).toBe(true);
     expect(await rows('message', inside.message.id)).toBe(1);
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
 
@@ -975,6 +1011,122 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
   });
 
+  it('pages the attachment finder by email date and leaves out Spam and Trash (#14012)', async () => {
+    const owner = await newUser('owner-finder');
+    const peer = await newUser('peer-finder');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Finder Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const mail = (key: string, threadKey: string, folder: string, day: number) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: [`X-${folder}`],
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hóa đơn',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, day, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: ['inbox', 'sent', 'spam', 'trash'].map((kind, i) => ({ providerFolderId: `X-${kind}`, name: `X ${kind}`, kind, sortOrder: 200 + i })),
+        messages: [
+          mail('newest', 'newest', 'inbox', 9),
+          mail('same-1', 'same-1', 'inbox', 5),
+          mail('same-2', 'same-2', 'inbox', 5),
+          mail('oldest', 'oldest', 'inbox', 1),
+          mail('answered', 'answered', 'sent', 3),
+          mail('junk', 'junk', 'spam', 8),
+          mail('deleted', 'deleted', 'trash', 7),
+          // One email of this conversation was deleted; the other is still in the inbox.
+          mail('half-1', 'half', 'inbox', 2),
+          mail('half-2', 'half', 'trash', 2),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      { mailboxId: shared.id, toAddresses: [{ email: 'moi@bimat.test' }], subject: 'Riêng', bodyText: 'Nháp' },
+      { actor: asUser(owner.id), orgId },
+    );
+    // Every file is stored at the same moment, the oldest email last: the order must come from the emails. The
+    // microseconds check that a page break inside one millisecond loses nothing.
+    const sha = sha256Hex(Buffer.from('finder-file'));
+    const threadOf = await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET sent_at = sent_at + interval '400 microseconds' WHERE org_id = $1 AND provider_message_id = 'same-1'`,
+        [orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message_attachment (org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline)
+         SELECT org_id, mailbox_id, id, CASE WHEN status = 'draft' THEN 'draft' ELSE provider_message_id END, 'application/pdf', 256, $2, $3, false
+         FROM ludy_mail.message WHERE org_id = $1 ORDER BY sent_at DESC`,
+        [orgId, sha, mailKey(orgId, sha)],
+      );
+      const r = await c.query<{ id: string; key: string }>(
+        'SELECT id, provider_thread_id AS key FROM ludy_mail.thread WHERE org_id = $1',
+        [orgId],
+      );
+      return new Map(r.rows.map((row) => [row.key, row.id]));
+    });
+
+    const walk = async (userId: string, limit: number) => {
+      const names: string[] = [];
+      let cursor: { at: string; id: string } | undefined;
+      for (let page = 0; page < 20; page += 1) {
+        const items = await api.query<MailAttachmentFinderItem[]>(
+          'mail.attachment.list',
+          { mailboxId: shared.id, limit, ...(cursor ? { cursor } : {}) },
+          { actor: asUser(userId), orgId },
+        );
+        names.push(...items.map((item) => item.filename));
+        const last = items.at(-1);
+        if (!last || items.length < limit) break;
+        cursor = { at: last.sentAt ?? last.createdAt, id: last.id };
+      }
+      return names;
+    };
+
+    const all = await walk(peer.id, 50);
+    expect(all.map((name) => name.replace(/-[12]$/, ''))).toEqual(['newest', 'same', 'same', 'answered', 'half', 'oldest']);
+    expect(all).toContain('half-1');
+    expect(new Set(all).size).toBe(all.length);
+    for (const limit of [1, 2, 3]) expect(await walk(peer.id, limit), `${limit} a page`).toEqual(all);
+
+    // A private draft's file is listed for its author only.
+    expect(draft.threadId).toBeTruthy();
+    expect((await walk(owner.id, 2)).filter((name) => !all.includes(name))).toEqual(['draft']);
+
+    // Deleting a conversation takes its files out, also one kept in Sent; restoring it brings them back.
+    const move = (key: string, targetFolderKind: string) =>
+      api.execute('mail.thread.move', { threadId: threadOf.get(key)!, targetFolderKind }, { actor: asUser(owner.id), orgId });
+    await move('answered', 'trash');
+    await move('newest', 'spam');
+    expect(await walk(peer.id, 2)).toEqual(all.filter((name) => name !== 'answered' && name !== 'newest'));
+    await move('newest', 'inbox');
+    await move('deleted', 'inbox');
+    await move('half', 'inbox');
+    expect(await walk(peer.id, 50)).toContain('half-2');
+    expect((await walk(peer.id, 2)).slice(0, 2)).toEqual(['newest', 'deleted']);
+  });
+
   it('names the Gmail labels of a thread and never shows their ids (#13992)', async () => {
     const owner = await newUser('owner-labels');
     const { orgId } = await createOrg(api, asUser(owner.id), 'Gmail Labels Org');
@@ -1077,6 +1229,99 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     // Elsewhere a custom folder is a folder, not a label.
     await setProvider('outlook');
     expect(await labelsOf()).toEqual([]);
+  });
+
+  it('marks a conversation important by hand or from Gmail, and a repeated sync never brings a mark back (#14024)', async () => {
+    const owner = await newUser('owner-important');
+    const sender = await newUser('sender-important');
+    const reader = await newUser('reader-important');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Important Org');
+    await addMember(orgId, owner.id, sender, 'member');
+    await addMember(orgId, owner.id, reader, 'member');
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const [user, role] of [[sender, 'sender'], [reader, 'viewer']] as const) {
+      await api.execute('mail.mailbox.member_set', { mailboxId: mailbox.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
+    }
+    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound') =>
+      worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: mailbox.id,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+          messages: [
+            {
+              providerMessageId: key,
+              providerThreadId: threadKey,
+              providerFolderIds: ['INBOX'],
+              direction,
+              fromAddress: 'an@minhphat.test',
+              toAddresses: [{ email: 'sales@example.com', name: null }],
+              subject: threadKey,
+              isImportant,
+              sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId },
+      );
+    const important = async (userId = owner.id) =>
+      (
+        await api.query<MailThreadListResult>(
+          'mail.thread.list',
+          { mailboxId: mailbox.id, importantOnly: true },
+          { actor: asUser(userId), orgId },
+        )
+      ).items.map((item) => item.subject);
+    const mark = (userId: string, threadId: string, value: boolean) =>
+      api.execute<MailThreadListResult['items'][number]>(
+        'mail.thread.set_important',
+        { threadId, important: value },
+        { actor: asUser(userId), orgId },
+      );
+
+    await sync('p-1', 'plain', false);
+    await sync('s-1', 'sent', true, 'outbound');
+    expect(await important()).toEqual([]);
+    await sync('g-1', 'gmail', true);
+    expect(await important()).toEqual(['gmail']);
+
+    const all = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id }, { actor: asUser(owner.id), orgId });
+    const idOf = (subject: string) => all.items.find((item) => item.subject === subject)!.id;
+
+    // A person takes the mark off; the same email synced again leaves it off, a new one sets it.
+    expect((await mark(sender.id, idOf('gmail'), false)).isImportant).toBe(false);
+    await sync('g-1', 'gmail', true);
+    expect(await important()).toEqual([]);
+    await sync('g-2', 'gmail', true);
+    expect(await important()).toEqual(['gmail']);
+    // A later email that is not important does not take it off.
+    await sync('g-3', 'gmail', false);
+    expect(await important()).toEqual(['gmail']);
+    await mark(owner.id, idOf('gmail'), false);
+
+    // A viewer of the shared mailbox sees the mark but cannot change it, and another org cannot reach it.
+    expect((await mark(sender.id, idOf('plain'), true)).isImportant).toBe(true);
+    expect(await important(reader.id)).toEqual(['plain']);
+    await expect(mark(reader.id, idOf('plain'), false)).rejects.toMatchObject({ status: 404 });
+    const other = await createOrg(api, asUser(reader.id), 'Other Important Org');
+    await expect(
+      api.execute('mail.thread.set_important', { threadId: idOf('plain'), important: false }, { actor: asUser(reader.id), orgId: other.orgId }),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND' });
+    expect(await important()).toEqual(['plain']);
+
+    // The owner of the org cannot mark a member's private email.
+    const own = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'rieng@example.com', displayName: 'Rieng' },
+      { actor: asUser(sender.id), orgId },
+    );
+    const secret = await seedThreadAndMessage(orgId, own.id, { subject: 'Riêng tư' });
+    await expect(mark(owner.id, secret.threadId, true)).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND' });
+    expect((await mark(sender.id, secret.threadId, true)).isImportant).toBe(true);
   });
 
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {

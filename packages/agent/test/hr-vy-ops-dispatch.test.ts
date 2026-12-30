@@ -97,6 +97,110 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu BHXH C12 và sổ cái 334/338x/3335 tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check 05/KK-TNCN vs 3335 tie-out and TK1-TS missing IDs for November',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    // Intentionally excludes 05/QTT-TNCN (#2535/#2536), even when mentioning an account code.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tờ khai 05/QTT-TNCN năm nay',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN với TK 3335',
+      }).kind,
+    ).toBeNull();
+    // Bare insurance mentions without reconcile intent must not hijack payroll or journey packs.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra bảng lương tháng 11 đã trừ BHXH chưa',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Checklist nhận việc: hồ sơ BHXH',
+      }).kind,
+    ).toBe('onboarding_offboarding_gaps_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu bảng lương tháng này với tháng trước',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu chấm công cho 141 nhân viên',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và đối chiếu BHXH C12 cùng lúc',
+      }).kind,
+    ).toBeNull();
+    // Explicit payroll-to-GL reconcile phrases must NOT collide with PAYROLL_RE.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Run payroll-to-GL reconcile for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu bảng lương với sổ cái tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    // Bare numeric quantities (e.g. 141 employees, room 141) must NOT match account code 141.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn nghỉ phép cho 141 nhân viên',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check room 141 status',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Verify fallback rationale passes validateHrVyOpsDispatchPlanOutput cleanly.
+    const bhxhFallback = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Đối chiếu BHXH C12 tháng 2026-10',
+    });
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: bhxhFallback.kind,
+          month: bhxhFallback.month,
+          horizonDays: bhxhFallback.horizonDays,
+          journeyFilter: bhxhFallback.journeyFilter,
+          rationale: bhxhFallback.rationale,
+        },
+        FACTS,
+      ),
+    ).toMatchObject({ kind: 'ok' });
   });
 
   it('extracts Vietnamese and English relative/named months relative to todayIso', () => {
