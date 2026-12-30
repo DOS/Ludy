@@ -81557,6 +81557,7 @@ export const vi = {
       marketingSpend: 'Chi tiêu quảng cáo',
       marketingRoas: 'ROAS tổng hợp: {roas}x',
       marketingNoRoas: 'Chưa có ROAS (chi tiêu = 0)',
+      marketingRoasUnavailable: 'Không có ROAS cho khoảng ngày này',
       crmDeals: 'Deals CRM (Mở / Thắng)',
       crmAmountsHint: 'Đang mở: {pipeline} · Đã thắng: {won}',
       cashPreviousHint: 'so với {date} ({amount})',

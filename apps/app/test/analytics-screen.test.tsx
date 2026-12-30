@@ -17,13 +17,17 @@ import type {
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const client = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+  seriesQueryInputs: [] as Array<Record<string, unknown>>,
+}));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<object>()),
     useParams: () => ({ slug: 'demo-org' }),
+    useLocation: () => ({ pathname: '/demo-org/analytics', searchStr: '' }),
     Link: ({ children, to }: { children?: ReactNode; to: string }) => createElement('a', { href: to }, children),
   };
 });
@@ -35,10 +39,15 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (options?: { input?: unknown }) => ({
-            queryKey: options?.input === undefined ? path : [...path, options.input],
-            queryFn: () => Promise.reject(new Error('not fetched')),
-          });
+          return (options?: { input?: unknown }) => {
+            if (path.join('.') === 'analytics.overview.series' && options?.input && typeof options.input === 'object') {
+              client.seriesQueryInputs.push(options.input as Record<string, unknown>);
+            }
+            return {
+              queryKey: options?.input === undefined ? path : [...path, options.input],
+              queryFn: () => Promise.reject(new Error('not fetched')),
+            };
+          };
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'key') return () => path;
@@ -52,6 +61,7 @@ const { AnalyticsAlertsSection } = await import('../src/components/analytics-ale
 const {
   AnalyticsFunnelsEmpty,
   AnalyticsOverviewPanel,
+  AnalyticsPage,
   AnalyticsSavedViewsEmpty,
   AnalyticsSourcesPanel,
   rangeForWindow,
@@ -607,5 +617,48 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
     );
     expect(errorHtml).toContain('Network error');
     expect(errorHtml).toContain('Retry');
+  });
+
+  it('requests includeKpis: false only for previousSeriesQuery on AnalyticsPage (#13910)', () => {
+    client.seriesQueryInputs.length = 0;
+    render(<AnalyticsPage />, 'en');
+    expect(client.seriesQueryInputs).toHaveLength(2);
+    expect(client.seriesQueryInputs[0]?.includeKpis).toBeUndefined();
+    expect(client.seriesQueryInputs[1]?.includeKpis).toBe(false);
+  });
+
+  it('shows range-unavailable ROAS hint when spend is positive and blendedRoas is null (#13916)', () => {
+    const htmlEn = render(
+      <AnalyticsOverviewPanel
+        data={{
+          ...sampleSeries,
+          marketing: { ...sampleSeries.marketing, adSpend: '1000', blendedRoas: null },
+        }}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(htmlEn).toContain('ROAS unavailable for this range');
+    expect(htmlEn).not.toContain('spend = 0');
+
+    const htmlViZero = render(
+      <AnalyticsOverviewPanel
+        data={{
+          ...sampleSeries,
+          marketing: { ...sampleSeries.marketing, adSpend: '0', blendedRoas: null },
+        }}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'vi',
+    );
+    expect(htmlViZero).toContain('Chưa có ROAS (chi tiêu = 0)');
   });
 });

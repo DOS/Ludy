@@ -81524,6 +81524,7 @@ export const en = {
       marketingSpend: 'Ad spend',
       marketingRoas: 'Blended ROAS: {roas}x',
       marketingNoRoas: 'No ROAS yet (spend = 0)',
+      marketingRoasUnavailable: 'ROAS unavailable for this range',
       crmDeals: 'CRM deals (Open / Won)',
       crmAmountsHint: 'Pipeline: {pipeline} · Won: {won}',
       cashPreviousHint: 'vs {date} ({amount})',

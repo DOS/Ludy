@@ -460,13 +460,19 @@ async function loadCrossAppKpis(
   const prevAdSpend = toMoney(sum(prevAdSpendParts));
   const spendDecimal = money(adSpend);
   const prevSpendDecimal = money(prevAdSpend);
+  const sameCurrentFinanceMarketingWindow =
+    financeFrom === range.from && financeTo === range.to;
+  // Require an exact completed full-month match so custom or cross-month ranges never divide full-month revenue by partial-range spend (#13916).
   const blendedRoas =
-    finance.available && spendDecimal.gt(0)
+    finance.available &&
+    !isIncompleteFinanceMonth &&
+    !isFuturePeriod &&
+    sameCurrentFinanceMarketingWindow &&
+    spendDecimal.gt(0)
       ? money(finance.revenue).div(spendDecimal).toDecimalPlaces(2).toFixed()
       : null;
   const sameFinanceMarketingWindow =
-    financeFrom === range.from &&
-    financeTo === range.to &&
+    sameCurrentFinanceMarketingWindow &&
     financePrevFrom === prevRange.from &&
     financePrevTo === prevRange.to;
   const prevBlendedRoas =
@@ -621,6 +627,51 @@ export const analyticsOverviewSeries = defineQuery({
       .orderBy('metric_key', 'asc')
       .limit(MAX_SERIES_POINTS)
       .execute();
+    const series: AnalyticsDailyMetricPoint[] = rows.map((row) => ({
+      date: row.metric_date,
+      metricKey: row.metric_key,
+      currencyCode: row.currency_code,
+      value: money(row.value_sum).toDecimalPlaces(6).toFixed(),
+      sampleCount: Number(row.sample_sum ?? '0'),
+      rowCount: Number(row.row_count ?? '0'),
+    }));
+    const metricKeys = [...new Set(series.map((point) => point.metricKey))].sort();
+
+    // Callers that only need historical series points (such as previous-period chart comparisons) pass includeKpis: false
+    // to skip redundant cross-app KPI queries (#13910).
+    if (input.includeKpis === false) {
+      const zeroMoney = toMoney(money('0'));
+      return {
+        from,
+        to,
+        currencyCode: DEFAULT_CURRENCY,
+        sources: { total: 0, active: 0 },
+        finance: {
+          available: false,
+          revenue: zeroMoney,
+          expenses: zeroMoney,
+          profit: zeroMoney,
+          cash: zeroMoney,
+        },
+        crm: {
+          available: false,
+          openDealsCount: 0,
+          wonDealsCount: 0,
+          pipelineAmount: zeroMoney,
+          wonAmount: zeroMoney,
+        },
+        marketing: {
+          available: false,
+          adAccountsCount: 0,
+          adSpend: zeroMoney,
+          blendedRoas: null,
+        },
+        alerts: { unacknowledgedCount: 0 },
+        metricKeys,
+        series,
+      };
+    }
+
     const isIncompleteSeriesMonth = isFullCalendarMonthRange(from, to) && today >= from && today < to;
     const isPartialFutureEndRange = !isIncompleteSeriesMonth && from <= today && today < to;
     const kpiBounds = isIncompleteSeriesMonth
@@ -636,16 +687,6 @@ export const analyticsOverviewSeries = defineQuery({
       timeZone,
       today,
     );
-
-    const series: AnalyticsDailyMetricPoint[] = rows.map((row) => ({
-      date: row.metric_date,
-      metricKey: row.metric_key,
-      currencyCode: row.currency_code,
-      value: money(row.value_sum).toDecimalPlaces(6).toFixed(),
-      sampleCount: Number(row.sample_sum ?? '0'),
-      rowCount: Number(row.row_count ?? '0'),
-    }));
-    const metricKeys = [...new Set(series.map((point) => point.metricKey))].sort();
 
     return {
       from,
