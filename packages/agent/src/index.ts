@@ -267,6 +267,7 @@ export * from './costing-allocation-note.ts';
 export * from './stock-transfer-suggest.ts';
 export * from './stock-expiry-alert.ts';
 export * from './marketplace-stock-anomaly.ts';
+export * from './pos-draft-memo.ts';
 export * from './einvoice-reason.ts';
 export * from './quote-lines.ts';
 export * from './chat-order-suggest.ts';

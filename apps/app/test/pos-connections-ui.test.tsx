@@ -152,7 +152,9 @@ describe('PosConnectionsSection UI', () => {
     expect(src).toContain('orpc.marketplace.pos.test');
     expect(src).toContain('orpc.marketplace.pos.syncPreview');
     expect(src).toContain('orpc.marketplace.pos.preview');
+    expect(src).toContain('orpc.marketplace.pos.proposeDraft');
     expect(src).toContain('orpc.marketplace.pos.disconnect');
+    expect(src).toContain('PosDraftProposalCta');
     expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
 
     const integrationsSrc = readFileSync(resolve(import.meta.dirname, '../src/routes/integrations.tsx'), 'utf8');
@@ -182,6 +184,12 @@ describe('PosConnectionsSection UI', () => {
       'POS_INVALID_MONEY',
       'POS_INVALID_CREDENTIALS',
       'POS_UNSUPPORTED_PLATFORM',
+      'POS_PREVIEW_NOT_FOUND',
+      'POS_PREVIEW_STALE',
+      'POS_PREVIEW_EMPTY',
+      'POS_PREVIEW_CURRENCY_MISMATCH',
+      'POS_PREVIEW_TAG_RESERVED',
+      'POS_PREVIEW_ALREADY_PROPOSED',
     ]) {
       expect(kernelErrorsSrc, code).toContain(`'${code}'`);
     }

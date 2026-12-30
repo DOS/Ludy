@@ -65,6 +65,7 @@ import { refuseSecondFeeAccrual } from './marketplace-fee-accrual-guard.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { checkSurplusVoucher, surplusVoucherRequest } from './stock-surplus.ts';
 import { consumeFixedAssetEndGrant, lockFixedAssetDepreciation, prepareFixedAssetDisposalApproval, recordFixedAssetDisposalLink } from './fixed-asset-disposal.ts';
+import { POS_PREVIEW_TAG_PREFIX, consumePosPreviewProposalGrant, posPreviewTagReserved, refuseSecondPosPreviewProposal } from './pos-preview-proposal.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const INVENTORY_PROVISION_TAG_RE = /\[DPHTK:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\]/i;
@@ -305,6 +306,13 @@ export const prepareJournalVoucher = defineCommand({
       throw overheadKeyReserved();
     }
     await refuseSecondOverheadAllocation(ctx, legalEntityId, input.description);
+    // POS preview draft voucher proposal ([POS-PREVIEW:<sha24>], Wave 41-3 #14018): reserved via single-use grant; one active/executed proposal per snapshot.
+    if (plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
+      consumePosPreviewProposalGrant(ctx, input.description);
+    } else if (!plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
+      throw posPreviewTagReserved();
+    }
+    await refuseSecondPosPreviewProposal(ctx, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -495,6 +503,8 @@ export const recordJournalVoucher = defineCommand({
     // Overhead allocation entry ([OHA:<YYYY-MM>:<digest>], #13358): keep identical lock order after inventory provision, reuse resolved entity, and verify live balances have not drifted.
     await refuseSecondOverheadAllocation(ctx, provisionLegalEntityId, payload.description, ctx.proposalId);
     await checkOverheadAllocationAtApproval(ctx, provisionLegalEntityId, payload);
+    // POS preview draft voucher proposal ([POS-PREVIEW:<sha24>], Wave 41-3 #14018): prevent duplicate active/executed proposals under advisory lock.
+    await refuseSecondPosPreviewProposal(ctx, payload.description, ctx.proposalId);
     await checkVatOffsetVoucher(ctx, payload);
     const fctChecked = await checkFctVoucher(ctx, payload);
     if (!money(journalVoucherTotal(lines)).equals(money(payload.total))) {

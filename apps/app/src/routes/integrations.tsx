@@ -96,8 +96,10 @@ export function IntegrationsSection({
           <PosConnectionsSection
             key={`pos-connections:${orgSlug}`}
             role={role}
+            orgSlug={orgSlug}
             connections={posList.data}
             previews={posActions.previews}
+            previewConnectionIds={posActions.previewConnectionIds}
             onTest={posActions.onTest}
             onSyncPreview={posActions.onSyncPreview}
             pendingNotice={posActions.pendingNotice}

@@ -355,3 +355,34 @@ export const zPosTestDraftResult = z.object({
   errorCode: z.string().max(64).optional(),
 });
 export type PosTestDraftResult = z.infer<typeof zPosTestDraftResult>;
+
+// Wave 41-3 (Refs #14018): create an unposted, balanced R3 draft voucher proposal from a verified POS preview blob.
+export const POS_DRAFT_PROPOSAL_AI_STATES = ['off', 'used', 'busy', 'budget', 'failed', 'refused'] as const;
+export type PosDraftProposalAiState = (typeof POS_DRAFT_PROPOSAL_AI_STATES)[number];
+
+export const zPosDraftProposalInput = z.strictObject({
+  id: zId,
+  expectedPreviewSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  partyId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type PosDraftProposalInput = z.infer<typeof zPosDraftProposalInput>;
+
+export const zPosDraftProposalResult = z.object({
+  proposalId: zId,
+  duplicate: z.boolean(),
+  alreadyPosted: z.boolean(),
+  previewSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  platform: zPosPlatform,
+  currencyCode: z.string().regex(/^[A-Z]{3}$/),
+  total: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  lineCount: z.number().int().positive(),
+  doubleTaxWarning: z.boolean(),
+  requiresAccountantSignOff: z.boolean(),
+  warnings: z.array(z.string().max(500)).max(50),
+  ai: z.enum(POS_DRAFT_PROPOSAL_AI_STATES),
+  memo: z.string().max(600),
+});
+export type PosDraftProposalResult = z.infer<typeof zPosDraftProposalResult>;

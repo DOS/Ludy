@@ -5,9 +5,10 @@
 // the card writes no order and moves no stock. A platform no adapter serves stays on the report file ("nhập file báo cáo"), with no connect button.
 // The server enforces every rule; the screen offers only what can succeed and shows the server's reason otherwise.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosDraftProposalResult, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -612,6 +613,7 @@ export function MarketplaceConnectionsCard({
         {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
           <PosConnectionsSection
             role={role}
+            orgSlug={orgSlug}
             nested
             connections={posConnections}
             previews={posPreviews}
@@ -662,6 +664,7 @@ export function MarketplaceConnectionsCard({
         {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
           <PosConnectionsSection
             role={role}
+            orgSlug={orgSlug}
             nested
             connections={posConnections}
             previews={posPreviews}
@@ -695,6 +698,7 @@ function currentVietnamPeriodYm(): string {
 
 export interface PosConnectionActionsState {
   readonly previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>>;
+  readonly previewConnectionIds: Partial<Record<PosPlatformKey, string>>;
   readonly onTest: (connectionId: string) => void;
   readonly onSyncPreview: (connectionId: string) => void;
   readonly pendingNotice: {
@@ -842,6 +846,7 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   });
 
   const previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>> = {};
+  const previewConnectionIds: Partial<Record<PosPlatformKey, string>> = {};
   const newestSyncByPlatform = new Map<PosPlatformKey, string>();
   syncedActive.forEach((conn, idx) => {
     const data = previewQueries[idx]?.data;
@@ -851,6 +856,7 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
     if (existingStamp === undefined || syncStamp > existingStamp) {
       newestSyncByPlatform.set(conn.platform, syncStamp);
       previews[conn.platform] = data;
+      previewConnectionIds[conn.platform] = conn.id;
     }
   });
 
@@ -901,6 +907,7 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
 
   return {
     previews,
+    previewConnectionIds,
     onTest: (connectionId) => {
       setActionError(null);
       testMutation.mutate({ id: connectionId });
@@ -1207,11 +1214,91 @@ function PosConnectionRowActions({
   );
 }
 
+function PosDraftProposalCta({
+  platform,
+  connectionId,
+  orgSlug,
+}: {
+  platform: PosPlatformKey;
+  connectionId: string;
+  orgSlug?: string | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const locale = useLocale();
+  const [result, setResult] = useState<PosDraftProposalResult | null>(null);
+  const propose = useMutation(
+    orpc.marketplace.pos.proposeDraft.mutationOptions({
+      onSuccess: (data) => {
+        setResult(data);
+      },
+    }),
+  );
+
+  return (
+    <div className="space-y-2 border-t pt-2.5" data-testid={`pos-draft-proposal-${platform}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11"
+          loading={propose.isPending}
+          disabled={propose.isPending}
+          data-testid={`pos-propose-draft-${platform}`}
+          onClick={() =>
+            propose.mutate({
+              id: connectionId,
+              lang: locale.startsWith('en') ? 'en' : 'vi',
+            })
+          }
+        >
+          {propose.isPending ? t('proposeDraftPending') : t('proposeDraftAction')}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">{t('proposeDraftNoAutoPostNote')}</p>
+      {propose.error && <ErrorText>{errorMessage(propose.error)}</ErrorText>}
+      {result && (
+        <div
+          role="status"
+          className="space-y-1.5 rounded-md border bg-background p-2.5 text-xs"
+          data-testid={`pos-draft-proposal-result-${platform}`}
+        >
+          <p className="font-medium text-foreground">
+            {result.alreadyPosted
+              ? t('proposeDraftAlreadyPosted')
+              : result.duplicate
+                ? t('proposeDraftDuplicate')
+                : t('proposeDraftCreated')}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground">{t('proposeDraftMemoLabel')}</span>
+            <Badge variant={result.ai === 'used' ? 'secondary' : 'outline'}>
+              {result.ai === 'used' ? t('proposeDraftMemoAiBadge') : t('proposeDraftMemoFallbackBadge')}
+            </Badge>
+          </div>
+          <p className="leading-relaxed text-muted-foreground break-words">{result.memo}</p>
+          {orgSlug && (
+            <Link
+              to="/$slug/inbox/$id"
+              params={{ slug: orgSlug, id: result.proposalId }}
+              className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-4"
+            >
+              {t('proposeDraftOpenInbox')}
+            </Link>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PosPlatformDetailsBody({
   platform,
   connections,
   preview,
+  previewConnectionId,
   canManage,
+  canPropose,
+  orgSlug,
   onTest,
   onSyncPreview,
   pendingNotice,
@@ -1220,7 +1307,10 @@ function PosPlatformDetailsBody({
   platform: PosPlatformKey;
   connections: readonly PosConnectionSummary[];
   preview?: PosReconciliationPreview | undefined;
+  previewConnectionId?: string | undefined;
   canManage: boolean;
+  canPropose: boolean;
+  orgSlug?: string | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
   pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync' | 'still_running'; readonly periodYm?: string } | null | undefined;
@@ -1348,6 +1438,14 @@ function PosPlatformDetailsBody({
             </ul>
           )}
           {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
+          {canPropose && (previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id) && (
+            <PosDraftProposalCta
+              key={`${previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id}:${preview.periodYm}:${preview.netPayout}`}
+              platform={platform}
+              connectionId={(previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id)!}
+              orgSlug={orgSlug}
+            />
+          )}
         </div>
       )}
     </div>
@@ -1361,18 +1459,22 @@ function PosPlatformDetailsBody({
  */
 export function PosConnectionsSection({
   role,
+  orgSlug,
   nested = false,
   connections = [],
   previews,
+  previewConnectionIds,
   onTest,
   onSyncPreview,
   pendingNotice,
   actionError,
 }: {
   role: Role;
+  orgSlug?: string | undefined;
   nested?: boolean;
   connections?: readonly PosConnectionSummary[] | undefined;
   previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  previewConnectionIds?: Partial<Record<PosPlatformKey, string>> | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
   pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync' | 'still_running'; readonly periodYm?: string } | null | undefined;
@@ -1383,6 +1485,7 @@ export function PosConnectionsSection({
   const headingId = useId();
   const [activePlatform, setActivePlatform] = useState<PosPlatformKey | null>(null);
   const canManage = role === 'owner' || role === 'admin';
+  const canPropose = role === 'owner' || role === 'admin' || role === 'member';
 
   const statusForPlatform = (platform: PosPlatformKey) => {
     const items = connections.filter((c) => c.platform === platform && c.status !== 'revoked');
@@ -1445,7 +1548,10 @@ export function PosConnectionsSection({
                       platform={platform}
                       connections={items}
                       preview={previews?.[platform]}
+                      previewConnectionId={previewConnectionIds?.[platform]}
                       canManage={canManage}
+                      canPropose={canPropose}
+                      orgSlug={orgSlug}
                       onTest={onTest}
                       onSyncPreview={onSyncPreview}
                       pendingNotice={pendingNotice}
@@ -1489,7 +1595,10 @@ export function PosConnectionsSection({
             platform={activePlatform}
             connections={statusForPlatform(activePlatform).items}
             preview={previews?.[activePlatform]}
+            previewConnectionId={previewConnectionIds?.[activePlatform]}
             canManage={canManage}
+            canPropose={canPropose}
+            orgSlug={orgSlug}
             onTest={onTest}
             onSyncPreview={onSyncPreview}
             pendingNotice={pendingNotice}

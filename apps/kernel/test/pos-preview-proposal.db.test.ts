@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// End-to-end DB test for Wave 41-3 POS sync preview -> unposted draft voucher proposal (Refs #14018):
+// - Creates a balanced, unposted R3 journal voucher proposal (status = 'pending', 0 journal_entry rows).
+// - Enforces idempotency so repeated requests on the same snapshot refuse duplicates with POS_PREVIEW_ALREADY_PROPOSED.
+// - Blocks forged manual [POS-PREVIEW:...] tags without the single-use capability grant.
+// - Blocks cross-org and non-whole-org callers on proposal context and preview reference.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { PosReconciliationPreview } from '@ludy/kernel-contract';
+import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import {
+  buildPosPreviewJournalLines,
+  financeCommands,
+  financeQueries,
+  withPosPreviewProposalAuth,
+} from '@ludy/mod-finance';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('POS preview to unposted draft voucher proposal (#14018)', () => {
+  const dbName = `ludy_test_pos_proposal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function makeOrgWithOwner(label: string) {
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${label}-${randomUUID().slice(0, 8)}@pos-proposal.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), `POS Proposal Org ${label}`);
+    return { orgId, owner };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('creates an unposted balanced R3 draft proposal, blocks duplicates, blocks forged tags, and enforces whole-org scope', async () => {
+    const orgA = await makeOrgWithOwner('a');
+    const orgB = await makeOrgWithOwner('b');
+
+    const preview: PosReconciliationPreview = {
+      orgId: orgA.orgId,
+      platform: 'kiotviet',
+      provider: 'pos_kiotviet',
+      periodYm: '2026-12',
+      sourceDocumentId: 'kv-2026-12',
+      status: 'draft_proposal',
+      readOnly: true,
+      autoPosted: false,
+      inventoryMutated: false,
+      posWritesPerformed: 0,
+      requiresHumanApproval: true,
+      currencyCode: 'VND',
+      orderCount: 10,
+      skippedOrderCount: 0,
+      truncated: false,
+      grossRevenue: '5000000',
+      returnsAndDiscounts: '200000',
+      netRevenue: '4800000',
+      platformFees: '150000',
+      shippingFees: '50000',
+      netPayout: '4600000',
+      totalCodAmount: '1000000',
+      reconciledVariance: null,
+      falseShortfallSuppressed: false,
+      doubleTaxWarning: true,
+      requiresAccountantSignOff: true,
+      draftLines: [],
+      warnings: ['Double tax warning'],
+    };
+    const previewSha256 = sha256Hex(Buffer.from(JSON.stringify(preview), 'utf8'));
+
+    const prepCtx = await rt.query<{
+      existing: { id: string; status: string } | null;
+      legalEntityId: string;
+      regime: Parameters<typeof buildPosPreviewJournalLines>[1]['regime'];
+      bookCurrency: string;
+    }>(
+      'finance.pos_preview.proposal_context',
+      { previewSha256, periodYm: preview.periodYm },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(prepCtx.existing).toBeNull();
+
+    const built = buildPosPreviewJournalLines(preview, {
+      previewSha256,
+      regime: prepCtx.regime,
+      bookCurrency: prepCtx.bookCurrency,
+      lang: 'vi',
+    });
+
+    // Forged manual call without withPosPreviewProposalAuth must be rejected.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.journal_voucher.record',
+          input: { date: built.date, description: built.description, legalEntityId: prepCtx.legalEntityId, lines: built.lines },
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'POS_PREVIEW_TAG_RESERVED' });
+
+    // Valid call via grant creates exactly one pending R3 proposal and zero journal entries.
+    const created = await withPosPreviewProposalAuth(
+      { orgId: orgA.orgId, userId: orgA.owner, previewSha256 },
+      () =>
+        rt.execute<{ proposalId: string }>(
+          'kernel.proposal.request',
+          {
+            command: 'finance.journal_voucher.record',
+            input: { date: built.date, description: built.description, legalEntityId: prepCtx.legalEntityId, lines: built.lines },
+          },
+          { actor: asUser(orgA.owner), orgId: orgA.orgId },
+        ),
+    );
+    expect(created.proposalId).toBeTruthy();
+
+    const proposalRows = await admin(
+      async (c) =>
+        (
+          await c.query<{ status: string; command: string }>(
+            'SELECT status, command FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+            [orgA.orgId, created.proposalId],
+          )
+        ).rows,
+    );
+    expect(proposalRows).toEqual([{ status: 'pending', command: 'finance.journal_voucher.record' }]);
+
+    const journalCount = await admin(
+      async (c) =>
+        Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId])).rows[0]?.n ?? '0'),
+    );
+    expect(journalCount).toBe(0);
+
+    // Repeated call with same preview snapshot is blocked by idempotency guard and returns existing proposalId.
+    await expect(
+      withPosPreviewProposalAuth({ orgId: orgA.orgId, userId: orgA.owner, previewSha256 }, () =>
+        rt.execute(
+          'kernel.proposal.request',
+          {
+            command: 'finance.journal_voucher.record',
+            input: { date: built.date, description: built.description, legalEntityId: prepCtx.legalEntityId, lines: built.lines },
+          },
+          { actor: asUser(orgA.owner), orgId: orgA.orgId },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: 'POS_PREVIEW_ALREADY_PROPOSED', details: { proposalId: created.proposalId } });
+
+    // Cross-org context query cannot see orgA's proposal.
+    const otherCtx = await rt.query<{ existing: { id: string } | null }>(
+      'finance.pos_preview.proposal_context',
+      { previewSha256, periodYm: preview.periodYm },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(otherCtx.existing).toBeNull();
+
+    // Non-whole-org member must be refused access.
+    const limitedMember = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `limited-${randomUUID().slice(0, 8)}@pos-proposal.test`,
+      name: null,
+    });
+    const branch = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Branch LE', 'branch', $2) RETURNING id`,
+            [orgA.orgId, orgA.owner],
+          )
+        ).rows[0]!,
+    );
+    await admin(async (c) => {
+      await c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [
+        orgA.orgId,
+        limitedMember,
+        'member',
+      ]);
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA.orgId, limitedMember, branch.id, orgA.owner],
+      );
+    });
+    await expect(
+      rt.query(
+        'finance.pos_preview.proposal_context',
+        { previewSha256, periodYm: preview.periodYm },
+        { actor: asUser(limitedMember), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
