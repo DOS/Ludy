@@ -285,7 +285,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
         ).rows[0]!.id;
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
-           VALUES ($1, $2, $3, 1, '5111', 4800000, 0, 'Rev'), ($1, $2, $3, 2, '1388', 0, 4800000, 'Rev')`,
+           VALUES ($1, $2, $3, 1, '1388', 0, 4800000, 'POS draft'), ($1, $2, $3, 2, '5111', 4800000, 0, 'POS rev')`,
           [orgA.orgId, prepCtx.legalEntityId, revId],
         );
         await c.query('COMMIT');
