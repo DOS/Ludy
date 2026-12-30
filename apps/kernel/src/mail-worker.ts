@@ -1550,8 +1550,9 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   }
 
   let built: { rawRfc822: string; envelopeRecipients: string[]; rfcMessageId: string };
+  let sentCopyRaw: string;
   try {
-    built = buildOutboundRfc822({
+    const outbound = {
       from: {
         email: plan.fromAddress ?? ctx.emailAddress,
         name: plan.fromName,
@@ -1566,10 +1567,18 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       inReplyTo: plan.inReplyTo,
       references: plan.referencesIds,
       attachments: loadedAttachments,
+    };
+    built = buildOutboundRfc822({
+      ...outbound,
       // Gmail API & Graph API accept Bcc in raw MIME and strip it server-side before delivery;
       // SMTP receives Bcc strictly via envelope RCPT TO and must never emit a Bcc header.
       includeBccHeader: ctx.provider === 'gmail' || ctx.provider === 'outlook',
     });
+    // The copy for the sender's own Sent folder names the Bcc recipients (#13942). It must never go to sendRaw.
+    sentCopyRaw =
+      ctx.provider === 'imap_smtp' && plan.bccAddresses.length > 0
+        ? buildOutboundRfc822({ ...outbound, includeBccHeader: true }).rawRfc822
+        : built.rawRfc822;
   } catch (error) {
     const classified = classifySendError(error);
     await recordOutcome({ outcome: 'failed', errorCode: classified.errorCode });
@@ -1666,7 +1675,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   // here can cost the copy, but never makes a delivered email look unclear.
   if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
     try {
-      await deps.mailProviders.imapSmtp.saveSentCopy(imapConfigFromContext(ctx), activeSecret, built.rawRfc822);
+      await deps.mailProviders.imapSmtp.saveSentCopy(imapConfigFromContext(ctx), activeSecret, sentCopyRaw);
     } catch (error) {
       const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
       console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);

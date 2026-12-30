@@ -653,7 +653,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const system = { actor: { type: 'system' as const, component: 'mail.send' }, orgId };
     const plan = await worker.execute<{ rfcMessageId: string | null }>('mail.message.begin_send', { messageId: draft.message.id }, system);
 
-    // The copy arrives with a conversation id Ludy does not know and no References, before the outcome is recorded.
+    // The copy arrives with a conversation id Ludy does not know and with References to an email of another
+    // conversation, before the outcome is recorded.
     await worker.execute(
       'mail.sync.apply',
       {
@@ -661,11 +662,32 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20 }],
         messages: [
           {
+            providerMessageId: 'imap:Sent:9:2',
+            providerThreadId: 'imap-msg:older@example.com',
+            providerFolderIds: ['Sent'],
+            providerUid: 2,
+            rfcMessageId: '<older@example.com>',
+            direction: 'outbound',
+            fromAddress: 'toi@example.com',
+            fromName: null,
+            toAddresses: [{ email: 'khach@other.test', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Thư cũ',
+            bodyText: 'Chào anh',
+            isRead: true,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 10, 1, 8)).toISOString(),
+            attachments: [],
+          },
+          {
             providerMessageId: 'imap:Sent:9:3',
             providerThreadId: 'imap-msg:unknown@example.com',
             providerFolderIds: ['Sent'],
             providerUid: 3,
             rfcMessageId: plan.rfcMessageId,
+            referencesIds: ['<older@example.com>'],
             direction: 'outbound',
             fromAddress: 'toi@example.com',
             fromName: null,
@@ -686,8 +708,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     const stored = await withAdmin((c) =>
       c.query<{ id: string; thread_id: string; status: string }>(
-        'SELECT id, thread_id, status FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2',
-        [orgId, box.id],
+        'SELECT id, thread_id, status FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = $3',
+        [orgId, box.id, plan.rfcMessageId],
       ),
     );
     expect(stored.rows).toEqual([{ id: draft.message.id, thread_id: draft.threadId, status: 'sent' }]);

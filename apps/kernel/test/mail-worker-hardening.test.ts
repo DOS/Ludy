@@ -366,7 +366,7 @@ describe('mail-worker P1 hardening (#13572)', () => {
       fromName: 'Sales',
       toAddresses: [{ email: 'buyer@example.com', name: 'Buyer' }],
       ccAddresses: [],
-      bccAddresses: [],
+      bccAddresses: [{ email: 'boss@example.com', name: null }],
       subject: 'Invoice',
       bodyText: 'Hello',
       sanitizedHtmlKey: null,
@@ -383,15 +383,20 @@ describe('mail-worker P1 hardening (#13572)', () => {
     }> = [];
     const sleepCalls: number[] = [];
     const copiesAfterRecordCalls: number[] = [];
+    const sentRaws: string[] = [];
+    const copyRaws: string[] = [];
 
     const imapStub = {
       provider: 'imap_smtp' as const,
-      async sendRaw() {
+      async sendRaw(_config: unknown, _secret: unknown, input: { recipients: readonly string[]; rawRfc822: string }) {
         providerSendCalls += 1;
+        expect(input.recipients).toContain('boss@example.com');
+        sentRaws.push(input.rawRfc822);
         return { providerMessageId: 'smtp-accepted-123', providerThreadId: null };
       },
       // The Sent folder copy (#13942) comes after the recorded outcome, and its failure changes nothing.
-      async saveSentCopy() {
+      async saveSentCopy(_config: unknown, _secret: unknown, rawRfc822: string) {
+        copyRaws.push(rawRfc822);
         copiesAfterRecordCalls.push(recordSendCalls);
         throw new Error('IMAP server is down');
       },
@@ -440,6 +445,11 @@ describe('mail-worker P1 hardening (#13572)', () => {
     expect(providerSendCalls).toBe(1);
     expect(sleepCalls).toEqual([10]);
     expect(copiesAfterRecordCalls).toEqual([2]);
+    // Only the sender's own copy names the Bcc recipient.
+    expect(sentRaws).toHaveLength(1);
+    expect(sentRaws[0]).not.toContain('boss@example.com');
+    expect(copyRaws).toHaveLength(1);
+    expect(copyRaws[0]).toMatch(/^Bcc: .*boss@example\.com/m);
     expect(recordedOutcomes).toEqual([
       { outcome: 'sent', providerMessageId: 'smtp-accepted-123', errorCode: undefined },
       { outcome: 'sent', providerMessageId: 'smtp-accepted-123', errorCode: undefined },
