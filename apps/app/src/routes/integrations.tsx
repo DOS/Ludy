@@ -101,6 +101,7 @@ export function IntegrationsSection({
             previews={posActions.previews}
             previewConnectionIds={posActions.previewConnectionIds}
             previewFetchingByPlatform={posActions.previewFetchingByPlatform}
+            previewErrorByPlatform={posActions.previewErrorByPlatform}
             onTest={posActions.onTest}
             onSyncPreview={posActions.onSyncPreview}
             pendingNotice={posActions.pendingNotice}

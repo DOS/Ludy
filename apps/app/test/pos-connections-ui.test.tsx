@@ -194,6 +194,8 @@ describe('PosConnectionsSection UI', () => {
       'POS_PREVIEW_TAG_RESERVED',
       'POS_PREVIEW_ALREADY_PROPOSED',
       'POS_PREVIEW_PERIOD_OPEN',
+      'POS_PREVIEW_TRUNCATED',
+      'POS_PREVIEW_FRACTIONAL_AMOUNT',
     ]) {
       expect(kernelErrorsSrc, code).toContain(`'${code}'`);
     }

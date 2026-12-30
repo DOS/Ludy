@@ -249,6 +249,7 @@ export async function runPosConnectionSync(
       orgId: job.orgId,
       connection,
       periodYm: job.periodYm,
+      maxPages: 100,
       ...(deps.connectorOptions ? { connectorOptions: deps.connectorOptions } : {}),
     });
   } catch (error) {

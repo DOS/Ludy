@@ -241,10 +241,26 @@ function compactWarningSnippet(raw: string): string {
   return raw.replace(/\s+/g, ' ').replace(/\[POS-PREVIEW:[^\]]*\]/gi, '').trim().slice(0, 80);
 }
 
+function assertPosBookAmount(value: string, expectedCurrency: string) {
+  try {
+    return assertBookAmount(value, expectedCurrency);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'AMOUNT_SCALE') {
+      throw new DomainError(
+        'POS_PREVIEW_FRACTIONAL_AMOUNT',
+        422,
+        `Bản xem trước POS có số lẻ vượt quá độ chính xác của đồng tiền ${expectedCurrency}. Hệ thống không tự làm tròn; hãy lập phiếu kế toán thủ công từ bảng xem trước này.`,
+        { value, bookCurrency: expectedCurrency },
+      );
+    }
+    throw error;
+  }
+}
+
 /**
  * Pure mapper from a verified PosReconciliationPreview snapshot to a balanced R3 journal voucher request.
  * All arithmetic uses decimal.js via @ludy/l10n-vn; zero JS float operations.
- * Enforces exact book-currency scale via assertBookAmount so fractional rounding never invents fake tax/receivable lines.
+ * Refuses truncated pulls and enforces exact book-currency scale via assertPosBookAmount so partial data or rounding never misstates revenue.
  *   -R (revenue) + F (fees) + G (implied gap = R - F - P) + P (net payout) = 0 identically.
  */
 export function buildPosPreviewJournalLines(
@@ -257,6 +273,14 @@ export function buildPosPreviewJournalLines(
     readonly lang?: 'vi' | 'en' | undefined;
   },
 ): BuiltPosDraftProposal {
+  if (preview.truncated) {
+    throw new DomainError(
+      'POS_PREVIEW_TRUNCATED',
+      422,
+      `Bản xem trước POS kỳ ${preview.periodYm} bị chạm giới hạn trang nên chưa đầy đủ. Hãy kéo lại dữ liệu đầy đủ hoặc lập phiếu kế toán thủ công thay vì ghi sổ một phần.`,
+      { periodYm: preview.periodYm, orderCount: preview.orderCount },
+    );
+  }
   const normalizedCurrency = preview.currencyCode.trim().toUpperCase();
   const expectedCurrency = options.bookCurrency.trim().toUpperCase();
   if (normalizedCurrency !== expectedCurrency) {
@@ -275,10 +299,10 @@ export function buildPosPreviewJournalLines(
   const lang = options.lang ?? 'vi';
 
   // Reject fractional digits beyond book currency minor units rather than silently inventing rounding gaps.
-  const netRevenueDec = assertBookAmount(preview.netRevenue, expectedCurrency);
-  const platformFeesDec = assertBookAmount(preview.platformFees, expectedCurrency);
-  const shippingFeesDec = assertBookAmount(preview.shippingFees, expectedCurrency);
-  const netPayoutDec = assertBookAmount(preview.netPayout, expectedCurrency);
+  const netRevenueDec = assertPosBookAmount(preview.netRevenue, expectedCurrency);
+  const platformFeesDec = assertPosBookAmount(preview.platformFees, expectedCurrency);
+  const shippingFeesDec = assertPosBookAmount(preview.shippingFees, expectedCurrency);
+  const netPayoutDec = assertPosBookAmount(preview.netPayout, expectedCurrency);
   const totalFeesDec = platformFeesDec.plus(shippingFeesDec);
   // Exact implied withheld-tax / other-adjustment gap: G = R - F - P.
   const impliedGapDec = netRevenueDec.minus(totalFeesDec).minus(netPayoutDec);

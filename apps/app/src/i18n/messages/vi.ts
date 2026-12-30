@@ -62648,6 +62648,8 @@ export const vi = {
       POS_PREVIEW_TAG_RESERVED: 'Nhãn đề xuất POS chỉ được tạo từ bản xem trước POS đã xác thực.',
       POS_PREVIEW_ALREADY_PROPOSED: 'Bản xem trước POS này đã có đề xuất đang chờ duyệt hoặc đã ghi sổ.',
       POS_PREVIEW_PERIOD_OPEN: 'Kỳ kế toán POS này chưa kết thúc khi kéo dữ liệu. Hãy kéo dữ liệu của một kỳ đã kết thúc.',
+      POS_PREVIEW_TRUNCATED: 'Bản xem trước POS bị chạm giới hạn trang nên chưa đầy đủ. Vui lòng lập phiếu kế toán thủ công.',
+      POS_PREVIEW_FRACTIONAL_AMOUNT: 'Bản xem trước POS có số lẻ vượt quá độ chính xác của đồng tiền sổ. Hệ thống không tự làm tròn; vui lòng lập phiếu kế toán thủ công.',
       MARKETPLACE_STOCK_LISTING_NOT_FOUND: 'Không tìm thấy cấu hình SKU sàn này.',
       MARKETPLACE_STOCK_PUSH_BATCH_NOT_FOUND: 'Không tìm thấy đợt đẩy tồn kho này.',
       MARKETPLACE_STOCK_PUSH_BLOCKED: 'Có SKU đang bị chặn đẩy tồn kho; hãy kiểm tra lại bản xem trước.',

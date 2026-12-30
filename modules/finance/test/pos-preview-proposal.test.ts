@@ -138,7 +138,7 @@ describe('buildPosPreviewJournalLines', () => {
     expect(result.lines.find((l) => l.account === '4000')?.credit).toBe('0.3');
     expect(result.total).toBe('0.3');
 
-    // Fractional VND must be rejected instead of rounding 0.4 + 0.4 into a fake 1 VND receivable.
+    // Fractional VND must be rejected with POS_PREVIEW_FRACTIONAL_AMOUNT instead of rounding 0.4 + 0.4 into a fake 1 VND receivable.
     expect(() =>
       buildPosPreviewJournalLines(
         makePreview({
@@ -150,7 +150,15 @@ describe('buildPosPreviewJournalLines', () => {
         }),
         { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
       ),
-    ).toThrow();
+    ).toThrow(/số lẻ vượt quá độ chính xác/);
+
+    // Truncated pull must be rejected with POS_PREVIEW_TRUNCATED so incomplete month revenue is never proposed.
+    expect(() =>
+      buildPosPreviewJournalLines(
+        makePreview({ truncated: true }),
+        { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
+      ),
+    ).toThrow(/chạm giới hạn trang/);
   });
 
   it('handles negative net revenue via regime deduction accounts (5111 TT133, 521 TT99, 4100 US GAAP), negative fee rebates, and warnings', () => {
