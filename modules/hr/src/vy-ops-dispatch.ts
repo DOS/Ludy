@@ -1155,26 +1155,27 @@ function buildPayrollVarianceReviewPack(
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
   const hasBaseline = core.baselineRun !== null;
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-  const hasNonZeroMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
+  const hasAnyMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
     !money(row.deltaNet).isZero() ||
     !money(row.deltaGross).isZero() ||
     !money(row.deltaEmployerCost).isZero() ||
     !money(row.componentDeltas.pitAndInsurance).isZero();
 
   const reasonMap = new Map<HrPayrollVarianceReason, number>();
-  const nonZeroDeltaCountByDeptKey = new Map<string, number>();
+  const nonZeroNetDeltaCountByDeptKey = new Map<string, number>();
   const rowMoverFlags = core.allRows.map((row) => {
     for (const reason of row.reasons) {
       reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
     }
     const deltaNetMoney = money(row.deltaNet);
-    const hasMoneyDelta = hasBaseline && hasNonZeroMoneyDelta(row);
+    const hasNetDelta = hasBaseline && !deltaNetMoney.isZero();
+    const hasMoneyDelta = hasBaseline && hasAnyMoneyDelta(row);
     const isMover = hasBaseline
-      ? row.reasons.length > 0 || !deltaNetMoney.isZero() || hasMoneyDelta
+      ? row.reasons.length > 0 || hasNetDelta || hasMoneyDelta
       : row.reasons.length > 0;
     const deptKey = row.departmentId ?? '__unassigned__';
-    if (hasMoneyDelta) {
-      nonZeroDeltaCountByDeptKey.set(deptKey, (nonZeroDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
+    if (hasNetDelta) {
+      nonZeroNetDeltaCountByDeptKey.set(deptKey, (nonZeroNetDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
     }
     return { row, deltaNetMoney, hasMoneyDelta, isMover, deptKey };
   });
@@ -1183,9 +1184,9 @@ function buildPayrollVarianceReviewPack(
     if (d.headcountCurrent === 1 || d.headcountBaseline === 1) return true;
     if (!hasBaseline) return false;
     const key = d.departmentId ?? '__unassigned__';
-    // Count only employees with actual non-zero money delta so a zero-delta reason
-    // (e.g. probation_end with unchanged pay) cannot unmask a sole joiner/leaver.
-    return (nonZeroDeltaCountByDeptKey.get(key) ?? 0) === 1;
+    // Count only employees with non-zero deltaNet so employer-cost-only or zero-delta changes
+    // (e.g. probation_end with unchanged pay) cannot unmask a sole net mover via dept.deltaNet.
+    return (nonZeroNetDeltaCountByDeptKey.get(key) ?? 0) === 1;
   };
 
   const orderedDepartments = [...core.departments].sort((a, b) => {
@@ -1238,9 +1239,7 @@ function buildPayrollVarianceReviewPack(
   const totalsSuppressed =
     core.headcount.current === 1 ||
     (hasBaseline && core.headcount.baseline === 1) ||
-    (hasBaseline &&
-      suppressedDepartmentCount === 1 &&
-      allDepartments.length <= HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX) ||
+    (hasBaseline && suppressedDepartmentCount === 1) ||
     (hasBaseline && suppressedChangedEmployeeCount === 1);
   const suppressedMetric: HrVyOpsVarianceMetric = {
     current: null,
@@ -1248,21 +1247,29 @@ function buildPayrollVarianceReviewPack(
     deltaAmount: null,
     deltaPercent: null,
   };
-  const mapMetric = (m: HrVyOpsVarianceMetric): HrVyOpsVarianceMetric => {
+  const mapMetricWithContributors = (
+    m: HrVyOpsVarianceMetric,
+    getCurr: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    getBase: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    getDelta: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+  ): HrVyOpsVarianceMetric => {
     if (totalsSuppressed) return suppressedMetric;
-    if (!hasBaseline) {
-      return {
-        current: m.current,
-        baseline: null,
-        deltaAmount: null,
-        deltaPercent: null,
-      };
+    let currCount = 0;
+    let baseCount = 0;
+    let deltaCount = 0;
+    for (const r of core.allRows) {
+      if (!money(getCurr(r)).isZero()) currCount += 1;
+      if (hasBaseline && !money(getBase(r)).isZero()) baseCount += 1;
+      if (hasBaseline && !money(getDelta(r)).isZero()) deltaCount += 1;
     }
+    const hideCurr = currCount === 1;
+    const hideBase = hasBaseline && baseCount === 1;
+    const hideDelta = hasBaseline && deltaCount === 1;
     return {
-      current: m.current,
-      baseline: m.baseline,
-      deltaAmount: m.deltaAmount,
-      deltaPercent: m.deltaPercent,
+      current: hideCurr ? null : m.current,
+      baseline: !hasBaseline || hideBase ? null : m.baseline,
+      deltaAmount: !hasBaseline || hideDelta ? null : m.deltaAmount,
+      deltaPercent: !hasBaseline || hideCurr || hideBase || hideDelta ? null : m.deltaPercent,
     };
   };
 
@@ -1310,10 +1317,10 @@ function buildPayrollVarianceReviewPack(
     .map((m, idx) => ({
       alias: `E${idx + 1}`,
       departmentAlias: m.departmentAlias,
-      // Suppress deltaPercent when a department has <= 2 employees with non-zero money delta
+      // Suppress deltaPercent when a department has <= 2 employees with non-zero deltaNet
       // so dept.deltaNet + dept.deltaPercent + mover deltaPercent cannot solve for individual salaries.
       deltaPercent:
-        !hasBaseline || (nonZeroDeltaCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
+        !hasBaseline || (nonZeroNetDeltaCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
       reasons: m.reasons,
     }));
 
@@ -1333,11 +1340,28 @@ function buildPayrollVarianceReviewPack(
     baselineStatus: core.baselineRun?.status ?? null,
     totalsSuppressed,
     totals: {
-      gross: mapMetric(core.totals.gross),
-      net: mapMetric(core.totals.net),
-      employerCost: mapMetric(core.totals.employerCost),
-      employeeInsurance: mapMetric(core.totals.employeeInsurance),
-      pit: mapMetric(core.totals.pit),
+      gross: mapMetricWithContributors(
+        core.totals.gross,
+        (r) => r.currentGross,
+        (r) => r.baselineGross,
+        (r) => r.deltaGross,
+      ),
+      net: mapMetricWithContributors(
+        core.totals.net,
+        (r) => r.currentNet,
+        (r) => r.baselineNet,
+        (r) => r.deltaNet,
+      ),
+      employerCost: mapMetricWithContributors(
+        core.totals.employerCost,
+        (r) => r.currentEmployerCost,
+        (r) => r.baselineEmployerCost,
+        (r) => r.deltaEmployerCost,
+      ),
+      // Omitted because HrPayrollVarianceRow does not expose per-employee insurance/PIT
+      // contributor counts; keeping them null prevents single-taxpayer/insured disclosure.
+      employeeInsurance: suppressedMetric,
+      pit: suppressedMetric,
     },
     headcount: {
       current: core.headcount.current,
@@ -1592,7 +1616,7 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
           summaryEn: `Payroll variance ${pack.month}: no baseline period to compare (${pack.headcount.current} headcount, ${pack.headcount.flaggedCount} anonymized flags).`,
         };
       }
-      if (pack.totalsSuppressed) {
+      if (pack.totalsSuppressed || pack.totals.net.deltaAmount === null) {
         return {
           summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: ẩn tổng tiền để bảo vệ dữ liệu cá nhân (PDPL) (${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedMoverCount} biến động bị ẩn).`,
           summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: totals suppressed for PDPL protection (${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedMoverCount} movers suppressed).`,
@@ -1600,8 +1624,8 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       }
       const pctSuffix = pack.totals.net.deltaPercent !== null ? ` (${pack.totals.net.deltaPercent}%)` : '';
       return {
-        summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
-        summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
+        summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
+        summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
       };
     }
   }

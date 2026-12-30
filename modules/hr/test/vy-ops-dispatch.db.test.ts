@@ -685,6 +685,18 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(result.pack.totalsSuppressed).toBe(false);
       // Total net delta = +6000000 + 14000000 - 28000000 = -8000000
       expect(result.pack.totals.net.deltaAmount).toBe('-8000000');
+      expect(result.pack.totals.employeeInsurance).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      expect(result.pack.totals.pit).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
       expect(result.pack.headcount).toMatchObject({ current: 5, baseline: 6, joiners: 0, leavers: 1, unchanged: 2 });
       // Both Dept Single (1->1) and Dept Leaver (3->2, sole mover) are suppressed.
       expect(result.pack.suppressedDepartmentCount).toBe(2);
@@ -836,9 +848,10 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
 
     // Dept Solo (1->1): flat 17000000 -> 0 money delta (still suppressed for headcount = 1).
     // Dept Joiner+Probation (2->3): empProb has probation_end reason in 2026-11 with ZERO money delta,
-    // empKeep is flat, empJoin is the ONLY employee with non-zero money delta (30000000).
-    // Both departments are suppressed (count = 2), AND suppressedChangedEmployeeCount === 1,
-    // so totalsSuppressed MUST be true and '30000000' must NOT appear anywhere!
+    // empKeep has an employer-cost-only change (+500000 employer_insurance, ZERO net delta),
+    // empJoin is the ONLY employee with non-zero net delta (30000000).
+    // Both departments are suppressed (count = 2), deptProbJoin MUST stay suppressed because
+    // nonZeroNetDeltaCount === 1, and totals.net.deltaAmount MUST be null (single net contributor)!
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
          (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
@@ -849,7 +862,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $10, $3, $4, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
          ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
          ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
-         ($1, $16, $3, $14, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $16, $3, $14, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3725000, 300000, 13425000, 425000, 13000000, 19025000),
          ($1, $17, $3, $14, $18, $19, 'pay', 'calculated', 33000000, 2100000, 4300000, 400000, 30900000, 900000, 30000000, 37700000)`,
       [
         orgId,
@@ -879,8 +892,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (res.pack.kind === 'payroll_variance_review_pack') {
       expect(res.pack.suppressedDepartmentCount).toBe(2);
       expect(res.pack.departments.every((d) => d.suppressed && d.deltaNet === null)).toBe(true);
-      expect(res.pack.totalsSuppressed).toBe(true);
+      expect(res.pack.totalsSuppressed).toBe(false);
+      // Net and gross each have only 1 changing contributor (empJoin), so both deltas are nulled.
       expect(res.pack.totals.net.deltaAmount).toBeNull();
+      expect(res.pack.totals.gross.deltaAmount).toBeNull();
+      // Employer cost has 2 changing contributors (empKeep +500000, empJoin +37700000).
+      expect(res.pack.totals.employerCost.deltaAmount).toBe('38200000');
       expect(res.pack.movers).toEqual([]);
     }
     expect(res.summaryVi).toContain('PDPL');
@@ -889,5 +906,6 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(res.summaryEn).not.toContain('single-headcount');
     expect(JSON.stringify(res)).not.toContain('30000000');
     expect(JSON.stringify(res)).not.toContain('33000000');
+    expect(JSON.stringify(res)).not.toContain('37700000');
   });
 });
