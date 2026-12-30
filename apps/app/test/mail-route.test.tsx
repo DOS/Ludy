@@ -68,6 +68,8 @@ import {
   MAIL_BODY_MAX_CHARS,
   buildReplyQuote,
   hasReplyQuote,
+  isQuoteOmitted,
+  rememberQuoteChoice,
   splitReplyQuote,
 } from '../src/components/mail/mail-reply-quote.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
@@ -582,6 +584,12 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(splitReplyQuote('> chỉ là trích dẫn')).toBeNull();
     expect(hasReplyQuote('Anh ấy đã viết:\nkhông có gì')).toBe(false);
     expect(splitReplyQuote('')).toBeNull();
+
+    // The choice to leave the original out is kept per draft.
+    rememberQuoteChoice('draft-a', true);
+    expect([isQuoteOmitted('draft-a'), isQuoteOmitted('draft-b')]).toEqual([true, false]);
+    rememberQuoteChoice('draft-a', false);
+    expect(isQuoteOmitted('draft-a')).toBe(false);
   });
 
   it('forwards the original text and files, never Bcc, and signs above the forwarded message (#13633)', () => {

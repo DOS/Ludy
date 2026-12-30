@@ -238,6 +238,9 @@ function buildReplyDraft(
     }
   }
 
+  // A reply that failed or still waits to go out is not quoted: the last email both sides have is.
+  const quoteSource = mode === 'forward' ? null : latestForwardableMessage(thread);
+
   const content =
     mode === 'forward' && latestMessage
       ? buildForwardContent(latestMessage, forwardLanguage)
@@ -253,7 +256,7 @@ function buildReplyDraft(
     bcc: [],
     subject: normalizedSubject,
     ...content,
-    quotedText: mode !== 'forward' && latestMessage ? buildReplyQuote(latestMessage, forwardLanguage) : null,
+    quotedText: quoteSource ? buildReplyQuote(quoteSource, forwardLanguage) : null,
     signatureId: defaultSignatureId,
     draftVersion: 1,
     draftContentHash: '',

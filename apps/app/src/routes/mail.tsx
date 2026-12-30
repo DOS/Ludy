@@ -122,7 +122,7 @@ import {
 } from '../components/mail/mail-mappers.ts';
 import { MailRecipientSearchProvider } from '../components/mail/mail-recipient-search.tsx';
 import { MailReconnectNotice, canReconnectMailbox } from '../components/mail/mail-reconnect.tsx';
-import { hasReplyQuote } from '../components/mail/mail-reply-quote.ts';
+import { hasReplyQuote, isQuoteOmitted, rememberQuoteChoice } from '../components/mail/mail-reply-quote.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
@@ -1443,6 +1443,9 @@ export function MailPage() {
             ? { attachments: attachmentsPayload }
             : {}),
         });
+        if (effectiveDraft.quoteOmitted !== undefined) {
+          rememberQuoteChoice(saved.message.id, effectiveDraft.quoteOmitted);
+        }
         if (editsAtEnqueue.sessionId === sessionId) {
           draftEditsRef.current = recordDraftSaved(draftEditsRef.current, editsAtEnqueue);
         }
@@ -2825,6 +2828,9 @@ export function MailPage() {
           ? { attachments: attachmentsPayload }
           : {}),
       });
+      if (effectiveDraft.quoteOmitted !== undefined) {
+        rememberQuoteChoice(saved.message.id, effectiveDraft.quoteOmitted);
+      }
       const savedEntry = {
         draftId: saved.message.id,
         threadId: saved.threadId,
@@ -3879,6 +3885,7 @@ export function MailPage() {
                   resetNonce,
                 ),
                 quotedText: quoteForSavedReply(serverDraft, threadDetailQuery.data?.messages ?? [], aiLanguage),
+                quoteOmitted: isQuoteOmitted(serverDraft.id),
               }));
             }}
             onDiscardDraft={(messageId) => {

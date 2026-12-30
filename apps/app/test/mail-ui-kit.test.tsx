@@ -860,7 +860,14 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       folders: SAMPLE_FOLDERS,
       threads: SAMPLE_THREADS,
       selectedThreadId: 'th-1',
-      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      // A failed answer is the newest message: the last email received is quoted, not that one.
+      activeThreadDetail: {
+        ...SAMPLE_THREAD_DETAIL,
+        messages: [
+          ...SAMPLE_THREAD_DETAIL.messages,
+          { ...SAMPLE_MESSAGE_HTML, id: 'msg-failed', direction: 'outbound', status: 'failed', bodyText: 'Chưa gửi được' },
+        ],
+      },
       initialMobilePane: 'reader',
       onSendEmail,
     };

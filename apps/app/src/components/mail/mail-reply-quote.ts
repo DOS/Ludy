@@ -45,6 +45,18 @@ export function buildReplyQuote(
   return fitQuote([header, ...lines].join('\n'), QUOTE_MAX_CHARS, TRUNCATED_NOTE[language]);
 }
 
+// The server does not store that the person left the original out, so it is remembered here while the app stays open.
+const draftsWithoutQuote = new Set<string>();
+
+export function rememberQuoteChoice(draftId: string, omitted: boolean): void {
+  if (omitted) draftsWithoutQuote.add(draftId);
+  else draftsWithoutQuote.delete(draftId);
+}
+
+export function isQuoteOmitted(draftId: string): boolean {
+  return draftsWithoutQuote.has(draftId);
+}
+
 function isAttribution(line: string | undefined): boolean {
   const text = line?.trimEnd() ?? '';
   return text.endsWith('đã viết:') || text.endsWith('wrote:');
