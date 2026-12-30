@@ -649,14 +649,16 @@ export function MarketplaceConnectionsCard({
         testId="marketplace-config-drawer"
       >
         {body}
-        <PosConnectionsSection
-          role={role}
-          nested
-          connections={posConnections}
-          previews={posPreviews}
-          onTest={onPosTest}
-          onSyncPreview={onPosSyncPreview}
-        />
+        {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
+          <PosConnectionsSection
+            role={role}
+            nested
+            connections={posConnections}
+            previews={posPreviews}
+            onTest={onPosTest}
+            onSyncPreview={onPosSyncPreview}
+          />
+        )}
       </IntegrationConfigDrawer>
     </>
   );
@@ -790,7 +792,11 @@ function PosPlatformDetailsBody({
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{t('previewVariance')}</dt>
-              <dd className="font-medium tabular-nums">{preview.reconciledVariance} {preview.currencyCode}</dd>
+              <dd className="font-medium tabular-nums">
+                {preview.reconciledVariance === null
+                  ? t('previewVariancePending')
+                  : `${preview.reconciledVariance} ${preview.currencyCode}`}
+              </dd>
             </div>
           </dl>
           <p className="text-muted-foreground">{t('previewDraftLines', { count: String(preview.draftLines.length) })}</p>

@@ -393,10 +393,13 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
               ? parseExactDecimal(raw.platformFee, 'platformFee', 'kiotviet')
               : parseExactDecimal(raw.serviceFee, 'serviceFee', 'kiotviet');
 
-          const netPayoutDec =
-            raw.totalPayment !== undefined && raw.totalPayment !== null
-              ? parseExactDecimal(raw.totalPayment, 'totalPayment', 'kiotviet')
-              : decimalSub(decimalSub(netRevDec, platformFeeDec), shippingDec);
+          // Always derive netPayout from net revenue less platform and shipping fees;
+          // KiotViet totalPayment is customer cash collected so far, not net settlement payout.
+          const netPayoutDec = decimalSub(decimalSub(netRevDec, platformFeeDec), shippingDec);
+          const hasTotalPayment = raw.totalPayment !== undefined && raw.totalPayment !== null;
+          const customerPaidDec = hasTotalPayment
+            ? parseExactDecimal(raw.totalPayment, 'totalPayment', 'kiotviet')
+            : undefined;
 
           const payments = Array.isArray(raw.payments) ? raw.payments : [];
           const paymentMethods = payments
@@ -407,11 +410,16 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
           const hasCodPayment = paymentMethods.some((m) => isCodPaymentLabel(m));
 
           const explicitCod = delivery?.priceCod ?? raw.codAmount;
+          const outstandingDec = customerPaidDec
+            ? decimalSub(netPayoutDec, customerPaidDec)
+            : netPayoutDec;
           const codDec =
             explicitCod !== undefined && explicitCod !== null
               ? parseExactDecimal(explicitCod, 'priceCod', 'kiotviet')
               : hasCodPayment
-                ? netPayoutDec
+                ? outstandingDec.value > 0n
+                  ? outstandingDec
+                  : decimalZero()
                 : decimalZero();
 
           const invoiceNumber =
@@ -430,6 +438,7 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
             shippingFees: formatExactDecimal2(shippingDec),
             netPayout: formatExactDecimal2(netPayoutDec),
             codAmount: formatExactDecimal2(codDec),
+            ...(customerPaidDec !== undefined ? { customerPaidAmount: formatExactDecimal2(customerPaidDec) } : {}),
             ...(paymentMethod ? { paymentMethod } : {}),
             ...(invoiceNumber ? { invoiceNumber } : {}),
           });

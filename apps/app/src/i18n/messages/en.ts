@@ -32641,6 +32641,7 @@ export const en = {
       previewNetPayout: 'Expected net payout',
       previewCod: 'COD amount',
       previewVariance: 'Reconciled variance',
+      previewVariancePending: 'No bank data yet',
       previewDraftLines: 'Draft journal lines: {count}',
       previewDoubleTaxWarning: 'Double-tax risk warning: accountant review is required before posting.',
       previewTruncated: 'This period pull reached the page limit and may be incomplete.',

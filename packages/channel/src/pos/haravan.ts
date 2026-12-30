@@ -23,7 +23,6 @@ import {
   isObjectRecord,
   mapErrorToTestState,
   MAX_POS_MAX_PAGES,
-  MAX_POS_PAGE_SIZE,
   normalizeExpectedCurrency,
   normalizePosDateToUtc7,
   parseExactDecimal,
@@ -40,6 +39,9 @@ import {
   type PosSyncInput,
   type PosSyncResult,
 } from './shared.ts';
+
+// Haravan REST /com/orders.json caps page size at 50 items per request.
+const HARAVAN_MAX_PAGE_SIZE = 50;
 
 export function createHaravanConnector(options: PosApiConnectorOptions = {}): PosApiConnector {
   const cfg = buildConnectorBaseConfig(options);
@@ -102,7 +104,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
         );
       }
 
-      const pageSize = clampBoundedInt(input.pageSize, DEFAULT_POS_PAGE_SIZE, 1, MAX_POS_PAGE_SIZE);
+      const pageSize = clampBoundedInt(input.pageSize, DEFAULT_POS_PAGE_SIZE, 1, HARAVAN_MAX_PAGE_SIZE);
       const maxPages = clampBoundedInt(input.maxPages, DEFAULT_POS_MAX_PAGES, 1, MAX_POS_MAX_PAGES);
       const currencyCode = normalizeExpectedCurrency(input.currencyCode, 'haravan');
       const outOfPeriodPolicy = input.outOfPeriodPolicy ?? 'reject';
@@ -121,6 +123,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
       let skippedOrderCount = 0;
       let duplicateOrderCount = 0;
       let missingDateCount = 0;
+      let nonZeroTaxWithLineItemsCount = 0;
       let truncated = false;
 
       for (let page = 1; page <= maxPages; page += 1) {
@@ -213,16 +216,19 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
               ? parseExactDecimal(raw.total_shipping_price, 'total_shipping_price', 'haravan')
               : sumNestedLineAmounts(raw.shipping_lines, ['price'], 'shipping_lines.price', 'haravan');
           const taxDec = parseExactDecimal(raw.total_tax, 'total_tax', 'haravan');
-          const totalLineItemsDec =
-            raw.total_line_items_price !== undefined && raw.total_line_items_price !== null
-              ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'haravan')
-              : decimalAdd(
-                  decimalSub(
-                    decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), buyerShippingDec),
-                    taxDec,
-                  ),
-                  discountDec,
-                );
+          const hasLineItemsPrice = raw.total_line_items_price !== undefined && raw.total_line_items_price !== null;
+          if (hasLineItemsPrice && taxDec.value !== 0n) {
+            nonZeroTaxWithLineItemsCount += 1;
+          }
+          const totalLineItemsDec = hasLineItemsPrice
+            ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'haravan')
+            : decimalAdd(
+                decimalSub(
+                  decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), buyerShippingDec),
+                  taxDec,
+                ),
+                discountDec,
+              );
 
           const returnsAndDiscountsDec = decimalAdd(discountDec, refundDec);
           const netRevDec = decimalSub(totalLineItemsDec, returnsAndDiscountsDec);
@@ -290,6 +296,11 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
       if (missingDateCount > 0) {
         warnings.push(
           `Encountered ${missingDateCount} Haravan order(s) with missing or invalid dates (${outOfPeriodPolicy === 'reject' ? 'skipped' : 'assigned period start date'}).`,
+        );
+      }
+      if (nonZeroTaxWithLineItemsCount > 0) {
+        warnings.push(
+          `Found ${nonZeroTaxWithLineItemsCount} Haravan order(s) with non-zero total_tax and total_line_items_price; verify whether prices are VAT-inclusive before posting revenue.`,
         );
       }
 

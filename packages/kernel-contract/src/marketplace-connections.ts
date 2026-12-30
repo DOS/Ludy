@@ -298,7 +298,7 @@ export const zPosReconciliationPreview = z.object({
   shippingFees: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
   netPayout: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
   totalCodAmount: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
-  reconciledVariance: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  reconciledVariance: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/).nullable(),
   falseShortfallSuppressed: z.boolean(),
   doubleTaxWarning: z.boolean(),
   requiresAccountantSignOff: z.boolean(),

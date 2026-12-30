@@ -128,8 +128,9 @@ describe('pos-sync kernel orchestration', () => {
     const meta = preparePosChannelConnection({
       broker,
       orgId,
-      credentials: { platform: 'haravan', accessToken: 'hrv-tok-1', shopName: 'Demo' },
+      credentials: { platform: 'haravan', accessToken: 'hrv-tok-1', shopId: 'shop-123', shopName: 'Demo' },
     });
+    expect(meta.externalAccountId).toBe('haravan:shop-123');
     const record = toRecord(orgId, 'conn-hrv', meta);
 
     const fetchImpl = async () =>
@@ -162,6 +163,18 @@ describe('pos-sync kernel orchestration', () => {
     expect(pulled.sync.orderCount).toBe(1);
     expect(pulled.preview.autoPosted).toBe(false);
     expect(pulled.preview.netPayout).toBe('240000');
+    // Without bankNetReceived, variance stays null instead of self-reconciling to 0.
+    expect(pulled.preview.reconciledVariance).toBeNull();
+    expect(pulled.preview.falseShortfallSuppressed).toBe(false);
+
+    await expect(
+      testPosConnection({
+        broker,
+        orgId,
+        connection: { ...record, status: 'revoked' },
+        connectorOptions: { fetchImpl },
+      }),
+    ).rejects.toThrow(/revoked/i);
 
     await expect(
       syncPosConnectionPeriod({

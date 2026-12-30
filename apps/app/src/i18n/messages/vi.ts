@@ -32670,6 +32670,7 @@ export const vi = {
       previewNetPayout: 'Thực nhận dự kiến',
       previewCod: 'Tiền thu hộ COD',
       previewVariance: 'Chênh lệch đối chiếu',
+      previewVariancePending: 'Chưa có dữ liệu sao kê ngân hàng',
       previewDraftLines: 'Số dòng bút toán nháp: {count}',
       previewDoubleTaxWarning: 'Cảnh báo rủi ro tính trùng thuế: cần kế toán kiểm tra trước khi ghi sổ.',
       previewTruncated: 'Dữ liệu kỳ này đã chạm giới hạn số trang nên có thể chưa đầy đủ.',

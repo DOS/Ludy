@@ -31,6 +31,7 @@ import {
 import { z } from 'zod';
 
 const RETAILER_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
+const HARAVAN_SHOP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PERIOD_YM_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 export const zPosKiotVietCredentials = z
@@ -63,6 +64,8 @@ export const zPosSapoCredentials = z
 export const zPosHaravanCredentials = z.strictObject({
   platform: z.literal('haravan'),
   accessToken: z.string().trim().min(1).max(4096),
+  // Stable ASCII Haravan shop id/domain required so connections never collide on omitted or diacritic shop names.
+  shopId: z.string().trim().regex(HARAVAN_SHOP_ID_RE),
   shopName: z.string().trim().min(1).max(160).optional(),
   apiBaseUrl: z.string().trim().min(1).max(256).optional(),
 });
@@ -124,7 +127,15 @@ export function buildPosExternalAccountId(credentials: PosCredentials): string {
   if (credentials.platform === 'sapo') {
     return `sapo:${normalizeSapoStoreDomain(credentials.storeDomain)}`;
   }
-  return `haravan:${normalizePosAccountSlug(credentials.shopName ?? 'default-shop')}`;
+  const shopId = credentials.shopId?.trim() ?? '';
+  if (!HARAVAN_SHOP_ID_RE.test(shopId)) {
+    throw new PosConnectorError(
+      'POS_INVALID_CREDENTIALS',
+      'Haravan requires a stable ASCII shopId (1-64 alphanumeric, dot, dash, or underscore characters).',
+      { status: 400, platform: 'haravan' },
+    );
+  }
+  return `haravan:${shopId.toLowerCase()}`;
 }
 
 export function buildPosDisplayName(credentials: PosCredentials): string {
@@ -253,7 +264,8 @@ export function buildPosReconciliationPreview(
   const withheldVat = money(options.platformWithheldVat ?? '0');
   const withheldPit = money(options.platformWithheldPit ?? '0');
   const otherAdjustments = money(options.otherAdjustments ?? '0');
-  const bankNetReceived = options.bankNetReceived !== undefined ? money(options.bankNetReceived) : money(sync.netPayout);
+  const hasBankData = options.bankNetReceived !== undefined;
+  const bankNetReceived = hasBankData ? money(options.bankNetReceived) : money('0');
 
   if (platformFees.isNegative() || shippingFees.isNegative() || withheldVat.isNegative() || withheldPit.isNegative()) {
     throw new PosConnectorError(
@@ -334,8 +346,20 @@ export function buildPosReconciliationPreview(
   }
 
   const warnings: string[] = [...sync.warnings];
+  let requiresAccountantSignOff = false;
+  if (!netRevenueDec.greaterThan(0) && (totalFees.greaterThan(0) || withheldTotalDec.greaterThan(0) || netRevenueDec.isNegative())) {
+    requiresAccountantSignOff = true;
+    warnings.push(
+      'Net POS revenue is zero or negative while fees, withheld tax, or refunds exist; draft journal lines were not auto-generated and accountant review is required.',
+    );
+  }
   for (const w of withholding.warnings) {
+    if (!hasBankData && w.code === 'unreconciled_variance') continue;
+    requiresAccountantSignOff = true;
     warnings.push(`[${w.code}] ${w.messageEn}`);
+  }
+  if (!hasBankData) {
+    warnings.push('No bank deposit figure was supplied; bank reconciliation variance is pending.');
   }
 
   const preview: PosReconciliationPreview = {
@@ -361,10 +385,10 @@ export function buildPosReconciliationPreview(
     shippingFees: toMoney(shippingFees),
     netPayout: toMoney(money(sync.netPayout)),
     totalCodAmount: toMoney(money(sync.totalCodAmount)),
-    reconciledVariance: withholding.reconciledVariance,
-    falseShortfallSuppressed: withholding.falseShortfallSuppressed,
+    reconciledVariance: hasBankData ? withholding.reconciledVariance : null,
+    falseShortfallSuppressed: hasBankData ? withholding.falseShortfallSuppressed : false,
     doubleTaxWarning: withholding.doubleTaxWarning,
-    requiresAccountantSignOff: withholding.requiresAccountantSignOff,
+    requiresAccountantSignOff,
     draftLines,
     warnings: warnings.slice(0, 50).map((w) => w.slice(0, 500)),
   };
@@ -381,6 +405,12 @@ export async function testPosConnection(params: {
   readonly connection: PosChannelConnectionRecord;
   readonly connectorOptions?: PosApiConnectorOptions;
 }): Promise<PosConnectionTestResult> {
+  if (params.connection.status === 'revoked') {
+    throw new PosConnectorError('POS_AUTH_FAILED', 'Cannot test a revoked POS connection.', {
+      status: 409,
+      platform: platformForPosProvider(params.connection.provider),
+    });
+  }
   const credentials = openPosChannelCredentials({
     broker: params.broker,
     orgId: params.orgId,

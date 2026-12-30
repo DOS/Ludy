@@ -150,6 +150,7 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
       let skippedOrderCount = 0;
       let duplicateOrderCount = 0;
       let missingDateCount = 0;
+      let nonZeroTaxWithLineItemsCount = 0;
       let truncated = false;
 
       for (let page = 1; page <= maxPages; page += 1) {
@@ -244,16 +245,19 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
               ? parseExactDecimal(raw.total_shipping_price, 'total_shipping_price', 'sapo')
               : sumNestedLineAmounts(raw.shipping_lines, ['price'], 'shipping_lines.price', 'sapo');
           const taxDec = parseExactDecimal(raw.total_tax, 'total_tax', 'sapo');
-          const totalLineItemsDec =
-            raw.total_line_items_price !== undefined && raw.total_line_items_price !== null
-              ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'sapo')
-              : decimalAdd(
-                  decimalSub(
-                    decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'sapo'), buyerShippingDec),
-                    taxDec,
-                  ),
-                  discountDec,
-                );
+          const hasLineItemsPrice = raw.total_line_items_price !== undefined && raw.total_line_items_price !== null;
+          if (hasLineItemsPrice && taxDec.value !== 0n) {
+            nonZeroTaxWithLineItemsCount += 1;
+          }
+          const totalLineItemsDec = hasLineItemsPrice
+            ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'sapo')
+            : decimalAdd(
+                decimalSub(
+                  decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'sapo'), buyerShippingDec),
+                  taxDec,
+                ),
+                discountDec,
+              );
 
           const returnsAndDiscountsDec = decimalAdd(discountDec, refundDec);
           const netRevDec = decimalSub(totalLineItemsDec, returnsAndDiscountsDec);
@@ -325,6 +329,11 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
       if (missingDateCount > 0) {
         warnings.push(
           `Encountered ${missingDateCount} Sapo order(s) with missing or invalid dates (${outOfPeriodPolicy === 'reject' ? 'skipped' : 'assigned period start date'}).`,
+        );
+      }
+      if (nonZeroTaxWithLineItemsCount > 0) {
+        warnings.push(
+          `Found ${nonZeroTaxWithLineItemsCount} Sapo order(s) with non-zero total_tax and total_line_items_price; verify whether prices are VAT-inclusive before posting revenue.`,
         );
       }
 

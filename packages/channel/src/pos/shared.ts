@@ -137,6 +137,7 @@ export interface SapoCredentials {
 export interface HaravanCredentials {
   readonly platform: 'haravan';
   readonly accessToken: string;
+  readonly shopId?: string;
   readonly shopName?: string;
   readonly apiBaseUrl?: string;
 }
@@ -159,6 +160,7 @@ export interface PosNormalizedOrderRow {
   readonly shippingFees: string;
   readonly netPayout: string;
   readonly codAmount: string;
+  readonly customerPaidAmount?: string;
   readonly paymentMethod?: string;
   readonly invoiceNumber?: string;
 }
@@ -727,6 +729,7 @@ export function validatePosCredentials(raw: PosCredentials): PosCredentials {
         platform: 'haravan',
       });
     }
+    const shopId = raw.shopId?.trim();
     const shopName = raw.shopName?.trim();
     const apiBaseUrl = raw.apiBaseUrl?.trim();
     if (apiBaseUrl) {
@@ -735,6 +738,7 @@ export function validatePosCredentials(raw: PosCredentials): PosCredentials {
     return {
       platform: 'haravan',
       accessToken,
+      ...(shopId ? { shopId: shopId.slice(0, 64) } : {}),
       ...(shopName ? { shopName: shopName.slice(0, 160) } : {}),
       ...(apiBaseUrl ? { apiBaseUrl } : {}),
     };
@@ -1143,7 +1147,9 @@ export function mapErrorToTestState(error: unknown): {
   readonly errorCode: PosConnectorErrorCode | undefined;
 } {
   if (error instanceof PosConnectorError) {
-    if (error.code === 'POS_AUTH_FAILED') return { state: 'wrong_credentials', errorCode: error.code };
+    if (error.code === 'POS_AUTH_FAILED' || error.code === 'POS_INVALID_CREDENTIALS') {
+      return { state: 'wrong_credentials', errorCode: error.code };
+    }
     if (error.code === 'POS_INVALID_RESPONSE' || error.code === 'POS_INVALID_MONEY') {
       return { state: 'invalid_response', errorCode: error.code };
     }

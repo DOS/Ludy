@@ -325,4 +325,78 @@ describe('POS connectors runtime guardrails', () => {
     });
     expect((await haravanOk.testConnection({ platform: 'haravan', accessToken: 'ok' })).state).toBe('works');
   });
+
+  it('KiotViet computes netPayout from netRevenue less fees (never customer totalPayment) and tracks COD outstanding', async () => {
+    const connector = createPosApiConnector('kiotviet', {
+      fetchImpl: async (url) => {
+        if (url === 'https://id.kiotviet.vn/connect/token') return jsonResponse({ access_token: 'kv-tok' });
+        return jsonResponse({
+          total: 2,
+          data: [
+            {
+              code: 'HD-COD-0',
+              purchaseDate: '2026-12-10T10:00:00',
+              status: 1,
+              subTotal: '500000',
+              discount: '0',
+              totalPayment: '0',
+              payments: [{ method: 'COD' }],
+            },
+            {
+              code: 'HD-PAID-FEE',
+              purchaseDate: '2026-12-11T10:00:00',
+              status: 1,
+              subTotal: '500000',
+              discount: '0',
+              platformFee: '25000',
+              shippingFee: '15000',
+              totalPayment: '500000',
+              payments: [{ method: 'COD' }],
+            },
+          ],
+        });
+      },
+    });
+    const res = await connector.syncPeriod({
+      scope: { orgId: 'org-1', periodYm: '2026-12' },
+      credentials: { platform: 'kiotviet', retailer: 'my-shop', clientId: 'cid', clientSecret: 'csec' },
+    });
+    expect(res.orders[0]?.netPayout).toBe('500000.00');
+    expect(res.orders[0]?.customerPaidAmount).toBe('0.00');
+    expect(res.orders[0]?.codAmount).toBe('500000.00');
+    expect(res.orders[1]?.netPayout).toBe('460000.00');
+    expect(res.orders[1]?.customerPaidAmount).toBe('500000.00');
+    expect(res.orders[1]?.codAmount).toBe('0.00');
+  });
+
+  it('caps Haravan pageSize at 50, warns on non-zero total_tax with total_line_items_price, and maps invalid credentials', async () => {
+    const seenUrls: string[] = [];
+    const haravan = createPosApiConnector('haravan', {
+      fetchImpl: async (url) => {
+        seenUrls.push(url);
+        return jsonResponse({
+          orders: [
+            {
+              id: 7,
+              order_number: '#7',
+              created_at: '2026-12-08T10:00:00+07:00',
+              total_line_items_price: '110000',
+              total_tax: '10000',
+              total_discounts: '0',
+            },
+          ],
+        });
+      },
+    });
+    const res = await haravan.syncPeriod({
+      scope: { orgId: 'org-1', periodYm: '2026-12' },
+      credentials: { platform: 'haravan', accessToken: 'ok' },
+      pageSize: 100,
+    });
+    expect(seenUrls[0]).toContain('limit=50');
+    expect(res.warnings.some((w) => w.includes('VAT-inclusive'))).toBe(true);
+
+    const badCreds = await haravan.testConnection({ platform: 'haravan', accessToken: '   ' });
+    expect(badCreds.state).toBe('wrong_credentials');
+  });
 });
