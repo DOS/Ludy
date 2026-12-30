@@ -33,6 +33,7 @@ export * from './shipping-common.ts';
 export * from './ghn.ts';
 export * from './ghtk.ts';
 export * from './viettel-post.ts';
+export * from './pos/index.ts';
 export * from './zalo-conversation.ts';
 export * from './whatsapp-conversation.ts';
 export * from './bluesky.ts';

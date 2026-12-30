@@ -945,6 +945,39 @@ import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-sup
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
 import { runIntegrationProbe } from './integration-probe.ts';
+import { createPosApiConnector, PosConnectorError, validatePosCredentials, type PosCredentials } from '@ludy/channel';
+import { platformForPosProvider, preparePosChannelConnection } from './pos-sync.ts';
+
+const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
+  POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
+  POS_INSECURE_URL: 'Kết nối POS bắt buộc dùng giao thức HTTPS.',
+  POS_HOST_NOT_ALLOWED: 'Tên miền POS không nằm trong danh sách cho phép (kiểm tra tên miền *.mysapo.net với Sapo).',
+  POS_SSRF_BLOCKED: 'Đã chặn địa chỉ POS không an toàn.',
+  POS_REDIRECT_BLOCKED: 'Đã chặn chuyển hướng không an toàn từ máy chủ POS.',
+  POS_AUTH_FAILED: 'Xác thực với POS thất bại. Hãy kiểm tra lại thông tin đăng nhập.',
+  POS_REQUEST_TIMEOUT: 'Kết nối tới POS quá thời gian chờ. Hãy thử lại sau.',
+  POS_RESPONSE_TOO_LARGE: 'Phản hồi từ POS vượt quá giới hạn dung lượng cho phép.',
+  POS_INVALID_CREDENTIALS: 'Thông tin đăng nhập POS chưa đúng hoặc thiếu trường bắt buộc.',
+  POS_INVALID_RESPONSE: 'Phản hồi từ POS không đúng định dạng mong đợi.',
+  POS_INVALID_MONEY: 'Dữ liệu tiền tệ từ POS không hợp lệ.',
+  POS_UPSTREAM_ERROR: 'Máy chủ POS tạm thời gặp sự cố. Hãy thử lại sau.',
+  POS_UNSUPPORTED_PLATFORM: 'Nền tảng POS chưa được hỗ trợ.',
+};
+
+function toPosDomainError(error: unknown): never {
+  if (error instanceof PosConnectorError) {
+    const status =
+      error.status === 400 || error.status === 401 || error.status === 403 || error.status === 404 || error.status === 409 || error.status === 422 || error.status === 429 || error.status === 503
+        ? error.status
+        : 503;
+    throw new DomainError(
+      error.code,
+      status,
+      POS_ERROR_MESSAGES_VI[error.code] ?? 'Không thể xử lý yêu cầu kết nối POS.',
+    );
+  }
+  throw error;
+}
 import {
   ConnectorProbeRateLimiter,
   probeEInvoiceDraft,
@@ -15399,6 +15432,102 @@ export function createRpcHandler(
             // Only the offline provider is pulled from a button: a real adapter is polled by the worker on its own schedule, once it is built and reviewed.
             if (provider.hosts.length > 0) throw new DomainError('MARKETPLACE_PROVIDER_NOT_READY', 503, 'Bộ kết nối này chưa lấy đơn được từ màn hình, sẽ có khi bộ kết nối của nó hoàn thành');
             return runtime.execute<{ queued: boolean }>('finance.marketplace_connection.request_poll', { id: row.id }, { actor, orgId });
+          }),
+        ),
+      },
+      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+      // Reuses kernel.channel.connect / kernel.channel.disconnect and the existing CredentialBroker; zero DB credential reads in API.
+      pos: {
+        list: os.marketplace.pos.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<
+              Array<{
+                id: string;
+                provider: 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan';
+                externalAccountId: string;
+                displayName: string;
+                status: 'active' | 'expired' | 'revoked' | 'error';
+              }>
+            >('kernel.pos.list', {}, { actor, orgId });
+            return rows.map((row) => ({
+              id: row.id,
+              provider: row.provider,
+              platform: platformForPosProvider(row.provider),
+              displayName: row.displayName,
+              externalAccountId: row.externalAccountId,
+              status: row.status,
+              lastTestState: null,
+              lastTestedAt: null,
+              lastSyncedAt: null,
+              lastOrderCount: null,
+              readOnly: true as const,
+              autoPosted: false as const,
+            }));
+          }),
+        ),
+        testDraft: os.marketplace.pos.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã kiểm tra kết nối nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            let validated: PosCredentials;
+            try {
+              validated = validatePosCredentials(input as PosCredentials);
+            } catch (error) {
+              toPosDomainError(error);
+            }
+            const connector = createPosApiConnector(validated.platform);
+            const result = await connector.testConnection(validated);
+            return {
+              state: result.state,
+              platform: result.platform,
+              checkedAt: result.checkedAt,
+              ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+            };
+          }),
+        ),
+        connect: os.marketplace.pos.connect.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được POS');
+            if (!channels) {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
+            }
+            let meta: ReturnType<typeof preparePosChannelConnection>;
+            try {
+              meta = preparePosChannelConnection({
+                broker: channels.broker,
+                orgId,
+                credentials: input as PosCredentials,
+              });
+            } catch (error) {
+              toPosDomainError(error);
+            }
+            const done = await runtime.execute<{ connectionId: string }>(
+              'kernel.channel.connect',
+              {
+                provider: meta.provider,
+                externalAccountId: meta.externalAccountId,
+                displayName: meta.displayName,
+                scopes: [...meta.scopes],
+                expiresAt: null,
+                credential: meta.credential,
+              },
+              { actor, orgId },
+            );
+            return { id: done.connectionId, provider: meta.provider, displayName: meta.displayName };
+          }),
+        ),
+        disconnect: os.marketplace.pos.disconnect.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối POS');
+            const rows = await runtime.query<Array<{ id: string }>>('kernel.pos.list', { connectionId: input.id }, { actor, orgId });
+            if (!rows.some((r) => r.id === input.id)) return { removed: false };
+            await runtime.execute('kernel.channel.disconnect', { connectionId: input.id }, { actor, orgId });
+            return { removed: true };
           }),
         ),
       },

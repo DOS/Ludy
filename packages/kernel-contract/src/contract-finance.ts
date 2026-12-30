@@ -194,6 +194,10 @@ import {
   zMarketplacePushHookSet,
   zMarketplacePushHookStatus,
   zMarketplaceTestDraft,
+  zPosConnectInput,
+  zPosConnectionSummary,
+  zPosProvider,
+  zPosTestDraftResult,
 } from './marketplace-connections.ts';
 import {
   zMarketplaceStockAnomalyBriefInput,
@@ -1469,6 +1473,14 @@ export const financeContractParts = {
       // System confirmation still requires >= 1 prior human-confirmed import for that platform; otherwise polled files stay staged in the Inbox.
       // MARKETPLACE_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       setAutoConfirm: oc.input(zMarketplaceAutoConfirmSet).output(zMarketplaceAutoConfirmResult),
+    },
+    // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+    // Credentials are sealed via the existing CredentialBroker inside kernel.channel.connect; never returned in cleartext.
+    pos: {
+      list: oc.output(z.array(zPosConnectionSummary)),
+      connect: oc.input(zPosConnectInput).output(z.object({ id: zId, provider: zPosProvider, displayName: z.string() })),
+      disconnect: oc.input(z.strictObject({ id: zId })).output(z.object({ removed: z.boolean() })),
+      testDraft: oc.input(zPosConnectInput).output(zPosTestDraftResult),
     },
     // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525, #2499): per-connection opt-in, explicit SKU listing mappings,
     // deterministic preview + SHA-256 batchDigest, digest-bound R2 external push queue, and batch history.
