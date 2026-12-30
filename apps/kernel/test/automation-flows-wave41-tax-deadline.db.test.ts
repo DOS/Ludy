@@ -87,9 +87,9 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code, created_by)
-         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'vendor', 'FOREIGN-TAX-999', $3)`,
-        [opts.orgId, partyId, opts.createdBy],
+        `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
+         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'vendor', 'FOREIGN-TAX-999')`,
+        [opts.orgId, partyId],
       );
       await c.query(
         `INSERT INTO ludy_kernel.file (
@@ -99,25 +99,27 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.purchase_document (
-           org_id, id, legal_entity_id, direction, seller_party_id, seller_name, seller_tax_code,
-           invoice_date, currency, subtotal, vat_amount, total, status, source_file_id, created_by
+           org_id, id, legal_entity_id, direction, party_id, invoice_number,
+           invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by
          ) VALUES (
-           $1, $2, $3, 'purchase', $4, 'Foreign Vendor Pte Ltd', 'FOREIGN-TAX-999',
-           $5::date, 'VND', 10000000, 0, 10000000, 'recorded', $6, $7
+           $1, $2, $3, 'purchase', $4, $5,
+           $6::date, 'VND', 10000000, 0, 10000000, $7, $8
          )`,
-        [opts.orgId, docId, opts.legalEntityId, partyId, opts.invoiceDate, fileId, opts.createdBy],
+        [opts.orgId, docId, opts.legalEntityId, partyId, `INV-${docId.slice(0, 8)}`, opts.invoiceDate, fileId, opts.createdBy],
       );
       await c.query(
         `INSERT INTO ludy_finance.fct_assessment (
-           org_id, id, legal_entity_id, purchase_document_id, period, status,
-           contract_mode, service_category, net_amount_vnd, cit_rate, vat_rate,
-           cit_amount_vnd, vat_amount_vnd, created_by
+           org_id, id, legal_entity_id, period, purchase_document_id, party_id,
+           contract_mode, service_category, currency, foreign_amount, exchange_rate,
+           base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
+           vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by
          ) VALUES (
-           $1, $2, $3, $4, $5, 'posted',
-           'net', 'software', 10000000, 0.05, 0.05,
-           526316, 554017, $6
+           $1, $2, $3, $4, $5, $6,
+           'net', 'services_saas', 'USD', 400, 25000,
+           10000000, 0.05, 0.05, 10526316, 526316,
+           11080333, 554017, 'draft', NULL, $7
          )`,
-        [opts.orgId, assessmentId, opts.legalEntityId, docId, opts.period, opts.createdBy],
+        [opts.orgId, assessmentId, opts.legalEntityId, opts.period, docId, partyId, opts.createdBy],
       );
       await c.query('COMMIT');
     });
@@ -145,9 +147,10 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.tax_filing_receipt (
-           org_id, id, legal_entity_id, return_kind, period, file_id, receipt_number, submitted_on, created_by
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'SECRET-RCPT-777', $7::date, $8)`,
-        [opts.orgId, receiptId, opts.legalEntityId, opts.returnKind, opts.period, fileId, opts.submittedOn, opts.createdBy],
+           org_id, id, legal_entity_id, return_kind, period, file_id, file_sha256,
+           file_name, content_type, receipt_number, submitted_on, recorded_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'receipt.pdf', 'application/pdf', 'SECRET-RCPT-777', $8::date, $9)`,
+        [opts.orgId, receiptId, opts.legalEntityId, opts.returnKind, opts.period, fileId, sha256, opts.submittedOn, opts.createdBy],
       );
       await c.query('COMMIT');
     });
@@ -322,6 +325,17 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       createdBy: ownerB,
     });
 
+    // Dry-run matches scheduler: surfaces the open FCT item with non-zero fctOpenCount.
+    const activeDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { triggerType: 'schedule', triggerEvent: 'finance.tax_deadline.approaching', legalEntityId: entityA1, limit: 10 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    expect(activeDryRun.samples).toHaveLength(1);
+    expect(activeDryRun.samples[0]?.summary.hasData).toBe(true);
+    expect(activeDryRun.samples[0]?.summary.obligation).toBe('fct_withholding');
+    expect(activeDryRun.samples[0]?.summary.fctOpenCount).toBe(1);
+
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -351,12 +365,12 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     expect(dispatch1.deduplicated).toBe(false);
 
     await admin(async (c) => {
-      const tasks = await c.query<{ title: string; notes: string | null }>(
-        `SELECT title, notes FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC`,
+      const tasks = await c.query<{ title: string; description: string | null }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC`,
         [orgA],
       );
       expect(tasks.rows).toHaveLength(1);
-      const text = `${tasks.rows[0]!.title}\n${tasks.rows[0]!.notes ?? ''}`;
+      const text = `${tasks.rows[0]!.title}\n${tasks.rows[0]!.description ?? ''}`;
       expect(text).toContain('ADR-0036 O3');
       expect(text).toContain('#8257');
       expect(text).not.toContain('FOREIGN-TAX-999');
@@ -440,12 +454,38 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     expect(vyA1AfterReceipt.counts.tax_fct_open_count).toBe(0);
     expect(vyA1AfterReceipt.counts.tax_calendar_band).toBe('clear');
 
+    // Dry-run also suppresses the FCT item once covered by tax_filing_receipt.
+    const dryRunAfterReceipt = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { triggerType: 'schedule', triggerEvent: 'finance.tax_deadline.approaching', legalEntityId: entityA1, limit: 10 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    expect(dryRunAfterReceipt.samples).toEqual([]);
+
+    // Mixed-entity org: adding an empty third entity must not add recurring dues to org-wide Vy counts.
+    const entityA3 = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhánh rỗng A3', 'branch', $3)`,
+        [orgA, entityA3, ownerA],
+      );
+    });
+    const vyA3Empty = await app.query<VyRoutineDomainReadResult>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_tax_calendar_readiness', legalEntityId: entityA3 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    expect(vyA3Empty.counts.tax_calendar_has_data).toBe(false);
+    expect(vyA3Empty.counts.tax_calendar_band).toBe('no_data');
+
     // 7. Turning off finance app makes Vy read return no_data cleanly.
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled)
-         VALUES ($1, 'finance', false)
-         ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = false`,
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = array_append(apps_off, 'finance'),
+                apps_version = apps_version + 1
+          WHERE org_id = $1`,
         [orgA],
       );
     });

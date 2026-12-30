@@ -282,9 +282,9 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     persistedStarterKind: 'custom',
     name: 'Rà soát sẵn sàng lịch thuế hàng tuần',
     description:
-      'Vy phối hợp Ly tổng hợp số lượng nghĩa vụ thuế sắp đến hạn, quá hạn và bị chặn (GTGT, TNCN, TNDN, nhà thầu nước ngoài) mỗi sáng thứ Hai. Chỉ số đếm tổng hợp không mật, không lưu mật khẩu cổng thuế và không tự nộp tờ khai.',
+      'Vy phối hợp Ly tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7/14/30 ngày và mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT) mỗi sáng thứ Hai. Chỉ số đếm tổng hợp không mật, không lưu mật khẩu cổng thuế và không tự nộp tờ khai.',
     instruction:
-      'Tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7 ngày và 30 ngày, số mục bị chặn hoặc cần chú ý (GTGT, TNCN, TNDN, nhà thầu). Chỉ trả về số đếm tổng hợp không mật, không nêu số tiền hay thông tin cổng thuế.',
+      'Tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7, 14 và 30 ngày cùng mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT). Chỉ trả về số đếm tổng hợp không mật, không nêu số tiền hay thông tin cổng thuế.',
     scheduleKind: 'weekly',
     scheduleCron: '0 8 * * 1',
     coworkerPlan: [

@@ -31,6 +31,7 @@ import {
   VOUCHER_KIND,
   addCalendarDays,
   hasNamePlaceholder,
+  onOrAfterWorkingDay,
   pgJsonbByteLength,
   taxDues,
   zAdsCampaignLaunchPayload,
@@ -886,7 +887,7 @@ async function fetchTaxDeadlineCandidateForDispatch(
   const rows = await ctx.run<FlowTaxDeadlineCandidateShape[]>('finance.flow.tax_deadline_candidates', {
     legalEntityId,
     asOfDate: vietnamDateIso(ctx.now),
-    horizonDays: 30,
+    horizonDays: 14,
     limit: 50,
     includeNoData: true,
     ...(obligation ? { filterObligation: obligation } : {}),
@@ -8072,13 +8073,13 @@ async function loadDryRunSamples(
       }
       let q = ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
-        .select(['id', 'is_default', 'created_at'])
+        .select(['id', 'kind', 'is_default', 'created_at'])
         .where('org_id', '=', ctx.orgId);
       if (effectiveEntityIds !== null) {
         q = q.where('id', 'in', [...effectiveEntityIds]);
       }
-      const entities = await q.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(limit).execute();
-      const [tenantRow, profileRow] = await Promise.all([
+      const [entities, tenantRow, profileRow, todayRow] = await Promise.all([
+        q.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(limit).execute(),
         ctx.trx
           .selectFrom('ludy_kernel.tenant')
           .select(['vat_filing_period'])
@@ -8092,11 +8093,15 @@ async function loadDryRunSamples(
           .orderBy('id')
           .limit(1)
           .executeTakeFirst(),
+        sql<{ today: string }>`
+          SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today`.execute(
+          ctx.trx,
+        ),
       ]);
-      const todayIso = vietnamDateIso(new Date());
+      const todayIso = todayRow.rows[0]?.today ?? vietnamDateIso(new Date());
       const horizonDays =
         typeof triggerConfig?.horizonDays === 'number' && Number.isFinite(triggerConfig.horizonDays)
-          ? Math.max(1, Math.min(Math.floor(triggerConfig.horizonDays), 30))
+          ? Math.max(1, Math.min(Math.floor(triggerConfig.horizonDays), 14))
           : 14;
       const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
       const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
@@ -8112,7 +8117,7 @@ async function loadDryRunSamples(
         fiscalYearEndMonth,
       };
       const overdueFloor = addCalendarDays(todayIso, -365);
-      const toDate = addCalendarDays(todayIso, horizonDays);
+      const toDate90 = addCalendarDays(todayIso, 90);
       const recurringFrom = profileSince
         ? (profileSince > overdueFloor ? profileSince : overdueFloor) < todayIso
           ? profileSince > overdueFloor
@@ -8120,13 +8125,42 @@ async function loadDryRunSamples(
             : overdueFloor
           : todayIso
         : todayIso;
+      const returnKindOf = (ob: string, kind: string): string | null => {
+        switch (ob) {
+          case 'vat_return':
+            return kind === 'household' ? 'vat_01_cnkd' : 'vat_01_gtgt';
+          case 'pit_withholding':
+            return 'pit_05_kk';
+          case 'pit_finalization':
+            return 'pit_05_qtt';
+          case 'cit_finalization':
+            return 'cit_03_tndn';
+          case 'financial_statements':
+            return 'fs_annual';
+          case 'fct_withholding':
+            return 'fct_01_ntnn';
+          default:
+            return null;
+        }
+      };
+      const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
       const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
       for (const ent of entities) {
         if (out.length >= limit) return out;
         const { rows: hasDataRows } = await sql<{ has_data: boolean }>`
           SELECT (
             EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${ctx.orgId}::uuid AND e.legal_entity_id = ${ent.id}::uuid)
-            OR EXISTS (SELECT 1 FROM ludy_finance.bank_line bl WHERE bl.org_id = ${ctx.orgId}::uuid AND bl.legal_entity_id = ${ent.id}::uuid)
+            OR EXISTS (
+              SELECT 1 FROM ludy_finance.bank_line bl
+              WHERE bl.org_id = ${ctx.orgId}::uuid
+                AND bl.legal_entity_id = ${ent.id}::uuid
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.bank_feed_account bfa
+                  WHERE bfa.org_id = bl.org_id
+                    AND bfa.legal_entity_id = bl.legal_entity_id
+                    AND bl.id = ANY (bfa.removed_line_ids)
+                )
+            )
             OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = ${ctx.orgId}::uuid AND d.legal_entity_id = ${ent.id}::uuid)
             OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${ctx.orgId}::uuid AND m.legal_entity_id = ${ent.id}::uuid)
             OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${ctx.orgId}::uuid AND pl.legal_entity_id = ${ent.id}::uuid AND pl.status = 'done' AND pl.removed_at IS NULL)
@@ -8160,64 +8194,147 @@ async function loadDryRunSamples(
           continue;
         }
         const entCreatedVn = vietnamDateIso(new Date(ent.created_at));
-        const dues = (recurringFrom <= toDate ? taxDues(settings, recurringFrom, toDate) : []).filter(
+        const dues = (recurringFrom <= toDate90 ? taxDues(settings, recurringFrom, toDate90) : []).filter(
           (d) => ent.is_default || d.periodEnd >= entCreatedVn,
         );
         const periods = [...new Set(dues.map((d) => d.period))];
-        const doneRows =
+        const [doneRows, receiptRows, fctRows] = await Promise.all([
           periods.length > 0
-            ? await ctx.trx
+            ? ctx.trx
                 .selectFrom('ludy_kernel.tax_obligation_done')
                 .select(['obligation', 'period'])
                 .where('org_id', '=', ctx.orgId)
                 .where('legal_entity_id', '=', ent.id)
                 .where('period', 'in', periods)
                 .execute()
-            : [];
+            : Promise.resolve([]),
+          ctx.trx
+            .selectFrom('ludy_finance.tax_filing_receipt')
+            .select(['id', 'return_kind', 'period', 'submitted_on', 'supersedes_receipt_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', ent.id)
+            .orderBy('submitted_on', 'desc')
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .limit(500)
+            .execute(),
+          sql<{ period: string; event_date: string }>`
+            SELECT
+              a.period,
+              COALESCE(
+                (
+                  SELECT pg_catalog.to_char(
+                    COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) AT TIME ZONE 'Asia/Ho_Chi_Minh',
+                    'YYYY-MM-DD'
+                  )
+                  FROM ludy_finance.supplier_payment sp
+                  WHERE sp.org_id = a.org_id
+                    AND sp.legal_entity_id = a.legal_entity_id
+                    AND sp.purchase_document_id = a.purchase_document_id
+                    AND sp.status IN ('approved', 'paid')
+                  ORDER BY COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) ASC NULLS LAST, sp.id ASC
+                  LIMIT 1
+                ),
+                pg_catalog.to_char(j.entry_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(a.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+              ) AS event_date
+            FROM ludy_finance.fct_assessment a
+            LEFT JOIN ludy_finance.journal_entry j
+              ON j.org_id = a.org_id AND j.id = a.journal_entry_id
+            LEFT JOIN ludy_finance.purchase_document d
+              ON d.org_id = a.org_id AND d.id = a.purchase_document_id
+            WHERE a.org_id = ${ctx.orgId}::uuid
+              AND a.legal_entity_id = ${ent.id}::uuid
+              AND a.status <> 'voided'
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT 500`.execute(ctx.trx).then((res) => res.rows),
+        ]);
         const doneSet = new Set(doneRows.map((r) => `${r.obligation}:${r.period}`));
+        const supersededReceipts = new Set(
+          receiptRows
+            .map((r) => r.supersedes_receipt_id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        );
+        const receiptLatestByKey = new Map<string, string>();
+        for (const r of receiptRows) {
+          if (supersededReceipts.has(r.id)) continue;
+          const rk = `${r.return_kind}:${r.period}`;
+          const sub = (r.submitted_on instanceof Date ? r.submitted_on.toISOString() : String(r.submitted_on)).slice(0, 10);
+          const prev = receiptLatestByKey.get(rk);
+          if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
+        }
+
+        const openItems: Array<{ obligation: string; period: string; dueDate: string; daysLeft: number }> = [];
         for (const d of dues) {
-          if (out.length >= limit) return out;
           if (doneSet.has(`${d.obligation}:${d.period}`)) continue;
-          const daysLeft = Math.round(
-            (Date.parse(`${d.dueDate}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86_400_000,
-          );
-          const bucket = taxDeadlineBucket(daysLeft);
+          const rk = returnKindOf(d.obligation, ent.kind);
+          if (rk && receiptLatestByKey.has(`${rk}:${d.period}`)) continue;
+          const daysLeft = Math.round((Date.parse(`${d.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          openItems.push({ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft });
+        }
+        const fctSeen = new Set<string>();
+        let fctOpenCount = 0;
+        for (const f of fctRows) {
+          const dueDate = onOrAfterWorkingDay(addCalendarDays(f.event_date, 10));
+          if (dueDate < overdueFloor || dueDate > toDate90) continue;
+          const directSub = receiptLatestByKey.get(`fct_01_ntnn:${f.period}`);
+          const monthSub = receiptLatestByKey.get(`fct_01_ntnn:${f.event_date.slice(0, 7)}`);
+          if ((directSub && directSub >= f.event_date) || (monthSub && monthSub >= f.event_date)) continue;
+          const gk = `${f.period}:${dueDate}`;
+          if (fctSeen.has(gk)) continue;
+          fctSeen.add(gk);
+          fctOpenCount += 1;
+          const daysLeft = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          openItems.push({ obligation: 'fct_withholding', period: f.period, dueDate, daysLeft });
+        }
+        openItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.obligation.localeCompare(b.obligation));
+        const overdueCount = openItems.filter((i) => i.daysLeft < 0).length;
+        const dueSoon7dCount = openItems.filter((i) => i.daysLeft >= 0 && i.daysLeft <= 7).length;
+
+        for (const item of openItems) {
+          if (out.length >= limit) return out;
+          if (item.daysLeft > horizonDays) continue;
+          const bucket = taxDeadlineBucket(item.daysLeft);
           if (!bucket) continue;
-          const readiness = daysLeft < 0 || daysLeft <= 7 ? 'attention' : 'ready';
-          const bucketLabel = formatTaxDeadlineBucketLabel(bucket, daysLeft, 'vi');
+          const readiness = item.daysLeft < 0 || item.daysLeft <= 7 ? 'attention' : 'ready';
+          const bucketLabel = formatTaxDeadlineBucketLabel(bucket, item.daysLeft, 'vi');
           out.push({
             recordId: ent.id,
             values: {
               'taxDeadline.legalEntityId': ent.id,
-              'taxDeadline.obligation': d.obligation,
-              'taxDeadline.obligationLabel': flowTaxDeadlineObligationLabel(d.obligation, 'vi'),
-              'taxDeadline.period': d.period,
-              'taxDeadline.dueDate': d.dueDate,
-              'taxDeadline.daysLeft': daysLeft,
+              'taxDeadline.obligation': item.obligation,
+              'taxDeadline.obligationLabel': flowTaxDeadlineObligationLabel(item.obligation, 'vi'),
+              'taxDeadline.period': item.period,
+              'taxDeadline.dueDate': item.dueDate,
+              'taxDeadline.daysLeft': item.daysLeft,
               'taxDeadline.bucket': bucket,
               'taxDeadline.bucketLabel': bucketLabel,
-              'taxDeadline.overdue': daysLeft < 0,
+              'taxDeadline.overdue': item.daysLeft < 0,
               'taxDeadline.readiness': readiness,
               'taxDeadline.readinessLabel': flowTaxDeadlineReadinessLabel(readiness, 'vi'),
               'taxDeadline.blockerCount': 0,
               'taxDeadline.attentionCount': 0,
               'taxDeadline.hasData': true,
-              'taxDeadline.overdueCount': daysLeft < 0 ? 1 : 0,
-              'taxDeadline.dueSoon7dCount': daysLeft >= 0 && daysLeft <= 7 ? 1 : 0,
+              'taxDeadline.overdueCount': overdueCount,
+              'taxDeadline.dueSoon7dCount': dueSoon7dCount,
               'taxDeadline.blockedCount': 0,
-              'taxDeadline.fctOpenCount': 0,
+              'taxDeadline.fctOpenCount': fctOpenCount,
             },
             summary: {
               legalEntityId: ent.id,
               hasData: true,
               status: 'active',
-              obligation: d.obligation,
-              period: d.period,
-              dueDate: d.dueDate,
-              daysLeft,
+              obligation: item.obligation,
+              period: item.period,
+              dueDate: item.dueDate,
+              daysLeft: item.daysLeft,
               bucket,
               bucketLabel,
               readiness,
+              overdueCount,
+              dueSoon7dCount,
+              fctOpenCount,
             },
           });
         }
@@ -9859,7 +9976,7 @@ export const flowScheduleCandidates = defineCommand({
         }
         const horizonDays =
           typeof cfg.horizonDays === 'number' && Number.isFinite(cfg.horizonDays)
-            ? Math.max(1, Math.min(Math.floor(cfg.horizonDays), 30))
+            ? Math.max(1, Math.min(Math.floor(cfg.horizonDays), 14))
             : 14;
         const keyPrefix = `sched:${flow.id}:td:`;
         const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
@@ -9868,8 +9985,9 @@ export const flowScheduleCandidates = defineCommand({
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '120 days'
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {

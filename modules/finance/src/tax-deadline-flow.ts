@@ -32,7 +32,11 @@ import {
 } from './domain/tax-calendar-hub.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
-import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
+import {
+  loadActiveFctAssessments,
+  loadLatestTaxReceipts,
+  loadOpenVatReadinessSupplements,
+} from './tax-calendar-hub.ts';
 
 const DATE_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -134,7 +138,7 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
     legalEntityId: zId.nullable().optional(),
     legalEntityIds: z.array(zId).max(50).optional(),
     asOfDate: z.string().regex(DATE_ISO_RE).optional(),
-    horizonDays: z.number().int().min(1).max(30).default(14),
+    horizonDays: z.number().int().min(1).max(14).default(14),
     limit: z.number().int().min(1).max(50).default(25),
     includeNoData: z.boolean().default(false),
     excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
@@ -284,6 +288,16 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         doneKeys.add(obligationKey(row.obligation as TaxCalendarObligation, row.period));
       }
 
+      const vatSupplements = await loadOpenVatReadinessSupplements(ctx, {
+        legalEntityId: ent.id,
+        entityKind: ent.kind,
+        today,
+        statutoryDues,
+        doneKeys,
+        receiptsByKey: receiptsData.byKey,
+        includeAmount: false,
+      });
+
       const hub = buildTaxCalendarHub({
         legalEntityId: ent.id,
         entityKind: ent.kind,
@@ -297,7 +311,8 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         receiptsByKey: receiptsData.byKey,
         canMarkObligation: () => false,
         fctAssessments: fctData.assessments,
-        truncated: receiptsData.truncated || fctData.truncated,
+        supplements: vatSupplements.supplements,
+        truncated: receiptsData.truncated || fctData.truncated || vatSupplements.truncated,
       });
       const briefFacts = buildTaxCalendarBriefFacts(hub, 'vi');
 

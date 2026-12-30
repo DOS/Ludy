@@ -804,5 +804,25 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       locale: 'en',
     });
     expect(enDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(true);
+
+    // Negative checks: accented Vietnamese "thuê" (rent / hire) must never collide with "thuế" (tax).
+    const rentDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi sáng thứ Hai kiểm tra hạn thuê văn phòng',
+      locale: 'vi',
+    });
+    expect(rentDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(false);
+
+    const hireDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi tuần rà soát chi phí thuê nhà thầu',
+      locale: 'vi',
+    });
+    expect(hireDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(false);
+
+    const closeOnlyDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Hàng tháng kiểm tra khóa sổ cuối tháng',
+      locale: 'vi',
+    });
+    expect(closeOnlyDraft.coworkerPlan.some((s) => s.domainRead === 'finance_month_close_status')).toBe(true);
+    expect(closeOnlyDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(false);
   });
 });

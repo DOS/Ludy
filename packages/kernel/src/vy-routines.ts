@@ -3246,34 +3246,11 @@ async function executeRoutineDomainReadSql(
           privateRead: false,
         };
       }
-      const todayVn = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
-      const [{ rows: fctAnyRows }, hasBaseData] = await Promise.all([
-        sql<{ has_fct: boolean }>`
-          SELECT EXISTS (
-            SELECT 1 FROM ludy_finance.fct_assessment fa
-            WHERE fa.org_id = ${orgId}::uuid
-              AND fa.status <> 'voided'
-              ${finEntitySql('fa')}
-          ) AS has_fct`.execute(trx),
-        checkFinanceHasData(todayVn),
-      ]);
-      if (!hasBaseData && fctAnyRows[0]?.has_fct !== true) {
-        return {
-          recordsReadCount: 0,
-          counts: {
-            tax_calendar_has_data: false,
-            tax_calendar_band: 'no_data',
-            tax_overdue_count: 0,
-            tax_due_soon_7d_count: 0,
-            tax_due_soon_14d_count: 0,
-            tax_due_soon_30d_count: 0,
-            tax_fct_open_count: 0,
-            tax_total_open_count: 0,
-          },
-          summary: 'Lịch thuế: chưa có dữ liệu kế toán (no_data)',
-          privateRead: false,
-        };
-      }
+      const { rows: todayRows } = await sql<{ today: string }>`
+        SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD') AS today`.execute(
+        trx,
+      );
+      const todayVn = todayRows[0]?.today ?? new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
       const [tenantRow, profileRow, entities] = await Promise.all([
         trx
           .selectFrom('ludy_kernel.tenant')
@@ -3301,6 +3278,54 @@ async function executeRoutineDomainReadSql(
           return q.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(50).execute();
         })(),
       ]);
+
+      const activeEntityIds: string[] = [];
+      for (const ent of entities) {
+        const { rows: entDataRows } = await sql<{ has_data: boolean }>`
+          SELECT (
+            EXISTS (SELECT 1 FROM ludy_finance.fct_assessment fa WHERE fa.org_id = ${orgId}::uuid AND fa.legal_entity_id = ${ent.id}::uuid AND fa.status <> 'voided')
+            OR EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${orgId}::uuid AND e.legal_entity_id = ${ent.id}::uuid AND e.entry_date <= ${todayVn}::date)
+            OR EXISTS (
+              SELECT 1 FROM ludy_finance.bank_line bl
+              WHERE bl.org_id = ${orgId}::uuid
+                AND bl.legal_entity_id = ${ent.id}::uuid
+                AND bl.value_date <= ${todayVn}::date
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.bank_feed_account bfa
+                  WHERE bfa.org_id = bl.org_id
+                    AND bfa.legal_entity_id = bl.legal_entity_id
+                    AND bl.id = ANY (bfa.removed_line_ids)
+                )
+            )
+            OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = ${orgId}::uuid AND d.legal_entity_id = ${ent.id}::uuid AND d.invoice_date <= ${todayVn}::date)
+            OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${orgId}::uuid AND m.legal_entity_id = ${ent.id}::uuid AND m.move_date <= ${todayVn}::date)
+            OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${orgId}::uuid AND pl.legal_entity_id = ${ent.id}::uuid AND pl.status = 'done' AND pl.removed_at IS NULL)
+          ) AS has_data`.execute(trx);
+        if (entDataRows[0]?.has_data === true) {
+          activeEntityIds.push(ent.id);
+        }
+      }
+      if (activeEntityIds.length === 0) {
+        return {
+          recordsReadCount: 0,
+          counts: {
+            tax_calendar_has_data: false,
+            tax_calendar_band: 'no_data',
+            tax_overdue_count: 0,
+            tax_due_soon_7d_count: 0,
+            tax_due_soon_14d_count: 0,
+            tax_due_soon_30d_count: 0,
+            tax_fct_open_count: 0,
+            tax_total_open_count: 0,
+            tax_calendar_truncated: false,
+          },
+          summary: 'Lịch thuế: chưa có dữ liệu kế toán (no_data)',
+          privateRead: false,
+        };
+      }
+      const activeEntitySet = new Set(activeEntityIds);
+      const activeEntities = entities.filter((e) => activeEntitySet.has(e.id));
+
       const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
       const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
       const fiscalYearEndMonth = profileRow?.fiscal_year_end_month ?? 12;
@@ -3326,66 +3351,93 @@ async function executeRoutineDomainReadSql(
           : todayVn
         : todayVn;
       const dues = recurringFrom <= toDate ? taxDues(settings, recurringFrom, toDate) : [];
-      const entityIds = entities.map((e) => e.id);
       const periods = [...new Set(dues.map((d) => d.period))];
 
-      const [doneRows, receiptRows, fctRows] =
-        entityIds.length > 0
-          ? await Promise.all([
-              periods.length > 0
-                ? trx
-                    .selectFrom('ludy_kernel.tax_obligation_done')
-                    .select(['legal_entity_id', 'obligation', 'period'])
-                    .where('org_id', '=', orgId)
-                    .where('legal_entity_id', 'in', entityIds)
-                    .where('period', 'in', periods)
-                    .execute()
-                : Promise.resolve([]),
-              trx
-                .selectFrom('ludy_finance.tax_filing_receipt')
-                .select(['legal_entity_id', 'return_kind', 'period', 'submitted_on', 'id', 'supersedes_receipt_id'])
-                .where('org_id', '=', orgId)
-                .where('legal_entity_id', 'in', entityIds)
-                .orderBy('submitted_on', 'desc')
-                .limit(500)
-                .execute(),
-              sql<{
-                legal_entity_id: string;
-                period: string;
-                event_date: string;
-              }>`
-                SELECT
-                  a.legal_entity_id,
-                  a.period,
-                  COALESCE(
-                    (
-                      SELECT pg_catalog.to_char(
-                        COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) AT TIME ZONE ${VIETNAM_TIME_ZONE}::text,
-                        'YYYY-MM-DD'
-                      )
-                      FROM ludy_finance.supplier_payment sp
-                      WHERE sp.org_id = a.org_id
-                        AND sp.legal_entity_id = a.legal_entity_id
-                        AND sp.purchase_document_id = a.purchase_document_id
-                        AND sp.status IN ('approved', 'paid')
-                      ORDER BY COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) ASC NULLS LAST, sp.id ASC
-                      LIMIT 1
-                    ),
-                    pg_catalog.to_char(j.entry_date, 'YYYY-MM-DD'),
-                    pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD'),
-                    pg_catalog.to_char(a.created_at AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD')
-                  ) AS event_date
-                FROM ludy_finance.fct_assessment a
-                LEFT JOIN ludy_finance.journal_entry j
-                  ON j.org_id = a.org_id AND j.id = a.journal_entry_id
-                LEFT JOIN ludy_finance.purchase_document d
-                  ON d.org_id = a.org_id AND d.id = a.purchase_document_id
-                WHERE a.org_id = ${orgId}::uuid
-                  AND a.legal_entity_id = ANY(${entityIds}::uuid[])
-                  AND a.status <> 'voided'
-                LIMIT 500`.execute(trx).then((res) => res.rows),
-            ])
-          : [[], [], []];
+      const [doneRows, rawReceiptRows, rawFctRows] = await Promise.all([
+        periods.length > 0
+          ? trx
+              .selectFrom('ludy_kernel.tax_obligation_done')
+              .select(['legal_entity_id', 'obligation', 'period'])
+              .where('org_id', '=', orgId)
+              .where('legal_entity_id', 'in', activeEntityIds)
+              .where('period', 'in', periods)
+              .execute()
+          : Promise.resolve([]),
+        sql<{
+          legal_entity_id: string;
+          return_kind: string;
+          period: string;
+          submitted_on: Date | string;
+          id: string;
+          supersedes_receipt_id: string | null;
+          rn: number;
+        }>`
+          SELECT * FROM (
+            SELECT
+              r.legal_entity_id,
+              r.return_kind,
+              r.period,
+              r.submitted_on,
+              r.id,
+              r.supersedes_receipt_id,
+              ROW_NUMBER() OVER (
+                PARTITION BY r.legal_entity_id
+                ORDER BY r.submitted_on DESC, r.created_at DESC, r.id DESC
+              )::int AS rn
+            FROM ludy_finance.tax_filing_receipt r
+            WHERE r.org_id = ${orgId}::uuid
+              AND r.legal_entity_id = ANY(${activeEntityIds}::uuid[])
+              AND (r.return_kind = 'fct_01_ntnn' OR r.period = ANY(${periods}::text[]))
+          ) ranked
+          WHERE ranked.rn <= 501`.execute(trx).then((res) => res.rows),
+        sql<{
+          legal_entity_id: string;
+          period: string;
+          event_date: string;
+          rn: number;
+        }>`
+          SELECT * FROM (
+            SELECT
+              a.legal_entity_id,
+              a.period,
+              COALESCE(
+                (
+                  SELECT pg_catalog.to_char(
+                    COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) AT TIME ZONE ${VIETNAM_TIME_ZONE}::text,
+                    'YYYY-MM-DD'
+                  )
+                  FROM ludy_finance.supplier_payment sp
+                  WHERE sp.org_id = a.org_id
+                    AND sp.legal_entity_id = a.legal_entity_id
+                    AND sp.purchase_document_id = a.purchase_document_id
+                    AND sp.status IN ('approved', 'paid')
+                  ORDER BY COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) ASC NULLS LAST, sp.id ASC
+                  LIMIT 1
+                ),
+                pg_catalog.to_char(j.entry_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(a.created_at AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD')
+              ) AS event_date,
+              ROW_NUMBER() OVER (
+                PARTITION BY a.legal_entity_id
+                ORDER BY a.created_at DESC, a.id DESC
+              )::int AS rn
+            FROM ludy_finance.fct_assessment a
+            LEFT JOIN ludy_finance.journal_entry j
+              ON j.org_id = a.org_id AND j.id = a.journal_entry_id
+            LEFT JOIN ludy_finance.purchase_document d
+              ON d.org_id = a.org_id AND d.id = a.purchase_document_id
+            WHERE a.org_id = ${orgId}::uuid
+              AND a.legal_entity_id = ANY(${activeEntityIds}::uuid[])
+              AND a.status <> 'voided'
+          ) ranked
+          WHERE ranked.rn <= 501`.execute(trx).then((res) => res.rows),
+      ]);
+
+      const truncated =
+        rawReceiptRows.some((r) => r.rn > 500) || rawFctRows.some((r) => r.rn > 500);
+      const receiptRows = rawReceiptRows.filter((r) => r.rn <= 500);
+      const fctRows = rawFctRows.filter((r) => r.rn <= 500);
 
       const doneSet = new Set(doneRows.map((r) => `${r.legal_entity_id}:${r.obligation}:${r.period}`));
       const supersededReceipts = new Set(
@@ -3428,7 +3480,7 @@ async function executeRoutineDomainReadSql(
       let fctOpenCount = 0;
       let totalOpenCount = 0;
 
-      for (const ent of entities) {
+      for (const ent of activeEntities) {
         const entCreatedVn = new Date(new Date(ent.created_at).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
         for (const d of dues) {
           if (!ent.is_default && d.periodEnd < entCreatedVn) continue;
@@ -3476,6 +3528,7 @@ async function executeRoutineDomainReadSql(
           tax_due_soon_30d_count: dueSoon30dCount,
           tax_fct_open_count: fctOpenCount,
           tax_total_open_count: totalOpenCount,
+          tax_calendar_truncated: truncated,
         },
         summary: `Lịch thuế (${band}): ${overdueCount} mục quá hạn, ${dueSoon7dCount} sắp đến hạn trong 7 ngày, ${dueSoon30dCount} trong 30 ngày, ${fctOpenCount} mục thuế nhà thầu đang mở (chỉ số đếm tổng hợp, không tự nộp tờ khai).`,
         privateRead: false,

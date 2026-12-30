@@ -971,7 +971,9 @@ function extractPlanFromFolded(accentedLower: string, folded: string): VyRoutine
   );
   const hasTaxCalendar =
     /\b(?:lich\s+thue|han\s+(?:nop\s+)?thue|tax\s+(?:calendar|deadline|deadlines|readiness)|nop\s+thue|to\s+khai\s+thue|thue\s+nha\s+thau|fct\s+deadline)\b/.test(
-      folded,
+      VI_ACCENT_RE.test(accentedLower)
+        ? foldVietnamese(accentedLower.replace(/(?<![\p{L}\p{N}])thuê(?![\p{L}\p{N}])/gu, ' '))
+        : folded,
     );
   // Strip accented non-payroll homographs ("số lượng", "chất lượng", "khối lượng") before folding
   // so real payroll terms like "sổ lương" and "hồ sơ lương" continue to match finance_overview.
