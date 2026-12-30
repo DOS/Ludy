@@ -1045,8 +1045,8 @@ describe('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
 
     const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
     expect(copy).not.toMatch(/[\u2013\u2014]/);
-    expect(copy).not.toMatch(/Hỏi\s+\w+/i);
-    expect(copy).not.toMatch(/Ask\s+\w+/i);
+    expect(copy).not.toMatch(/(?:^|[^\p{L}])Hỏi\s+\p{L}+/iu);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
 
     const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.completed'].fields;
     expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
