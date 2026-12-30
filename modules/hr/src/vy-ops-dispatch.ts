@@ -1163,30 +1163,44 @@ function buildPayrollVarianceReviewPack(
 
   const reasonMap = new Map<HrPayrollVarianceReason, number>();
   const nonZeroNetDeltaCountByDeptKey = new Map<string, number>();
+  const nonZeroCurrNetCountByDeptKey = new Map<string, number>();
+  const nonZeroBaseNetCountByDeptKey = new Map<string, number>();
   const rowMoverFlags = core.allRows.map((row) => {
     for (const reason of row.reasons) {
       reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
     }
     const deltaNetMoney = money(row.deltaNet);
+    const hasCurrNet = !money(row.currentNet).isZero();
+    const hasBaseNet = hasBaseline && !money(row.baselineNet).isZero();
     const hasNetDelta = hasBaseline && !deltaNetMoney.isZero();
     const hasMoneyDelta = hasBaseline && hasAnyMoneyDelta(row);
     const isMover = hasBaseline
       ? row.reasons.length > 0 || hasNetDelta || hasMoneyDelta
       : row.reasons.length > 0;
     const deptKey = row.departmentId ?? '__unassigned__';
+    if (hasCurrNet) {
+      nonZeroCurrNetCountByDeptKey.set(deptKey, (nonZeroCurrNetCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
+    if (hasBaseNet) {
+      nonZeroBaseNetCountByDeptKey.set(deptKey, (nonZeroBaseNetCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
     if (hasNetDelta) {
       nonZeroNetDeltaCountByDeptKey.set(deptKey, (nonZeroNetDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
     }
-    return { row, deltaNetMoney, hasNetDelta, hasMoneyDelta, isMover, deptKey };
+    return { row, deltaNetMoney, hasCurrNet, hasBaseNet, hasNetDelta, hasMoneyDelta, isMover, deptKey };
   });
 
   const isDeptSuppressed = (d: PayrollVarianceCoreResult['departments'][number]): boolean => {
     if (d.headcountCurrent === 1 || d.headcountBaseline === 1) return true;
-    if (!hasBaseline) return false;
     const key = d.departmentId ?? '__unassigned__';
-    // Count only employees with non-zero deltaNet so employer-cost-only or zero-delta changes
-    // (e.g. probation_end with unchanged pay) cannot unmask a sole net mover via dept.deltaNet.
-    return (nonZeroNetDeltaCountByDeptKey.get(key) ?? 0) === 1;
+    // Count employees with non-zero currentNet/baselineNet/deltaNet so refused lines (present with
+    // net 0) or employer-cost-only/zero-delta changes cannot unmask a single employee's net salary.
+    if ((nonZeroCurrNetCountByDeptKey.get(key) ?? 0) === 1) return true;
+    if (!hasBaseline) return false;
+    return (
+      (nonZeroBaseNetCountByDeptKey.get(key) ?? 0) === 1 ||
+      (nonZeroNetDeltaCountByDeptKey.get(key) ?? 0) === 1
+    );
   };
 
   const orderedDepartments = [...core.departments].sort((a, b) => {
@@ -1231,10 +1245,14 @@ function buildPayrollVarianceReviewPack(
 
   let suppressedChangedEmployeeCount = 0;
   let suppressedNetChangedEmployeeCount = 0;
-  for (const { hasNetDelta, hasMoneyDelta, deptKey } of rowMoverFlags) {
+  let suppressedCurrNetCount = 0;
+  let suppressedBaseNetCount = 0;
+  for (const { hasCurrNet, hasBaseNet, hasNetDelta, hasMoneyDelta, deptKey } of rowMoverFlags) {
     if (deptSuppressedByKey.get(deptKey) === true) {
       if (hasMoneyDelta) suppressedChangedEmployeeCount += 1;
       if (hasNetDelta) suppressedNetChangedEmployeeCount += 1;
+      if (hasCurrNet) suppressedCurrNetCount += 1;
+      if (hasBaseNet) suppressedBaseNetCount += 1;
     }
   }
 
@@ -1367,7 +1385,10 @@ function buildPayrollVarianceReviewPack(
         (r) => r.currentNet,
         (r) => r.baselineNet,
         (r) => r.deltaNet,
-        hasBaseline && suppressedNetChangedEmployeeCount === 1,
+        hasBaseline &&
+          (suppressedNetChangedEmployeeCount === 1 ||
+            suppressedCurrNetCount === 1 ||
+            suppressedBaseNetCount === 1),
       ),
       employerCost: mapMetricWithContributors(
         core.totals.employerCost,

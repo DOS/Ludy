@@ -348,11 +348,20 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     ? sanitized.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' ')
     : sanitized;
 
+  let extractedMonth: string | null;
+  if (isVarianceOnly) {
+    // Only use full-text latest month when a target month exists outside the comparison clause,
+    // so "vs last month" still defaults to defaultMonth while "Oct vs Nov" picks Nov.
+    const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso);
+    extractedMonth =
+      stripped === null ? null : extractLatestMonthFromText(text, sanitized, todayIso);
+  } else {
+    extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
+  }
+
   return {
     matchedTopics,
-    month: isVarianceOnly
-      ? extractLatestMonthFromText(monthNormText, monthOrigText, todayIso)
-      : extractMonthFromText(monthNormText, monthOrigText, todayIso),
+    month: extractedMonth,
     horizonDays: extractHorizonDays(text),
     journeyFilter,
   };

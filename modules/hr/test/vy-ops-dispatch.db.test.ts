@@ -919,4 +919,103 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(res)).not.toContain('33000000');
     expect(JSON.stringify(res)).not.toContain('37700000');
   });
+
+  it('suppresses a 2->2 department when one employee has a refused baseline line (#14062)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var-refused',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Refused Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const deptId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Refused Baseline Dept 14062', 'REF', 'admin', $4)`,
+      [orgId, deptId, entityId, owner],
+    );
+
+    const empA = randomUUID();
+    const empB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Refused Baseline Emp', 'active', NULL, $5),
+         ($1, $6, $3, $4, 'Paid Both Emp', 'active', NULL, $5)`,
+      [orgId, empA, entityId, deptId, owner, empB],
+    );
+
+    const termA = randomUUID();
+    const termB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 23000000, $5)`,
+      [orgId, termA, entityId, empA, owner, termB, empB],
+    );
+
+    const prevRunId = randomUUID();
+    const currRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, '2026-10', 'draft', 22),
+         ($1, $4, $3, '2026-11', 'draft', 22)`,
+      [orgId, prevRunId, entityId, currRunId],
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status, refusal,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'refused', 'missing rate', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', NULL, 23000000, 2100000, 4300000, 400000, 20900000, 900000, 20000000, 27700000),
+         ($1, $10, $3, $11, $5, $6, 'pay', 'calculated', NULL, 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $12, $3, $11, $8, $9, 'pay', 'calculated', NULL, 25000000, 2100000, 4300000, 400000, 22900000, 900000, 22000000, 29700000)`,
+      [
+        orgId,
+        randomUUID(), entityId, prevRunId, empA, termA,
+        randomUUID(), empB, termB,
+        randomUUID(), currRunId,
+        randomUUID(),
+      ],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: '2026-11' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-ref-${randomUUID().slice(0, 10)}` },
+    );
+
+    expect(res.pack.kind).toBe('payroll_variance_review_pack');
+    if (res.pack.kind === 'payroll_variance_review_pack') {
+      expect(res.pack.departments).toHaveLength(1);
+      expect(res.pack.departments[0]).toMatchObject({
+        suppressed: true,
+        deltaNet: null,
+        deltaPercent: null,
+      });
+      expect(res.pack.totalsSuppressed).toBe(true);
+      expect(res.pack.totals.net).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+    }
+    expect(JSON.stringify(res)).not.toContain('20000000');
+    expect(JSON.stringify(res)).not.toContain('22000000');
+  });
 });
