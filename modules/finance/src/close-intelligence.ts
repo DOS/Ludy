@@ -325,6 +325,12 @@ async function readMonthlyCashFlows(
         AND e.legal_entity_id = ${entity}::uuid
         AND ${dateRangeCond}
         AND (${cashCond})
+        AND e.source_type IS DISTINCT FROM 'finance.opening_balance'
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry og
+          WHERE og.org_id = e.org_id AND og.id = e.reverses_entry_id
+            AND og.source_type = 'finance.opening_balance'
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry rv
           WHERE rv.org_id = e.org_id AND rv.reverses_entry_id = e.id
@@ -820,7 +826,9 @@ export async function computeCashflowTaxTrends(
     const cl = closingByPeriod.get(period);
     const vt = monthlyVatTurnover?.get(period);
     const hasEntries = mov !== undefined && Number(mov.entry_count) > 0;
-    const hasBank = cf !== undefined && (money(cf.cash_in).greaterThan(0) || money(cf.cash_out).greaterThan(0));
+    // Preserve rows returned with cash_in = cash_out = 0 (e.g. internal cash/bank transfers)
+    // as observed zero net cashflow rather than missing data, so prior negative streaks break cleanly.
+    const hasBank = cf !== undefined;
     const vatIn = hasEntries ? canonical(money(vt?.input ?? '0')) : null;
     const vatOut = hasEntries ? canonical(money(vt?.output ?? '0')) : null;
     const hasVat =

@@ -78,6 +78,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
     description: string,
     lines: ReadonlyArray<{ account: string; debit: string; credit: string }>,
     sourceType = 'finance.journal_voucher',
+    reversesEntryId: string | null = null,
   ): Promise<string> {
     if (!adminPool) throw new Error('adminPool not initialized');
     const entryId = randomUUID();
@@ -86,9 +87,9 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
       await client.query('BEGIN');
       await client.query(
         `INSERT INTO ludy_finance.journal_entry
-           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3::date, $4, $5, $6::uuid, $7::uuid)`,
-        [org.orgId, entryId, entryDate, description, sourceType, randomUUID(), org.entity],
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, $4, $5, $6::uuid, $7::uuid, $8::uuid)`,
+        [org.orgId, entryId, entryDate, description, sourceType, randomUUID(), org.entity, reversesEntryId],
       );
       for (let i = 0; i < lines.length; i += 1) {
         const l = lines[i]!;
@@ -225,5 +226,184 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
     const mayPoint = activeTrends.series.find((s) => s.period === '2026-05');
     expect(mayPoint?.outputVat).toBe('10000000');
     expect(mayPoint?.vatPayable).toBe('0');
+  });
+
+  it('excludes opening balances and their reversals from monthly cashflows while preserving closing cash and zero-flow internal-transfer months', async () => {
+    const org = await makeOrg('cashflow-trends');
+
+    // Opening balance in March must NOT distort monthly inflows/outflows, but MUST stay in closing cash.
+    await postEntry(
+      org,
+      '2026-03-01',
+      'Opening bank balance',
+      [
+        { account: '1121', debit: '100000000', credit: '0' },
+        { account: '4111', debit: '0', credit: '100000000' },
+      ],
+      'finance.opening_balance',
+    );
+    await postEntry(org, '2026-03-10', 'March operating expense', [
+      { account: '6422', debit: '10000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '10000000' },
+    ]);
+    await postEntry(org, '2026-04-10', 'April operating expense', [
+      { account: '6422', debit: '8000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '8000000' },
+    ]);
+
+    // Internal transfer only in May -> cash_in = cash_out = 0, preserved as netCashflow = '0'.
+    await postEntry(org, '2026-05-15', 'Internal transfer cash to bank', [
+      { account: '1121', debit: '20000000', credit: '0' },
+      { account: '1111', debit: '0', credit: '20000000' },
+    ]);
+
+    const trends = await rt.query<CashflowTaxTrendResult>(
+      'finance.close_intelligence.cashflow_tax_trends',
+      { period: '2026-05', lookbackMonths: 3, legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    const mar = trends.series.find((s) => s.period === '2026-03');
+    const apr = trends.series.find((s) => s.period === '2026-04');
+    const may = trends.series.find((s) => s.period === '2026-05');
+
+    expect(mar?.bankInflow).toBe('0');
+    expect(mar?.bankOutflow).toBe('10000000');
+    expect(mar?.netCashflow).toBe('-10000000');
+    expect(mar?.endingCash).toBe('90000000');
+
+    expect(apr?.bankInflow).toBe('0');
+    expect(apr?.bankOutflow).toBe('8000000');
+    expect(apr?.netCashflow).toBe('-8000000');
+    expect(apr?.endingCash).toBe('82000000');
+
+    expect(may?.bankInflow).toBe('0');
+    expect(may?.bankOutflow).toBe('0');
+    expect(may?.netCashflow).toBe('0');
+    expect(may?.endingCash).toBe('82000000');
+
+    expect(trends.summary.periodsWithBank).toBe(3);
+    expect(trends.summary.maxNegativeNetStreak).toBe(2);
+    expect(trends.summary.currentNegativeNetStreak).toBe(0);
+    const streakAlert = trends.alerts.find((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK');
+    expect(streakAlert?.severity).toBe('low');
+    expect(streakAlert?.period).toBe('2026-04');
+
+    // Separate org for cross-month opening balance reversal (journal_entry_period_open enforces one live OB per entity).
+    const orgRev = await makeOrg('cashflow-ob-reversal');
+    const obRevId = await postEntry(
+      orgRev,
+      '2026-03-02',
+      'Opening bank balance to reverse',
+      [
+        { account: '1121', debit: '5000000', credit: '0' },
+        { account: '4111', debit: '0', credit: '5000000' },
+      ],
+      'finance.opening_balance',
+    );
+    // Keep line_no order matching obRevId for require_entry_mirrors().
+    await postEntry(
+      orgRev,
+      '2026-04-02',
+      'Reverse opening bank balance',
+      [
+        { account: '1121', debit: '0', credit: '5000000' },
+        { account: '4111', debit: '5000000', credit: '0' },
+      ],
+      'reversal',
+      obRevId,
+    );
+    const revTrends = await rt.query<CashflowTaxTrendResult>(
+      'finance.close_intelligence.cashflow_tax_trends',
+      { period: '2026-05', lookbackMonths: 3, legalEntityId: orgRev.entity },
+      { actor: asUser(orgRev.owner), orgId: orgRev.orgId },
+    );
+    expect(revTrends.summary.periodsWithBank).toBe(0);
+    expect(revTrends.series.find((s) => s.period === '2026-03')?.netCashflow).toBeNull();
+    expect(revTrends.series.find((s) => s.period === '2026-03')?.endingCash).toBe('5000000');
+    expect(revTrends.series.find((s) => s.period === '2026-04')?.netCashflow).toBeNull();
+    expect(revTrends.series.find((s) => s.period === '2026-04')?.endingCash).toBe('0');
+  });
+
+  it('compares populated quarter-end CIT estimate against standing 3334 credits and refuses cross-org entity access', async () => {
+    const org = await makeOrg('quarter-end-3334');
+    const otherOrg = await makeOrg('cross-org-caller');
+
+    // Cross-org refusal across all three close-intelligence queries.
+    await expect(
+      rt.query(
+        'finance.close_intelligence.variance_memo',
+        { period: '2026-06', legalEntityId: org.entity },
+        { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+    await expect(
+      rt.query(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-06', lookbackMonths: 3, legalEntityId: org.entity },
+        { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+    await expect(
+      rt.query(
+        'finance.close_intelligence.close_summary_draft',
+        { period: '2026-06', legalEntityId: org.entity },
+        { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+
+    // Q2 2026 profit before tax = 100M - 20M = 80M; standard unknown prior-year rate 20% -> 16M CIT.
+    await postEntry(org, '2026-06-10', 'Q2 sales revenue', [
+      { account: '1121', debit: '100000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '100000000' },
+    ]);
+    await postEntry(org, '2026-06-12', 'Q2 operating expense', [
+      { account: '6422', debit: '20000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '20000000' },
+    ]);
+    // Standing 3334 accrual = 16M.
+    await postEntry(org, '2026-06-15', 'Q2 CIT accrual', [
+      { account: '821', debit: '16000000', credit: '0' },
+      { account: '3334', debit: '0', credit: '16000000' },
+    ]);
+    // CIT payment (Dr 3334 / Cr 1121) must NOT net against standing 3334 credits.
+    await postEntry(org, '2026-06-18', 'CIT payment', [
+      { account: '3334', debit: '5000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '5000000' },
+    ]);
+    // Prior-year true-up ([cit-prior:2025]) must NOT count in current-quarter standing 3334 credits.
+    await postEntry(org, '2026-06-20', 'Dieu chinh thue TNDN 2025 [cit-prior:2025]', [
+      { account: '821', debit: '3000000', credit: '0' },
+      { account: '3334', debit: '0', credit: '3000000' },
+    ]);
+    // Reversed accrual and its reversal must NOT count in standing 3334 credits.
+    const reversedAccrualId = await postEntry(org, '2026-06-22', 'Mistaken CIT accrual', [
+      { account: '821', debit: '4000000', credit: '0' },
+      { account: '3334', debit: '0', credit: '4000000' },
+    ]);
+    // Keep line_no order matching reversedAccrualId for require_entry_mirrors().
+    await postEntry(
+      org,
+      '2026-06-23',
+      'Reverse mistaken CIT accrual',
+      [
+        { account: '821', debit: '0', credit: '4000000' },
+        { account: '3334', debit: '4000000', credit: '0' },
+      ],
+      'reversal',
+      reversedAccrualId,
+    );
+
+    const memo = await rt.query<VarianceMemoResult>(
+      'finance.close_intelligence.variance_memo',
+      { period: '2026-06', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const citItem = memo.taxGlItems.find((item) => item.id === 'cit_3334');
+    expect(citItem).toBeDefined();
+    expect(citItem?.taxOrBaselineAmount).toBe('16000000');
+    expect(citItem?.glOrCurrentAmount).toBe('16000000');
+    expect(citItem?.deltaAmount).toBe('0');
+    expect(citItem?.materiality).toBe('aligned');
   });
 });
