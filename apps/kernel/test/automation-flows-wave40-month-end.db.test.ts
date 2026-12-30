@@ -358,6 +358,7 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       expect(task.description).toContain('1 đề xuất tài chính chờ duyệt');
       expect(task.description).toContain('1 dòng sao kê chưa hạch toán');
       expect(task.description).toContain('1 bảng kê cổng thuế đã ghi nhận');
+      expect(task.description).toContain('khóa kho mở: false');
       expect(task.description).toContain('tổng mục mở: 2');
       expect(task.description).not.toContain('999988887777');
       expect(task.description).not.toContain('111122223333');
@@ -384,7 +385,61 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       expect(Number(lockCount.rows[0]?.n)).toBe(0);
     });
 
-    // 3. Idempotency: re-running sweep returns no duplicate for (flow_id, entityA1, period, window).
+    // 3. Subsequent window of the same (flow_id, entityA1, period): sends link-only notice WITHOUT creating a duplicate task.
+    const nextWindow = targetWindow.window === 'd0' ? 'post_end' : 'd0';
+    const compactA1 = entityA1.replace(/-/g, '').toLowerCase();
+    const secondWindowKey = `sched:${flow.id}:me:${compactA1}:${targetWindow.period}:${nextWindow}`;
+    let taskCountBeforeSecond = 0;
+    let notifCountBeforeSecond = 0;
+    await admin(async (c) => {
+      taskCountBeforeSecond = Number(
+        (await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [orgA]))
+          .rows[0]!.n,
+      );
+      notifCountBeforeSecond = Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT count(*)::text AS n FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'kernel.flow_notice'`,
+            [orgA],
+          )
+        ).rows[0]!.n,
+      );
+    });
+    const secondWindowDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.month_end.approaching',
+        rawPayload: {
+          legalEntityId: entityA1,
+          period: targetWindow.period,
+          window: nextWindow,
+        },
+        idempotencyKey: secondWindowKey,
+        deferAiSteps: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(secondWindowDispatch.status).toBe('succeeded');
+    await admin(async (c) => {
+      const taskCountAfter = Number(
+        (await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [orgA]))
+          .rows[0]!.n,
+      );
+      const notifCountAfter = Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT count(*)::text AS n FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'kernel.flow_notice'`,
+            [orgA],
+          )
+        ).rows[0]!.n,
+      );
+      expect(taskCountAfter).toBe(taskCountBeforeSecond);
+      expect(notifCountAfter).toBeGreaterThan(notifCountBeforeSecond);
+    });
+
+    // 4. Idempotency: re-running sweep returns no duplicate for (flow_id, entityA1, period, window).
     const repeatSweep = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -410,7 +465,7 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
     );
     expect(dupDispatch.deduplicated).toBe(true);
 
-    // 4. Locked-period skip: lock entityA1 through targetWindow.monthEndDate -> skipped by scheduler & blocked on direct dispatch.
+    // 5. Locked-period skip: lock entityA1 through targetWindow.monthEndDate -> skipped by scheduler & blocked on direct dispatch.
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through)
@@ -464,5 +519,100 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
     expect(
       lockedDryRun.samples.filter((s) => s.summary.period === targetWindow.period),
     ).toHaveLength(0);
+
+    // 6. Stock close parity: before month end stockCloseOpen is false (ready); after month end it is true (needs_review).
+    await app.execute('kernel.flow.archive', { flowId: flow.id }, { orgId: orgA, actor: asUser(ownerA) });
+    const currentMonth = todayIso.slice(0, 7);
+    const curYear = Number(currentMonth.slice(0, 4));
+    const curMon = Number(currentMonth.slice(5, 7));
+    const prevDate = new Date(Date.UTC(curYear, curMon - 2, 1));
+    const prevMonth = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const entityA3 = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh A3 Kho', 'branch', $3)`,
+        [orgA, entityA3, ownerA],
+      );
+      const itemId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+           VALUES ($1, $2, 'SKU-ME', 'Month End Item', 'pcs', '156') RETURNING id`,
+          [orgA, entityA3],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+         VALUES ($1, $2, $3, $4, 5, 'manual')`,
+        [orgA, entityA3, itemId, `${currentMonth}-01`],
+      );
+    });
+    const stockFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'finance_month_end_kickoff', enable: true, legalEntityId: entityA3 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const beforeEndDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: stockFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.month_end.approaching',
+        rawPayload: { legalEntityId: entityA3, period: currentMonth, window: 'd3' },
+        idempotencyKey: `direct-stock-before:${randomUUID()}`,
+        deferAiSteps: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(beforeEndDispatch.status).toBe('succeeded');
+    await admin(async (c) => {
+      const desc = (
+        await c.query<{ description: string }>(
+          `SELECT description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [orgA],
+        )
+      ).rows[0]!.description;
+      expect(desc).toContain('trạng thái: ready');
+      expect(desc).toContain('khóa kho mở: false');
+      expect(desc).toContain('tổng mục mở: 0');
+    });
+
+    await admin(async (c) => {
+      const itemId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_finance.stock_item WHERE org_id = $1 AND legal_entity_id = $2 LIMIT 1`,
+          [orgA, entityA3],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+         VALUES ($1, $2, $3, $4, 3, 'manual')`,
+        [orgA, entityA3, itemId, `${prevMonth}-01`],
+      );
+    });
+    const afterEndDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: stockFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.month_end.approaching',
+        rawPayload: { legalEntityId: entityA3, period: prevMonth, window: 'post_end' },
+        idempotencyKey: `direct-stock-after:${randomUUID()}`,
+        deferAiSteps: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(afterEndDispatch.status).toBe('succeeded');
+    await admin(async (c) => {
+      const desc = (
+        await c.query<{ description: string }>(
+          `SELECT description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [orgA],
+        )
+      ).rows[0]!.description;
+      expect(desc).toContain('trạng thái: needs_review');
+      expect(desc).toContain('khóa kho mở: true');
+      expect(desc).toContain('tổng mục mở: 1');
+    });
   });
 });

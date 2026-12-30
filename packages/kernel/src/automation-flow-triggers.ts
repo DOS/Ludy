@@ -266,6 +266,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'monthEnd.portalListsCount': { kind: 'number' },
       'monthEnd.stockCloseOpen': { kind: 'boolean' },
       'monthEnd.openItemsCount': { kind: 'number' },
+      'monthEnd.isFirstWindowForPeriod': { kind: 'boolean' },
     },
   },
   'projects.task.created': {

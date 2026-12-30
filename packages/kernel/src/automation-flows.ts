@@ -735,6 +735,28 @@ function flowMonthEndQuarterPeriod(periodYm: string): string {
   return `${periodYm.slice(0, 4)}-Q${quarter}`;
 }
 
+async function isFirstMonthEndWindowForPeriod(
+  trx: Transaction<Database>,
+  orgId: string,
+  flowId: string,
+  legalEntityId: string,
+  periodYm: string,
+  excludeIdempotencyKey?: string,
+): Promise<boolean> {
+  const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
+  const keyPrefix = `sched:${flowId}:me:${compactEntity}:${periodYm}:`;
+  const { rows } = await sql<{ exists: boolean }>`
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_kernel.automation_flow_run r
+      WHERE r.org_id = ${orgId}::uuid
+        AND r.flow_id = ${flowId}::uuid
+        AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+        AND (${excludeIdempotencyKey ?? null}::text IS NULL OR r.idempotency_key <> ${excludeIdempotencyKey ?? null}::text)
+        AND r.status IN ('queued', 'running', 'waiting_ai', 'waiting_approval', 'succeeded', 'partial')
+    ) AS exists`.execute(trx);
+  return rows[0]?.exists !== true;
+}
+
 async function loadFinanceMonthEndReadiness(
   trx: Transaction<Database>,
   orgId: string,
@@ -743,6 +765,7 @@ async function loadFinanceMonthEndReadiness(
   monthFrom: string,
   monthNext: string,
   monthEndDate: string,
+  todayIso: string,
 ): Promise<FinanceMonthEndReadiness> {
   const lockRow = await trx
     .selectFrom('ludy_finance.period_lock')
@@ -828,6 +851,8 @@ async function loadFinanceMonthEndReadiness(
         AND later.source_revision > ${sql.ref(`${alias}.source_revision`)}
     )`;
 
+  // Match modules/finance/src/month-close.ts and stock-close.ts: stock close is only actionable after the month ends.
+  const monthEnded = monthNext <= todayIso;
   const [pendingPropRes, unbookedBankRes, portalRes, stockRes] = await Promise.all([
     sql<{ n: string }>`
       SELECT pg_catalog.count(*)::text AS n
@@ -937,27 +962,29 @@ async function loadFinanceMonthEndReadiness(
         AND pl.status = 'done'
         AND pl.removed_at IS NULL
         AND pl.period IN (${periodYm}, ${quarterPeriod})`.execute(trx),
-    sql<{ has_open_stock: boolean }>`
-      SELECT EXISTS (
-        SELECT 1 FROM ludy_finance.stock_move m
-        WHERE m.org_id = ${orgId}::uuid
-          AND m.legal_entity_id = ${legalEntityId}::uuid
-          AND m.move_date < ${monthNext}::date
-          AND m.move_date >= COALESCE(
-            (SELECT pg_catalog.max(p.period_month) + INTERVAL '1 month'
-             FROM ludy_finance.stock_period p
-             WHERE p.org_id = m.org_id
-               AND p.legal_entity_id = m.legal_entity_id
-               AND p.period_month < ${monthFrom}::date),
-            DATE '0001-01-01'
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_finance.stock_period sp
-            WHERE sp.org_id = m.org_id
-              AND sp.legal_entity_id = m.legal_entity_id
-              AND sp.period_month >= ${monthFrom}::date
-          )
-      ) AS has_open_stock`.execute(trx),
+    monthEnded
+      ? sql<{ has_open_stock: boolean }>`
+          SELECT EXISTS (
+            SELECT 1 FROM ludy_finance.stock_move m
+            WHERE m.org_id = ${orgId}::uuid
+              AND m.legal_entity_id = ${legalEntityId}::uuid
+              AND m.move_date < ${monthNext}::date
+              AND m.move_date >= COALESCE(
+                (SELECT pg_catalog.max(p.period_month) + INTERVAL '1 month'
+                 FROM ludy_finance.stock_period p
+                 WHERE p.org_id = m.org_id
+                   AND p.legal_entity_id = m.legal_entity_id
+                   AND p.period_month < ${monthFrom}::date),
+                DATE '0001-01-01'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_finance.stock_period sp
+                WHERE sp.org_id = m.org_id
+                  AND sp.legal_entity_id = m.legal_entity_id
+                  AND sp.period_month >= ${monthFrom}::date
+              )
+          ) AS has_open_stock`.execute(trx)
+      : Promise.resolve({ rows: [{ has_open_stock: false }] }),
   ]);
 
   const pendingProposals = Math.max(0, Number(pendingPropRes.rows[0]?.n ?? 0));
@@ -1004,11 +1031,12 @@ function flowMonthEndFallbackSummary(
   const pendingProposals = Number(triggerMap.get('monthEnd.pendingProposals') ?? 0);
   const unbookedBankLines = Number(triggerMap.get('monthEnd.unbookedBankLines') ?? 0);
   const portalListsCount = Number(triggerMap.get('monthEnd.portalListsCount') ?? 0);
+  const stockCloseOpen = triggerMap.get('monthEnd.stockCloseOpen') === true;
   const openItemsCount = Number(triggerMap.get('monthEnd.openItemsCount') ?? 0);
   if (language === 'en') {
-    return `Month-end close review for ${period} (window ${windowKey}, month end ${monthEndDate}, status: ${status}): ${pendingProposals} pending finance proposals, ${unbookedBankLines} unbooked bank lines, ${portalListsCount} portal invoice lists recorded (open items: ${openItemsCount}). Open Ludy Finance to review and lock manually.`;
+    return `Month-end close review for ${period} (window ${windowKey}, month end ${monthEndDate}, status: ${status}): ${pendingProposals} pending finance proposals, ${unbookedBankLines} unbooked bank lines, ${portalListsCount} portal invoice lists recorded, stock close open: ${stockCloseOpen ? 'yes' : 'no'} (open items: ${openItemsCount}). Open Ludy Finance to review and lock manually.`;
   }
-  return `Rà soát khóa sổ kỳ ${period} (mốc ${windowKey}, hạn cuối kỳ ${monthEndDate}, trạng thái: ${status}): ${pendingProposals} đề xuất tài chính chờ duyệt, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${portalListsCount} bảng kê cổng thuế đã ghi nhận (tổng mục mở: ${openItemsCount}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.`;
+  return `Rà soát khóa sổ kỳ ${period} (mốc ${windowKey}, hạn cuối kỳ ${monthEndDate}, trạng thái: ${status}): ${pendingProposals} đề xuất tài chính chờ duyệt, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${portalListsCount} bảng kê cổng thuế đã ghi nhận, khóa kho mở: ${stockCloseOpen ? 'có' : 'không'} (tổng mục mở: ${openItemsCount}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.`;
 }
 
 function flowBudgetFallbackSummary(
@@ -2824,6 +2852,7 @@ async function hydrateTriggerSnapshot(
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
   now: Date = new Date(),
+  flowRunContext?: { readonly flowId: string; readonly currentIdempotencyKey?: string },
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
 
@@ -3710,10 +3739,21 @@ async function hydrateTriggerSnapshot(
         bounds.monthFrom,
         bounds.monthNext,
         bounds.monthEndDate,
+        todayIso,
       );
       if (readiness.periodLocked) {
         return { ok: false, reasonCode: 'PERIOD_LOCKED' };
       }
+      const isFirstWindow = flowRunContext
+        ? await isFirstMonthEndWindowForPeriod(
+            trx,
+            orgId,
+            flowRunContext.flowId,
+            entity.id,
+            bounds.period,
+            flowRunContext.currentIdempotencyKey,
+          )
+        : true;
       // Strictly aggregate readiness counts and flags only (zero raw account numbers, party names, tax codes, or secrets).
       values['monthEnd.legalEntityId'] = entity.id;
       values['monthEnd.period'] = bounds.period;
@@ -3727,6 +3767,7 @@ async function hydrateTriggerSnapshot(
       values['monthEnd.portalListsCount'] = readiness.portalListsCount;
       values['monthEnd.stockCloseOpen'] = readiness.stockCloseOpen;
       values['monthEnd.openItemsCount'] = readiness.openItemsCount;
+      values['monthEnd.isFirstWindowForPeriod'] = isFirstWindow;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -5527,6 +5568,7 @@ export const flowDispatch = defineCommand({
       actorCtx,
       flow.legal_entity_id,
       ctx.now,
+      { flowId: flow.id, currentIdempotencyKey: idempotencyKey },
     );
     if (!hydrated.ok) {
       return finalizeRun('blocked', hydrated.reasonCode, startStepIndex, 0);
@@ -7678,6 +7720,7 @@ async function loadDryRunSamples(
             w.monthFrom,
             w.monthNext,
             w.monthEndDate,
+            todayIso,
           );
           if (readiness.periodLocked) continue;
           out.push({
@@ -7695,6 +7738,7 @@ async function loadDryRunSamples(
               'monthEnd.portalListsCount': readiness.portalListsCount,
               'monthEnd.stockCloseOpen': readiness.stockCloseOpen,
               'monthEnd.openItemsCount': readiness.openItemsCount,
+              'monthEnd.isFirstWindowForPeriod': true,
             },
             summary: {
               legalEntityId: ent.id,
@@ -7709,6 +7753,7 @@ async function loadDryRunSamples(
               portalListsCount: readiness.portalListsCount,
               stockCloseOpen: readiness.stockCloseOpen,
               openItemsCount: readiness.openItemsCount,
+              isFirstWindowForPeriod: true,
             },
           });
         }
@@ -8404,6 +8449,7 @@ export const flowAiPreflight = defineCommand({
       actorCtx,
       flow.legal_entity_id,
       ctx.now,
+      { flowId: run.flow_id, currentIdempotencyKey: run.idempotency_key },
     );
     if (!hydrated.ok) {
       return terminateWaitingRun('blocked', hydrated.reasonCode);
@@ -9237,7 +9283,8 @@ export const flowScheduleCandidates = defineCommand({
         ) {
           break;
         }
-        const windows = evaluateMonthEndWindow(vietnamDateIso(ctx.now), cfg);
+        const todayIso = vietnamDateIso(ctx.now);
+        const windows = evaluateMonthEndWindow(todayIso, cfg);
         if (windows.length === 0) {
           break;
         }
@@ -9274,6 +9321,7 @@ export const flowScheduleCandidates = defineCommand({
               w.monthFrom,
               w.monthNext,
               w.monthEndDate,
+              todayIso,
             );
             // Skip locked periods and empty entities (#13707 no_data: zero false-positive kickoff tasks).
             if (readiness.periodLocked || !readiness.hasData) continue;

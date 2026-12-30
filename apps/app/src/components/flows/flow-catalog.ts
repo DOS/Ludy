@@ -480,6 +480,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'monthEnd.portalListsCount', kind: 'number' },
       { key: 'monthEnd.stockCloseOpen', kind: 'boolean' },
       { key: 'monthEnd.openItemsCount', kind: 'number' },
+      { key: 'monthEnd.isFirstWindowForPeriod', kind: 'boolean' },
     ],
   },
   'schedule.cron': {

@@ -1161,13 +1161,19 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           instruction:
             'Tóm tắt ngắn gọn tình trạng sẵn sàng khóa sổ tháng dựa trên số lượng tổng hợp và trạng thái (no_data/ready/needs_review). Tuyệt đối không nêu số tài khoản thô, tên đối tác, mã số thuế, thông tin mật hoặc tự động ghi sổ, khóa kỳ hay nộp thuế.',
           fallbackText:
-            'Rà soát khóa sổ kỳ {{trigger.monthEnd.period}} (mốc {{trigger.monthEnd.window}}, hạn cuối kỳ {{trigger.monthEnd.monthEndDate}}, trạng thái: {{trigger.monthEnd.status}}): {{trigger.monthEnd.pendingProposals}} đề xuất tài chính chờ duyệt, {{trigger.monthEnd.unbookedBankLines}} dòng sao kê chưa hạch toán, {{trigger.monthEnd.portalListsCount}} bảng kê cổng thuế đã ghi nhận (tổng mục mở: {{trigger.monthEnd.openItemsCount}}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.',
+            'Rà soát khóa sổ kỳ {{trigger.monthEnd.period}} (mốc {{trigger.monthEnd.window}}, hạn cuối kỳ {{trigger.monthEnd.monthEndDate}}, trạng thái: {{trigger.monthEnd.status}}): {{trigger.monthEnd.pendingProposals}} đề xuất tài chính chờ duyệt, {{trigger.monthEnd.unbookedBankLines}} dòng sao kê chưa hạch toán, {{trigger.monthEnd.portalListsCount}} bảng kê cổng thuế đã ghi nhận, khóa kho mở: {{trigger.monthEnd.stockCloseOpen}} (tổng mục mở: {{trigger.monthEnd.openItemsCount}}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.',
         },
       },
       {
         id: 'create_close_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
+        when: {
+          kind: 'rule',
+          field: 'monthEnd.isFirstWindowForPeriod',
+          op: 'eq',
+          value: true,
+        },
         config: {
           title: 'Chuẩn bị khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.window}})',
           description:
