@@ -26168,6 +26168,7 @@ export const en = {
       WA_MEDIA_UPLOAD_FAILED: 'Could not upload the attachment to WhatsApp',
       WA_PARTIAL_MEDIA: 'Part of this message may have been sent; check the customer chat before resending',
       TELEGRAM_PARTIAL_MEDIA: 'Part of this message may have been sent; check the customer chat before resending',
+      ATTACHMENT_MISSING: 'One or more attachments are no longer available, so this message was not sent',
       ATTACHMENT_READ_FAILED: 'Could not read the stored attachment; try sending again',
       ATTACHMENT_TYPE_MISMATCH: 'Stored attachment failed format verification and was not sent',
       ATTACHMENT_STORE_MISSING: 'Attachment storage is unavailable on this worker',

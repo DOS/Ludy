@@ -26197,6 +26197,7 @@ export const vi = {
       WA_MEDIA_UPLOAD_FAILED: 'Chưa tải được tệp đính kèm lên WhatsApp',
       WA_PARTIAL_MEDIA: 'Một phần tin nhắn có thể đã gửi; hãy kiểm tra khung chat với khách trước khi gửi lại',
       TELEGRAM_PARTIAL_MEDIA: 'Một phần tin nhắn có thể đã gửi; hãy kiểm tra khung chat với khách trước khi gửi lại',
+      ATTACHMENT_MISSING: 'Một hoặc nhiều tệp đính kèm không còn khả dụng nên đã dừng gửi tin nhắn',
       ATTACHMENT_READ_FAILED: 'Không đọc được tệp đính kèm đã lưu; hãy thử gửi lại',
       ATTACHMENT_TYPE_MISMATCH: 'Tệp đính kèm không khớp định dạng an toàn nên đã dừng gửi',
       ATTACHMENT_STORE_MISSING: 'Dịch vụ lưu tệp chưa sẵn sàng trên worker này',

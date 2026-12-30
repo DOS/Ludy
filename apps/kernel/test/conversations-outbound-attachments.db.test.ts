@@ -542,4 +542,127 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
       expect(cleared.rows[0]).toEqual({ external_message_id: null, external_message_ids: [] });
     });
   });
+
+  it('fails closed in reply_begin without external_call when any confirmed attachment is erased, non-stored, or invalid (#13812)', async () => {
+    const expectFailClosed = async (
+      orgId: string,
+      owner: string,
+      messageId: string,
+    ) => {
+      const result = await workerRt.execute<{ action: string; reason?: string }>(
+        'kernel.conversation.reply_begin',
+        { messageId },
+        { actor: SYSTEM, orgId },
+      );
+      expect(result).toEqual({ action: 'none', reason: 'settled' });
+      await admin(async (c) => {
+        const msg = await c.query<{ send_state: string | null; send_error_code: string | null }>(
+          `SELECT send_state, send_error_code FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+          [orgId, messageId],
+        );
+        expect(msg.rows[0]).toEqual({ send_state: 'failed', send_error_code: 'ATTACHMENT_MISSING' });
+        const calls = await c.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM ludy_kernel.external_call WHERE org_id = $1 AND key LIKE $2`,
+          [orgId, `conversation.reply:${messageId}:%`],
+        );
+        expect(calls.rows[0]?.count).toBe('0');
+      });
+      await expect(
+        rt.execute('kernel.conversation.reply_settle', { messageId, action: 'retry' }, { actor: asUser(owner), orgId }),
+      ).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+    };
+
+    // Case 1: Positive control preserves confirmed order (reverse of upload order).
+    const orderThread = await seedOrgAndThread('facebook_page', 'direct');
+    const first = await stageFile({ orgId: orderThread.orgId, convId: orderThread.convId, connectionId: orderThread.connectionId, kind: 'direct', uploadedBy: orderThread.owner, fileName: 'first.png' });
+    const second = await stageFile({ orgId: orderThread.orgId, convId: orderThread.convId, connectionId: orderThread.connectionId, kind: 'direct', uploadedBy: orderThread.owner, fileName: 'second.png' });
+    const orderedReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      { conversationId: orderThread.convId, body: 'Two images', attachmentIds: [second.id, first.id], lastSeenSeq: 1 },
+      { actor: asUser(orderThread.owner), orgId: orderThread.orgId },
+    );
+    const orderedBegin = await workerRt.execute<{ action: string; attachments?: Array<{ fileName: string | null }> }>(
+      'kernel.conversation.reply_begin',
+      { messageId: orderedReply.messageId },
+      { actor: SYSTEM, orgId: orderThread.orgId },
+    );
+    expect(orderedBegin.action).toBe('call');
+    expect(orderedBegin.attachments?.map((a) => a.fileName)).toEqual(['second.png', 'first.png']);
+    await admin(async (c) => {
+      const calls = await c.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM ludy_kernel.external_call WHERE org_id = $1 AND key LIKE $2`,
+        [orderThread.orgId, `conversation.reply:${orderedReply.messageId}:%`],
+      );
+      expect(calls.rows[0]?.count).toBe('1');
+    });
+
+    // Case 2: One of two confirmed attachments deleted (PDPL erasure) before reply_begin.
+    const erasedThread = await seedOrgAndThread('facebook_page', 'direct');
+    const keepImg = await stageFile({ orgId: erasedThread.orgId, convId: erasedThread.convId, connectionId: erasedThread.connectionId, kind: 'direct', uploadedBy: erasedThread.owner, fileName: 'keep.png' });
+    const dropImg = await stageFile({ orgId: erasedThread.orgId, convId: erasedThread.convId, connectionId: erasedThread.connectionId, kind: 'direct', uploadedBy: erasedThread.owner, fileName: 'erase_me_0909123456.png' });
+    const erasedReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      { conversationId: erasedThread.convId, body: 'Both images', attachmentIds: [keepImg.id, dropImg.id], lastSeenSeq: 1 },
+      { actor: asUser(erasedThread.owner), orgId: erasedThread.orgId },
+    );
+    await asTenant(erasedThread.orgId, { kind: 'user', userId: erasedThread.owner }, async (c) => {
+      await c.query(`SELECT ludy_kernel.personal_data_erase_conversation_attachments(NULL, 'digits', '0909123456')`);
+    });
+    await admin(async (c) => {
+      const remaining = await c.query<{ file_name: string }>(
+        `SELECT file_name FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2`,
+        [erasedThread.orgId, erasedReply.messageId],
+      );
+      expect(remaining.rows.map((r) => r.file_name)).toEqual(['keep.png']);
+    });
+    await expectFailClosed(erasedThread.orgId, erasedThread.owner, erasedReply.messageId);
+
+    // Case 3: Confirmed attachment is no longer in state = 'stored' (replaced with state = 'failed').
+    const stateThread = await seedOrgAndThread('facebook_page', 'direct');
+    const pendingImg = await stageFile({ orgId: stateThread.orgId, convId: stateThread.convId, connectionId: stateThread.connectionId, kind: 'direct', uploadedBy: stateThread.owner, fileName: 'not-stored.png' });
+    const stateReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      { conversationId: stateThread.convId, body: 'One image', attachmentIds: [pendingImg.id], lastSeenSeq: 1 },
+      { actor: asUser(stateThread.owner), orgId: stateThread.orgId },
+    );
+    await admin(async (c) => {
+      const existing = await c.query<{ id: string; channel_connection_id: string; kind: string; storage_key: string }>(
+        `DELETE FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2
+         RETURNING id, channel_connection_id, kind, storage_key`,
+        [stateThread.orgId, stateReply.messageId],
+      );
+      const row = existing.rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_attachment
+           (org_id, id, message_id, channel_connection_id, kind, state, media_kind, file_name, storage_key, failed_at, failure_code)
+         VALUES ($1, $2, $3, $4, $5, 'failed', 'image', 'not-stored.png', $6, now(), 'CORRUPT')`,
+        [stateThread.orgId, row.id, stateReply.messageId, row.channel_connection_id, row.kind, row.storage_key],
+      );
+    });
+    await expectFailClosed(stateThread.orgId, stateThread.owner, stateReply.messageId);
+
+    // Case 4: Stored attachment row has invalid outbound metadata (mismatched content_type for media_kind).
+    const metaThread = await seedOrgAndThread('facebook_page', 'direct');
+    const badMetaImg = await stageFile({ orgId: metaThread.orgId, convId: metaThread.convId, connectionId: metaThread.connectionId, kind: 'direct', uploadedBy: metaThread.owner, fileName: 'bad-meta.png' });
+    const metaReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      { conversationId: metaThread.convId, body: 'Bad meta', attachmentIds: [badMetaImg.id], lastSeenSeq: 1 },
+      { actor: asUser(metaThread.owner), orgId: metaThread.orgId },
+    );
+    await admin(async (c) => {
+      const existing = await c.query<{ id: string; channel_connection_id: string; kind: string; storage_key: string; generation: string; sha256: string; size_bytes: number }>(
+        `DELETE FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2
+         RETURNING id, channel_connection_id, kind, storage_key, generation, sha256, size_bytes`,
+        [metaThread.orgId, metaReply.messageId],
+      );
+      const row = existing.rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_attachment
+           (org_id, id, message_id, channel_connection_id, kind, state, media_kind, file_name, storage_key, generation, sha256, content_type, size_bytes, stored_at)
+         VALUES ($1, $2, $3, $4, $5, 'stored', 'image', 'bad-meta.png', $6, $7, $8, 'application/pdf', $9, now())`,
+        [metaThread.orgId, row.id, metaReply.messageId, row.channel_connection_id, row.kind, row.storage_key, row.generation, row.sha256, row.size_bytes],
+      );
+    });
+    await expectFailClosed(metaThread.orgId, metaThread.owner, metaReply.messageId);
+  });
 });
