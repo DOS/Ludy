@@ -81,6 +81,8 @@ const KNOWN_WARNING_CODES = new Set([
   'form_01_tndn_truncated_partial_total',
   'decree_91_80pct_provisional_shortfall',
   'provisional_cit_paid_uses_raw_3334_debit',
+  'cnkd_line_tax_is_before_threshold_and_vat_cut',
+  'post_year_end_3334_unattributed',
 ]);
 
 export interface HtkkXmlDraftResultViewProps {

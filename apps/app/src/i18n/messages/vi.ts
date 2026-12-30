@@ -86174,6 +86174,8 @@ export const vi = {
       form_01_tndn_truncated_partial_total: 'Bảng kê 01/TNDN vượt giới hạn 500 dòng; tổng đính kèm chỉ là tổng một phần.',
       decree_91_80pct_provisional_shortfall: 'Số thuế TNDN tạm nộp thấp hơn 80% số phải nộp (cảnh báo Nghị định 91/2022).',
       provisional_cit_paid_uses_raw_3334_debit: 'Số thuế tạm nộp [G1] lấy từ tổng Nợ TK 3334 trong năm; cần đối chiếu lại với giấy nộp tiền.',
+      cnkd_line_tax_is_before_threshold_and_vat_cut: 'Thuế theo từng dòng ngành nghề là số tạm tính trước ngưỡng doanh thu năm và giảm thuế GTGT; số phải nộp lấy từ chỉ tiêu kỳ phải nộp.',
+      post_year_end_3334_unattributed: 'Có bút toán Nợ TK 3334 tháng 1-3 năm sau chưa ghi rõ năm tính thuế trong diễn giải; cần rà soát thủ công.',
     },
     blockReasons: {
       tax_code_required: 'Pháp nhân chưa có mã số thuế hợp lệ (10, 12 hoặc 13 chữ số).',

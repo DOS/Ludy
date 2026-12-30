@@ -409,35 +409,48 @@ export function buildHtkkDraft01Cnkd(
     const indicators: Record<string, string> = {
       phuongPhapTinhThue: 'KE_KHAI',
       ct28Revenue: formatHtkkDong('ct28Revenue', buckets.ct28.rev),
-      ct28Vat: formatHtkkDong('ct28Vat', buckets.ct28.vat),
-      ct28Pit: formatHtkkDong('ct28Pit', buckets.ct28.pit),
+      ct28VatMemoBeforeThreshold: formatHtkkDong('ct28VatMemoBeforeThreshold', buckets.ct28.vat),
+      ct28PitMemoBeforeThreshold: formatHtkkDong('ct28PitMemoBeforeThreshold', buckets.ct28.pit),
       ct29Revenue: formatHtkkDong('ct29Revenue', buckets.ct29.rev),
-      ct29Vat: formatHtkkDong('ct29Vat', buckets.ct29.vat),
-      ct29Pit: formatHtkkDong('ct29Pit', buckets.ct29.pit),
+      ct29VatMemoBeforeThreshold: formatHtkkDong('ct29VatMemoBeforeThreshold', buckets.ct29.vat),
+      ct29PitMemoBeforeThreshold: formatHtkkDong('ct29PitMemoBeforeThreshold', buckets.ct29.pit),
       ct30Revenue: formatHtkkDong('ct30Revenue', buckets.ct30.rev),
-      ct30Vat: formatHtkkDong('ct30Vat', buckets.ct30.vat),
-      ct30Pit: formatHtkkDong('ct30Pit', buckets.ct30.pit),
+      ct30VatMemoBeforeThreshold: formatHtkkDong('ct30VatMemoBeforeThreshold', buckets.ct30.vat),
+      ct30PitMemoBeforeThreshold: formatHtkkDong('ct30PitMemoBeforeThreshold', buckets.ct30.pit),
       ct31Revenue: formatHtkkDong('ct31Revenue', buckets.ct31.rev),
-      ct31Vat: formatHtkkDong('ct31Vat', buckets.ct31.vat),
-      ct31Pit: formatHtkkDong('ct31Pit', buckets.ct31.pit),
+      ct31VatMemoBeforeThreshold: formatHtkkDong('ct31VatMemoBeforeThreshold', buckets.ct31.vat),
+      ct31PitMemoBeforeThreshold: formatHtkkDong('ct31PitMemoBeforeThreshold', buckets.ct31.pit),
       ct32Revenue: formatHtkkDong('ct32Revenue', buckets.ct32.rev),
-      ct32Vat: formatHtkkDong('ct32Vat', buckets.ct32.vat),
-      ct32Pit: formatHtkkDong('ct32Pit', buckets.ct32.pit),
+      ct32VatMemoBeforeThreshold: formatHtkkDong('ct32VatMemoBeforeThreshold', buckets.ct32.vat),
+      ct32PitMemoBeforeThreshold: formatHtkkDong('ct32PitMemoBeforeThreshold', buckets.ct32.pit),
       ct33TotalRevenue: formatHtkkDong('ct33TotalRevenue', money(sheet.totals.revenue)),
-      ct33TotalVat: formatHtkkDong('ct33TotalVat', money(sheet.totals.vat)),
-      ct33TotalPit: formatHtkkDong('ct33TotalPit', money(sheet.totals.pit)),
-      ct33TotalTax: formatHtkkDong('ct33TotalTax', money(sheet.totals.tax)),
+      ct33TotalVatMemoBeforeThreshold: formatHtkkDong('ct33TotalVatMemoBeforeThreshold', money(sheet.totals.vat)),
+      ct33TotalPitMemoBeforeThreshold: formatHtkkDong('ct33TotalPitMemoBeforeThreshold', money(sheet.totals.pit)),
+      ct33TotalTaxMemoBeforeThreshold: formatHtkkDong('ct33TotalTaxMemoBeforeThreshold', money(sheet.totals.tax)),
       ytdRevenue: formatHtkkDong('ytdRevenue', money(sheet.yearToDate.revenueToDate)),
       ytdThreshold: formatHtkkDong('ytdThreshold', money(sheet.yearToDate.threshold?.amount ?? '0')),
       exemptByThreshold: sheet.yearToDate.crossed ? '0' : '1',
-      ytdVatPayable: formatHtkkDong('ytdVatPayable', money(sheet.yearToDate.payable.vat)),
+      // Period payable figures from yearToDate.payable (after threshold and Decree 174 VAT cut).
       // Preserve #6781: PIT on 01/CNKD stays BEFORE Decree 398 30% cut (claimed on its own form).
-      ytdPitBeforeDecree398: formatHtkkDong('ytdPitBeforeDecree398', money(sheet.yearToDate.payable.pitBefore)),
+      periodVatPayable: formatHtkkDong('periodVatPayable', money(sheet.yearToDate.payable.vat)),
+      periodPitBeforeDecree398: formatHtkkDong('periodPitBeforeDecree398', money(sheet.yearToDate.payable.pitBefore)),
+      periodTotalTaxPayable: formatHtkkDong(
+        'periodTotalTaxPayable',
+        money(sheet.yearToDate.payable.vat).plus(money(sheet.yearToDate.payable.pitBefore)),
+      ),
       platformWithheldTax: formatHtkkDong('platformWithheldTax', money(sheet.withheld.total)),
       exemptUnder50k: formatHtkkDong('exemptUnder50k', money(sheet.exempt ?? '0')),
       taxDue: formatHtkkDong('taxDue', money(sheet.due ?? '0')),
       taxOverpaid: formatHtkkDong('taxOverpaid', money(sheet.overpaid ?? '0')),
     };
+
+    if (
+      !sheet.yearToDate.crossed ||
+      !money(sheet.yearToDate.payable.vat).equals(money(sheet.totals.vat)) ||
+      !money(sheet.yearToDate.payable.pitBefore).equals(money(sheet.totals.pit))
+    ) {
+      warnings.push('cnkd_line_tax_is_before_threshold_and_vat_cut');
+    }
 
     if (!money(sheet.platformWithheldRevenue).isZero()) {
       indicators.platformWithheldRevenueMemo = formatHtkkDong(
@@ -455,9 +468,9 @@ export function buildHtkkDraft01Cnkd(
         el('maNganh', line.trade),
         el('doanhThu', formatHtkkDong(`line.${line.trade}.revenue`, money(line.revenue))),
         el('tyLeGTGT', line.vatPercent),
-        el('thueGTGT', formatHtkkDong(`line.${line.trade}.vat`, money(line.vat))),
+        el('thueGTGTTamTinhTruocNguong', formatHtkkDong(`line.${line.trade}.vat`, money(line.vat))),
         el('tyLeTNCN', line.pitPercent),
-        el('thueTNCN', formatHtkkDong(`line.${line.trade}.pit`, money(line.pit))),
+        el('thueTNCNTamTinhTruocNguong', formatHtkkDong(`line.${line.trade}.pit`, money(line.pit))),
       ]),
     );
 
@@ -559,8 +572,12 @@ export interface HtkkDraft03TndnOptions {
   today: string;
   adjustments?: HtkkDraft03TndnAdjustments | undefined;
   form01TndnMemo?: HtkkDraftForm01TndnMemo | null | undefined;
-  // Computed by sumProvisionalCitPayments3334 (Decree 91/2022 cutoff + year attribution).
+  // Paid by 30 Jan (Decree 91/2022 80% provisional test, ctHShortfall).
+  provisionalCitPaidByJan30?: string | undefined;
+  // Paid by 31 Mar annual filing deadline (ctG1 / taxPayableAmount).
   provisionalCitPaid3334?: string | undefined;
+  // Count of post-year-end (Jan-Mar) 3334 debits lacking explicit tax-year attribution.
+  unattributedPostYearEnd3334Count?: number | undefined;
 }
 
 /**
@@ -717,11 +734,20 @@ export function buildHtkkDraft03Tndn(
     if (adj.provisionalCitPaid === undefined && options.provisionalCitPaid3334 === undefined) {
       warnings.push('provisional_cit_paid_uses_raw_3334_debit');
     }
+    if ((options.unattributedPostYearEnd3334Count ?? 0) > 0) {
+      warnings.push('post_year_end_3334_unattributed');
+    }
     const ctG = ctE.minus(ctG1);
     const taxPayable = Decimal.max(money(0), ctG);
 
+    const ctHBase =
+      adj.provisionalCitPaid !== undefined
+        ? ctG1
+        : options.provisionalCitPaidByJan30 !== undefined
+          ? Decimal.max(money(0), roundWholeDong(money(options.provisionalCitPaidByJan30)))
+          : ctG1;
     const ctH = roundWholeDong(ctE.times(CIT_PROVISIONAL_MIN_RATIO));
-    const ctHShortfall = Decimal.max(money(0), ctH.minus(ctG1));
+    const ctHShortfall = Decimal.max(money(0), ctH.minus(ctHBase));
 
     const indicators: Record<string, string> = {
       ctA1: formatHtkkDong('ctA1', ctA1),

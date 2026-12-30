@@ -14143,7 +14143,11 @@ export function createRpcHandler(
           );
           const provisional =
             estimate.calendarYear && estimate.quarter.endsWith('-Q4') && estimate.quarterEnded && !estimate.empty
-              ? await runtime.query<{ paid: string }>(
+              ? await runtime.query<{
+                  paidByJan30: string;
+                  paidByFilingDeadline: string;
+                  unattributedPostYearEndCount: number;
+                }>(
                   'finance.tax.cit_provisional_paid',
                   { year: estimate.year, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
                   { actor, orgId },
@@ -14165,7 +14169,9 @@ export function createRpcHandler(
                 incentiveHumanConfirmed: input.incentiveHumanConfirmed,
                 provisionalCitPaid: input.provisionalCitPaid,
               },
-              provisionalCitPaid3334: provisional?.paid,
+              provisionalCitPaidByJan30: provisional?.paidByJan30,
+              provisionalCitPaid3334: provisional?.paidByFilingDeadline,
+              unattributedPostYearEnd3334Count: provisional?.unattributedPostYearEndCount,
               form01TndnMemo: {
                 rowCount: form01.rowCount,
                 totalAmount: form01.totalAmount,

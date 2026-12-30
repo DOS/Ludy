@@ -155,15 +155,59 @@ describe('buildHtkkDraft01Cnkd', () => {
     expect(out.xmlContent).toContain('&lt;script&gt;&amp;&quot;&apos;');
     expect(out.xmlContent).not.toContain('<script>');
     expect(out.xmlContent).not.toContain('\u0000');
-    // Bucket mapping & #6781 PIT before Decree 398 cut
+    // Bucket mapping & #6781 PIT before Decree 398 cut (payable vs memo gross)
     expect(out.indicators.ct28Revenue).toBe('100000000');
     expect(out.indicators.ct29Revenue).toBe('20000000');
     expect(out.indicators.ct33TotalRevenue).toBe('120000000');
-    expect(out.indicators.ytdPitBeforeDecree398).toBe('900000');
+    expect(out.indicators.periodVatPayable).toBe('2000000');
+    expect(out.indicators.periodPitBeforeDecree398).toBe('900000');
+    expect(out.indicators.periodTotalTaxPayable).toBe('2900000');
+    expect(out.indicators.ct33TotalTaxMemoBeforeThreshold).toBe('2900000');
     expect(out.indicators.taxDue).toBe('2600000');
     expect(out.warnings).toContain('decree_398_pit_cut_filed_separately');
     expect(out.warnings).toContain('platform_withheld_revenue_memo_only');
     expect(out.warnings).toContain('unconfirmed_rates_or_form');
+  });
+
+  it('distinguishes gross line memos from period payable when under threshold or with VAT cut', () => {
+    const under = buildHtkkDraft01Cnkd(
+      baseCnkd({
+        yearToDate: {
+          ...baseCnkd().yearToDate,
+          revenueToDate: '500000000',
+          revenueBefore: '380000000',
+          crossed: false,
+          payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' },
+          pitCut: null,
+        },
+        withheld: { total: '0', settlements: [] },
+        due: '0',
+      }),
+      { today: '2026-10-15' },
+    );
+    expect(under.status).toBe('draft');
+    expect(under.indicators.exemptByThreshold).toBe('1');
+    expect(under.indicators.periodVatPayable).toBe('0');
+    expect(under.indicators.periodPitBeforeDecree398).toBe('0');
+    expect(under.indicators.periodTotalTaxPayable).toBe('0');
+    expect(under.indicators.ct33TotalTaxMemoBeforeThreshold).toBe('2900000');
+    expect(under.warnings).toContain('cnkd_line_tax_is_before_threshold_and_vat_cut');
+
+    const vatCut = buildHtkkDraft01Cnkd(
+      baseCnkd({
+        yearToDate: {
+          ...baseCnkd().yearToDate,
+          payable: { vatBefore: '2000000', vatCut: '400000', vat: '1600000', pitBefore: '900000', pitCut: '0', pit: '900000' },
+          pitCut: null,
+        },
+        withheld: { total: '0', settlements: [] },
+        due: '2500000',
+      }),
+      { today: '2026-10-15' },
+    );
+    expect(vatCut.indicators.periodVatPayable).toBe('1600000');
+    expect(vatCut.indicators.periodTotalTaxPayable).toBe('2500000');
+    expect(vatCut.warnings).toContain('cnkd_line_tax_is_before_threshold_and_vat_cut');
   });
 
   it('returns honest no_data state on empty household period (#13707)', () => {
@@ -317,20 +361,26 @@ describe('buildHtkkDraft03Tndn', () => {
     expect(nonCalendar.xmlContent).toBeNull();
   });
 
-  it('uses provisionalCitPaid3334 override and warns when Form 01/TNDN memo is truncated', () => {
+  it('uses separate Jan 30 (ctH) and Mar 31 (ctG1) cutoffs and warns on unattributed post-year-end debits', () => {
     const out = buildHtkkDraft03Tndn(
       baseCitEstimate(),
       { name: 'Công ty C', taxCode: '0312345678' },
       {
-        today: '2027-01-31',
+        today: '2027-03-31',
+        provisionalCitPaidByJan30: '50000000',
         provisionalCitPaid3334: '70000000',
+        unattributedPostYearEnd3334Count: 1,
         form01TndnMemo: { rowCount: 500, totalAmount: '90000000', missingSellerInfoCount: 0, truncated: true },
       },
     );
     expect(out.status).toBe('draft');
     expect(out.indicators.ctG1).toBe('70000000');
     expect(out.indicators.ctG).toBe('15000000');
+    // ctH = 80% of 85,000,000 = 68,000,000; shortfall against Jan 30 paid (50,000,000) = 18,000,000
+    expect(out.indicators.ctH).toBe('68000000');
+    expect(out.indicators.ctHShortfall).toBe('18000000');
     expect(out.warnings).toContain('form_01_tndn_truncated_partial_total');
+    expect(out.warnings).toContain('post_year_end_3334_unattributed');
     expect(out.warnings).not.toContain('provisional_cit_paid_uses_raw_3334_debit');
   });
 });

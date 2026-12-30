@@ -321,6 +321,34 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
              ($1, $2, $3, 2, '1121', 0, 45000000)`,
           [org.orgId, paidEntryId, org.entity],
         );
+
+        const febEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, source_type, source_id, description)
+           VALUES ($1, $2, $3, '2027-02-15', 'finance.journal_voucher', $4, 'Nộp thuế TNDN năm 2026')`,
+          [org.orgId, febEntryId, org.entity, randomUUID()],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, legal_entity_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, $3, 1, '3334', 15000000, 0),
+             ($1, $2, $3, 2, '1121', 0, 15000000)`,
+          [org.orgId, febEntryId, org.entity],
+        );
+
+        const unattribEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, source_type, source_id, description)
+           VALUES ($1, $2, $3, '2027-01-25', 'finance.journal_voucher', $4, 'Nộp thuế TNDN')`,
+          [org.orgId, unattribEntryId, org.entity, randomUUID()],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, legal_entity_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, $3, 1, '3334', 5000000, 0),
+             ($1, $2, $3, 2, '1121', 0, 5000000)`,
+          [org.orgId, unattribEntryId, org.entity],
+        );
         await c.query('SET CONSTRAINTS ALL IMMEDIATE');
         await c.query('COMMIT');
       } catch (err) {
@@ -329,11 +357,19 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
       }
     });
 
-    const out = await rt.query<{ legalEntityId: string; year: number; paid: string }>(
+    const out = await rt.query<{
+      legalEntityId: string;
+      year: number;
+      paidByJan30: string;
+      paidByFilingDeadline: string;
+      unattributedPostYearEndCount: number;
+    }>(
       'finance.tax.cit_provisional_paid',
       { legalEntityId: org.entity, year: 2026 },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(out.paid).toBe('45000000');
+    expect(out.paidByJan30).toBe('45000000');
+    expect(out.paidByFilingDeadline).toBe('60000000');
+    expect(out.unattributedPostYearEndCount).toBe(1);
   });
 });

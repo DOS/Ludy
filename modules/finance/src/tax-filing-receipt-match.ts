@@ -36,7 +36,11 @@ import {
   TAX_FILING_RECEIPT_MAX_BYTES,
   type TaxFilingReturnKind,
 } from './domain/tax-filing-receipt.ts';
-import { provisionalCitPaymentCutoff, sumProvisionalCitPayments3334 } from './domain/tax-risk-audit.ts';
+import {
+  parseProvisionalCitTaxYear,
+  provisionalCitPaymentCutoff,
+  sumProvisionalCitPayments3334,
+} from './domain/tax-risk-audit.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 
@@ -164,9 +168,7 @@ function stripMarkupLinear(input: string, isXml: boolean): string {
       const close = input.indexOf('>', i + 1);
       if (close === -1) {
         if (!isXml) {
-          out += '<';
-          i += 1;
-          continue;
+          out += input.slice(i);
         }
         break;
       }
@@ -324,7 +326,7 @@ function normalizeNoticeNumber(raw: string | null | undefined): string | null {
 
 // Note: "kcn" is intentionally excluded from free-text checks because it commonly means "Khu cong nghiep" (Industrial Park).
 function isNegativeNoticeText(folded: string): boolean {
-  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?chap[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+tiep[-_\s]+nhan|khong[-_\s]+hop[-_\s]+le|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
+  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?(?:chap|tiep)[-_\s]+nhan|khong[-_\s]+du[-_\s]+dieu[-_\s]+kien[-_\s]+tiep[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+hop[-_\s]+le|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
     folded,
   );
 }
@@ -1039,9 +1041,20 @@ export const financeTaxEntityTaxpayer = defineQuery({
   },
 });
 
+export interface CitProvisionalPaidResult {
+  legalEntityId: string;
+  year: number;
+  // Payments attributable to `year` posted by (year + 1)-01-30 (Decree 91/2022 80% test).
+  paidByJan30: string;
+  // Payments attributable to `year` posted by (year + 1)-03-31 (annual filing deadline, ctG1).
+  paidByFilingDeadline: string;
+  // Count of post-year-end (Jan-Mar) 3334 debits with no tax year in description.
+  unattributedPostYearEndCount: number;
+}
+
 /**
- * Read-only query computing provisional CIT paid on TK 3334 for `year` using the shared
- * Decree 91/2022 cutoff and tax-year attribution rules (sumProvisionalCitPayments3334).
+ * Read-only query computing provisional CIT paid on TK 3334 for `year` using both the
+ * Decree 91/2022 30 Jan cutoff (ctHShortfall) and the 31 Mar annual filing deadline (ctG1).
  */
 export const financeTaxCitProvisionalPaid = defineQuery({
   name: 'finance.tax.cit_provisional_paid',
@@ -1053,11 +1066,12 @@ export const financeTaxCitProvisionalPaid = defineQuery({
   handler: async (
     ctx: QueryContext,
     input: { legalEntityId?: string | undefined; year: number },
-  ): Promise<{ legalEntityId: string; year: number; paid: string }> => {
+  ): Promise<CitProvisionalPaidResult> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const yearStart = `${input.year}-01-01`;
     const periodLastDate = `${input.year}-12-31`;
-    const paymentCutoff = provisionalCitPaymentCutoff(input.year, 12, periodLastDate);
+    const jan30Cutoff = provisionalCitPaymentCutoff(input.year, 12, periodLastDate);
+    const filingDeadlineCutoff = `${input.year + 1}-03-31`;
 
     const rows = await ctx.trx
       .selectFrom('ludy_finance.journal_line as l')
@@ -1075,7 +1089,7 @@ export const financeTaxCitProvisionalPaid = defineQuery({
       .where('l.debit', '>', '0')
       .where('e.source_type', '<>', 'finance.opening_balance')
       .where('e.entry_date', '>=', yearStart)
-      .where('e.entry_date', '<=', paymentCutoff)
+      .where('e.entry_date', '<=', filingDeadlineCutoff)
       .where('e.reverses_entry_id', 'is', null)
       .where(sql<boolean>`${latestRevision('e')}`)
       .where(
@@ -1083,18 +1097,39 @@ export const financeTaxCitProvisionalPaid = defineQuery({
       )
       .execute();
 
-    const paid = sumProvisionalCitPayments3334({
+    const entries = rows.map((r) => ({
+      entryDate: r.entry_date.slice(0, 10),
+      debit: r.debit,
+      description: r.description,
+    }));
+
+    const paidByJan30 = sumProvisionalCitPayments3334({
       year: input.year,
       monthNumber: 12,
       periodLastDate,
-      entries: rows.map((r) => ({
-        entryDate: r.entry_date.slice(0, 10),
-        debit: r.debit,
-        description: r.description,
-      })),
+      entries,
     });
 
-    return { legalEntityId, year: input.year, paid };
+    let byDeadlineTotal = money(paidByJan30);
+    let unattributedPostYearEndCount = 0;
+    for (const entry of entries) {
+      if (entry.entryDate > periodLastDate) {
+        const attributedYear = parseProvisionalCitTaxYear(entry.description);
+        if (attributedYear === null) {
+          unattributedPostYearEndCount += 1;
+        } else if (entry.entryDate > jan30Cutoff && entry.entryDate <= filingDeadlineCutoff && attributedYear === input.year) {
+          byDeadlineTotal = byDeadlineTotal.plus(money(entry.debit));
+        }
+      }
+    }
+
+    return {
+      legalEntityId,
+      year: input.year,
+      paidByJan30,
+      paidByFilingDeadline: byDeadlineTotal.isZero() ? '0' : byDeadlineTotal.toFixed(),
+      unattributedPostYearEndCount,
+    };
   },
 });
 

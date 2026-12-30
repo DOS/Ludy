@@ -310,6 +310,20 @@ describe('eTax email receipt match preview (#13900)', () => {
     const repeatedCdata = '<maTBao><![CDATA['.repeat(4_000);
     parseEtaxNoticeTextOrXml(repeatedCdata, { format: 'xml' });
 
+    const unclosedLessThan = '<'.repeat(128_000);
+    parseEtaxNoticeTextOrXml(unclosedLessThan, { format: 'auto' });
+
     expect(Date.now() - start).toBeLessThan(1_000);
+  });
+
+  it('detects Vietnamese rejection variants including khong duoc tiep nhan and khong du dieu kien tiep nhan', () => {
+    for (const phrase of [
+      'TB01: Hồ sơ không được tiếp nhận do sai MST',
+      'TB01: Hồ sơ chưa được tiếp nhận',
+      'TB01: Hồ sơ không đủ điều kiện tiếp nhận',
+    ]) {
+      const parsed = parseEtaxNoticeTextOrXml(phrase);
+      expect(parsed.noticeKind, phrase).toBe('rejected');
+    }
   });
 });
