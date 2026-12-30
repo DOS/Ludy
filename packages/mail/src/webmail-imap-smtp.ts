@@ -25,7 +25,7 @@ import type {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MESSAGE_TIMEOUT_MS = 30_000;
 const DEFAULT_SYNC_CEILING_MS = 120_000;
-// Saving the copy of a sent email (#13942) delays the recorded outcome of the send, so it gets a shorter ceiling.
+// Saving the copy of a sent email (#13942) holds the send worker, so it gets a shorter ceiling.
 const SENT_COPY_CEILING_MS = 60_000;
 const DEFAULT_SENT_COPY_RECHECK_MS = 2_000;
 const MAX_SENT_FOLDERS_CHECKED = 3;
@@ -610,7 +610,7 @@ function extractHeaderMessageId(rawRfc822: string): string | null {
  * the synced copy stays in the conversation the email was written in (#13942).
  */
 function sentThreadId(messageId: string | null): string | null {
-  return messageId !== null && messageId.length <= 240 ? `imap-msg:${messageId}` : null;
+  return messageId !== null && messageId.length <= 240 && !/\p{Cc}/u.test(messageId) ? `imap-msg:${messageId}` : null;
 }
 
 function sentThreadIdOfRaw(raw: Uint8Array): string | null {
@@ -802,31 +802,18 @@ export class LudyMailImapSmtpConnector {
   }
 
   /**
-   * Sends a raw RFC 822 message over DNS-pinned SMTPS 465 or STARTTLS 587, then saves a copy in the mailbox's Sent
-   * folder, because SMTP files none (#13942). A failed copy is only logged: the email is already on its way, so it must
-   * never look like a failed or unclear send.
+   * Appends an email that SMTP accepted to the mailbox's own Sent folder, because SMTP files no copy (#13942). Does
+   * nothing when the server already filed one. Call it only after the outcome of the send is recorded: it takes
+   * seconds, and a failure here says nothing about the send.
    */
-  async sendRaw(
-    config: WebmailImapSmtpConfig,
-    secret: WebmailImapSmtpSecret,
-    input: WebmailRawSendInput,
-  ): Promise<WebmailRawSendResult> {
-    const sent = await this.transmitRaw(config, secret, input);
-    try {
-      await this.saveSentCopy(config, secret, input.rawRfc822);
-    } catch (error) {
-      const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
-      console.warn(`[mail-send] no copy saved in the IMAP Sent folder: ${reason}`);
-    }
-    return sent;
-  }
-
-  /** Appends the sent email to the mailbox's own Sent folder, unless the server already filed a copy there. */
-  private async saveSentCopy(
+  async saveSentCopy(
     config: WebmailImapSmtpConfig,
     secret: WebmailImapSmtpSecret,
     rawRfc822: string,
   ): Promise<void> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
     // Without a Message-ID a copy the server filed cannot be recognised.
     const messageId = extractHeaderMessageId(rawRfc822);
     if (messageId === null) return;
@@ -863,8 +850,8 @@ export class LudyMailImapSmtpConnector {
             socket.write(`${searchTag} UID SEARCH HEADER Message-ID ${escapeImapQuoted(messageId)}\r\n`);
             searched = (await reader.readSearchTagged(searchTag, uids)).status === 'OK';
           }
-          // Not knowing is not the same as "no copy": a missing copy is better than two.
-          if (!searched) throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP Sent folder could not be searched');
+          // Not knowing is not the same as "no copy": a missing copy is better than two. Only the main folder must answer.
+          if (!searched && folder === target) throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP Sent folder could not be searched');
           if (uids.size > 0) return true;
         }
         return false;
@@ -902,7 +889,8 @@ export class LudyMailImapSmtpConnector {
     }
   }
 
-  private async transmitRaw(
+  /** Sends a raw RFC 822 message over DNS-pinned SMTPS 465 or STARTTLS 587. */
+  async sendRaw(
     config: WebmailImapSmtpConfig,
     secret: WebmailImapSmtpSecret,
     input: WebmailRawSendInput,

@@ -2,7 +2,7 @@
 // The copy of a sent email in the mailbox's own Sent folder (#13942), against a fake SMTP and a fake IMAP server.
 import { EventEmitter } from 'node:events';
 import type tls from 'node:tls';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { LudyMailImapSmtpConnector } from '../src/index.ts';
 
 const CONFIG = { imapHost: 'imap.example.com', imapPort: 993, smtpHost: 'smtp.example.com', smtpPort: 587 } as const;
@@ -70,12 +70,12 @@ interface ImapScript {
   login?: 'NO';
 }
 
-const setup = (script: ImapScript = {}, smtpFinal = '250 queued') => {
+const setup = (script: ImapScript = {}) => {
   const smtp = fakeSocket(null, (line, emit) => {
     if (line.startsWith('EHLO')) emit('250 ok\r\n');
     else if (line.startsWith('AUTH')) emit('235 ok\r\n');
     else if (line === 'DATA') emit('354 go\r\n');
-    else if (line === '.') emit(`${smtpFinal}\r\n`);
+    else if (line === '.') emit('250 queued\r\n');
     else if (/^(MAIL FROM|RCPT TO)/.test(line)) emit('250 ok\r\n');
   });
   let appendTag: string | null = null;
@@ -124,18 +124,15 @@ const setup = (script: ImapScript = {}, smtpFinal = '250 queued') => {
       rawRfc822: RAW,
       ...over,
     });
-  return { send, smtp, imap, hosts, appends: () => imap.lines.filter((line) => line.includes(' APPEND ')) };
+  const save = (raw = RAW) => connector.saveSentCopy(CONFIG, SECRET, raw);
+  return { send, save, imap, hosts, appends: () => imap.lines.filter((line) => line.includes(' APPEND ')) };
 };
 
 describe('copy of a sent email in the IMAP Sent folder (#13942)', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('saves one read copy, byte for byte, in the Sent folder after SMTP accepts the email', async () => {
-    const { send, imap, appends, hosts } = setup();
-    expect(await send()).toEqual({ providerMessageId: 'm1@example.com', providerThreadId: 'imap-msg:m1@example.com' });
-    expect(hosts).toEqual(['smtp.example.com', 'imap.example.com']);
+  it('saves one read copy, byte for byte, in the Sent folder', async () => {
+    const { save, imap, appends, hosts } = setup();
+    await save();
+    expect(hosts).toEqual(['imap.example.com']);
     expect(appends()).toHaveLength(1);
     expect(appends()[0]).toContain(`APPEND "INBOX.Sent" (\\Seen) {${Buffer.byteLength(RAW, 'utf8')}}`);
     // No SMTP dot-stuffing in the copy.
@@ -145,28 +142,29 @@ describe('copy of a sent email in the IMAP Sent folder (#13942)', () => {
     expect(imap.lines.filter((line) => line.includes('SEARCH HEADER Message-ID "m1@example.com"'))).toHaveLength(2);
   });
 
-  it('keeps the conversation of a reply', async () => {
-    const { send } = setup();
+  it('sends over SMTP only, names the conversation of a new email and keeps the one of a reply', async () => {
+    const { send, hosts } = setup();
+    expect(await send()).toEqual({ providerMessageId: 'm1@example.com', providerThreadId: 'imap-msg:m1@example.com' });
+    expect(hosts).toEqual(['smtp.example.com']);
     expect((await send({ providerThreadId: 'imap:INBOX:1:7' })).providerThreadId).toBe('imap:INBOX:1:7');
   });
 
   it('adds no second copy when the server filed one, at once, a moment later or in another Sent folder', async () => {
     const atOnce = setup({ searches: ['12'] });
-    await atOnce.send();
+    await atOnce.save();
     expect(atOnce.appends()).toEqual([]);
 
     const later = setup({ searches: ['', '12'] });
-    await later.send();
+    await later.save();
     expect(later.appends()).toEqual([]);
 
     const other = setup({ folders: ['() "/" INBOX', '() "/" Sent', '() "/" "Sent Messages"'], searches: ['', '12'] });
-    await other.send();
+    await other.save();
     expect(other.appends()).toEqual([]);
     expect(other.imap.lines.filter((line) => line.includes('EXAMINE'))).toHaveLength(2);
   });
 
-  it('still reports the email as sent when the copy cannot be saved, and logs no personal data', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('refuses with a clear code when the copy cannot be saved', async () => {
     const cases: Array<[ImapScript, string]> = [
       [{ append: 'NO' }, 'MAILBOX_APPEND_REFUSED'],
       [{ append: 'NO_AFTER_LITERAL' }, 'MAILBOX_APPEND_REFUSED'],
@@ -175,23 +173,16 @@ describe('copy of a sent email in the IMAP Sent folder (#13942)', () => {
       [{ folders: ['() "/" INBOX'] }, 'MAILBOX_SENT_FOLDER_MISSING'],
     ];
     for (const [script, code] of cases) {
-      warn.mockClear();
-      const { send, smtp } = setup(script);
-      expect((await send()).providerMessageId).toBe('m1@example.com');
-      expect(smtp.lines.filter((line) => line === 'DATA')).toHaveLength(1);
-      expect(warn.mock.calls).toEqual([[`[mail-send] no copy saved in the IMAP Sent folder: ${code}`]]);
+      const { save, appends } = setup(script);
+      await expect(save()).rejects.toMatchObject({ code });
+      expect(appends()).toHaveLength(script.append ? 1 : 0);
     }
   });
 
-  it('saves no copy when SMTP did not accept the email, or when it has no Message-ID', async () => {
-    const refused = setup({}, '554 rejected');
-    await expect(refused.send()).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED' });
-    expect(refused.hosts).toEqual(['smtp.example.com']);
-
-    const noId = setup();
-    const sent = await noId.send({ rawRfc822: 'Subject: Hi\r\n\r\nBody' });
-    expect(sent.providerThreadId).toBeNull();
-    expect(noId.hosts).toEqual(['smtp.example.com']);
+  it('does not connect for an email without a Message-ID, which could not be recognised', async () => {
+    const { save, hosts } = setup();
+    await save('Subject: Hi\r\n\r\nBody');
+    expect(hosts).toEqual([]);
   });
 
   it('gives a synced sent email the conversation id its send returned, and leaves other folders alone', async () => {

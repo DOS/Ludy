@@ -382,12 +382,18 @@ describe('mail-worker P1 hardening (#13572)', () => {
       errorCode?: string | null | undefined;
     }> = [];
     const sleepCalls: number[] = [];
+    const copiesAfterRecordCalls: number[] = [];
 
     const imapStub = {
       provider: 'imap_smtp' as const,
       async sendRaw() {
         providerSendCalls += 1;
         return { providerMessageId: 'smtp-accepted-123', providerThreadId: null };
+      },
+      // The Sent folder copy (#13942) comes after the recorded outcome, and its failure changes nothing.
+      async saveSentCopy() {
+        copiesAfterRecordCalls.push(recordSendCalls);
+        throw new Error('IMAP server is down');
       },
     } as unknown as LudyMailImapSmtpConnector;
 
@@ -433,6 +439,7 @@ describe('mail-worker P1 hardening (#13572)', () => {
 
     expect(providerSendCalls).toBe(1);
     expect(sleepCalls).toEqual([10]);
+    expect(copiesAfterRecordCalls).toEqual([2]);
     expect(recordedOutcomes).toEqual([
       { outcome: 'sent', providerMessageId: 'smtp-accepted-123', errorCode: undefined },
       { outcome: 'sent', providerMessageId: 'smtp-accepted-123', errorCode: undefined },

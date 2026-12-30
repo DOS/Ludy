@@ -1661,6 +1661,17 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     providerThreadId,
     sentAt: new Date().toISOString(),
   });
+
+  // SMTP files no copy in the mailbox's Sent folder (#13942). Only after the outcome is recorded: a restart or a failure
+  // here can cost the copy, but never makes a delivered email look unclear.
+  if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
+    try {
+      await deps.mailProviders.imapSmtp.saveSentCopy(imapConfigFromContext(ctx), activeSecret, built.rawRfc822);
+    } catch (error) {
+      const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
+      console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
+    }
+  }
 }
 
 export async function runMailRevokeJob(deps: MailRevokeWorkerDeps, job: MailRevokeJob): Promise<void> {
