@@ -14391,14 +14391,17 @@ export function createRpcHandler(
                       const portal = await extract.extract('portal_invoice_list', bytes);
                       if (portal.ok && portal.kind === 'portal_invoice_list') {
                         detectedKind = 'portal_list';
-                        const pFrom = extractPeriodFromDate(portal.list.listFrom);
-                        const pTo = extractPeriodFromDate(portal.list.listTo);
-                        if (pFrom) periods.add(pFrom);
-                        if (pTo) periods.add(pTo);
+                        // Prefer actual invoice row dates; fall back to the search range header only when no row dates exist.
                         for (const row of portal.list.rows) {
                           const p = extractPeriodFromDate(row.issueDate);
                           if (p) periods.add(p);
                           if (periods.size >= 24) break;
+                        }
+                        if (periods.size === 0) {
+                          const pFrom = extractPeriodFromDate(portal.list.listFrom);
+                          const pTo = extractPeriodFromDate(portal.list.listTo);
+                          if (pFrom) periods.add(pFrom);
+                          if (pTo) periods.add(pTo);
                         }
                       }
                     }

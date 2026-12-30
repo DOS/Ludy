@@ -487,7 +487,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
       delete: async () => undefined,
     };
     const mockExtract: ExtractClient = {
-      extract: async () => ({
+      extract: (async () => ({
         ok: true,
         kind: 'einvoice_xml',
         invoice: {
@@ -518,7 +518,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
             signedAt: '2026-10-18T10:00:00+07:00',
           },
         },
-      }),
+      })) as ExtractClient['extract'],
     };
 
     const rpc = createRpcHandler(
@@ -616,7 +616,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
         delete: async () => undefined,
       },
       {
-        extract: async () => ({
+        extract: (async () => ({
           ok: true,
           kind: 'einvoice_xml',
           invoice: {
@@ -640,7 +640,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
             taxAuthorityCode: null,
             hasSignature: false,
           },
-        }),
+        })) as ExtractClient['extract'],
       },
     );
     const unsignedRes = await rpcUnsigned.handle(
@@ -708,7 +708,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
         delete: async () => undefined,
       },
       {
-        extract: async () => ({
+        extract: (async () => ({
           ok: true,
           kind: 'bank_statement',
           statement: {
@@ -724,7 +724,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
             skipped: [],
             skippedCount: 0,
           },
-        }),
+        })) as ExtractClient['extract'],
       },
     );
     const sheetRes = await rpcSheet.handle(

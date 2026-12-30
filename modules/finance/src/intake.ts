@@ -450,14 +450,14 @@ export const addIntakeItem = defineCommand({
           return rest;
         })()
       : null;
-    const previewToStore: IntakeExtractedPreview | null = mismatch
-      ? {
-          ...(sanitizedInputPreview ?? {}),
-          ...(mismatch.accountingPeriod ? { accountingPeriod: mismatch.accountingPeriod } : {}),
-          ...(mismatch.detectedPeriods.length > 0 ? { detectedPeriods: mismatch.detectedPeriods } : {}),
-          mismatchedPeriods: mismatch.mismatchedPeriods,
-        }
-      : sanitizedInputPreview;
+    let previewToStore: IntakeExtractedPreview | null = sanitizedInputPreview;
+    if (mismatch) {
+      const next: IntakeExtractedPreview = sanitizedInputPreview ? { ...sanitizedInputPreview } : {};
+      if (mismatch.accountingPeriod) next.accountingPeriod = mismatch.accountingPeriod;
+      if (mismatch.detectedPeriods.length > 0) next.detectedPeriods = mismatch.detectedPeriods;
+      next.mismatchedPeriods = mismatch.mismatchedPeriods;
+      previewToStore = next;
+    }
 
     const id = randomUUID();
     const row = await ctx.trx
@@ -823,10 +823,9 @@ export const moveIntakeItemPeriod = defineCommand({
       );
     }
 
-    const nextBasePreview: IntakeExtractedPreview = {
-      ...(preview ?? {}),
-      accountingPeriod: input.targetPeriod,
-    };
+    const nextBasePreview: IntakeExtractedPreview = preview
+      ? { ...preview, accountingPeriod: input.targetPeriod }
+      : { accountingPeriod: input.targetPeriod };
     const recomputed = detectIntakePeriodMismatch({
       accountingPeriod: input.targetPeriod,
       extractedPreview: nextBasePreview,
@@ -877,7 +876,7 @@ export const moveIntakeItemPeriod = defineCommand({
       from_period: fromPeriod,
       to_period: input.targetPeriod,
       cleared_warnings: clearedWarnings,
-      ...(input.reason ? { reason: input.reason } : {}),
+      has_reason: Boolean(input.reason),
     });
 
     return {

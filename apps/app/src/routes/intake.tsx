@@ -172,6 +172,11 @@ export function IntakePage() {
   const handleFiles = useCallback(
     async (files: File[]) => {
       if (!canApproveBatch || files.length === 0 || uploadingRef.current) return;
+      if (!PERIOD_YM_RE.test(accountingPeriod)) {
+        setUploadError(t('accountingPeriodInvalid'));
+        return;
+      }
+      const validAccountingPeriod = accountingPeriod;
       uploadingRef.current = true;
       setUploadError(null);
       setUploadProgress({ completed: 0, total: files.length });
@@ -187,7 +192,6 @@ export function IntakePage() {
         }
 
         const targetBatchId = batchId;
-        const validAccountingPeriod = PERIOD_YM_RE.test(accountingPeriod) ? accountingPeriod : undefined;
         const { uploaded, failed } = await uploadIntakeFilesWithConcurrency({
           files,
           concurrency: FINANCE_INTAKE_UPLOAD_CONCURRENCY,
@@ -198,7 +202,7 @@ export function IntakePage() {
               await client.financeIntake.itemAdd({
                 batchId: targetBatchId,
                 fileId: ingested.fileId,
-                ...(validAccountingPeriod ? { accountingPeriod: validAccountingPeriod } : {}),
+                accountingPeriod: validAccountingPeriod,
               });
             } catch (err) {
               if (ingested.duplicate && isForbiddenError(err)) {

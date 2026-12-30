@@ -255,7 +255,7 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
       id: '0195a000-0000-7000-8000-000000000013',
       filename: 'multi.xlsx',
       warnings: ['period_mismatch_ambiguous'],
-      extractedPreview: { accountingPeriod: '2026-11', detectedPeriods: ['2026-09', '2026-10'], mismatchedPeriods: ['2026-09', '2026-10'] },
+      extractedPreview: { accountingPeriod: '2026-11', detectedPeriods: ['2026-10', '2026-12'], mismatchedPeriods: ['2026-10', '2026-12'] },
     });
 
     const container = await mountQueue({
