@@ -107,7 +107,7 @@ export function AdsFlagsCard({
                       to="/$slug/ads"
                       params={{ slug }}
                       search={search}
-                      {...(search.account ? { hash: 'ads-account-panel' } : {})}
+                      {...(search.account && !search.settings ? { hash: 'ads-account-panel' } : {})}
                       className={cn(
                         buttonVariants({ variant: 'outline', size: 'sm' }),
                         'min-h-11 w-full justify-center sm:w-auto',

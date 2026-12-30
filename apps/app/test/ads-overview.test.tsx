@@ -248,6 +248,24 @@ describe('buildDailySpendChart and geometry', () => {
     expect(data!.avgSpend).toBe('25.00');
   });
 
+  it('preserves stored rows that fall outside the calendar fill window instead of dropping them', () => {
+    const data = buildDailySpendChart(
+      [makeDay('2026-11-01', '20.00', true), makeDay('2026-11-05', '80.00', false)],
+      'USD',
+      {
+        from: '2026-11-01',
+        to: '2026-11-06',
+        syncedThrough: '2026-11-03',
+        settledThrough: '2026-11-02',
+        backfillFrom: '2026-01-01',
+      },
+    );
+    expect(data!.bars.map((b) => b.day)).toEqual(['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-05']);
+    expect(data!.totalSpend).toBe('100.00');
+    expect(data!.peakDay).toEqual({ day: '2026-11-05', spend: '80.00' });
+    expect(data!.avgSpend).toBe('25.00');
+  });
+
   it('handles all-zero spend days without NaN', () => {
     const data = buildDailySpendChart([makeDay('2026-11-01', '0', true), makeDay('2026-11-02', '0', false)], 'USD');
     expect(data!.bars.every((b) => b.heightPct === 0)).toBe(true);
@@ -436,6 +454,7 @@ describe('Ads overview SSR components', () => {
     expect(html).toContain('min-h-11');
     expect(html).toContain(`/acme/ads?account=${accId}&amp;range=lastMonth#ads-account-panel`);
     expect(html).toContain('settings=true&amp;tab=running');
+    expect(html).not.toContain('settings=true&amp;tab=running#ads-account-panel');
     expect(html).not.toContain('title=');
 
     const laHtml = render(
@@ -505,6 +524,40 @@ describe('Ads overview SSR components', () => {
     const groups = [
       [en.ads.dailyChart, viMessages.ads.dailyChart],
       [en.ads.flags.kinds, viMessages.ads.flags.kinds],
+      [
+        {
+          countLabel: en.ads.flags.countLabel,
+          scopeOrg: en.ads.flags.scopeOrg,
+          scopeAccount: en.ads.flags.scopeAccount,
+          ratioValue: en.ads.flags.ratioValue,
+          openAccount: en.ads.flags.openAccount,
+          openDailySpend: en.ads.flags.openDailySpend,
+          reviewCaps: en.ads.flags.reviewCaps,
+        },
+        {
+          countLabel: viMessages.ads.flags.countLabel,
+          scopeOrg: viMessages.ads.flags.scopeOrg,
+          scopeAccount: viMessages.ads.flags.scopeAccount,
+          ratioValue: viMessages.ads.flags.ratioValue,
+          openAccount: viMessages.ads.flags.openAccount,
+          openDailySpend: viMessages.ads.flags.openDailySpend,
+          reviewCaps: viMessages.ads.flags.reviewCaps,
+        },
+      ],
+      [
+        {
+          spendDeltaLabel: en.ads.weeklyNote.spendDeltaLabel,
+          cprDeltaLabel: en.ads.weeklyNote.cprDeltaLabel,
+          topMoverLabel: en.ads.weeklyNote.topMoverLabel,
+          viewAccount: en.ads.weeklyNote.viewAccount,
+        },
+        {
+          spendDeltaLabel: viMessages.ads.weeklyNote.spendDeltaLabel,
+          cprDeltaLabel: viMessages.ads.weeklyNote.cprDeltaLabel,
+          topMoverLabel: viMessages.ads.weeklyNote.topMoverLabel,
+          viewAccount: viMessages.ads.weeklyNote.viewAccount,
+        },
+      ],
       [
         {
           ctr: en.ads.totals.ctr,

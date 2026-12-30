@@ -36213,7 +36213,7 @@ export const vi = {
         day: 'Chi vượt ngày',
         cpr: 'Chi phí tăng',
       },
-      countLabel: '{count} cảnh báo',
+      countLabel: '{count, plural, other {# cảnh báo}}',
       scopeOrg: 'Cả tổ chức',
       scopeAccount: 'Tài khoản quảng cáo',
       ratioValue: '{ratio}x',

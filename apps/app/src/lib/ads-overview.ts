@@ -130,8 +130,10 @@ function fillCalendarDays(
   }
   const byDay = new Map(days.map((d) => [d.day, d] as const));
   const out: Array<{ day: string; spend: string; settled: boolean }> = [];
+  const included = new Set<string>();
   for (let i = 0; i < span; i++) {
     const day = addUtcDays(start, i);
+    included.add(day);
     const existing = byDay.get(day);
     if (existing) {
       out.push({ day, spend: existing.spend, settled: existing.settled });
@@ -139,6 +141,17 @@ function fillCalendarDays(
       const settled = Boolean(window.settledThrough && day <= window.settledThrough);
       out.push({ day, spend: '0', settled });
     }
+  }
+  // Preserve any stored rows outside [start, end] so totals, peaks, and averages never drop real data.
+  let hasOutOfWindow = false;
+  for (const d of days) {
+    if (!included.has(d.day)) {
+      out.push({ day: d.day, spend: d.spend, settled: d.settled });
+      hasOutOfWindow = true;
+    }
+  }
+  if (hasOutOfWindow) {
+    out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
   }
   return out;
 }
