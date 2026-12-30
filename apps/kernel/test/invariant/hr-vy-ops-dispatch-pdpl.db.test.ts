@@ -482,7 +482,15 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
       { actor: owner, orgId: orgA },
     );
     expect(readiness.appEnabled).toBe(true);
-    expect(readiness.supportedPacks).toHaveLength(4);
+    expect(readiness.supportedPacks.length).toBeGreaterThanOrEqual(4);
+    expect(readiness.supportedPacks).toEqual(
+      expect.arrayContaining([
+        'payroll_close_readiness_pack',
+        'probation_contract_renewal_pack',
+        'onboarding_offboarding_gaps_pack',
+        'attendance_approval_triage_pack',
+      ]),
+    );
 
     // 1. payroll_close_readiness_pack (with a real seeded draft payroll run -> hasRun: true)
     const vnMonth = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 7);
