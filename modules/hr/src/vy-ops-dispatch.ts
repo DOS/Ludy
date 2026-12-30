@@ -314,13 +314,15 @@ async function buildProbationContractPack(
     return typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10);
   };
 
-  const termsByEmp = new Map<string, typeof termRows>();
+  const activeTermsByEmp = new Map<string, typeof termRows>();
+  const futureTermsByEmp = new Map<string, typeof termRows>();
   for (const row of termRows) {
     const eff = toIsoDate(row.effective_from);
-    if (!eff || eff > asOf) continue;
-    const list = termsByEmp.get(row.employee_id) ?? [];
+    if (!eff) continue;
+    const targetMap = eff <= asOf ? activeTermsByEmp : futureTermsByEmp;
+    const list = targetMap.get(row.employee_id) ?? [];
     list.push(row);
-    termsByEmp.set(row.employee_id, list);
+    targetMap.set(row.employee_id, list);
   }
 
   const latestReviewByEmp = new Map<string, (typeof reviewRows)[number]>();
@@ -346,7 +348,8 @@ async function buildProbationContractPack(
   let addendumPendingCount = 0;
   const mustConvertEmployees = new Set<string>();
 
-  for (const [employeeId, empTerms] of termsByEmp.entries()) {
+  for (const [employeeId, empTerms] of activeTermsByEmp.entries()) {
+    const futureTerms = futureTermsByEmp.get(employeeId) ?? [];
     const latestTerm = empTerms[empTerms.length - 1];
     if (!latestTerm) continue;
     const latestEff = toIsoDate(latestTerm.effective_from)!;
@@ -380,7 +383,14 @@ async function buildProbationContractPack(
       }
     }
 
-    if (effectiveProbEnd !== null && todayCal !== null) {
+    const convertedFuture =
+      effectiveProbEnd !== null &&
+      futureTerms.some((fut) => {
+        const futStart = toIsoDate(fut.effective_from);
+        return toIsoDate(fut.probation_end_on) === null && futStart !== null && futStart > effectiveProbEnd!;
+      });
+
+    if (effectiveProbEnd !== null && !convertedFuture && todayCal !== null) {
       const startCal = parseIsoCalendarDate(latestEff);
       const endCal = parseIsoCalendarDate(effectiveProbEnd);
       if (startCal !== null && endCal !== null) {
@@ -441,6 +451,19 @@ async function buildProbationContractPack(
       if (contractEndOn !== null) {
         const cEndCal = parseIsoCalendarDate(contractEndOn);
         if (cEndCal !== null) {
+          // Match modules/hr/src/probation.ts renewedFuture guard: skip contracts already renewed or converted.
+          const renewedFuture = futureTerms.some((fut) => {
+            const futStart = toIsoDate(fut.effective_from);
+            if (!futStart) return false;
+            if (fut.contract_type === 'indefinite' || futStart > contractEndOn) return true;
+            const futEnd =
+              toIsoDate(fut.contract_end_on) ??
+              (fut.contract_type === 'fixed_term' && fut.term_months !== null
+                ? deriveFixedTermEndDateIso(futStart, fut.term_months)
+                : null);
+            return futEnd !== null && futEnd > contractEndOn;
+          });
+          if (renewedFuture) continue;
           const daysDelta = diffCalendarDays(todayCal, cEndCal);
           if (daysDelta <= horizonDays) {
             const mustConvert = art20.mustConvertToIndefinite;

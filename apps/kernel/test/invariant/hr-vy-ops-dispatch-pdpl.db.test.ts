@@ -84,6 +84,7 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
   let empDisclosedExitA1 = '';
   let empErasedA1 = '';
   let empActiveA2 = '';
+  let empRenewedFutureA1 = '';
   let empActiveB1 = '';
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
@@ -143,6 +144,7 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
       empDisclosedExitA1,
       empErasedA1,
       empActiveA2,
+      empRenewedFutureA1,
       empActiveB1,
     ]) {
       expect(text, `leaked forbidden PDPL value: ${forbidden}`).not.toContain(forbidden);
@@ -203,6 +205,7 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
     empDisclosedExitA1 = randomUUID();
     empErasedA1 = randomUUID();
     empActiveA2 = randomUUID();
+    empRenewedFutureA1 = randomUUID();
     empActiveB1 = randomUUID();
 
     const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -258,6 +261,7 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
            ($1, $11, $3, 'Disclosed Exit Emp', NULL, NULL, NULL, 'ended', $12, NULL, NULL, $9),
            ($1, $13, $3, 'Erased Emp', NULL, NULL, NULL, 'ended', '2015-01-01'::date, now(), NULL, $9),
            ($1, $14, $15, 'Branch 2 Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $9),
+           ($1, $20, $3, 'Renewed Future Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $9),
            ($16, $17, $18, 'Org B Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $19)`,
         [
           orgA, empActiveA1, entityA1, privateNameA, privatePhoneA, privateAddressA, privateJobTitleA, privateBankCode, users.ownerA,
@@ -266,21 +270,27 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
           empErasedA1,
           empActiveA2, entityA2,
           orgB, empActiveB1, entityB1, users.ownerB,
+          empRenewedFutureA1,
         ],
       );
 
+      const in21Days = addDays(vnToday, 21);
       await c.query(
         `INSERT INTO ludy_hr.payroll_employment (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_wage, probation_end_on, contract_end_on, created_by)
          VALUES
            ($1, $2, $3, $4, $5, 'fixed_term', 'I', $6, $7, $8, $9, $10),
            ($1, $19, $3, $4, $20, 'fixed_term', 'I', $6, $7, $8, $9, $10),
            ($1, $11, $12, $13, $5, 'fixed_term', 'I', 45000000, NULL, NULL, $9, $10),
+           ($1, $21, $3, $22, $5, 'fixed_term', 'I', 40000000, 35000000, $8, $9, $10),
+           ($1, $23, $3, $22, $24, 'indefinite', 'I', 42000000, NULL, NULL, NULL, $10),
            ($14, $15, $16, $17, $5, 'fixed_term', 'I', 55000000, NULL, $8, NULL, $18)`,
         [
           orgA, randomUUID(), entityA1, empActiveA1, yesterday, privateSalaryA, privateProbationWageA, in5Days, in20Days, users.ownerA,
           randomUUID(), entityA2, empActiveA2,
           orgB, randomUUID(), entityB1, empActiveB1, users.ownerB,
           randomUUID(), vnToday,
+          randomUUID(), empRenewedFutureA1,
+          randomUUID(), in21Days,
         ],
       );
 
@@ -475,8 +485,9 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
     if (probPack.pack.kind === 'probation_contract_renewal_pack') {
       expect(probPack.pack.horizonDays).toBe(90);
       expect(probPack.pack.counts.contractExpiringCount).toBe(2);
-      // Mid-term amendment row sharing the same contract_end_on must NOT trigger Art. 20 conversion.
+      // Future indefinite renewal and mid-term amendment rows must NOT trigger expiring or Art. 20 alerts.
       expect(probPack.pack.counts.art20MustConvertCount).toBe(0);
+      expect(probPack.pack.counts.probationEndWarningCount).toBe(1);
       expect(probPack.pack.alerts.every((a) => /^E\d+$/.test(a.alias))).toBe(true);
       expect(probPack.pack.alerts.every((a) => a.mustConvertToIndefinite === false)).toBe(true);
     }

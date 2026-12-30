@@ -110,6 +110,51 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     const janFacts = { ...FACTS, todayIso: '2027-01-10', defaultMonth: '2027-01' };
     expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Chốt lương tháng 12' }).month).toBe('2026-12');
     expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Payroll close last month', language: 'en' }).month).toBe('2026-12');
+
+    // Vietnamese accented words following "11" ("trước", "đang") must NOT redact month numbers as money.
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Rà soát bảng lương tháng 11 trước khi chốt' }).month,
+    ).toBe('2026-11');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Kiểm tra bảng lương tháng 11 đang xử lý' }).month,
+    ).toBe('2026-11');
+
+    // Ambiguous "may" / "máy" / "xưởng may" must NOT match English month May; explicit "in May" / "May 2026" must match.
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương nhà máy' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương xưởng may' }).month).toBe('2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll issues that may block close', language: 'en' }).month,
+    ).toBe('2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll close in May', language: 'en' }).month,
+    ).toBe('2026-05');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll close May 2026', language: 'en' }).month,
+    ).toBe('2026-05');
+  });
+
+  it('refuses model attempts to override deterministic pack or period', async () => {
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const overridden = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'attendance_approval_triage_pack',
+              month: null,
+              horizonDays: 30,
+              journeyFilter: 'all',
+              rationale: 'Chuan bi goi phan loai don cho duyet.',
+            },
+            usage: { inputTokens: 40, outputTokens: 15 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(overridden.ai).toBe('failed');
+    expect(overridden.fallback).toBe(true);
+    expect(overridden.plan.kind).toBe('payroll_close_readiness_pack');
   });
 
   it('rethrows AiMeterMissingError instead of masking wiring faults as fallback', async () => {
