@@ -20,9 +20,13 @@ export interface MailAttachmentsPanelProps {
   items: readonly MailAttachmentFinderItem[];
   loading?: boolean | undefined;
   error?: string | null | undefined;
+  /** The error is about the next page only, so the listed files are still current. */
+  nextPageFailed?: boolean | undefined;
   onRetry?: (() => void) | undefined;
   hasMore?: boolean | undefined;
   loadingMore?: boolean | undefined;
+  /** Any read of the list is running; loading more then would cancel it. */
+  fetching?: boolean | undefined;
   onLoadMore?: (() => void) | undefined;
   downloadingId?: string | null | undefined;
   sendingFinanceId?: string | null | undefined;
@@ -38,9 +42,11 @@ export function MailAttachmentsPanel({
   items,
   loading = false,
   error = null,
+  nextPageFailed = false,
   onRetry,
   hasMore = false,
   loadingMore = false,
+  fetching = false,
   onLoadMore,
   downloadingId = null,
   sendingFinanceId = null,
@@ -209,7 +215,7 @@ export function MailAttachmentsPanel({
               <Alert variant="destructive" data-testid="mail-attachments-error" className="mt-3">
                 <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                   <span>{error}</span>
-                  {onRetry && !hasMore && (
+                  {onRetry && !nextPageFailed && (
                     <Button type="button" size="sm" variant="outline" onClick={onRetry} className="max-md:min-h-11">
                       {t('attachmentsRetry')}
                     </Button>
@@ -217,14 +223,14 @@ export function MailAttachmentsPanel({
                 </AlertDescription>
               </Alert>
             )}
-            {hasMore && onLoadMore && (
+            {hasMore && onLoadMore && (!error || nextPageFailed) && (
               <div className="mt-3 flex justify-center">
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   loading={loadingMore}
-                  disabled={loadingMore}
+                  disabled={loadingMore || fetching}
                   onClick={onLoadMore}
                   data-testid="mail-attachments-load-more"
                   className="max-md:min-h-11"

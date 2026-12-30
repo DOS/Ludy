@@ -804,13 +804,17 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(complete).toContain('>2<');
     expect(complete).not.toContain('mail-attachments-load-more');
     // A failed next page keeps the files and the button.
-    const failedNext = render({ hasMore: true, error: 'Mất kết nối' });
+    const failedNext = render({ hasMore: true, nextPageFailed: true, error: 'Mất kết nối' });
     expect(failedNext).toContain('f-2.pdf');
     expect(failedNext).toContain('Mất kết nối');
     expect(failedNext).toContain('mail-attachments-load-more');
     expect(failedNext).not.toContain('Thử lại');
-    // A complete list that fails to refresh has no such button, so it offers a retry.
-    expect(render({ error: 'Mất kết nối' })).toContain('Thử lại');
+    // A failed refresh reloads the listed files, which loading more would leave stale.
+    for (const hasMore of [true, false]) {
+      const failedRefresh = render({ hasMore, error: 'Mất kết nối' });
+      expect(failedRefresh).toContain('Thử lại');
+      expect(failedRefresh).not.toContain('mail-attachments-load-more');
+    }
     const failedFirst = render({ items: [], error: 'Mất kết nối' });
     expect(failedFirst).toContain('Thử lại');
     expect(failedFirst).not.toContain('mail-attachments-empty');

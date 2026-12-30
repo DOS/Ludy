@@ -4110,7 +4110,9 @@ export function MailPage() {
                   items={attachmentItems}
                   loading={attachmentsQuery.isPending}
                   error={attachmentsQuery.isError ? errorMessage(attachmentsQuery.error) : null}
+                  nextPageFailed={attachmentsQuery.isFetchNextPageError}
                   hasMore={attachmentsQuery.hasNextPage}
+                  fetching={attachmentsQuery.isFetching}
                   loadingMore={attachmentsQuery.isFetchingNextPage}
                   onLoadMore={() => void attachmentsQuery.fetchNextPage()}
                   onRetry={() => void attachmentsQuery.refetch()}
