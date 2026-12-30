@@ -1172,7 +1172,8 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
       const tasks: HrVyOpsDraftTaskSpec[] = [];
       let glIssueCount = 0;
       let hasMismatch = false;
-      if (pack.glAvailable) {
+      const hasFrozenRun = pack.frozenRunCount > 0;
+      if (pack.glAvailable && hasFrozenRun) {
         // Deduplicate by accountCode across GL accounts (334/338x/3335/141) and BHXH funds (338x).
         const mismatchCodes = new Set<string>();
         const unpostedCodes = new Set<string>();
@@ -1199,10 +1200,10 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         hasMismatch = mismatchCodes.size > 0 || pack.pitTieOut.status === 'mismatch';
         glIssueCount = mismatchCodes.size + unpostedCodes.size + pitExtra;
       }
-      const c12RowIssues = pack.c12.imported
+      const c12RowIssues = hasFrozenRun && pack.c12.imported
         ? pack.c12.missingCount + pack.c12.extraCount + pack.c12.diffCount
         : 0;
-      const c12HasAmountDiff = pack.c12.imported && !money(pack.c12.diffTotal).isZero();
+      const c12HasAmountDiff = hasFrozenRun && pack.c12.imported && !money(pack.c12.diffTotal).isZero();
       // Only add the aggregate amount-diff sentinel when individual C12 discrepancy row counts are all 0.
       const c12Issues = c12RowIssues > 0 ? c12RowIssues : (c12HasAmountDiff ? 1 : 0);
       const reconcileIssues = glIssueCount + c12Issues;
@@ -1266,8 +1267,18 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
           summaryEn: `GL & BHXH reconcile ${pack.month}: GL unavailable, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
         };
       }
-      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
-      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
+      if (pack.frozenRunCount === 0) {
+        return {
+          summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: chưa có bảng lương đã duyệt, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+          summaryEn: `GL & BHXH reconcile ${pack.month}: no approved payroll run yet, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+        };
+      }
+      const glMismatch = new Set(pack.accounts.filter((a) => a.status === 'mismatch').map((a) => a.accountCode)).size;
+      const glUnposted = new Set(
+        pack.accounts
+          .filter((a) => a.status === 'unposted' && !pack.accounts.some((m) => m.accountCode === a.accountCode && m.status === 'mismatch'))
+          .map((a) => a.accountCode),
+      ).size;
       const useFunds = pack.regime === 'tt133' || pack.regime === 'tt99';
       const bhxhMismatch = useFunds ? pack.funds.filter((f) => f.status === 'mismatch').length : 0;
       const bhxhUnposted = useFunds ? pack.funds.filter((f) => f.status === 'unposted').length : 0;

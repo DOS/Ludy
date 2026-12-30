@@ -83158,6 +83158,7 @@ export const vi = {
       bhxhGl: {
         badgesLabel: 'Tóm tắt đối chiếu sổ cái và BHXH C12',
         glUnavailable: 'Chưa có sổ cái GL',
+        noFrozenRun: 'Chưa có bảng lương đã duyệt',
         glBadge: 'GL: {matched} khớp / {mismatch} lệch / {unposted} chưa hạch toán',
         pitBadge: '05/KK-TNCN vs 3335: {status}',
         bhxhBadge: 'Quỹ 338x: {mismatch} lệch / {unposted} chưa hạch toán',

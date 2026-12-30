@@ -395,5 +395,19 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(badges!.textContent).not.toContain('05/KK-TNCN vs 3335');
     expect(badges!.textContent).not.toContain('Quỹ 338x');
     expect(container.textContent).not.toContain('Hỏi Ly');
+
+    // Re-run with glAvailable: true and frozenRunCount: 1 on tt133 -> renders GL, PIT, and 338x badges.
+    mockState.dispatchHandler.mockResolvedValueOnce({
+      ...bhxhResult,
+      pack: { ...bhxhResult.pack, glAvailable: true, frozenRunCount: 1, regime: 'tt133' },
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const liveBadges = container.querySelector('[data-testid="vy-hr-ops-bhxh-gl-badges"]')!;
+    expect(liveBadges.textContent).toContain('05/KK-TNCN vs 3335');
+    expect(liveBadges.textContent).toContain('Quỹ 338x');
+    expect(container.textContent).not.toContain('Hỏi Ly');
   });
 });

@@ -275,13 +275,41 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
                   data-testid="vy-hr-ops-bhxh-gl-badges"
                   className="flex flex-wrap gap-1.5"
                 >
-                  {lastResult.pack.glAvailable ? (
+                  {!lastResult.pack.glAvailable ? (
+                    <Badge variant="warning">{t('bhxhGl.glUnavailable')}</Badge>
+                  ) : lastResult.pack.frozenRunCount === 0 ? (
+                    <Badge variant="secondary">{t('bhxhGl.noFrozenRun')}</Badge>
+                  ) : (
                     <>
                       <Badge variant="outline" className="tabular-nums">
                         {t('bhxhGl.glBadge', {
-                          matched: String(lastResult.pack.accounts.filter((a) => a.status === 'matched').length),
-                          mismatch: String(lastResult.pack.accounts.filter((a) => a.status === 'mismatch').length),
-                          unposted: String(lastResult.pack.accounts.filter((a) => a.status === 'unposted').length),
+                          matched: String(
+                            new Set(
+                              lastResult.pack.accounts
+                                .filter((a) => a.status === 'matched')
+                                .map((a) => a.accountCode),
+                            ).size,
+                          ),
+                          mismatch: String(
+                            new Set(
+                              lastResult.pack.accounts
+                                .filter((a) => a.status === 'mismatch')
+                                .map((a) => a.accountCode),
+                            ).size,
+                          ),
+                          unposted: String(
+                            new Set(
+                              lastResult.pack.accounts
+                                .filter(
+                                  (a) =>
+                                    a.status === 'unposted' &&
+                                    !lastResult.pack.accounts.some(
+                                      (m) => m.accountCode === a.accountCode && m.status === 'mismatch',
+                                    ),
+                                )
+                                .map((a) => a.accountCode),
+                            ).size,
+                          ),
                         })}
                       </Badge>
                       <Badge
@@ -297,15 +325,15 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
                           status: t(`bhxhGl.statuses.${lastResult.pack.pitTieOut.status}`),
                         })}
                       </Badge>
-                      <Badge variant="outline" className="tabular-nums">
-                        {t('bhxhGl.bhxhBadge', {
-                          mismatch: String(lastResult.pack.funds.filter((f) => f.status === 'mismatch').length),
-                          unposted: String(lastResult.pack.funds.filter((f) => f.status === 'unposted').length),
-                        })}
-                      </Badge>
+                      {lastResult.pack.regime === 'tt133' || lastResult.pack.regime === 'tt99' ? (
+                        <Badge variant="outline" className="tabular-nums">
+                          {t('bhxhGl.bhxhBadge', {
+                            mismatch: String(lastResult.pack.funds.filter((f) => f.status === 'mismatch').length),
+                            unposted: String(lastResult.pack.funds.filter((f) => f.status === 'unposted').length),
+                          })}
+                        </Badge>
+                      ) : null}
                     </>
-                  ) : (
-                    <Badge variant="warning">{t('bhxhGl.glUnavailable')}</Badge>
                   )}
                   <Badge variant="outline" className="tabular-nums">
                     {lastResult.pack.c12.imported

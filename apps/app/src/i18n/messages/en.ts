@@ -83152,6 +83152,7 @@ export const en = {
       bhxhGl: {
         badgesLabel: 'GL and BHXH C12 aggregate summary',
         glUnavailable: 'GL ledger unavailable',
+        noFrozenRun: 'No approved payroll run yet',
         glBadge: 'GL: {matched} matched / {mismatch} mismatch / {unposted} unposted',
         pitBadge: '05/KK-TNCN vs 3335: {status}',
         bhxhBadge: '338x funds: {mismatch} mismatch / {unposted} unposted',

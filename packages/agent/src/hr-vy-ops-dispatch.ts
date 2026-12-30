@@ -82,9 +82,9 @@ const ATTENDANCE_RE =
 // for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
 const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
 const BHXH_GL_ACCOUNT_CODE_RE =
-  /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl|doi\s+chieu)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
+  /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
-  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bang\s+)?(?:luong|so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|doi chieu\s+(?:bang\s+)?luong[^.\n]{0,30}(?:so cai|\bgl\b|bhxh|bhyt|bhtn|kpcd|\bc12\b|\b334\b|\b338[2-6x]?\b|\b3335\b|\b141\b)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
