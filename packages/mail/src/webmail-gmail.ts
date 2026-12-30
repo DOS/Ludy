@@ -533,6 +533,7 @@ export class LudyMailGmailConnector {
     const addedIds = new Set<string>();
     const deletedIds = new Set<string>();
     const labelChangedIds = new Set<string>();
+    const removedLabels = new Map<string, Set<string>>();
     const flagUpdatesMap = new Map<string, WebmailFlagUpdate>();
     let latestHistoryId: string | null = parsedCursor?.targetHistoryId ?? null;
     let remainingPageToken: string | undefined;
@@ -609,6 +610,15 @@ export class LudyMailGmailConnector {
               // record the message ID so we fetch authoritative current labelIds via format=minimal below.
               labelChangedIds.add(msgId);
             }
+          }
+          for (const changed of item.labelsRemoved ?? []) {
+            const msgId = changed.message?.id;
+            if (!msgId) continue;
+            const removed = removedLabels.get(msgId) ?? new Set<string>();
+            for (const label of changed.labelIds ?? []) {
+              if (!GMAIL_IGNORED_LABELS.has(label)) removed.add(label);
+            }
+            removedLabels.set(msgId, removed);
           }
         }
         pageToken = histRes.data?.nextPageToken;
@@ -724,6 +734,7 @@ export class LudyMailGmailConnector {
           isFlagged: currentLabels.includes('STARRED'),
           labels: currentLabels.filter((l) => !GMAIL_IGNORED_LABELS.has(l)).slice(0, 50),
           providerFolderIds: this.mapGmailFolders(currentLabels),
+          removedProviderFolderIds: [...(removedLabels.get(msgId) ?? [])].slice(0, 50),
         });
       }
     }

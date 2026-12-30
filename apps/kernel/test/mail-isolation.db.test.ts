@@ -909,7 +909,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
       attachments: [],
     });
-    const sync = (customerLabel: string, messages: ReturnType<typeof mail>[]) =>
+    const sync = (customerLabel: string, messages: ReturnType<typeof mail>[], flagUpdates: Record<string, unknown>[] = []) =>
       worker.execute(
         'mail.sync.apply',
         {
@@ -920,6 +920,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
             { providerFolderId: 'Label_2', name: 'Gấp', kind: 'custom', sortOrder: 101 },
           ],
           messages,
+          flagUpdates,
         },
         { actor: { type: 'system', component: 'mail.sync' }, orgId },
       );
@@ -948,6 +949,14 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync('Khách quen', [mail('a-2', 'labelled', ['INBOX'])]);
     expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
     expect((await list({ folder: 'all_mail' })).get('labelled')!.labels).toEqual(['Khách quen', 'Gấp']);
+
+    // Reading that reply in Gmail keeps them too; taking a label off the first email removes only that one.
+    const update = (id: string, providerFolderIds: string[], removedProviderFolderIds: string[]) =>
+      sync('Khách quen', [], [{ providerMessageId: id, isRead: true, labels: providerFolderIds, providerFolderIds, removedProviderFolderIds }]);
+    await update('a-2', ['INBOX'], []);
+    expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
+    await update('a-1', ['INBOX', 'Label_1'], ['Label_2']);
+    expect(await labelsOf()).toEqual(['Khách quen']);
 
     // Elsewhere a custom folder is a folder, not a label.
     await setProvider('outlook');

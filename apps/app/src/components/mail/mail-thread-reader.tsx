@@ -514,8 +514,8 @@ export function MailThreadReader({
               </Badge>
             )}
             {thread.labels.map((label) => (
-              <Badge key={label} variant="outline">
-                {label}
+              <Badge key={label} variant="outline" className="max-w-full">
+                <span className="truncate">{label}</span>
               </Badge>
             ))}
           </div>
