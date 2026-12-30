@@ -189,7 +189,7 @@ suite('invariant: Wave 42-5 hr.journey.overdue snapshot & PDPL isolation (#14048
     const empUndisclosed = await seedEmp(orgA, entityA1, 'Secret Undisclosed Exit');
     const empErased = await seedEmp(orgA, entityA1, '[erased]', {
       status: 'ended',
-      endedOn: plusDays(-400),
+      endedOn: plusDays(-4000),
       erasedAt: new Date().toISOString(),
     });
     const empA2 = await seedEmp(orgA, entityA2, 'Secret Name A2');

@@ -312,7 +312,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
         legalEntityId: entityA,
         displayName: '[erased]',
         status: 'ended',
-        endedOn: plusDays(-400),
+        endedOn: plusDays(-4000),
         erasedAt: new Date().toISOString(),
         createdBy: owner,
       });

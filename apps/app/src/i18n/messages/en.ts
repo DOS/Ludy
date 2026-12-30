@@ -66636,6 +66636,7 @@ export const en = {
       },
       flow: {
         lifecycle_candidates: 'List non-PII probation and fixed-term contract candidates for Ludy Flows',
+        overdue_journey_candidates: 'List non-PII overdue onboarding and disclosed exit journey candidates for Ludy Flows',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
