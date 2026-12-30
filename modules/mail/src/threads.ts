@@ -1258,6 +1258,38 @@ export const mailThreadMove = defineCommand({
   },
 });
 
+/**
+ * The conversations of a mailbox that were moved to Spam or Trash. As in the mail search (#13965), one deleted email
+ * does not count while the conversation is kept in another folder, Sent and Drafts aside. Read once per query, not once
+ * per file.
+ */
+const threadsInSpamOrTrash = (orgId: string, mailboxId: string): RawBuilder<unknown> => sql`(
+  SELECT tf.thread_id
+  FROM ludy_mail.thread_folder tf
+  JOIN ludy_mail.folder f
+    ON f.org_id = tf.org_id
+   AND f.mailbox_id = tf.mailbox_id
+   AND f.id = tf.folder_id
+  WHERE tf.org_id = ${orgId}::uuid
+    AND tf.mailbox_id = ${mailboxId}::uuid
+    AND f.kind IN ('spam', 'trash')
+    AND NOT EXISTS (
+      SELECT 1
+      FROM ludy_mail.thread_folder kept
+      JOIN ludy_mail.folder kept_folder
+        ON kept_folder.org_id = kept.org_id
+       AND kept_folder.mailbox_id = kept.mailbox_id
+       AND kept_folder.id = kept.folder_id
+      WHERE kept.org_id = tf.org_id
+        AND kept.mailbox_id = tf.mailbox_id
+        AND kept.thread_id = tf.thread_id
+        AND kept_folder.kind NOT IN ('spam', 'trash', 'sent', 'drafts')
+    )
+)`;
+
+/** The date the finder shows on a file, in milliseconds as the cursor holds it. */
+const attachmentListedAt = sql<Date>`pg_catalog.date_trunc('milliseconds', COALESCE(m.sent_at, a.created_at))`;
+
 export const mailAttachmentList = defineQuery({
   name: 'mail.attachment.list',
   input: zMailAttachmentListInput,
@@ -1298,7 +1330,14 @@ export const mailAttachmentList = defineQuery({
           eb('m.draft_visibility', '=', 'shared'),
           eb('m.draft_author_user_id', '=', userId),
         ]),
+      )
+      .where(sql<boolean>`m.thread_id NOT IN ${threadsInSpamOrTrash(ctx.orgId, input.mailboxId)}`);
+
+    if (input.cursor) {
+      query = query.where(
+        sql<boolean>`(${attachmentListedAt}, a.id) < (${new Date(input.cursor.at)}::timestamptz, ${input.cursor.id}::uuid)`,
       );
+    }
 
     if (input.search) {
       const escaped = input.search.replace(/[%_\\]/g, '\\$&');
@@ -1320,7 +1359,8 @@ export const mailAttachmentList = defineQuery({
     }
 
     const rows = await query
-      .orderBy('a.created_at', 'desc')
+      .orderBy(attachmentListedAt, 'desc')
+      .orderBy('a.id', 'desc')
       .limit(input.limit)
       .execute();
 

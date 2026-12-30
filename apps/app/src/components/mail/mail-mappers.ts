@@ -3,6 +3,8 @@
 import type {
   MailAddress as ContractMailAddress,
   MailAiDraftReplyResult,
+  MailAttachmentCursor,
+  MailAttachmentFinderItem,
   MailAttachmentView as ContractMailAttachmentView,
   MailCallerRole,
   MailFolderView as ContractMailFolderView,
@@ -33,6 +35,15 @@ import type {
   MailThreadDetailView,
   MailThreadSummaryView,
 } from './types.ts';
+
+/** Where the attachment finder goes on after a page; a page that is not full is the last one. */
+export function nextAttachmentCursor(
+  page: readonly Pick<MailAttachmentFinderItem, 'id' | 'sentAt' | 'createdAt'>[],
+  pageSize: number,
+): MailAttachmentCursor | undefined {
+  const last = page.at(-1);
+  return last && page.length >= pageSize ? { at: last.sentAt ?? last.createdAt, id: last.id } : undefined;
+}
 
 const VALID_AI_CATEGORIES: ReadonlySet<string> = new Set<MailAiCategory>([
   'customer',

@@ -1255,9 +1255,17 @@ export const zMailAttachmentUploadInput = z.strictObject({
 });
 export type MailAttachmentUploadInput = z.infer<typeof zMailAttachmentUploadInput>;
 
+/** The last file of a page: `at` is its `sentAt`, or its `createdAt` when it has none. */
+export const zMailAttachmentCursor = z.strictObject({
+  at: z.iso.datetime(),
+  id: zId,
+});
+export type MailAttachmentCursor = z.infer<typeof zMailAttachmentCursor>;
+
 export const zMailAttachmentListInput = z.strictObject({
   mailboxId: zId,
   search: z.string().trim().max(200).optional(),
+  cursor: zMailAttachmentCursor.optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });
 export type MailAttachmentListInput = z.infer<typeof zMailAttachmentListInput>;

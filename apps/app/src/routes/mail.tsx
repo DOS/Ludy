@@ -4,11 +4,12 @@
 // mailbox connect/settings/shared-member dialogs, attachment finder/upload/download, 409 DRAFT_CONFLICT recovery,
 // and explicit human R2 Gửi confirmation. 100% functional with AI off; strict Vy-only boundary (DESIGN.md 1.1).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MAIL_RPC_ATTACHMENT_MAX_BYTES,
+  type MailAttachmentCursor,
   type MailAttachmentFinderItem,
   type MailMailboxView,
   type MailMessageView as ContractMailMessageView,
@@ -98,6 +99,7 @@ import {
   mergeComposerFieldChange,
   mergeSavedAttachments,
   mergeThreadPages,
+  nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
@@ -150,6 +152,7 @@ import {
 const MAIL_NAV_PATH = '/$slug/mail' as const;
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const SEARCH_DEBOUNCE_MS = 250;
+const ATTACHMENTS_PAGE_SIZE = 50;
 
 export interface MailRouteSearch {
   mailbox?: string | undefined;
@@ -634,17 +637,21 @@ export function MailPage() {
     [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole],
   );
 
-  const attachmentsQuery = useQuery({
-    ...orpc.mail.attachmentList.queryOptions({
-      input: {
+  const attachmentsQuery = useInfiniteQuery({
+    ...orpc.mail.attachmentList.infiniteOptions({
+      input: (cursor: MailAttachmentCursor | undefined) => ({
         mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000',
         ...(debouncedAttachmentSearch ? { search: debouncedAttachmentSearch } : {}),
-        limit: 50,
-      },
+        ...(cursor ? { cursor } : {}),
+        limit: ATTACHMENTS_PAGE_SIZE,
+      }),
+      initialPageParam: undefined as MailAttachmentCursor | undefined,
+      getNextPageParam: (page) => nextAttachmentCursor(page, ATTACHMENTS_PAGE_SIZE),
     }),
     enabled: Boolean(activeMailboxId) && attachmentsViewActive,
     staleTime: 15_000,
   });
+  const attachmentItems = useMemo(() => attachmentsQuery.data?.pages.flat() ?? [], [attachmentsQuery.data]);
 
   const inboxUnreadByMailbox = useMemo(() => {
     const map = new Map<string, number>();
@@ -940,6 +947,7 @@ export function MailPage() {
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
   }, []);
 
   // Mutations
@@ -4099,8 +4107,13 @@ export function MailPage() {
             readerOverrideSlot={
               attachmentsViewActive ? (
                 <MailAttachmentsPanel
-                  items={attachmentsQuery.data ?? []}
+                  items={attachmentItems}
                   loading={attachmentsQuery.isPending}
+                  error={attachmentsQuery.isError ? errorMessage(attachmentsQuery.error) : null}
+                  hasMore={attachmentsQuery.hasNextPage}
+                  loadingMore={attachmentsQuery.isFetchingNextPage}
+                  onLoadMore={() => void attachmentsQuery.fetchNextPage()}
+                  onRetry={() => void attachmentsQuery.refetch()}
                   downloadingId={downloadingAttachmentId}
                   sendingFinanceId={sendingFinanceAttachmentId}
                   search={attachmentSearch}

@@ -1011,6 +1011,119 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
   });
 
+  it('pages the attachment finder by email date and leaves out Spam and Trash (#14012)', async () => {
+    const owner = await newUser('owner-finder');
+    const peer = await newUser('peer-finder');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Finder Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const mail = (key: string, threadKey: string, folder: string, day: number) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: [`X-${folder}`],
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hóa đơn',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, day, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: ['inbox', 'sent', 'spam', 'trash'].map((kind, i) => ({ providerFolderId: `X-${kind}`, name: `X ${kind}`, kind, sortOrder: 200 + i })),
+        messages: [
+          mail('newest', 'newest', 'inbox', 9),
+          mail('same-1', 'same-1', 'inbox', 5),
+          mail('same-2', 'same-2', 'inbox', 5),
+          mail('oldest', 'oldest', 'inbox', 1),
+          mail('answered', 'answered', 'sent', 3),
+          mail('junk', 'junk', 'spam', 8),
+          mail('deleted', 'deleted', 'trash', 7),
+          // One email of this conversation was deleted; the other is still in the inbox.
+          mail('half-1', 'half', 'inbox', 2),
+          mail('half-2', 'half', 'trash', 2),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      { mailboxId: shared.id, toAddresses: [{ email: 'moi@bimat.test' }], subject: 'Riêng', bodyText: 'Nháp' },
+      { actor: asUser(owner.id), orgId },
+    );
+    // Every file is stored at the same moment, the oldest email last: the order must come from the emails. The
+    // microseconds check that a page break inside one millisecond loses nothing.
+    const sha = sha256Hex(Buffer.from('finder-file'));
+    const threadOf = await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET sent_at = sent_at + interval '400 microseconds' WHERE org_id = $1 AND provider_message_id = 'same-1'`,
+        [orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message_attachment (org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline)
+         SELECT org_id, mailbox_id, id, CASE WHEN status = 'draft' THEN 'draft' ELSE provider_message_id END, 'application/pdf', 256, $2, $3, false
+         FROM ludy_mail.message WHERE org_id = $1 ORDER BY sent_at DESC`,
+        [orgId, sha, mailKey(orgId, sha)],
+      );
+      const r = await c.query<{ id: string; key: string }>(
+        'SELECT id, provider_thread_id AS key FROM ludy_mail.thread WHERE org_id = $1',
+        [orgId],
+      );
+      return new Map(r.rows.map((row) => [row.key, row.id]));
+    });
+
+    const walk = async (userId: string, limit: number) => {
+      const names: string[] = [];
+      let cursor: { at: string; id: string } | undefined;
+      for (let page = 0; page < 20; page += 1) {
+        const items = await api.query<MailAttachmentFinderItem[]>(
+          'mail.attachment.list',
+          { mailboxId: shared.id, limit, ...(cursor ? { cursor } : {}) },
+          { actor: asUser(userId), orgId },
+        );
+        names.push(...items.map((item) => item.filename));
+        const last = items.at(-1);
+        if (!last || items.length < limit) break;
+        cursor = { at: last.sentAt ?? last.createdAt, id: last.id };
+      }
+      return names;
+    };
+
+    const all = await walk(peer.id, 50);
+    expect(all.map((name) => name.replace(/-[12]$/, ''))).toEqual(['newest', 'same', 'same', 'answered', 'half', 'half', 'oldest']);
+    expect(new Set(all).size).toBe(all.length);
+    for (const limit of [1, 2, 3]) expect(await walk(peer.id, limit), `${limit} a page`).toEqual(all);
+
+    // A private draft's file is listed for its author only.
+    expect(draft.threadId).toBeTruthy();
+    expect((await walk(owner.id, 2)).filter((name) => !all.includes(name))).toEqual(['draft']);
+
+    // Deleting a conversation takes its files out, also one kept in Sent; restoring it brings them back.
+    const move = (key: string, targetFolderKind: string) =>
+      api.execute('mail.thread.move', { threadId: threadOf.get(key)!, targetFolderKind }, { actor: asUser(owner.id), orgId });
+    await move('answered', 'trash');
+    await move('newest', 'spam');
+    expect(await walk(peer.id, 2)).toEqual(all.filter((name) => name !== 'answered' && name !== 'newest'));
+    await move('newest', 'inbox');
+    await move('deleted', 'inbox');
+    expect((await walk(peer.id, 2)).slice(0, 2)).toEqual(['newest', 'deleted']);
+  });
+
   it('names the Gmail labels of a thread and never shows their ids (#13992)', async () => {
     const owner = await newUser('owner-labels');
     const { orgId } = await createOrg(api, asUser(owner.id), 'Gmail Labels Org');
