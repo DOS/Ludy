@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// UI & integration tests for Vy Workspace v2 Slice 4 Step 2 (#13588, Refs #13271):
-// - Personal topic channels in Left Vy Sidebar (list, create, rename, archive, thread assign, active highlight, Xem tat ca reset)
-// - Channel filtering across listThreads, new thread creation, vy.activity.list, and vy.outputs.list
+// UI & integration tests for Vy Workspace v2 Slice 4 Outputs Tab (#13588) & simplified Option B sidebar (#13950):
+// - Verifies Kênh việc channel UI and redundant shortcuts are absent from VyLeftSidebar (no channel create/rename/archive/assign UI)
+// - Keeps backend mocks intact while verifying threads load unfiltered and render without channel tags
 // - Right-panel Activity / Outputs segmented switch on 1440px desktop & 375px mobile sheet
 // - Outputs tab rendering attachments & proposal drafts, safe deepLink validation, AI-off support, and zero coworker chatbots
-// - Org-switch state isolation (selectedChannelId & rightPanelTab reset synchronously)
+// - Org-switch state isolation (rightPanelTab resets synchronously)
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -482,11 +482,6 @@ function typeInput(node: FakeDomNode, nextValue: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
-function changeSelect(node: FakeDomNode, nextValue: string): void {
-  valueSetter.call(node, nextValue);
-  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
-}
-
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
@@ -726,42 +721,50 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     };
   }
 
-  it('lists channels with scope badges, filters threads/activity/outputs by channelId, passes channelId on new thread, and resets via Xem tat ca', async () => {
-    const { container } = await mountPage('vi', 1440);
+  it('hides Kênh việc channel UI and removed shortcuts in Option B sidebar and keeps threads unfiltered (#13950)', async () => {
+    const { body, container } = await mountPage('vi', 1440);
+    const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
+    expect(sidebar).not.toBeNull();
 
-    // Both channels render with their scope badges (app + project).
-    const financeChannelBtn = container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)!;
-    const salesChannelBtn = container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_SALES_ID}"]`)!;
-    expect(financeChannelBtn).not.toBeNull();
-    expect(salesChannelBtn).not.toBeNull();
-    expect(financeChannelBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(container.querySelector(`[data-testid="vy-channel-scope-${CHANNEL_FINANCE_ID}"]`)?.textContent).toBe('Kế toán');
-    expect(container.querySelector(`[data-testid="vy-channel-scope-${CHANNEL_SALES_ID}"]`)?.textContent).toBe('Project Alpha');
+    // Option B sidebar shows search, new thread, 2 daily shortcuts (no heading), divider, and recent threads.
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-search"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-new-thread"]')).not.toBeNull();
+    const shortcutsNav = sidebar.querySelector('[data-testid="vy-sidebar-shortcuts"]')!;
+    expect(shortcutsNav.querySelector('p')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-routines"]')).not.toBeNull();
+    expect(sidebar.querySelector('hr')).not.toBeNull();
 
-    // Initially unfiltered: both threads and both activities visible.
+    // Removed shortcuts & all Kênh việc channel UI / dialogs are absent even when backend returns channels.
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-channels"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel-empty"]')).toBeNull();
+    expect(sidebar.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)).toBeNull();
+    expect(sidebar.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_SALES_ID}"]`)).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-active-channel-chip"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-channel-reset-all"]')).toBeNull();
+    expect(sidebar.querySelector(`[data-testid="vy-thread-channel-tag-${THREAD_FINANCE_ID}"]`)).toBeNull();
+    expect(sidebar.querySelector(`[data-testid="vy-sidebar-assign-channel-${THREAD_GENERAL_ID}"]`)).toBeNull();
+    expect(body.querySelector('[data-testid="vy-channel-create-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="vy-channel-edit-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="vy-channel-archive-dialog"]')).toBeNull();
+
+    // Threads & activity load unfiltered without any channelId, and no channel mutations occur.
     expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_FINANCE_ID}"]`)).not.toBeNull();
     expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)).not.toBeNull();
     expect(container.textContent).toContain('Chuan bi hop giao ban');
-
-    // Select Finance channel.
-    await act(async () => {
-      clickNode(financeChannelBtn);
-    });
-    await flushTicks(20);
-
-    expect(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)?.getAttribute('aria-pressed')).toBe('true');
-    expect(state.listThreadsCalls.some((c) => c.channelId === CHANNEL_FINANCE_ID)).toBe(true);
-    expect(state.activityListCalls.some((c) => c?.channelId === CHANNEL_FINANCE_ID)).toBe(true);
-    expect(state.outputsListCalls.some((c) => c?.channelId === CHANNEL_FINANCE_ID)).toBe(true);
-
-    // Filtered thread list shows only the channel's thread; right rail shows active channel banner & scoped activity.
-    expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_FINANCE_ID}"]`)).not.toBeNull();
-    expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)).toBeNull();
-    expect(container.querySelector('[data-testid="vy-rail-channel-banner"]')?.textContent).toContain('Chot so thang');
     expect(container.textContent).toContain('Doi chieu so cai T12');
-    expect(container.textContent).not.toContain('Chuan bi hop giao ban');
+    expect(state.listThreadsCalls.every((c) => c.channelId === undefined)).toBe(true);
+    expect(state.activityListCalls.every((c) => c?.channelId === undefined)).toBe(true);
+    expect(state.outputsListCalls.every((c) => c?.channelId === undefined)).toBe(true);
+    expect(state.channelCreateCalls).toHaveLength(0);
+    expect(state.channelUpdateCalls).toHaveLength(0);
+    expect(state.channelArchiveCalls).toHaveLength(0);
+    expect(state.channelAssignThreadCalls).toHaveLength(0);
 
-    // Starting a new thread while channel is active passes channelId to createThread.
+    // Starting a new thread sends no channelId.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="vy-sidebar-new-thread"]')!);
     });
@@ -782,134 +785,8 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
       });
     });
     await flushTicks(20);
-    expect(state.createThreadCalls.some((c) => c.channelId === CHANNEL_FINANCE_ID)).toBe(true);
-
-    // One-click "Xem tat ca" clears channel filter across threads, activity, and outputs.
-    const resetCallsBefore = {
-      threads: state.listThreadsCalls.length,
-      outputs: state.outputsListCalls.length,
-    };
-    await act(async () => {
-      clickNode(container.querySelector('[data-testid="vy-channel-reset-all"]')!);
-    });
-    await flushTicks(20);
-
-    expect(container.querySelector('[data-testid="vy-channel-reset-all"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(container.querySelector('[data-testid="vy-rail-channel-banner"]')).toBeNull();
-    expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)).not.toBeNull();
-    // Unfiltered activity and outputs are restored cleanly (served from fresh unfiltered cache or refetched).
-    expect(container.textContent).toContain('Chuan bi hop giao ban');
-    expect(container.textContent).toContain('Doi chieu so cai T12');
-    expect(state.outputsListCalls.slice(resetCallsBefore.outputs).some((c) => c?.channelId === undefined)).toBe(true);
-    expect(state.listThreadsCalls.length).toBeGreaterThanOrEqual(resetCallsBefore.threads);
-  });
-
-  it('creates, renames, archives channels and assigns/unassigns a thread to a channel', async () => {
-    const { body, container } = await mountPage('vi', 1440);
-
-    // 1. Create a channel via dialog.
-    await act(async () => {
-      clickNode(container.querySelector('[data-testid="vy-sidebar-create-channel"]')!);
-    });
-    await flushTicks(10);
-    const createDialog = body.querySelector('[data-testid="vy-channel-create-dialog"]')!;
-    expect(createDialog).not.toBeNull();
-    const nameInput = createDialog.querySelector('[data-testid="vy-channel-name-input"]')!;
-    const appSelect = createDialog.querySelector('[data-testid="vy-channel-scope-app-select"]')!;
-    await act(async () => {
-      typeInput(nameInput, 'Tuyen dung Q1');
-      changeSelect(appSelect, 'hr');
-    });
-    await act(async () => {
-      createDialog.querySelector('[data-testid="vy-channel-form"]')!.dispatchEvent({
-        type: 'submit',
-        bubbles: true,
-        cancelable: true,
-      });
-    });
-    await flushTicks(20);
-    expect(state.channelCreateCalls).toHaveLength(1);
-    expect(state.channelCreateCalls[0]).toEqual({
-      name: 'Tuyen dung Q1',
-      scopeApp: 'hr',
-      scopeProjectId: null,
-    });
-    expect(container.textContent).toContain('Tuyen dung Q1');
-
-    // 2. Rename an existing channel.
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-channel-rename-${CHANNEL_FINANCE_ID}"]`)!);
-    });
-    await flushTicks(10);
-    const editDialog = body.querySelector('[data-testid="vy-channel-edit-dialog"]')!;
-    expect(editDialog).not.toBeNull();
-    await act(async () => {
-      typeInput(editDialog.querySelector('[data-testid="vy-channel-name-input"]')!, 'Chot so quy 4');
-    });
-    await act(async () => {
-      editDialog.querySelector('[data-testid="vy-channel-form"]')!.dispatchEvent({
-        type: 'submit',
-        bubbles: true,
-        cancelable: true,
-      });
-    });
-    await flushTicks(20);
-    expect(state.channelUpdateCalls).toHaveLength(1);
-    expect(state.channelUpdateCalls[0]).toMatchObject({
-      channelId: CHANNEL_FINANCE_ID,
-      name: 'Chot so quy 4',
-    });
-
-    // 3. Assign an existing general thread into a channel, then unassign it.
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-sidebar-assign-channel-${THREAD_GENERAL_ID}"]`)!);
-    });
-    await flushTicks(5);
-    const assignSelect = container.querySelector(`[data-testid="vy-thread-channel-select-${THREAD_GENERAL_ID}"]`)!;
-    expect(assignSelect).not.toBeNull();
-    await act(async () => {
-      changeSelect(assignSelect, CHANNEL_SALES_ID);
-    });
-    await flushTicks(15);
-    expect(state.channelAssignThreadCalls[0]).toEqual({
-      threadId: THREAD_GENERAL_ID,
-      channelId: CHANNEL_SALES_ID,
-    });
-
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-sidebar-assign-channel-${THREAD_GENERAL_ID}"]`)!);
-    });
-    await flushTicks(5);
-    const unassignSelect = container.querySelector(`[data-testid="vy-thread-channel-select-${THREAD_GENERAL_ID}"]`)!;
-    expect(unassignSelect).not.toBeNull();
-    await act(async () => {
-      changeSelect(unassignSelect, '');
-    });
-    await flushTicks(15);
-    expect(state.channelAssignThreadCalls[1]).toEqual({
-      threadId: THREAD_GENERAL_ID,
-      channelId: null,
-    });
-
-    // 4. Select Finance channel, then archive it -> clears active channel selection cleanly.
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)!);
-    });
-    await flushTicks(10);
-    expect(container.querySelector('[data-testid="vy-rail-channel-banner"]')).not.toBeNull();
-
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-channel-archive-${CHANNEL_FINANCE_ID}"]`)!);
-    });
-    await flushTicks(10);
-    expect(body.querySelector('[data-testid="vy-channel-archive-dialog"]')).not.toBeNull();
-    await act(async () => {
-      clickNode(body.querySelector('[data-testid="vy-channel-archive-confirm"]')!);
-    });
-    await flushTicks(20);
-    expect(state.channelArchiveCalls).toEqual([{ channelId: CHANNEL_FINANCE_ID }]);
-    expect(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)).toBeNull();
-    expect(container.querySelector('[data-testid="vy-rail-channel-banner"]')).toBeNull();
+    expect(state.createThreadCalls.length).toBeGreaterThanOrEqual(1);
+    expect(state.createThreadCalls.every((c) => !c.channelId)).toBe(true);
   });
 
   it('switches right panel between Activity and Outputs, renders attachments & drafts with safe links, opens proposal drawer, and works with AI off', async () => {
@@ -984,7 +861,7 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     expect(aiOffMount.container.textContent).toContain('hoa-don-ncc.pdf');
   });
 
-  it('supports Activity/Outputs switch inside mobile sheet at 375px with 44px touch targets and resets channel & tab on org switch', async () => {
+  it('supports Activity/Outputs switch inside mobile sheet at 375px with 44px touch targets and resets tab on org switch', async () => {
     const { body, container, rerender } = await mountPage('vi', 375);
 
     // Open right mobile sheet and switch to Outputs tab.
@@ -1001,22 +878,21 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     await flushTicks(15);
     expect(body.querySelector('[data-testid="vy-outputs-tab"]')).not.toBeNull();
 
-    // Switch back to desktop to verify org-switch resets selectedChannelId and rightPanelTab cleanly.
+    // Switch back to desktop to verify org-switch resets rightPanelTab cleanly.
     await domHarness.teardownScopedDom();
     state.qc.clear();
     const desktop = await mountPage('vi', 1440);
     await act(async () => {
-      clickNode(desktop.container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)!);
       clickNode(desktop.container.querySelector('[data-testid="vy-right-panel-tab-outputs"]')!);
     });
     await flushTicks(15);
-    expect(desktop.container.querySelector('[data-testid="vy-outputs-channel-banner"]')).not.toBeNull();
+    expect(desktop.container.querySelector('[data-testid="vy-outputs-tab"]')).not.toBeNull();
 
     // Simulate navigating to another organization (org-beta).
     state.slug = 'org-beta';
     await desktop.rerender();
 
-    // Active channel banner and Outputs tab are reset cleanly with zero cross-org stale state.
+    // Outputs tab is reset cleanly with zero cross-org stale state.
     expect(desktop.container.querySelector('[data-testid="vy-outputs-tab"]')).toBeNull();
     expect(desktop.container.querySelector('[data-testid="vy-rail-channel-banner"]')).toBeNull();
     expect(desktop.container.querySelector('[data-testid="vy-right-panel-tab-activity"]')?.getAttribute('aria-checked')).toBe('true');
@@ -1024,18 +900,11 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     expect(typeof rerender).toBe('function');
   });
 
-  it('clears active channel filter before streaming when replying to a linked thread outside the selected channel', async () => {
+  it('streams reply to a linked thread cleanly without error', async () => {
     state.activityDetailLinkedThreadId = THREAD_GENERAL_ID;
     const { container } = await mountPage('vi', 1440);
 
-    // Select Finance channel (whose thread list only contains THREAD_FINANCE_ID, not THREAD_GENERAL_ID).
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)!);
-    });
-    await flushTicks(20);
-    expect(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)?.getAttribute('aria-pressed')).toBe('true');
-
-    // Open the Finance-scoped activity item whose linkedThreadId is THREAD_GENERAL_ID (outside the channel).
+    // Open the activity item whose linkedThreadId is THREAD_GENERAL_ID.
     const taskBtn = container.querySelector(`[data-vy-rail-item-id="task:${CHANNEL_FINANCE_ID}:1"]`)!;
     expect(taskBtn).not.toBeNull();
     await act(async () => {
@@ -1059,14 +928,13 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     });
     await flushTicks(25);
 
-    // Channel filter cleared cleanly before streaming, stream completed without abort, and no error shown.
+    // Stream completed without abort, and no error shown.
     expect(state.streamMessageCalls).toHaveLength(1);
     expect(state.streamMessageCalls[0]).toMatchObject({
       threadId: THREAD_GENERAL_ID,
       aborted: false,
     });
     expect(container.querySelector('[data-testid="vy-activity-reply-error"]')).toBeNull();
-    expect(container.querySelector('[data-testid="vy-channel-reset-all"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)?.getAttribute('aria-current')).toBe('true');
   });
 
@@ -1096,47 +964,5 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     await flushTicks(25);
     expect(state.streamMessageCalls).toHaveLength(1);
     expect(state.streamMessageCalls[0]).toMatchObject({ threadId: THREAD_GENERAL_ID, aborted: false });
-  });
-
-  it('omits unchanged scopeProjectId when renaming a channel whose linked project is not in projects.list', async () => {
-    const HIDDEN_PROJECT_ID = '01950000-0000-7000-8000-00000000p999';
-    state.channels = [
-      {
-        id: CHANNEL_SALES_ID,
-        name: 'Du an cu',
-        scopeApp: null,
-        scopeProjectId: HIDDEN_PROJECT_ID,
-        archivedAt: null,
-        threadCount: 0,
-        createdAt: '2026-12-28T09:00:00Z',
-        updatedAt: '2026-12-28T09:00:00Z',
-      },
-    ];
-    const { body, container } = await mountPage('vi', 1440);
-
-    await act(async () => {
-      clickNode(container.querySelector(`[data-testid="vy-channel-rename-${CHANNEL_SALES_ID}"]`)!);
-    });
-    await flushTicks(10);
-    const editDialog = body.querySelector('[data-testid="vy-channel-edit-dialog"]')!;
-    expect(editDialog).not.toBeNull();
-    await act(async () => {
-      typeInput(editDialog.querySelector('[data-testid="vy-channel-name-input"]')!, 'Du an doi ten');
-    });
-    await act(async () => {
-      editDialog.querySelector('[data-testid="vy-channel-form"]')!.dispatchEvent({
-        type: 'submit',
-        bubbles: true,
-        cancelable: true,
-      });
-    });
-    await flushTicks(15);
-
-    expect(state.channelUpdateCalls).toHaveLength(1);
-    expect(state.channelUpdateCalls[0]).toEqual({
-      channelId: CHANNEL_SALES_ID,
-      name: 'Du an doi ten',
-    });
-    expect('scopeProjectId' in (state.channelUpdateCalls[0] as Record<string, unknown>)).toBe(false);
   });
 });
