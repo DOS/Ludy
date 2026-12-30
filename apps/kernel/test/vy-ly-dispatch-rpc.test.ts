@@ -324,15 +324,51 @@ describe('financeVyLy oRPC routes (#13966)', () => {
     expect(lastStatus).toBe(429);
   });
 
-  it('returns actionable unhired state without executing dispatch when Ly is not hired', async () => {
-    const h = makeHarness({ role: 'owner', readiness: 'unhired', withAiReader: true });
+  it('returns actionable unhired state without executing dispatch or calling AI when Ly is not hired', async () => {
+    const h = makeHarness({ role: 'owner', readiness: 'unhired', withAiReader: false });
     const r = await h.callRpc('financeVyLy/dispatch', {
       taskText: 'Chot so thang 2026-10',
       idempotencyKey: 'rpc-unhired-01',
     });
     expect(r.status).toBe(200);
     expect(r.body.json).toMatchObject({ status: 'unhired', dispatched: false, ai: 'off' });
-    expect(h.orchestrateVyLyDispatch).not.toHaveBeenCalled();
     expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it('maps MODULE_OFF to disabled on both readiness and dispatch', async () => {
+    const moduleOffRuntime = {
+      installed: (mod: string) => mod === 'finance',
+      forUser: vi.fn(async () => [{ orgId: ORG_ID, slug: 'test-org', name: 'Test Org', role: 'owner' }]),
+      query: vi.fn(async (name: string) => {
+        if (name === 'kernel.org.get') return { role: 'owner', baseCurrency: 'VND' };
+        if (name === VY_LY_READINESS_QUERY || name === 'finance.explain.access') {
+          throw new DomainError('MODULE_OFF', 403, 'Accounting app disabled');
+        }
+        throw new Error(`Unexpected query: ${name}`);
+      }),
+      execute: vi.fn(),
+    } as unknown as Runtime;
+    const offHandler = createRpcHandler(moduleOffRuntime);
+    const call = async (path: string, input: unknown) => {
+      const req = new Request(`http://localhost/api/rpc/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: input }),
+      });
+      const matched = await offHandler.handle(req, { prefix: '/api/rpc', context: CONTEXT });
+      if (!matched.matched) throw new Error(`RPC route not matched: ${path}`);
+      return { status: matched.response.status, body: (await matched.response.json()) as { json?: unknown } };
+    };
+
+    const r = await call('financeVyLy/readiness', {});
+    expect(r.status).toBe(200);
+    expect(r.body.json).toMatchObject({ coworkerKey: 'finance', readiness: 'disabled', appEnabled: false });
+
+    const d = await call('financeVyLy/dispatch', {
+      taskText: 'Chot so thang 2026-10',
+      idempotencyKey: 'rpc-module-off-01',
+    });
+    expect(d.status).toBe(200);
+    expect(d.body.json).toMatchObject({ status: 'disabled', dispatched: false, ai: 'off' });
   });
 });

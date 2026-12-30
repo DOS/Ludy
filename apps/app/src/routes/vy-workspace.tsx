@@ -911,11 +911,11 @@ export function VyWorkspacePage() {
 
   const canCreateTask = Boolean(orgId) && roleHere !== 'viewer';
   const canDecideExternalMcp = roleHere === 'owner' || roleHere === 'admin';
+  const isLyAdminOrOwner =
+    canDecideExternalMcp || orgDetailRole === 'owner' || orgDetailRole === 'admin';
   const canDispatchLy =
     Boolean(orgId) &&
-    (canDecideExternalMcp ||
-      orgDetailRole === 'owner' ||
-      orgDetailRole === 'admin' ||
+    (isLyAdminOrOwner ||
       Boolean(orgDetail.data?.permissions?.includes('finance.vat.file')));
   const orgBookCurrency = orgDetail.data?.baseCurrency ?? 'VND';
   const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
@@ -1208,6 +1208,7 @@ export function VyWorkspacePage() {
         gmName={coworkers.gm}
         financeName={coworkers.finance}
         canManageCoworkers={canDecideExternalMcp}
+        isAdminOrOwner={isLyAdminOrOwner}
       />
     ) : null;
 

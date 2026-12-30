@@ -59,6 +59,7 @@ function renderPanel(
   opts: {
     defaultOpen?: boolean;
     canManageCoworkers?: boolean;
+    isAdminOrOwner?: boolean;
     readiness?: VyLyReadinessResult;
   } = {},
 ): string {
@@ -79,6 +80,7 @@ function renderPanel(
             gmName="Vy"
             financeName="Ly"
             canManageCoworkers={opts.canManageCoworkers ?? true}
+            isAdminOrOwner={opts.isAdminOrOwner}
             defaultOpen={opts.defaultOpen}
           />
         </I18nProvider>
@@ -161,5 +163,17 @@ describe('VyLyDispatchPanel (#13966)', () => {
     });
     expect(unhiredNonAdmin).toContain('data-testid="vy-ly-dispatch-disabled"');
     expect(unhiredNonAdmin).not.toContain('/$slug/agents');
+  });
+
+  it('limits non-admin finance.vat.file members to month_end_close_pack only', () => {
+    const html = renderPanel('vi', {
+      defaultOpen: true,
+      canManageCoworkers: false,
+      isAdminOrOwner: false,
+      readiness: ACTIVE_READINESS,
+    });
+    expect(html).toContain('value="month_end_close_pack"');
+    expect(html).not.toContain('value="ar_reminder_drafts"');
+    expect(html).not.toContain('value="ap_payout_batch_draft"');
   });
 });

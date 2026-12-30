@@ -35,6 +35,7 @@ export interface VyLyDispatchPanelProps {
   gmName: string;
   financeName: string;
   canManageCoworkers: boolean;
+  isAdminOrOwner?: boolean | undefined;
   defaultOpen?: boolean | undefined;
 }
 
@@ -68,6 +69,7 @@ export function VyLyDispatchPanel({
   gmName,
   financeName,
   canManageCoworkers,
+  isAdminOrOwner = true,
   defaultOpen = false,
 }: VyLyDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.lyDispatch');
@@ -116,12 +118,18 @@ export function VyLyDispatchPanel({
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
   const effectiveEntityId = legalEntityId || (entities.length > 1 ? defaultEntityId : '');
 
+  const availableKinds: readonly VyLyDispatchKind[] = isAdminOrOwner
+    ? VY_LY_DISPATCH_KINDS
+    : ['month_end_close_pack'];
+
   const dispatchMutation = useMutation(
     orpc.financeVyLy.dispatch.mutationOptions({
       onSuccess: (res) => {
         setOutcome(res);
         setValidationError(null);
-        if (res.status === 'prepared') {
+        if (res.status === 'empty') {
+          setIntentKey(createIdempotencyKey());
+        } else if (res.status === 'prepared') {
           void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
@@ -449,7 +457,7 @@ export function VyLyDispatchPanel({
                       data-testid="vy-ly-dispatch-kind"
                       className={cn('w-full min-w-0 text-xs', PHONE_TARGET)}
                     >
-                      {VY_LY_DISPATCH_KINDS.map((kind) => (
+                      {availableKinds.map((kind) => (
                         <NativeSelectOption key={kind} value={kind}>
                           {t(`packs.${kind}`)}
                         </NativeSelectOption>

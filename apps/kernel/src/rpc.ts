@@ -13435,7 +13435,7 @@ export function createRpcHandler(
     },
     financeVyLy: {
       readiness: os.financeVyLy.readiness.handler(({ context }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const rl = vyLyReadinessPerUser.take(`${orgId}:${actor.userId}`);
           if (!rl.allowed) {
             throw new DomainError(
@@ -13445,7 +13445,29 @@ export function createRpcHandler(
               { retryAfterSeconds: rl.retryAfterSeconds },
             );
           }
-          return runtime.query<VyLyReadinessResult>(VY_LY_READINESS_QUERY, {}, { actor, orgId });
+          try {
+            return await runtime.query<VyLyReadinessResult>(
+              VY_LY_READINESS_QUERY,
+              {},
+              { actor, orgId },
+            );
+          } catch (err: unknown) {
+            if ((err as { code?: unknown } | null)?.code === 'MODULE_OFF') {
+              return {
+                coworkerKey: 'finance',
+                readiness: 'disabled',
+                appEnabled: false,
+                billingEntitled: false,
+                killSwitched: false,
+                actionHintVi:
+                  'Ứng dụng Kế toán hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.',
+                actionHintEn:
+                  'The Accounting app is currently disabled for this organization. An admin can re-enable it in Settings -> Apps.',
+                readTools: [],
+              };
+            }
+            throw err;
+          }
         }),
       ),
       dispatchLookup: os.financeVyLy.dispatchLookup.handler(({ context, input }) =>
@@ -13481,11 +13503,27 @@ export function createRpcHandler(
             );
           }
           const targetEntityId = input.legalEntityId ?? input.explicitRequest?.legalEntityId;
-          await runtime.query(
-            'finance.explain.access',
-            targetEntityId === undefined ? {} : { legalEntityId: targetEntityId },
-            { actor, orgId },
-          );
+          try {
+            await runtime.query(
+              'finance.explain.access',
+              targetEntityId === undefined ? {} : { legalEntityId: targetEntityId },
+              { actor, orgId },
+            );
+          } catch (err: unknown) {
+            if ((err as { code?: unknown } | null)?.code === 'MODULE_OFF') {
+              return {
+                status: 'disabled',
+                dispatched: false,
+                ai: 'off',
+                actionHintVi:
+                  'Ứng dụng Kế toán hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.',
+                actionHintEn:
+                  'The Accounting app is currently disabled for this organization. An admin can re-enable it in Settings -> Apps.',
+                readResults: [],
+              };
+            }
+            throw err;
+          }
           const ticket = vyLyDispatchBudget.take(orgId, actor.userId);
           if (!ticket.allowed) {
             throw new DomainError(
