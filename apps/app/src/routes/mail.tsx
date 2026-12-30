@@ -562,14 +562,14 @@ export function MailPage() {
 
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
-    // Opening marks an email read, so typing never opens the first result of a search over the whole mailbox.
-    if (searchesMailbox && !search.thread) return null;
+    // Opening marks an email read, so typing never opens the first result of a search.
+    if (searchScope !== null && !search.thread) return null;
     return resolveActiveThreadId({
       requestedThreadId: search.thread,
       threads: mergedContractThreads,
       quickFilter: effectiveQuickFilter,
     });
-  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread, searchesMailbox]);
+  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread, searchScope]);
   activeThreadIdRef.current = activeThreadId;
 
   const keepOpenedThread = useCallback(
