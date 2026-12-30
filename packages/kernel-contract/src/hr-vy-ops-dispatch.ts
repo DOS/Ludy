@@ -29,6 +29,7 @@ export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
 export const HR_VY_OPS_ALERT_KINDS = [
   'probation_day_30_checkin',
   'probation_end_7d_warning',
+  'probation_ending',
   'probation_overdue',
   'contract_expired',
   'contract_expiring',

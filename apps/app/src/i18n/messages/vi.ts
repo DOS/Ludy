@@ -83116,6 +83116,7 @@ export const vi = {
       alertKinds: {
         probation_day_30_checkin: 'Check-in thử việc ngày 30',
         probation_end_7d_warning: 'Sắp hết thử việc',
+        probation_ending: 'Thử việc đến hạn trong kỳ',
         probation_overdue: 'Thử việc quá hạn',
         contract_expired: 'HĐ hết hạn',
         contract_expiring: 'HĐ sắp hết hạn',

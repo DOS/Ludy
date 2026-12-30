@@ -29,6 +29,7 @@ import {
 } from './injection-guards.ts';
 import {
   AiBudgetExhaustedError,
+  AiMeterMissingError,
   EMPTY_TOOLSET_HASH,
   hashPrompt,
   metered,
@@ -169,11 +170,69 @@ export function sanitizeHrVyOpsTaskText(raw: string): string {
   return plainLine(restored, HR_VY_OPS_PLAN_TASK_MAX_CHARS);
 }
 
-function extractMonthFromText(text: string): string | null {
+const EN_MONTH_NAMES: Readonly<Record<string, number>> = {
+  january: 1, jan: 1,
+  february: 2, feb: 2,
+  march: 3, mar: 3,
+  april: 4, apr: 4,
+  may: 5,
+  june: 6, jun: 6,
+  july: 7, jul: 7,
+  august: 8, aug: 8,
+  september: 9, sep: 9, sept: 9,
+  october: 10, oct: 10,
+  november: 11, nov: 11,
+  december: 12, dec: 12,
+};
+
+function formatYm(year: number, month1Based: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month1Based).padStart(2, '0')}`;
+}
+
+function shiftMonth(ym: string, deltaMonths: number): string {
+  const [yStr, mStr] = ym.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m)) return ym;
+  const total = y * 12 + (m - 1) + deltaMonths;
+  return formatYm(Math.floor(total / 12), (total % 12) + 1);
+}
+
+function resolveRelativeMonth(monthNum: number, explicitYear: number | null, todayIso: string): string {
+  const [curYearStr, curMonthStr] = todayIso.split('-');
+  const curYear = Number(curYearStr);
+  const curMonth = Number(curMonthStr);
+  if (explicitYear !== null) return formatYm(explicitYear, monthNum);
+  // Bare month name/number (e.g. "tháng 11" in January) refers to the most recent matching month.
+  const year = monthNum > curMonth ? curYear - 1 : curYear;
+  return formatYm(year, monthNum);
+}
+
+function extractMonthFromText(text: string, todayIso: string): string | null {
+  const curYm = todayIso.slice(0, 7);
+  if (/(?:\bthang\s+truoc\b|\blast\s+month\b)/.test(text)) {
+    return shiftMonth(curYm, -1);
+  }
+  if (/(?:\bthang\s+nay\b|\bthis\s+month\b)/.test(text)) {
+    return curYm;
+  }
   const ym = text.match(/\b((?:19|20)\d{2})-(0[1-9]|1[0-2])\b/);
   if (ym) return `${ym[1]}-${ym[2]}`;
   const mmyyyy = text.match(/\b(0?[1-9]|1[0-2])\/((?:19|20)\d{2})\b/);
   if (mmyyyy) return `${mmyyyy[2]}-${mmyyyy[1]!.padStart(2, '0')}`;
+  const viMonth = text.match(/\bthang\s*(1[0-2]|0?[1-9])(?:\s*(?:\/|-|nam)\s*((?:19|20)\d{2}))?\b/);
+  if (viMonth) {
+    return resolveRelativeMonth(Number(viMonth[1]), viMonth[2] ? Number(viMonth[2]) : null, todayIso);
+  }
+  const enMonth = text.match(
+    /\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+((?:19|20)\d{2}))?/,
+  );
+  if (enMonth) {
+    const mNum = EN_MONTH_NAMES[enMonth[1]!];
+    if (mNum !== undefined) {
+      return resolveRelativeMonth(mNum, enMonth[2] ? Number(enMonth[2]) : null, todayIso);
+    }
+  }
   return null;
 }
 
@@ -186,7 +245,7 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
-function extractSignals(rawTaskText: string): ExtractedSignals {
+function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals {
   const text = normalizeTextForMatch(sanitizeHrVyOpsTaskText(rawTaskText));
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
   if (PAYROLL_RE.test(text)) matchedTopics.push('payroll_close_readiness_pack');
@@ -201,7 +260,7 @@ function extractSignals(rawTaskText: string): ExtractedSignals {
 
   return {
     matchedTopics,
-    month: extractMonthFromText(text),
+    month: extractMonthFromText(text, todayIso),
     horizonDays: extractHorizonDays(text),
     journeyFilter,
   };
@@ -262,7 +321,7 @@ function isUnsafeRationale(
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
 ): HrVyOpsPlanResponse['plan'] {
-  const signals = extractSignals(facts.taskText);
+  const signals = extractSignals(facts.taskText, facts.todayIso);
   const isEn = facts.language === 'en';
 
   if (signals.matchedTopics.length === 0) {
@@ -346,7 +405,7 @@ export function deterministicHrVyOpsPlanFallback(
  */
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
-  const signals = extractSignals(facts.taskText);
+  const signals = extractSignals(facts.taskText, facts.todayIso);
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -440,7 +499,7 @@ export async function planHrVyOpsDispatch(
   }
 
   // If deterministic extraction found zero or conflicting topics, avoid sending ambiguous free text to AI.
-  const signals = extractSignals(facts.taskText);
+  const signals = extractSignals(facts.taskText, facts.todayIso);
   if (signals.matchedTopics.length !== 1) {
     return {
       ai: 'off',
@@ -520,6 +579,9 @@ export async function planHrVyOpsDispatch(
       tainted: false,
     };
   } catch (error: unknown) {
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
     if (error instanceof AiBudgetExhaustedError) {
       return {
         ai: 'budget',

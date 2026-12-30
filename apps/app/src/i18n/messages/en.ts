@@ -83110,6 +83110,7 @@ export const en = {
       alertKinds: {
         probation_day_30_checkin: 'Day 30 probation check-in',
         probation_end_7d_warning: 'Probation ending soon',
+        probation_ending: 'Probation ending in horizon',
         probation_overdue: 'Probation overdue',
         contract_expired: 'Contract expired',
         contract_expiring: 'Contract expiring',

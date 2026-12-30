@@ -9,6 +9,7 @@ import {
   AI_FEATURES,
   AI_FEATURE_KEYS,
   AiBudgetExhaustedError,
+  AiMeterMissingError,
   buildHrVyOpsDispatchPlanPrompt,
   deterministicHrVyOpsPlanFallback,
   planHrVyOpsDispatch,
@@ -96,6 +97,32 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         language: 'en',
       }).kind,
     ).toBeNull();
+  });
+
+  it('extracts Vietnamese and English relative/named months relative to todayIso', () => {
+    const decFacts = { ...FACTS, todayIso: '2026-12-15', defaultMonth: '2026-12' };
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng 11' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng trước' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng này' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close November', language: 'en' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close last month', language: 'en' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close this month', language: 'en' }).month).toBe('2026-12');
+    const janFacts = { ...FACTS, todayIso: '2027-01-10', defaultMonth: '2027-01' };
+    expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Chốt lương tháng 12' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Payroll close last month', language: 'en' }).month).toBe('2026-12');
+  });
+
+  it('rethrows AiMeterMissingError instead of masking wiring faults as fallback', async () => {
+    await expect(
+      planHrVyOpsDispatch(
+        {
+          generator: async () => {
+            throw new Error('should not call model without scope');
+          },
+        },
+        FACTS,
+      ),
+    ).rejects.toBeInstanceOf(AiMeterMissingError);
   });
 
   it('rejects autonomous approve/terminate/send claims (incl. underscore), ungrounded numbers, HTML, links, and em dashes', () => {

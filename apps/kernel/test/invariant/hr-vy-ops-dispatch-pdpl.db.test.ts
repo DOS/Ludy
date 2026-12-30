@@ -273,12 +273,14 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
         `INSERT INTO ludy_hr.payroll_employment (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_wage, probation_end_on, contract_end_on, created_by)
          VALUES
            ($1, $2, $3, $4, $5, 'fixed_term', 'I', $6, $7, $8, $9, $10),
+           ($1, $19, $3, $4, $20, 'fixed_term', 'I', $6, $7, $8, $9, $10),
            ($1, $11, $12, $13, $5, 'fixed_term', 'I', 45000000, NULL, NULL, $9, $10),
            ($14, $15, $16, $17, $5, 'fixed_term', 'I', 55000000, NULL, $8, NULL, $18)`,
         [
           orgA, randomUUID(), entityA1, empActiveA1, yesterday, privateSalaryA, privateProbationWageA, in5Days, in20Days, users.ownerA,
           randomUUID(), entityA2, empActiveA2,
           orgB, randomUUID(), entityB1, empActiveB1, users.ownerB,
+          randomUUID(), vnToday,
         ],
       );
 
@@ -449,10 +451,11 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
     );
     const payrollPack = await runtime.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'payroll_close_readiness_pack', legalEntityId: entityA1, month: vnMonth },
+      { kind: 'payroll_close_readiness_pack', month: vnMonth },
       { actor: owner, orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(payrollPack.pack.kind).toBe('payroll_close_readiness_pack');
+    expect(payrollPack.legalEntityId).toBe(entityA1);
     if (payrollPack.pack.kind === 'payroll_close_readiness_pack') {
       expect(payrollPack.pack.variance.hasRun).toBe(true);
     }
@@ -472,7 +475,10 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
     if (probPack.pack.kind === 'probation_contract_renewal_pack') {
       expect(probPack.pack.horizonDays).toBe(90);
       expect(probPack.pack.counts.contractExpiringCount).toBe(2);
+      // Mid-term amendment row sharing the same contract_end_on must NOT trigger Art. 20 conversion.
+      expect(probPack.pack.counts.art20MustConvertCount).toBe(0);
       expect(probPack.pack.alerts.every((a) => /^E\d+$/.test(a.alias))).toBe(true);
+      expect(probPack.pack.alerts.every((a) => a.mustConvertToIndefinite === false)).toBe(true);
     }
     expect(probPack.stagedTaskIds).toHaveLength(1);
     assertNoPdplLeak(probPack);
