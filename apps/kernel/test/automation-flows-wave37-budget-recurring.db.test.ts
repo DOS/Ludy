@@ -827,5 +827,99 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
       c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [twoOrg, twoProposalId]),
     );
     expect(twoPosted.rows[0]?.n).toBe(1);
+
+    // Custom flow step omitting templateId/month must STILL resolve the triggering template from automation_flow_run,
+    // add its editors to proposal.authors, link recurring_expense_generation, and enforce SoD.
+    const customTpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: sodEntity,
+        label: 'Dịch vụ chữ ký số',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '2100000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: sodOrg, actor: asUser(adminA) },
+    );
+    const customFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Custom recurring voucher without templateId',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.recurring_expense.due',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        legalEntityId: sodEntity,
+        steps: [
+          {
+            id: 's1',
+            kind: 'action',
+            actionType: 'finance.voucher.record',
+            config: {
+              payload: {
+                type: '{{trigger.recurring.voucherType}}',
+                date: '{{trigger.recurring.voucherDate}}',
+                cashAccount: '{{trigger.recurring.cashAccount}}',
+                description: '{{trigger.recurring.description}}',
+                lines: [{ account: '{{trigger.recurring.expenseAccount}}', amount: '{{trigger.recurring.amount}}' }],
+              },
+            },
+          },
+        ],
+      },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: customFlow.id },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    const customSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: customFlow.id, limit: 10 },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    const customCand = customSweep.candidates.find((c) => c.idempotencyKey.includes(customTpl.id.replace(/-/g, '').toLowerCase()));
+    expect(customCand).toBeDefined();
+    const customDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: customFlow.id,
+        triggerEventId: customCand!.triggerEventId,
+        triggerEventType: customCand!.triggerEventType,
+        idempotencyKey: customCand!.idempotencyKey,
+        rawPayload: customCand!.rawPayload,
+      },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    expect(customDispatch.status).toBe('waiting_approval');
+    const customProposalId = customDispatch.proposalsEnqueued[0]!;
+    const customAuthors = await admin(async (c) => {
+      const r = await c.query<{ authors: Array<{ type: string; id?: string }>; template_id: string | null }>(
+        `SELECT p.authors, g.template_id
+           FROM ludy_kernel.proposal p
+           JOIN ludy_finance.recurring_expense_generation g ON g.org_id = p.org_id AND g.proposal_id = p.id
+          WHERE p.org_id = $1 AND p.id = $2`,
+        [sodOrg, customProposalId],
+      );
+      return {
+        userAuthors: (r.rows[0]?.authors ?? []).filter((a) => a.type === 'user' && a.id).map((a) => a.id as string),
+        templateId: r.rows[0]?.template_id ?? null,
+      };
+    });
+    expect(customAuthors.templateId).toBe(customTpl.id);
+    expect(customAuthors.userAuthors).toContain(adminA);
+    expect(customAuthors.userAuthors).toContain(owner);
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: customProposalId, revision: 1 },
+        { orgId: sodOrg, actor: asUser(adminA), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
   });
 });

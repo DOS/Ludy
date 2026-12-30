@@ -5333,7 +5333,7 @@ export interface FinanceRecurringExpenseTemplateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   cost_object_kind: string | null;
   cost_object_code: string | null;
-  editor_user_ids: Generated<string[]>;
+  editor_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_finance.recurring_invoice_generation */

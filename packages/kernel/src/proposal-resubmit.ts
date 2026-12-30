@@ -202,7 +202,7 @@ export const resubmitProposal = defineCommand({
       old.command === 'finance.voucher.record'
         ? await ctx.trx
             .selectFrom('ludy_finance.recurring_expense_generation')
-            .select(['legal_entity_id', 'template_id', 'period_ym', 'template_editor_ids'])
+            .select(['legal_entity_id', 'template_id', 'period_ym'])
             .where('org_id', '=', ctx.orgId)
             .where('proposal_id', '=', old.id)
             .executeTakeFirst()
@@ -319,7 +319,6 @@ export const resubmitProposal = defineCommand({
           template_id: recurringGen.template_id,
           period_ym: recurringGen.period_ym,
           proposal_id: created.id,
-          template_editor_ids: recurringGen.template_editor_ids ?? [],
           created_by: ctx.actor.userId,
         })
         .execute();

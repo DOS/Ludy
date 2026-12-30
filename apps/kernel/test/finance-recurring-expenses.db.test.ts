@@ -19,7 +19,7 @@ import type {
   FinanceRecurringExpenseTemplateSaved,
   FinanceRecurringExpenseTemplatesList,
 } from '@ludy/kernel-contract';
-import { Runtime, mintContextToken } from '@ludy/kernel-runtime';
+import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -333,16 +333,16 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     const saasProposalId = proposalOf(saas.id);
     const inFlightProposalId = proposalOf(inFlight.id);
 
-    // 1. Approve rent proposal -> DB status becomes 'executed' and posts voucher + journal entry.
+    // 1. Approve rent proposal as independent approver (o.adminUser, since o.owner created the template and o.member generated the draft).
     const rentDetail = await rt.query<{ revision: number }>(
       'kernel.inbox.get',
       { id: rentProposalId },
-      { actor: asUser(o.owner), orgId: o.orgId },
+      { actor: asUser(o.adminUser), orgId: o.orgId },
     );
     await rt.execute(
       'kernel.proposal.approve',
       { id: rentProposalId, revision: rentDetail.revision },
-      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
 
     // 2. Reject internet proposal via kernel command -> DB status becomes 'rejected'.
@@ -413,16 +413,16 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     expect(afterById.get(saas.id)?.generationStatus).toBe('pending_approval');
     expect(afterById.get(saas.id)?.proposalId).toBe(newSaasProposalId);
 
-    // Approving the regenerated internet draft posts it and blocks any subsequent regeneration.
+    // Approving the regenerated internet draft as independent approver (o.adminUser) posts it and blocks any subsequent regeneration.
     const internetDetail = await rt.query<{ revision: number }>(
       'kernel.inbox.get',
       { id: newInternetProposalId },
-      { actor: asUser(o.owner), orgId: o.orgId },
+      { actor: asUser(o.adminUser), orgId: o.orgId },
     );
     await rt.execute(
       'kernel.proposal.approve',
       { id: newInternetProposalId, revision: internetDetail.revision },
-      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
 
     const afterApproveRetry = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
@@ -541,17 +541,17 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
       ),
     ).rejects.toMatchObject({ code: 'PROPOSAL_SUPERSEDED', status: 409 });
 
-    // Approving both active proposals posts exactly 2 vouchers total.
+    // Approving both active proposals as independent approver (o.adminUser) posts exactly 2 vouchers total.
     for (const proposalId of [resubmitted.proposalId, regeneratedProposalId]) {
       const d = await rt.query<{ revision: number }>(
         'kernel.inbox.get',
         { id: proposalId },
-        { actor: asUser(o.owner), orgId: o.orgId },
+        { actor: asUser(o.adminUser), orgId: o.orgId },
       );
       await rt.execute(
         'kernel.proposal.approve',
         { id: proposalId, revision: d.revision },
-        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
       );
     }
 
@@ -1061,33 +1061,26 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     );
     expect(await readEditors(created.id)).toEqual([o.owner, o.adminUser]);
 
-    // Raw SQL attempt under ludy_app to wipe editor_user_ids while raising amount must preserve existing editors and append the caller.
+    // Verify cumulative editors survive repeat edits by different admins (direct SQL tampering checks live in test/invariant/recurring-template-editors.db.test.ts).
     const adminC = await identity('admin-c');
     await admin((c) =>
       c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [o.orgId, adminC]),
     );
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
-        userId: adminC,
-        orgId: o.orgId,
-        sessionId: null,
-        aal: 'aal2',
-        mfaAt: Math.floor(Date.now() / 1000),
-      });
-      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [o.orgId, token]);
-      await client.query(
-        `UPDATE ludy_finance.recurring_expense_template SET amount = 9999000, editor_user_ids = '{}'::uuid[] WHERE org_id = $1 AND id = $2`,
-        [o.orgId, created.id],
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: created.id,
+        legalEntityId: o.entity,
+        label: 'Thuê máy chủ production v4',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4200000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(adminC), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
     expect(await readEditors(created.id)).toEqual([o.owner, o.adminUser, adminC]);
 
     // Backfill case: a separate template created via adminUser with a member generating the draft.
@@ -1193,6 +1186,7 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
       },
       { actor: asUser(acctOrg.owner), orgId: acctOrg.orgId, idempotencyKey: randomUUID() },
     );
+    // Admin SQL seeds chief into editor_user_ids because chief holds member role and cannot call recurring_expense_template.set directly.
     await admin((c) =>
       c.query(
         `UPDATE ludy_finance.recurring_expense_template SET editor_user_ids = ARRAY[$3::uuid] WHERE org_id = $1 AND id = $2`,
@@ -1278,5 +1272,76 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
       c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [twoOrg.orgId, twoGen.created[0]!.proposalId]),
     );
     expect(twoVoucher.rows[0]?.n).toBe(1);
+
+    // Resubmit preserves the source proposal's template_editor_ids snapshot and ignores later edits to the template.
+    const resOrg = await makeOrg();
+    const resAdminB = await identity('res-admin-b');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [resOrg.orgId, resAdminB]),
+    );
+    const resTpl = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: resOrg.entity,
+        label: 'Dịch vụ vệ sinh văn phòng',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '1800000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 8,
+      },
+      { actor: asUser(resOrg.adminUser), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const resGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { legalEntityId: resOrg.entity, month: '2026-12', templateIds: [resTpl.id] },
+      { actor: asUser(resOrg.owner), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const expiredId = resGen.created[0]!.proposalId;
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [resOrg.orgId, expiredId]),
+    );
+    // resAdminB edits the template AFTER the expired draft was created.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: resTpl.id,
+        legalEntityId: resOrg.entity,
+        label: 'Dịch vụ vệ sinh văn phòng v2',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '2200000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 8,
+      },
+      { actor: asUser(resAdminB), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const resubmitted = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.resubmit',
+      { id: expiredId },
+      { actor: asUser(resOrg.owner), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const resSnap = await admin((c) =>
+      c.query<{ template_editor_ids: string[] }>(
+        `SELECT template_editor_ids FROM ludy_finance.recurring_expense_generation WHERE org_id = $1 AND proposal_id = $2`,
+        [resOrg.orgId, resubmitted.proposalId],
+      ),
+    );
+    expect(resSnap.rows[0]?.template_editor_ids).toEqual([resOrg.adminUser]);
+    // Original editor (resOrg.adminUser) is still blocked; resAdminB (who only edited later) may approve the resubmitted draft.
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: resubmitted.proposalId, revision: 1 },
+        { actor: asUser(resOrg.adminUser), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: resubmitted.proposalId, revision: 1 },
+      { actor: asUser(resAdminB), orgId: resOrg.orgId, idempotencyKey: randomUUID() },
+    );
   });
 });

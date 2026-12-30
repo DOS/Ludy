@@ -574,25 +574,49 @@ export const flowPrepareVoucher = defineCommand({
 // inside the same transaction as kernel.proposal.approve (throwing rolls back the approval cleanly).
 async function assertRecurringTemplateEditorSeparation(ctx: CommandContext): Promise<void> {
   if (!ctx.proposalId || ctx.actor.type !== 'user') return;
-  const gen = await ctx.trx
-    .selectFrom('ludy_finance.recurring_expense_generation')
-    .select(['template_id', 'template_editor_ids'])
-    .where('org_id', '=', ctx.orgId)
-    .where('proposal_id', '=', ctx.proposalId)
-    .executeTakeFirst();
-  if (!gen) return;
+  // Aggregate across ALL generation rows for (org_id, proposal_id) in one round-trip so a duplicate empty row
+  // cannot shadow real template_editor_ids attribution (recurring_expense_generation_proposal_idx is non-unique).
+  const { rows: genRows } = await sql<{
+    gen_count: number;
+    snapshot_editor_ids: string[];
+    fallback_editor_ids: string[];
+  }>`
+    SELECT
+      pg_catalog.count(*)::int AS gen_count,
+      coalesce(
+        (SELECT pg_catalog.array_agg(DISTINCT u)
+           FROM ludy_finance.recurring_expense_generation g2
+           CROSS JOIN LATERAL pg_catalog.unnest(COALESCE(g2.template_editor_ids, ARRAY[]::uuid[])) AS u
+          WHERE g2.org_id = ${ctx.orgId}::uuid
+            AND g2.proposal_id = ${ctx.proposalId}::uuid
+            AND u IS NOT NULL),
+        ARRAY[]::uuid[]
+      ) AS snapshot_editor_ids,
+      coalesce(
+        (SELECT pg_catalog.array_agg(DISTINCT u)
+           FROM ludy_finance.recurring_expense_generation g3
+           INNER JOIN ludy_finance.recurring_expense_template t
+             ON t.org_id = g3.org_id AND t.id = g3.template_id
+           CROSS JOIN LATERAL pg_catalog.unnest(
+             COALESCE(t.editor_user_ids, ARRAY[]::uuid[])
+             || CASE WHEN t.created_by IS NOT NULL THEN ARRAY[t.created_by] ELSE ARRAY[]::uuid[] END
+           ) AS u
+          WHERE g3.org_id = ${ctx.orgId}::uuid
+            AND g3.proposal_id = ${ctx.proposalId}::uuid
+            AND pg_catalog.cardinality(g3.template_editor_ids) = 0
+            AND u IS NOT NULL),
+        ARRAY[]::uuid[]
+      ) AS fallback_editor_ids
+    FROM ludy_finance.recurring_expense_generation g
+    WHERE g.org_id = ${ctx.orgId}::uuid
+      AND g.proposal_id = ${ctx.proposalId}::uuid
+  `.execute(ctx.trx);
+  const agg = genRows[0];
+  if (!agg || Number(agg.gen_count) === 0) return;
 
-  const editorIds = new Set((gen.template_editor_ids ?? []).map((id) => id.toLowerCase()));
-  if (editorIds.size === 0 && gen.template_id) {
-    const tpl = await ctx.trx
-      .selectFrom('ludy_finance.recurring_expense_template')
-      .select(['created_by', 'editor_user_ids'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', gen.template_id)
-      .executeTakeFirst();
-    if (tpl?.created_by) editorIds.add(tpl.created_by.toLowerCase());
-    for (const id of tpl?.editor_user_ids ?? []) editorIds.add(id.toLowerCase());
-  }
+  const editorIds = new Set<string>();
+  for (const id of agg.snapshot_editor_ids ?? []) editorIds.add(id.toLowerCase());
+  for (const id of agg.fallback_editor_ids ?? []) editorIds.add(id.toLowerCase());
 
   const actorId = ctx.actor.userId.toLowerCase();
   if (!editorIds.has(actorId)) return;
