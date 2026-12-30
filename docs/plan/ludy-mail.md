@@ -117,6 +117,7 @@ In Slice 1, extract these pure transport and RFC 5322 helpers into a shared adap
   - View A: Thread List with top mailbox/folder selector button opening a Slide-over Folder Drawer (Pane 1) and primary Compose FAB/button.
   - View B: Selecting a thread transitions cleanly to the Thread Reader (Pane 3) with a Back button returning focus to the previously selected thread item.
   - View C: Compose / Reply opens a clean mobile sheet/editor with sticky top `Hủy` / `Gửi` controls.
+- **Recipient suggestions:** To, Cc and Bcc suggest members, CRM contacts that have an email, and recent senders, matching every typed word with or without accents. A CRM with more than one page (100) of such contacts is searched on the server as the person types (#14002).
 - **Accessibility invariants (WCAG AA + WCAG 2.1 SC 2.1.4):**
   - Every interactive target on mobile (`375px`) meets `>= 44px x 44px` minimum tap size.
   - Desktop keyboard navigation (`j`/`k` next/previous thread, `Enter` open, `e` archive, `s` star, `#` trash, `r` reply, `a` reply all, `f` forward, `c` compose, `/` focus search, `Escape` close drawer/composer) MUST automatically suppress single-key shortcuts whenever focus is inside any `<input>`, `<textarea>`, `<select>`, or `contenteditable` composer, and expose a toggle + shortcut help sheet (`?`) to satisfy WCAG 2.1 SC 2.1.4.

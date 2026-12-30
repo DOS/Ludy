@@ -100,6 +100,18 @@ export function buildMailContactSuggestions(input: {
   return [...byEmail.values()];
 }
 
+/** Adds the contacts found on the server to the ones already loaded, which win on the same email. */
+export function mergeMailContactSuggestions(
+  loaded: readonly MailContactSuggestion[],
+  found: readonly MailContactSuggestion[],
+): readonly MailContactSuggestion[] {
+  if (found.length === 0) return loaded;
+  const known = new Set(loaded.map((item) => item.email));
+  return [...loaded, ...found.filter((item) => !known.has(item.email))];
+}
+
+const wordsOf = (folded: string) => folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
 /**
  * Filters and ranks contact suggestions for the active To/Cc/Bcc query.
  * Excludes any email already present in the composer recipient chips.
@@ -115,6 +127,7 @@ export function filterMailContactSuggestions(
   const foldedQuery = foldSearchText(token);
   if (!foldedQuery) return [];
 
+  const queryWords = wordsOf(foldedQuery);
   const excluded = new Set(excludeEmails.map((addr) => normalizeEmailAddress(addr)));
   const matches: Array<{ item: MailContactSuggestion; rank: number; nameKey: string }> = [];
 
@@ -128,7 +141,11 @@ export function filterMailContactSuggestions(
     const emailIncludes = foldedEmail.includes(foldedQuery);
     const nameIncludes = foldedName.length > 0 && foldedName.includes(foldedQuery);
 
-    if (!emailIncludes && !nameIncludes) continue;
+    if (!emailIncludes && !nameIncludes) {
+      // "nguyen an" finds "Nguyễn Văn An": every typed word starts a word of the name or the email.
+      const words = [...wordsOf(foldedName), ...wordsOf(foldedEmail)];
+      if (queryWords.length < 2 || !queryWords.every((q) => words.some((w) => w.startsWith(q)))) continue;
+    }
 
     const matchRank = emailPrefix || namePrefix ? 0 : 1;
     const rank = matchRank * 10 + SOURCE_RANK[item.source];

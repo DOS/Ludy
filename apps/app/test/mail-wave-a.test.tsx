@@ -51,7 +51,10 @@ import { MailComposer } from '../src/components/mail/mail-composer.tsx';
 import {
   buildMailContactSuggestions,
   filterMailContactSuggestions,
+  mergeMailContactSuggestions,
+  type MailContactSuggestion,
 } from '../src/components/mail/mail-contact-suggestions.ts';
+import { MailRecipientSearchContext } from '../src/components/mail/mail-recipient-search-context.ts';
 import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
 import {
   createUndoSendController,
@@ -410,6 +413,29 @@ describe('Mail Wave A contact autocomplete helpers (#13801)', () => {
     const afterComma = filterMailContactSuggestions(suggestions, 'other@example.org, hoa', []);
     expect(afterComma.map((m) => m.email)).toEqual(['hoa@example.net']);
   });
+
+  it('finds a full name typed without its middle name, only when every typed word starts a word (#14002)', () => {
+    const suggestions = buildMailContactSuggestions({
+      crmContacts: [
+        { email: 'a1@example.com', name: 'Nguyễn Văn An' },
+        { email: 'b2@example.com', name: 'Nguyễn Thị Lan' },
+      ],
+    });
+    const emails = (typed: string) => filterMailContactSuggestions(suggestions, typed).map((m) => m.email);
+    expect(emails('nguyen an')).toEqual(['a1@example.com']);
+    expect(emails('An Nguyễn')).toEqual(['a1@example.com']);
+    expect(emails('nguyen binh')).toEqual([]);
+  });
+
+  it('adds server results without repeating a loaded contact (#14002)', () => {
+    const loaded = [{ email: 'an@example.com', name: 'Nguyễn An', source: 'member' as const }];
+    const merged = mergeMailContactSuggestions(loaded, [
+      { email: 'an@example.com', name: 'CRM An', source: 'crm' },
+      { email: 'xa@example.com', name: 'Khách Xa', source: 'crm' },
+    ]);
+    expect(merged.map((m) => `${m.source}:${m.email}`)).toEqual(['member:an@example.com', 'crm:xa@example.com']);
+    expect(mergeMailContactSuggestions(loaded, [])).toBe(loaded);
+  });
 });
 
 describe('Mail Wave A mounted DOM behavior (#13801)', () => {
@@ -590,6 +616,47 @@ describe('Mail Wave A mounted DOM behavior (#13801)', () => {
     });
     expect(container.querySelector('[data-testid="mail-chip-to-truoc@example.net"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mail-chip-to-lan@example.com"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('keeps the highlighted person when a server result arrives late (#14002)', async () => {
+    const { container, root } = createContainer();
+    const onTokenChange = vi.fn();
+    const renderWith = (found: MailContactSuggestion[]) =>
+      act(async () => {
+        root.render(
+          <MailRecipientSearchContext.Provider value={{ onTokenChange, found }}>
+            <MailComposer
+              initialDraft={EMPTY_DRAFT}
+              contactSuggestions={[{ email: 'hoa.z@example.com', name: 'Hoa Z', source: 'crm' }]}
+              onSend={() => undefined}
+            />
+          </MailRecipientSearchContext.Provider>,
+        );
+      });
+
+    await renderWith([]);
+    const toInput = container.querySelector('[data-testid="mail-composer-to-input"]')!;
+    await act(async () => {
+      toInput.dispatchEvent({ type: 'focus', bubbles: true });
+      setInputValue(toInput, 'truoc@example.net, hoa');
+    });
+    expect(onTokenChange).toHaveBeenLastCalledWith('hoa');
+    await act(async () => {
+      pressKey(toInput, 'ArrowDown');
+    });
+
+    // "Hoa A" sorts before the highlighted "Hoa Z".
+    await renderWith([{ email: 'hoa.a@example.com', name: 'Hoa A', source: 'crm' }]);
+    expect(container.querySelector('[data-testid="mail-composer-to-suggestion-hoa.a@example.com"]')).not.toBeNull();
+    await act(async () => {
+      pressKey(toInput, 'Enter');
+    });
+    expect(container.querySelector('[data-testid="mail-chip-to-hoa.z@example.com"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-chip-to-hoa.a@example.com"]')).toBeNull();
 
     await act(async () => {
       root.unmount();
