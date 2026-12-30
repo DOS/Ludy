@@ -218,6 +218,7 @@ All four cross-app actions live in the Pane 3 toolbar (and attachment cards) and
    - Records a `ludy_mail.thread_link` (`target_kind = 'messenger_message'`).
 2. **Create Teamwork Task (`mail.thread.create_task`):**
    - Pre-fills task title, description excerpt, assignee, and due date (optionally seeded from Vy's extracted action items when AI is on).
+   - The assignee starts as the company owner, as in the Tasks screen, and the due date starts empty. The action and the task's chip work with the Projects app off; the project and priority fields then stay hidden (#13952).
    - Invokes `kernel.task.create` (always available) or a `projects` task command (when a project is selected and `ctx.installed('projects') && ctx.appEnabled('projects')`) via `ctx.run` with a canonical source link back to the thread, and records `thread_link` (`target_kind = 'task'`).
 3. **Link to CRM Contact / Deal (`mail.thread.link_crm`):**
    - Deterministic email-address lookup via `ctx.query` against `crm` (when `ctx.installed('crm') && ctx.appEnabled('crm')`) surfaces matching Contact / Company / open Deals in Pane 3.

@@ -8,6 +8,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type {
+  MailCrossAppCreateTaskInput,
   MailCrossAppCrmMatchesResult,
   MailThreadLinkView,
   MessengerChannelView,
@@ -29,13 +30,16 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { taskDueFromDay } from '../../lib/agents.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { browserTimeZone } from '../../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../../lib/root-assignee.ts';
+import { DateInput } from '../date-input.tsx';
 
 interface MailThreadLinksStripProps {
   slug: string;
   links: readonly MailThreadLinkView[];
   messengerEnabled: boolean;
-  projectsEnabled: boolean;
   crmEnabled: boolean;
   financeEnabled: boolean;
   chatChannelByMessageId?: Readonly<Record<string, string>> | undefined;
@@ -45,7 +49,6 @@ export function MailThreadLinksStrip({
   slug,
   links,
   messengerEnabled,
-  projectsEnabled,
   crmEnabled,
   financeEnabled,
   chatChannelByMessageId = {},
@@ -91,7 +94,8 @@ export function MailThreadLinksStrip({
         }
 
         if (link.targetKind === 'task') {
-          return projectsEnabled ? (
+          // Tasks are part of the kernel, so the link works with the Projects app off.
+          return (
             <Link
               key={link.id}
               to="/$slug/tasks/$id"
@@ -102,11 +106,6 @@ export function MailThreadLinksStrip({
               <NavIcon name="tasks" className="size-3.5" />
               <span>{t('linkedChipTask')}</span>
             </Link>
-          ) : (
-            <Badge key={link.id} variant="outline" data-testid={chipTestId}>
-              <NavIcon name="tasks" className="size-3" />
-              <span>{t('linkedChipTask')}</span>
-            </Badge>
           );
         }
 
@@ -379,6 +378,87 @@ export function MailForwardToChatDialog({
   );
 }
 
+interface MailTaskForm {
+  title: string;
+  description: string;
+  /** '' is the company owner, the default of the Tasks screen. */
+  assigneePositionId: string;
+  /** YYYY-MM-DD, or '' for no due date. */
+  dueOn: string;
+  projectId: string;
+  priority: ProjectTaskPriority;
+}
+
+/** What `mail.cross_app.create_task` gets. A priority belongs to a project's task, so it goes only with a project. */
+export function buildMailTaskInput(threadId: string, form: MailTaskForm, timeZone: string): MailCrossAppCreateTaskInput {
+  const title = form.title.trim().slice(0, 300);
+  const description = form.description.trim().slice(0, 8000);
+  const due = taskDueFromDay(form.dueOn, timeZone);
+  return {
+    threadId,
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(form.assigneePositionId ? { assigneePositionId: form.assigneePositionId } : {}),
+    ...(due ? { due } : {}),
+    ...(form.projectId ? { projectId: form.projectId } : {}),
+    ...(form.projectId && form.priority !== 'none' ? { priority: form.priority } : {}),
+  };
+}
+
+interface MailTaskAssigneeDueFieldsProps {
+  positions: ReadonlyArray<{ id: string; title: string; status: string }>;
+  assigneePositionId: string;
+  dueOn: string;
+  onAssigneeChange: (positionId: string) => void;
+  onDueChange: (day: string) => void;
+}
+
+export function MailTaskAssigneeDueFields({
+  positions,
+  assigneePositionId,
+  dueOn,
+  onAssigneeChange,
+  onDueChange,
+}: MailTaskAssigneeDueFieldsProps) {
+  const t = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
+  const assigneeId = useId();
+  const dueId = useId();
+
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="space-y-1.5">
+        <label htmlFor={assigneeId} className="text-xs font-medium text-foreground">
+          {t('assignTo')}
+        </label>
+        <NativeSelect
+          id={assigneeId}
+          value={assigneePositionId}
+          onChange={(e) => onAssigneeChange(e.target.value)}
+          data-testid="mail-create-task-assignee-select"
+          className="w-full"
+        >
+          <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
+          {positions
+            .filter((position) => position.status !== 'archived')
+            .map((position) => (
+              <NativeSelectOption key={position.id} value={position.id}>
+                {position.title}
+              </NativeSelectOption>
+            ))}
+        </NativeSelect>
+      </div>
+
+      <div className="space-y-1.5">
+        <label htmlFor={dueId} className="text-xs font-medium text-foreground">
+          {t('dueOptional')}
+        </label>
+        <DateInput id={dueId} value={dueOn} onChange={onDueChange} data-testid="mail-create-task-due-input" />
+      </div>
+    </div>
+  );
+}
+
 interface MailCreateTaskDialogProps {
   open: boolean;
   threadId: string | null;
@@ -403,6 +483,8 @@ export function MailCreateTaskDialog({
   const [projectId, setProjectId] = useState('');
   const [priority, setPriority] = useState<ProjectTaskPriority>('medium');
   const [description, setDescription] = useState(initialDescription);
+  const [assigneePositionId, setAssigneePositionId] = useState('');
+  const [dueOn, setDueOn] = useState('');
 
   const titleId = useId();
   const projectSelectId = useId();
@@ -421,31 +503,20 @@ export function MailCreateTaskDialog({
 
   const projects = projectsQuery.data?.projects ?? [];
 
+  const chartQuery = useQuery({
+    ...orpc.chart.get.queryOptions(),
+    enabled: open && Boolean(threadId),
+    staleTime: 15_000,
+  });
+
   const createTaskMutation = useMutation({
-    mutationFn: ({
-      targetThreadId,
-      targetTitle,
-      targetProjectId,
-      targetDescription,
-      targetPriority,
-    }: {
-      targetThreadId: string;
-      targetTitle: string;
-      targetProjectId: string;
-      targetDescription: string;
-      targetPriority: ProjectTaskPriority;
-    }) =>
-      client.mail.crossAppCreateTask({
-        threadId: targetThreadId,
-        ...(targetTitle ? { title: targetTitle } : {}),
-        ...(targetProjectId ? { projectId: targetProjectId } : {}),
-        ...(targetDescription ? { description: targetDescription } : {}),
-        ...(targetProjectId && targetPriority !== 'none' ? { priority: targetPriority } : {}),
-      }),
+    mutationFn: (input: MailCrossAppCreateTaskInput) => client.mail.crossAppCreateTask(input),
     onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
+      if (vars.projectId) void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onCreated(t('createTaskSuccess'));
-      if (vars.targetThreadId === currentThreadIdRef.current) {
+      if (vars.threadId === currentThreadIdRef.current) {
         onOpenChange(false);
       }
     },
@@ -457,19 +528,21 @@ export function MailCreateTaskDialog({
     setDescription(initialDescription);
     setPriority('medium');
     setProjectId('');
+    setAssigneePositionId('');
+    setDueOn('');
     createTaskMutation.reset();
   }, [initialDescription, initialTitle, open, threadId]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!threadId || !title.trim() || createTaskMutation.isPending) return;
-    createTaskMutation.mutate({
-      targetThreadId: threadId,
-      targetTitle: title.trim().slice(0, 300),
-      targetProjectId: projectId,
-      targetDescription: description.trim().slice(0, 8000),
-      targetPriority: priority,
-    });
+    createTaskMutation.mutate(
+      buildMailTaskInput(
+        threadId,
+        { title, description, assigneePositionId, dueOn, projectId, priority },
+        browserTimeZone(),
+      ),
+    );
   };
 
   return (
@@ -508,47 +581,57 @@ export function MailCreateTaskDialog({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <label htmlFor={projectSelectId} className="text-xs font-medium text-foreground">
-                {t('createTaskProjectLabel')}
-              </label>
-              <NativeSelect
-                id={projectSelectId}
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                data-testid="mail-create-task-project-select"
-                className="w-full"
-              >
-                <NativeSelectOption value="">{t('createTaskProjectNone')}</NativeSelectOption>
-                {projects.map((proj) => (
-                  <NativeSelectOption key={proj.id} value={proj.id}>
-                    {proj.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
+          <MailTaskAssigneeDueFields
+            positions={chartQuery.data?.positions ?? []}
+            assigneePositionId={assigneePositionId}
+            dueOn={dueOn}
+            onAssigneeChange={setAssigneePositionId}
+            onDueChange={setDueOn}
+          />
 
-            <div className="space-y-1.5">
-              <label htmlFor={prioritySelectId} className="text-xs font-medium text-foreground">
-                {t('createTaskPriorityLabel')}
-              </label>
-              <NativeSelect
-                id={prioritySelectId}
-                value={priority}
-                disabled={!projectId}
-                onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
-                data-testid="mail-create-task-priority-select"
-                className="w-full"
-              >
-                <NativeSelectOption value="none">{t('createTaskPriorityNone')}</NativeSelectOption>
-                <NativeSelectOption value="low">{t('createTaskPriorityLow')}</NativeSelectOption>
-                <NativeSelectOption value="medium">{t('createTaskPriorityMedium')}</NativeSelectOption>
-                <NativeSelectOption value="high">{t('createTaskPriorityHigh')}</NativeSelectOption>
-                <NativeSelectOption value="urgent">{t('createTaskPriorityUrgent')}</NativeSelectOption>
-              </NativeSelect>
+          {projectsEnabled && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor={projectSelectId} className="text-xs font-medium text-foreground">
+                  {t('createTaskProjectLabel')}
+                </label>
+                <NativeSelect
+                  id={projectSelectId}
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  data-testid="mail-create-task-project-select"
+                  className="w-full"
+                >
+                  <NativeSelectOption value="">{t('createTaskProjectNone')}</NativeSelectOption>
+                  {projects.map((proj) => (
+                    <NativeSelectOption key={proj.id} value={proj.id}>
+                      {proj.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor={prioritySelectId} className="text-xs font-medium text-foreground">
+                  {t('createTaskPriorityLabel')}
+                </label>
+                <NativeSelect
+                  id={prioritySelectId}
+                  value={priority}
+                  disabled={!projectId}
+                  onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
+                  data-testid="mail-create-task-priority-select"
+                  className="w-full"
+                >
+                  <NativeSelectOption value="none">{t('createTaskPriorityNone')}</NativeSelectOption>
+                  <NativeSelectOption value="low">{t('createTaskPriorityLow')}</NativeSelectOption>
+                  <NativeSelectOption value="medium">{t('createTaskPriorityMedium')}</NativeSelectOption>
+                  <NativeSelectOption value="high">{t('createTaskPriorityHigh')}</NativeSelectOption>
+                  <NativeSelectOption value="urgent">{t('createTaskPriorityUrgent')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="space-y-1.5">
             <label htmlFor={descId} className="text-xs font-medium text-foreground">

@@ -340,7 +340,6 @@ export function resolveMailCrossAppCapabilities(input: {
   orgRole: string | null | undefined;
   mailboxRole: MailCallerRole | null | undefined;
   messengerEnabled: boolean;
-  projectsEnabled: boolean;
   crmEnabled: boolean;
   financeEnabled: boolean;
 }): MailCrossAppCapabilities {
@@ -350,7 +349,8 @@ export function resolveMailCrossAppCapabilities(input: {
     input.mailboxRole !== 'viewer';
   return {
     canForwardToChat: canWrite && input.messengerEnabled,
-    canCreateTask: canWrite && input.projectsEnabled,
+    // Tasks are part of the kernel: an email becomes a task with the Projects app off too.
+    canCreateTask: canWrite,
     canLinkCrm: canWrite && input.crmEnabled,
     canSendToFinance: canWrite && input.financeEnabled,
   };

@@ -86072,7 +86072,7 @@ export const vi = {
     createTaskNameLabel: 'Tên công việc',
     createTaskNamePlaceholder: 'Nhập tên công việc cần làm...',
     createTaskProjectLabel: 'Dự án (tùy chọn)',
-    createTaskProjectNone: 'Không gắn dự án (Việc cá nhân)',
+    createTaskProjectNone: 'Không gắn dự án',
     createTaskPriorityLabel: 'Độ ưu tiên',
     createTaskPriorityNone: 'Không đặt',
     createTaskPriorityLow: 'Thấp',
