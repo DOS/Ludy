@@ -85,7 +85,7 @@ import { balances } from './statements.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
 import { deriveFctCashForecastEstimates, receiptKey } from './domain/tax-calendar-hub.ts';
 import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
-import { loadVatReport } from './vat.ts';
+import { isVatPeriodTooLarge, loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PAYROLL_LOOKBACK_DAYS = 185;
@@ -816,7 +816,7 @@ async function derivedTaxEstimates(
           }
         }
       } catch (error: unknown) {
-        if ((error instanceof DomainError && error.code === 'VAT_PERIOD_LIMIT') || error instanceof HtkkAmountError) {
+        if (isVatPeriodTooLarge(error) || error instanceof HtkkAmountError) {
           truncated = true;
         } else {
           throw error;

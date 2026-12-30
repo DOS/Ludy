@@ -44,7 +44,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { latestRevision } from './source-entry.ts';
 import { vatLedgerTie } from './vat-ledger-tie.ts';
-import { loadVatReport } from './vat.ts';
+import { isVatPeriodTooLarge, loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -402,7 +402,7 @@ export async function financeTaxCalendarHub(
           readinessNotes: hasTieMismatch ? ['vat_ledger_mismatch'] : [],
         });
       } catch (error: unknown) {
-        if ((error instanceof DomainError && error.code === 'VAT_PERIOD_LIMIT') || error instanceof HtkkAmountError) {
+        if (isVatPeriodTooLarge(error) || error instanceof HtkkAmountError) {
           truncated = true;
         } else {
           throw error;
