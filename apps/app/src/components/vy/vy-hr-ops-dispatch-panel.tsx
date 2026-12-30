@@ -163,28 +163,30 @@ function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPac
               count: String(pack.headcount.flaggedCount),
             })}
           </Badge>
-          {pack.suppressedDepartmentCount > 0 ? (
+          {pack.hasBaseline && pack.suppressedDepartmentCount > 0 ? (
             <Badge variant="secondary" className="tabular-nums">
               {t('payrollVariance.suppressedDeptsBadge', {
                 count: String(pack.suppressedDepartmentCount),
               })}
             </Badge>
           ) : null}
-          {pack.departments.slice(0, 6).map((dept) => (
-            <Badge
-              key={dept.alias}
-              variant={dept.suppressed ? 'secondary' : 'outline'}
-              className="tabular-nums"
-            >
-              {dept.suppressed || dept.deltaNet === null
-                ? t('payrollVariance.deptSuppressed', { alias: dept.alias })
-                : t('payrollVariance.deptDelta', {
-                    alias: dept.alias,
-                    delta: formatSignedDecimal(dept.deltaNet),
-                    pct: dept.deltaPercent !== null ? ` (${formatSignedDecimal(dept.deltaPercent)}%)` : '',
-                  })}
-            </Badge>
-          ))}
+          {pack.hasBaseline
+            ? pack.departments.slice(0, 6).map((dept) => (
+                <Badge
+                  key={dept.alias}
+                  variant={dept.suppressed ? 'secondary' : 'outline'}
+                  className="tabular-nums"
+                >
+                  {dept.suppressed || dept.deltaNet === null
+                    ? t('payrollVariance.deptSuppressed', { alias: dept.alias })
+                    : t('payrollVariance.deptDelta', {
+                        alias: dept.alias,
+                        delta: formatSignedDecimal(dept.deltaNet),
+                        pct: dept.deltaPercent !== null ? ` (${formatSignedDecimal(dept.deltaPercent)}%)` : '',
+                      })}
+                </Badge>
+              ))
+            : null}
           {pack.reasonCounts.slice(0, 6).map((item) => (
             <Badge key={item.reason} variant="outline" className="tabular-nums">
               {t(`payrollVariance.reasons.${item.reason}`)}: {String(item.count)}

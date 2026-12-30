@@ -480,49 +480,80 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
 
     const deptMultiId = randomUUID();
     const deptSingleId = randomUUID();
+    const deptLeaverId = randomUUID();
     const deptMultiName = 'Secret Engineering 14062';
     const deptSingleName = 'Solo Executive 14062';
+    const deptLeaverName = 'Operations Leaver 14062';
     await adminPool.query(
       `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
        VALUES
          ($1, $2, $3, $4, 'ENG', 'production', $5),
-         ($1, $6, $3, $7, 'EXEC', 'admin', $5)`,
-      [orgId, deptMultiId, entityId, deptMultiName, owner, deptSingleId, deptSingleName],
+         ($1, $6, $3, $7, 'EXEC', 'admin', $5),
+         ($1, $8, $3, $9, 'OPS', 'admin', $5)`,
+      [
+        orgId,
+        deptMultiId, entityId, deptMultiName, owner,
+        deptSingleId, deptSingleName,
+        deptLeaverId, deptLeaverName,
+      ],
     );
 
     const empM1 = randomUUID();
     const empM2 = randomUUID();
     const empSolo = randomUUID();
+    const empL1 = randomUUID();
+    const empL2 = randomUUID();
+    const empL3 = randomUUID();
     const nameM1 = 'Nguyen Van Multi One 14062';
     const nameM2 = 'Tran Thi Multi Two 14062';
     const nameSolo = 'Pham Solo Secret 14062';
+    const nameL3 = 'Le Van Leaver 14062';
     const sealedSolo = ['ludy', 's1', empSolo, 'c2VjcmV0X2NjY2RfMTQwNjI'].join(':');
 
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee
-         (org_id, id, legal_entity_id, department_id, display_name, status, insurance_number_sealed, created_by)
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, insurance_number_sealed, created_by)
        VALUES
-         ($1, $2, $3, $4, $5, 'active', NULL, $6),
-         ($1, $7, $3, $4, $8, 'active', NULL, $6),
-         ($1, $9, $3, $10, $11, 'active', $12, $6)`,
+         ($1, $2, $3, $4, $5, 'active', NULL, NULL, $6),
+         ($1, $7, $3, $4, $8, 'active', NULL, NULL, $6),
+         ($1, $9, $3, $10, $11, 'active', NULL, $12, $6),
+         ($1, $13, $3, $14, 'Ops Keep 1', 'active', NULL, NULL, $6),
+         ($1, $15, $3, $14, 'Ops Keep 2', 'active', NULL, NULL, $6),
+         ($1, $16, $3, $14, $17, 'ended', '2026-10-31'::date, NULL, $6)`,
       [
         orgId, empM1, entityId, deptMultiId, nameM1, owner,
         empM2, nameM2,
         empSolo, deptSingleId, nameSolo, sealedSolo,
+        empL1, deptLeaverId,
+        empL2,
+        empL3, nameL3,
       ],
     );
 
     const termM1 = randomUUID();
     const termM2 = randomUUID();
     const termSolo = randomUUID();
+    const termL1 = randomUUID();
+    const termL2 = randomUUID();
+    const termL3 = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employment
          (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
        VALUES
          ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, $5),
          ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 15000000, $5),
-         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 77777777, $5)`,
-      [orgId, termM1, entityId, empM1, owner, termM2, empM2, termSolo, empSolo],
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 70000000, $5),
+         ($1, $10, $3, $11, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $12, $3, $13, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $14, $3, $15, '2026-01-01'::date, 'indefinite', 'I', 31000000, $5)`,
+      [
+        orgId, termM1, entityId, empM1, owner,
+        termM2, empM2,
+        termSolo, empSolo,
+        termL1, empL1,
+        termL2, empL2,
+        termL3, empL3,
+      ],
     );
 
     const prevMonth = '2026-10';
@@ -539,11 +570,16 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
 
     // Baseline month (2026-10):
-    // - Dept Multi: empM1 net 17000000, empM2 net 13000000 -> total 30000000
-    // - Dept Single: empSolo net 64000000
+    // - Dept Multi (2->2, 2 movers): empM1 net 17000000, empM2 net 13000000 -> total 30000000
+    // - Dept Single (1->1, 1 mover): empSolo net 64000000
+    // - Dept Leaver (3->2, 1 leaver): empL1 10000000, empL2 10000000, empL3 28000000 -> total 48000000
     // Current month (2026-11):
-    // - Dept Multi: empM1 net 22000000 (+5000000, +29.4%, net_jump_over_20pct), empM2 net 13000000 (unchanged) -> total 35000000 (+5000000)
-    // - Dept Single: empSolo net 78000000 (+14000000 -> MUST be suppressed from departments[] deltaNet and movers[])
+    // - Dept Multi: empM1 net 22000000 (+5000000, net_jump_over_20pct), empM2 net 14000000 (+1000000) -> delta +6000000
+    //   (exposed; mover deltaPercent nulled because moverCount === 2 <= 2 prevents 2x2 salary solving!)
+    // - Dept Single: empSolo net 78000000 (+14000000 -> MUST be suppressed)
+    // - Dept Leaver: empL1 10000000, empL2 10000000 (unchanged), empL3 left (-28000000 -> sole mover MUST be suppressed!)
+    // Total net delta = +6000000 + 14000000 - 28000000 = -8000000
+    // Because 2 departments are suppressed, totals - D1 cannot recover either D2 or D3!
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
          (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
@@ -552,15 +588,25 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
          ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
          ($1, $10, $3, $4, $11, $12, 'pay', 'calculated', 70000000, 2100000, 4300000, 400000, 67900000, 3900000, 64000000, 74700000),
-         ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 25000000, 2100000, 4300000, 400000, 22900000, 900000, 22000000, 29700000),
-         ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
-         ($1, $16, $3, $14, $11, $12, 'pay', 'calculated', 85000000, 2100000, 4300000, 400000, 82900000, 4900000, 78000000, 89700000)`,
+         ($1, $13, $3, $4, $14, $15, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $16, $3, $4, $17, $18, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $19, $3, $4, $20, $21, 'pay', 'calculated', 31000000, 2100000, 4300000, 400000, 28900000, 900000, 28000000, 35700000),
+         ($1, $22, $3, $23, $5, $6, 'pay', 'calculated', 25000000, 2100000, 4300000, 400000, 22900000, 900000, 22000000, 29700000),
+         ($1, $24, $3, $23, $8, $9, 'pay', 'calculated', 16000000, 1575000, 3225000, 300000, 14425000, 425000, 14000000, 19525000),
+         ($1, $25, $3, $23, $11, $12, 'pay', 'calculated', 85000000, 2100000, 4300000, 400000, 82900000, 4900000, 78000000, 89700000),
+         ($1, $26, $3, $23, $14, $15, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $27, $3, $23, $17, $18, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000)`,
       [
         orgId,
         randomUUID(), entityId, prevRunId, empM1, termM1,
         randomUUID(), empM2, termM2,
         randomUUID(), empSolo, termSolo,
+        randomUUID(), empL1, termL1,
+        randomUUID(), empL2, termL2,
+        randomUUID(), empL3, termL3,
         randomUUID(), currRunId,
+        randomUUID(),
+        randomUUID(),
         randomUUID(),
         randomUUID(),
       ],
@@ -601,7 +647,24 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     }
     expect(emptyRes.stagedTaskIds).toHaveLength(0);
 
-    // Month with run returns accurate decimal-string deltas, suppresses solo dept & solo mover, and leaks zero PII.
+    // First payroll run with no baseline reports zero fabricated variance deltas or movers.
+    const baselineOnlyRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: prevMonth },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-base-${randomUUID().slice(0, 10)}` },
+    );
+    expect(baselineOnlyRes.pack.kind).toBe('payroll_variance_review_pack');
+    if (baselineOnlyRes.pack.kind === 'payroll_variance_review_pack') {
+      expect(baselineOnlyRes.pack.hasRun).toBe(true);
+      expect(baselineOnlyRes.pack.hasBaseline).toBe(false);
+      expect(baselineOnlyRes.pack.totals.net.deltaAmount).toBeNull();
+      expect(baselineOnlyRes.pack.departments.every((d) => d.deltaNet === null)).toBe(true);
+      expect(baselineOnlyRes.pack.movers).toEqual([]);
+      expect(baselineOnlyRes.pack.suppressedMoverCount).toBe(0);
+    }
+
+    // Month with run returns accurate decimal-string deltas, suppresses solo dept & 3->2 sole-leaver dept,
+    // nulls mover deltaPercent for moverCount <= 2, and leaks zero PII.
     const result = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'payroll_variance_review_pack', month: currMonth, stageTasks: true },
@@ -620,48 +683,56 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(result.pack.hasBaseline).toBe(true);
       expect(result.pack.baselineMonth).toBe(prevMonth);
       expect(result.pack.totalsSuppressed).toBe(false);
-      // Total net delta = (22000000-17000000) + 0 + (78000000-64000000) = 19000000
-      expect(result.pack.totals.net.deltaAmount).toBe('19000000');
-      expect(result.pack.headcount).toMatchObject({ current: 3, baseline: 3, joiners: 0, leavers: 0, unchanged: 1 });
-      expect(result.pack.suppressedDepartmentCount).toBe(1);
-      expect(result.pack.suppressedMoverCount).toBe(1);
+      // Total net delta = +6000000 + 14000000 - 28000000 = -8000000
+      expect(result.pack.totals.net.deltaAmount).toBe('-8000000');
+      expect(result.pack.headcount).toMatchObject({ current: 5, baseline: 6, joiners: 0, leavers: 1, unchanged: 2 });
+      // Both Dept Single (1->1) and Dept Leaver (3->2, sole mover) are suppressed.
+      expect(result.pack.suppressedDepartmentCount).toBe(2);
+      expect(result.pack.suppressedMoverCount).toBe(2);
 
       const multiDept = result.pack.departments.find((d) => !d.suppressed)!;
-      const soloDept = result.pack.departments.find((d) => d.suppressed)!;
+      const suppressedDepts = result.pack.departments.filter((d) => d.suppressed);
+      expect(multiDept.alias).toBe('D1');
       expect(multiDept.headcountCurrent).toBe(2);
-      expect(multiDept.deltaNet).toBe('5000000');
-      expect(soloDept.headcountCurrent).toBe(1);
-      expect(soloDept.deltaNet).toBeNull();
-      expect(soloDept.deltaPercent).toBeNull();
+      expect(multiDept.deltaNet).toBe('6000000');
+      expect(suppressedDepts).toHaveLength(2);
+      expect(suppressedDepts.every((d) => d.deltaNet === null && d.deltaPercent === null)).toBe(true);
 
-      // Movers contain ONLY Dept Multi mover (E1) with no salary fields; deltaPercent is nulled
-      // because E1 is the sole mover in D1 (prevents dept.deltaNet / deltaPercent salary reconstruction).
-      expect(result.pack.movers).toHaveLength(1);
-      expect(result.pack.movers[0]!.alias).toBe('E1');
-      expect(result.pack.movers[0]!.departmentAlias).toBe(multiDept.alias);
-      expect(result.pack.movers[0]!.deltaPercent).toBeNull();
+      // Movers contain ONLY the 2 Dept Multi movers (E1, E2) with no salary fields and deltaPercent: null.
+      expect(result.pack.movers).toHaveLength(2);
+      expect(result.pack.movers.map((m) => m.alias)).toEqual(['E1', 'E2']);
+      expect(result.pack.movers.every((m) => m.departmentAlias === multiDept.alias)).toBe(true);
+      expect(result.pack.movers.every((m) => m.deltaPercent === null)).toBe(true);
       expect(result.pack.movers[0]!.reasons).toContain('net_jump_over_20pct');
-      expect(Object.keys(result.pack.movers[0]!).sort()).toEqual([
-        'alias',
-        'deltaPercent',
-        'departmentAlias',
-        'reasons',
-      ]);
+      for (const m of result.pack.movers) {
+        expect(Object.keys(m).sort()).toEqual([
+          'alias',
+          'deltaPercent',
+          'departmentAlias',
+          'reasons',
+        ]);
+      }
     }
 
     const serialized = JSON.stringify(result);
     for (const secret of [
       deptMultiName,
       deptSingleName,
+      deptLeaverName,
       nameM1,
       nameM2,
       nameSolo,
+      nameL3,
       sealedSolo,
       empM1,
       empM2,
       empSolo,
+      empL1,
+      empL2,
+      empL3,
       deptMultiId,
       deptSingleId,
+      deptLeaverId,
       prevRunId,
       currRunId,
       '64000000',
@@ -669,6 +740,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       '14000000',
       '70000000',
       '85000000',
+      '28000000',
+      '31000000',
       '22000000',
       '17000000',
     ]) {

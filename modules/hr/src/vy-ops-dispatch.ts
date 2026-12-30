@@ -1139,43 +1139,52 @@ function buildPayrollVarianceReviewPack(
   core: PayrollVarianceCoreResult,
 ): HrVyOpsPayrollVarianceReviewPack {
   // PDPL de-identification:
-  // - Suppress org-level totals whenever current or baseline headcount is exactly 1.
-  //   For multi-person orgs, org totals are intentionally retained for human owner/admin callers
-  //   (who already have full hr.payroll.variance access; pack payloads never enter LLM prompts).
-  // - Suppress department net deltas and individual movers whenever a department has headcount = 1
-  //   in either current or baseline period.
-  // - Null out mover.deltaPercent when a mover is the sole mover in an exposed department
-  //   so dept.deltaNet / deltaPercent cannot recover that individual's baseline/current net salary.
+  // - When there is no baseline run, do NOT treat full current net pay as variance:
+  //   null out baseline/deltaAmount/deltaPercent/dept deltas and list only flagged rows with reasons.
+  // - Suppress a department's deltaNet/deltaPercent and omit its individual movers whenever:
+  //   (a) headcountCurrent === 1 or headcountBaseline === 1, OR
+  //   (b) core.baselineRun !== null and the department has exactly 1 mover (prevents 3->2 leaver,
+  //       2->3 joiner, refused-line, or single-change leaks via dept.deltaNet).
+  // - Null out mover.deltaPercent whenever a department has <= 2 movers (prevents solving a 2x2
+  //   linear system from dept.deltaNet, dept.deltaPercent, and mover.deltaPercent).
+  // - Suppress org-level totals whenever current or baseline org headcount is 1, OR when
+  //   complementary suppression applies (exactly 1 suppressed department fits inside the response cap).
   // - Place suppressed departments after unsuppressed departments before aliasing to avoid leaking
   //   rank order by |deltaNet|.
   // - Omit all individual salary/amount fields, raw employee UUIDs, department UUIDs, run UUIDs,
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
-  const totalsSuppressed =
-    core.headcount.current === 1 ||
-    (core.baselineRun !== null && core.headcount.baseline === 1);
-  const suppressedMetric: HrVyOpsVarianceMetric = {
-    current: null,
-    baseline: null,
-    deltaAmount: null,
-    deltaPercent: null,
-  };
-  const mapMetric = (m: HrVyOpsVarianceMetric): HrVyOpsVarianceMetric =>
-    totalsSuppressed
-      ? suppressedMetric
-      : {
-          current: m.current,
-          baseline: m.baseline,
-          deltaAmount: m.deltaAmount,
-          deltaPercent: m.deltaPercent,
-        };
-
+  const hasBaseline = core.baselineRun !== null;
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+  const reasonMap = new Map<HrPayrollVarianceReason, number>();
+  const moverCountByDeptKey = new Map<string, number>();
+  const rowMoverFlags = core.allRows.map((row) => {
+    for (const reason of row.reasons) {
+      reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
+    }
+    const deltaNetMoney = money(row.deltaNet);
+    const isMover = hasBaseline
+      ? row.reasons.length > 0 || !deltaNetMoney.isZero()
+      : row.reasons.length > 0;
+    const deptKey = row.departmentId ?? '__unassigned__';
+    if (isMover) {
+      moverCountByDeptKey.set(deptKey, (moverCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
+    return { row, deltaNetMoney, isMover, deptKey };
+  });
+
+  const isDeptSuppressed = (d: PayrollVarianceCoreResult['departments'][number]): boolean => {
+    if (d.headcountCurrent === 1 || d.headcountBaseline === 1) return true;
+    if (!hasBaseline) return false;
+    const key = d.departmentId ?? '__unassigned__';
+    return (moverCountByDeptKey.get(key) ?? 0) === 1;
+  };
+
   const orderedDepartments = [...core.departments].sort((a, b) => {
-    const aSup = a.headcountCurrent === 1 || a.headcountBaseline === 1;
-    const bSup = b.headcountCurrent === 1 || b.headcountBaseline === 1;
+    const aSup = isDeptSuppressed(a);
+    const bSup = isDeptSuppressed(b);
     if (aSup !== bSup) return aSup ? 1 : -1;
-    if (!aSup) {
+    if (!aSup && hasBaseline) {
       const absCmp = money(b.deltaNet).abs().comparedTo(money(a.deltaNet).abs());
       if (absCmp !== 0) return absCmp;
     } else {
@@ -1193,7 +1202,7 @@ function buildPayrollVarianceReviewPack(
   const allDepartments: HrVyOpsVarianceDepartment[] = orderedDepartments.map((d, idx) => {
     const key = d.departmentId ?? '__unassigned__';
     const alias = `D${idx + 1}`;
-    const suppressed = d.headcountCurrent === 1 || d.headcountBaseline === 1;
+    const suppressed = isDeptSuppressed(d);
     if (idx < HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX) {
       deptAliasByKey.set(key, alias);
     }
@@ -1205,14 +1214,42 @@ function buildPayrollVarianceReviewPack(
       headcountCurrent: d.headcountCurrent,
       headcountBaseline: d.headcountBaseline,
       suppressed,
-      deltaNet: suppressed ? null : d.deltaNet,
-      deltaPercent: suppressed ? null : d.deltaPercent,
+      deltaNet: !hasBaseline || suppressed ? null : d.deltaNet,
+      deltaPercent: !hasBaseline || suppressed ? null : d.deltaPercent,
     };
   });
   const departments = allDepartments.slice(0, HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
 
-  const reasonMap = new Map<HrPayrollVarianceReason, number>();
-  const moverCountByDeptKey = new Map<string, number>();
+  const totalsSuppressed =
+    core.headcount.current === 1 ||
+    (hasBaseline && core.headcount.baseline === 1) ||
+    (hasBaseline &&
+      suppressedDepartmentCount === 1 &&
+      allDepartments.length <= HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
+  const suppressedMetric: HrVyOpsVarianceMetric = {
+    current: null,
+    baseline: null,
+    deltaAmount: null,
+    deltaPercent: null,
+  };
+  const mapMetric = (m: HrVyOpsVarianceMetric): HrVyOpsVarianceMetric => {
+    if (totalsSuppressed) return suppressedMetric;
+    if (!hasBaseline) {
+      return {
+        current: m.current,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      };
+    }
+    return {
+      current: m.current,
+      baseline: m.baseline,
+      deltaAmount: m.deltaAmount,
+      deltaPercent: m.deltaPercent,
+    };
+  };
+
   const eligibleMovers: Array<{
     deptKey: string;
     departmentAlias: string | null;
@@ -1223,26 +1260,18 @@ function buildPayrollVarianceReviewPack(
   }> = [];
   let suppressedMoverCount = 0;
 
-  for (const row of core.allRows) {
-    for (const reason of row.reasons) {
-      reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
-    }
-    const deltaNetMoney = money(row.deltaNet);
-    const isMover = row.reasons.length > 0 || !deltaNetMoney.isZero();
+  for (const { row, deltaNetMoney, isMover, deptKey } of rowMoverFlags) {
     if (!isMover) continue;
-
-    const deptKey = row.departmentId ?? '__unassigned__';
     if (deptSuppressedByKey.get(deptKey) === true) {
       suppressedMoverCount += 1;
       continue;
     }
 
-    moverCountByDeptKey.set(deptKey, (moverCountByDeptKey.get(deptKey) ?? 0) + 1);
     eligibleMovers.push({
       deptKey,
       departmentAlias: deptAliasByKey.get(deptKey) ?? null,
-      absDeltaNet: deltaNetMoney.abs(),
-      deltaPercent: row.deltaPercent,
+      absDeltaNet: hasBaseline ? deltaNetMoney.abs() : money(0),
+      deltaPercent: hasBaseline ? row.deltaPercent : null,
       reasons: [...row.reasons],
       employeeId: row.employeeId,
     });
@@ -1265,9 +1294,10 @@ function buildPayrollVarianceReviewPack(
     .map((m, idx) => ({
       alias: `E${idx + 1}`,
       departmentAlias: m.departmentAlias,
-      // Suppress deltaPercent when this mover is the sole mover in an exposed department
-      // so dept.deltaNet / deltaPercent cannot recover an individual's salary.
-      deltaPercent: (moverCountByDeptKey.get(m.deptKey) ?? 0) <= 1 ? null : m.deltaPercent,
+      // Suppress deltaPercent when a department has <= 2 movers so dept.deltaNet + dept.deltaPercent
+      // + mover deltaPercent cannot solve for individual salaries (1x1 or 2x2 system).
+      deltaPercent:
+        !hasBaseline || (moverCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
       reasons: m.reasons,
     }));
 
@@ -1282,7 +1312,7 @@ function buildPayrollVarianceReviewPack(
     month,
     hasRun: true,
     runStatus: core.targetRun.status,
-    hasBaseline: core.baselineRun !== null,
+    hasBaseline,
     baselineMonth: core.baselineRun?.month ?? null,
     baselineStatus: core.baselineRun?.status ?? null,
     totalsSuppressed,
