@@ -254,6 +254,71 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
     expect(queryCalls).toContain('finance.overview');
   });
 
+  it('includes coworker role boundaries, no-internal-ID-leak rules, and built-in Finance setup guidance within byte budget (#13970)', async () => {
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        switch (name) {
+          case 'kernel.org.get':
+            return { countryCode: 'VN', localizationPack: 'vn', baseCurrency: 'VND' };
+          case 'kernel.today':
+            return SAMPLE_TODAY;
+          case 'finance.home_money':
+            return SAMPLE_HOME_MONEY;
+          case 'finance.overview':
+            return SAMPLE_OVERVIEW;
+          case 'finance.cash_forecast':
+            return SAMPLE_CASH_FORECAST;
+          case 'kernel.inbox.list':
+            return [{ kind: 'finance.purchase_document', status: 'pending' }];
+          default:
+            throw new Error(`Unexpected query ${name}`);
+        }
+      }),
+    } as unknown as Runtime;
+
+    const block = await buildFirstPartyVyOrgContext({ runtime, actor: ACTOR, orgId: ORG_ID });
+    expect(block).not.toBeNull();
+    expect(FIRST_PARTY_ORG_CONTEXT_MAX_BYTES).toBeLessThan(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
+    expect(Buffer.byteLength(block!, 'utf8')).toBeLessThanOrEqual(FIRST_PARTY_ORG_CONTEXT_MAX_BYTES);
+    // Rich live finance and today payload must remain intact without getting trimmed away.
+    expect(block).toContain('"openingCash":"85000000"');
+    expect(block).toContain('"totalItems":3');
+    expect(block).toContain('"items":[');
+
+    // Coworker role boundaries.
+    expect(block).toContain('Vy (gm) is the sole conversational coordinator and assistant across all apps');
+    expect(block).toContain('Ly handles Finance & Accounting (and HR payroll/compliance)');
+    expect(block).toContain('Dy handles CRM & Sales');
+    expect(block).toContain('Uy handles Marketing & Social');
+    expect(block).toContain('Never attribute Finance/Accounting to Dy');
+
+    // No-internal-ID-leak rules.
+    expect(block).toContain('ludy-dy');
+    expect(block).toContain('ludy-ly');
+    expect(block).toContain('ludy-vy');
+    expect(block).toContain('ludy-uy');
+    expect(block).toContain('bankAccountCount');
+    expect(block).toContain('empty=true');
+    expect(block).toContain('subagent/delegation allowlist errors');
+    expect(block).toContain('Apps & AI > AI coworkers');
+
+    // Built-in Finance setup guidance using real Ludy screen/menu names.
+    expect(block).toContain('Never claim Ludy lacks setup documentation for its own built-in apps');
+    expect(block).toContain('Apps & AI > Apps');
+    expect(block).toContain('Settings > Apps');
+    expect(block).toContain('Settings > Accounting and tax');
+    expect(block).toContain('Settings > Connections');
+    expect(block).toContain('Finance > Bank');
+    expect(block).toContain('Finance > More > Journal > Import opening balances');
+    expect(block).toContain('Finance > Documents > Pending approval');
+
+    // Clean scrubbing via stripFirstPartyOrgContext with the full updated envelope.
+    const userPrompt = 'Giờ cần thiết lập app kế toán thì làm sao?';
+    const framed = appendFirstPartyOrgContext(userPrompt, block);
+    expect(Buffer.byteLength(framed, 'utf8')).toBeLessThanOrEqual(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
+    expect(stripFirstPartyOrgContext(framed)).toBe(userPrompt);
+  });
+
   it('skips finance.overview and finance.cash_forecast when finance.home_money returns available=false (caller role/le_scope gate)', async () => {
     const queryCalls: string[] = [];
     const runtime = {
