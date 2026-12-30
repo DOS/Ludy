@@ -688,4 +688,134 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
     expect(jun?.outputVat).toBe('1000000');
     expect(jun?.vatPayable).toBe('0');
   });
+
+  it('rolls opening VAT carryover month-by-month across 3-month vs 6-month lookbacks (#13931)', async () => {
+    const org = await makeOrg('vat-carryover-lookback');
+    // Pre-2000 historical VAT entry (nets to 0 credit) must not throw in loadMonthlyNotDeductibleVat (vatPeriod >= 2000).
+    await postEntry(org, '1999-12-15', 'Pre-2000 VAT entry', [
+      { account: '1331', debit: '100000', credit: '0' },
+      { account: '33311', debit: '0', credit: '100000' },
+    ]);
+    // Month 1 (2026-01): output VAT 10M (payable 10M, carried credit 0).
+    await postEntry(org, '2026-01-15', 'Jan sales VAT', [
+      { account: '1121', debit: '110000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '100000000' },
+      { account: '33311', debit: '0', credit: '10000000' },
+    ]);
+    // Month 2 (2026-02): input VAT 10M (payable 0, carried credit 10M).
+    await postEntry(org, '2026-02-15', 'Feb purchase VAT', [
+      { account: '1331', debit: '10000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '10000000' },
+    ]);
+    // Month 3 (2026-03): output VAT 10M (offset by 10M carryover from Feb -> payable 0).
+    await postEntry(org, '2026-03-15', 'Mar sales VAT', [
+      { account: '1121', debit: '110000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '100000000' },
+      { account: '33311', debit: '0', credit: '10000000' },
+    ]);
+
+    const [trends6, trends3] = await Promise.all([
+      rt.query<CashflowTaxTrendResult>(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-05', lookbackMonths: 6, legalEntityId: org.entity },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+      rt.query<CashflowTaxTrendResult>(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-05', lookbackMonths: 3, legalEntityId: org.entity },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ]);
+
+    expect(trends6.series.find((s) => s.period === '2026-01')?.vatPayable).toBe('10000000');
+    expect(trends6.series.find((s) => s.period === '2026-02')?.vatPayable).toBe('0');
+    expect(trends6.series.find((s) => s.period === '2026-03')?.vatPayable).toBe('0');
+    for (const point3 of trends3.series) {
+      const point6 = trends6.series.find((s) => s.period === point3.period);
+      expect(point3.vatPayable).toBe(point6?.vatPayable);
+    }
+
+    // Separate org verifying pre-window non-deductible input VAT is excluded when rolling carryover.
+    const orgNd = await makeOrg('vat-carryover-nonded');
+    const partyId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1::uuid, $2::uuid, 'NCC Carryover', '0108887776')`,
+      [orgNd.orgId, partyId],
+    );
+    const docId = randomUUID();
+    const entryId = randomUUID();
+    if (!adminPool) throw new Error('adminPool not initialized');
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, payment_method)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'purchase', $4::uuid, '1C26T', '0000201', '2026-01-10'::date, 'VND', 100000000::numeric, 10000000::numeric, 110000000::numeric, 'TM')`,
+        [orgNd.orgId, docId, orgNd.entity, partyId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'finance.purchase_document', $4::uuid, 1, '2026-01-10'::date, 'Jan non-deductible cash purchase')`,
+        [orgNd.orgId, entryId, orgNd.entity, docId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '6422', 100000000::numeric, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '1331', 10000000::numeric, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 3, '331', 0, 110000000::numeric, $3::uuid)`,
+        [orgNd.orgId, entryId, orgNd.entity],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    await adminQuery(
+      `INSERT INTO ludy_finance.input_vat_check (org_id, id, document_id, outcome, marked_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'not_deductible', $4::uuid)`,
+      [orgNd.orgId, randomUUID(), docId, orgNd.owner],
+    );
+    // Deductible Jan input VAT 4M -> credit 4M after excluding 10M non-deductible purchase VAT.
+    await postEntry(orgNd, '2026-01-12', 'Jan deductible input VAT', [
+      { account: '1331', debit: '4000000', credit: '0' },
+      { account: '1121', debit: '0', credit: '4000000' },
+    ]);
+    // Feb output VAT 1M consumes 1M credit -> closing credit 3M.
+    await postEntry(orgNd, '2026-02-15', 'Feb sales VAT', [
+      { account: '1121', debit: '11000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '10000000' },
+      { account: '33311', debit: '0', credit: '1000000' },
+    ]);
+    // Mar output VAT 5M minus 3M carryover -> vatPayable 2M.
+    await postEntry(orgNd, '2026-03-15', 'Mar sales VAT', [
+      { account: '1121', debit: '55000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '50000000' },
+      { account: '33311', debit: '0', credit: '5000000' },
+    ]);
+
+    const [ndTrends6, ndTrends3] = await Promise.all([
+      rt.query<CashflowTaxTrendResult>(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-05', lookbackMonths: 6, legalEntityId: orgNd.entity },
+        { actor: asUser(orgNd.owner), orgId: orgNd.orgId },
+      ),
+      rt.query<CashflowTaxTrendResult>(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-05', lookbackMonths: 3, legalEntityId: orgNd.entity },
+        { actor: asUser(orgNd.owner), orgId: orgNd.orgId },
+      ),
+    ]);
+
+    expect(ndTrends6.series.find((s) => s.period === '2026-03')?.vatPayable).toBe('2000000');
+    expect(ndTrends3.series.find((s) => s.period === '2026-03')?.vatPayable).toBe('2000000');
+    for (const point3 of ndTrends3.series) {
+      const point6 = ndTrends6.series.find((s) => s.period === point3.period);
+      expect(point3.vatPayable).toBe(point6?.vatPayable);
+    }
+  });
 });
