@@ -1030,3 +1030,85 @@ describe('Wave 42-4 finance.payable.overdue trigger & starter template (#14047)'
     );
   });
 });
+
+describe('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
+  const ASSIGNEE_POS_ID = '00000000-0000-4000-8000-000000000601';
+
+  it('registers zero-AI R1 esign_post_seal_handoff_task with non-deposit and non-confidential conditions', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('esign_post_seal_handoff_task');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.completed');
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+\w+/i);
+    expect(copy).not.toMatch(/Ask\s+\w+/i);
+
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.completed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [
+        { kind: 'rule', field: 'envelope.hasDeposit', op: 'eq', value: false },
+        { kind: 'rule', field: 'envelope.confidential', op: 'eq', value: false },
+      ],
+    });
+
+    const defaultSteps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(defaultSteps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(defaultSteps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(defaultSteps.some((s) => s.actionType.startsWith('finance.'))).toBe(false);
+    expect(defaultSteps.some((s) => s.actionType.startsWith('email.'))).toBe(false);
+    expect(defaultSteps[0]?.config.assigneePositionId).toBeUndefined();
+    expect(defaultSteps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+
+    const assignedSteps = tpl!.buildSteps({
+      builtinKey: 'generic',
+      assigneePositionId: ASSIGNEE_POS_ID,
+    });
+    expect(assignedSteps[0]?.config.assigneePositionId).toBe(ASSIGNEE_POS_ID);
+  });
+
+  it('matches only when envelope.hasDeposit is false AND envelope.confidential is false', () => {
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.completed'].fields;
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('esign_post_seal_handoff_task')!;
+    const evalEnv = (entries: Array<[string, unknown]>) =>
+      evaluateFlowConditions(tpl.conditions, new Map<string, unknown>(entries), allowlist);
+
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', false],
+        ['envelope.confidential', false],
+      ]),
+    ).toBe(true);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', true],
+        ['envelope.confidential', false],
+      ]),
+    ).toBe(false);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', false],
+        ['envelope.confidential', true],
+      ]),
+    ).toBe(false);
+    expect(
+      evalEnv([
+        ['envelope.hasDeposit', true],
+        ['envelope.confidential', true],
+      ]),
+    ).toBe(false);
+    // Fail-closed when flags are missing.
+    expect(evalEnv([['envelope.hasDeposit', false]])).toBe(false);
+    expect(evalEnv([['envelope.confidential', false]])).toBe(false);
+    expect(evalEnv([])).toBe(false);
+  });
+});
