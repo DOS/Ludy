@@ -1110,13 +1110,14 @@ function flowBankBalanceMismatchFallbackSummary(
   triggerMap: ReadonlyMap<string, unknown>,
   language: 'vi' | 'en',
 ): string {
-  const rawBucket = String(triggerMap.get('bankMismatch.driftBucket') ?? 'under_1m');
+  const rawBucket = String(triggerMap.get('bankMismatch.driftBucket') ?? 'minor');
   const driftBucket: BankBalanceDriftBucketKey = (
     BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]
   ).includes(rawBucket)
     ? (rawBucket as BankBalanceDriftBucketKey)
-    : 'under_1m';
-  const bucketText = formatBankBalanceDriftBucketLabel(driftBucket, language);
+    : 'minor';
+  const currency = String(triggerMap.get('bankMismatch.currency') ?? 'VND');
+  const bucketText = formatBankBalanceDriftBucketLabel(driftBucket, language, currency);
   const statementDate = String(triggerMap.get('bankMismatch.statementDate') ?? '');
   const likelyCause = String(triggerMap.get('bankMismatch.likelyCause') ?? 'unknown');
   const causeText = formatBankBalanceLikelyCauseLabel(likelyCause, language);
@@ -4687,7 +4688,11 @@ async function hydrateTriggerSnapshot(
       values['bankMismatch.accountCode'] = candidate.accountCode;
       values['bankMismatch.statementDate'] = candidate.statementDate;
       values['bankMismatch.driftBucket'] = candidate.driftBucket;
-      values['bankMismatch.driftBucketLabel'] = formatBankBalanceDriftBucketLabel(candidate.driftBucket, 'vi');
+      values['bankMismatch.driftBucketLabel'] = formatBankBalanceDriftBucketLabel(
+        candidate.driftBucket,
+        'vi',
+        candidate.currency,
+      );
       values['bankMismatch.currency'] = candidate.currency;
       values['bankMismatch.statementBalance'] = candidate.statementBalance;
       values['bankMismatch.ledgerBalance'] = candidate.ledgerBalance;

@@ -130,7 +130,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
           opts.orgId,
           entryId,
           opts.entryDate,
-          opts.sourceType ?? 'finance.opening_balance',
+          opts.sourceType ?? 'finance.bank_manual_test',
           sourceId,
           opts.legalEntityId,
           opts.createdBy,
@@ -267,8 +267,8 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
     // 2. Seed bank accounts in entityA1:
     //    - 112: NO running_balance (MUST be skipped)
     //    - 1122: matched (ledger 5,000,000 == running_balance 5,000,000 -> MUST be skipped)
-    //    - 1121: drifting by +15,000,000 (between_10m_100m), manual_voucher cause
-    //    - 1121.999888777: drifting by -2,500,000 (between_1m_10m)
+    //    - 1121: drifting by +15,000,000 (major), manual_voucher cause
+    //    - 1121.999888777: drifting by -2,500,000 (moderate)
     //    Plus entityA2 and orgB drifting accounts (MUST NOT leak into entityA1 flow).
     await seedBankLine({
       orgId: orgA,
@@ -364,7 +364,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
       entityA1,
       '1121',
       todayIso,
-      'between_10m_100m',
+      'major',
     );
     const onlySub = await worker.execute<FlowBankBalanceMismatchCandidate[]>(
       'finance.flow.bank_balance_mismatch_candidates',
@@ -377,7 +377,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
     );
     expect(onlySub).toHaveLength(1);
     expect(onlySub[0]?.accountCode).toBe('1121.999888777');
-    expect(onlySub[0]?.driftBucket).toBe('between_1m_10m');
+    expect(onlySub[0]?.driftBucket).toBe('moderate');
     expect(onlySub[0]?.difference).toBe('-2500000');
     expect(onlySub[0]?.absDifference).toBe('2500000');
     expect(onlySub[0]?.runKey).not.toContain('999888777');
@@ -433,7 +433,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
       expect(tasks.rows).toHaveLength(1);
       const text = `${tasks.rows[0]!.title}\n${tasks.rows[0]!.description ?? ''}`;
       expect(text).toContain('1121');
-      expect(text).toContain('10 đến 100 triệu');
+      expect(text).toContain('lớn (10-100 triệu VND)');
       expect(text).toContain('Không tự động điều chỉnh sổ');
       expect(text).not.toContain('999999999999');
       expect(text).not.toContain('123456789012345');
@@ -510,7 +510,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
       expect(reqSerialized).not.toContain('statementBalance');
       expect(reqSerialized).not.toContain('ledgerBalance');
       expect(reqSerialized).not.toContain('accountCode');
-      expect(preflight.request.facts?.['bankMismatch.driftBucket']).toBe('between_1m_10m');
+      expect(preflight.request.facts?.['bankMismatch.driftBucket']).toBe('moderate');
       expect(preflight.request.fallbackText).toContain('Không tự động điều chỉnh sổ');
     }
 
@@ -533,7 +533,7 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
           legalEntityId: entityA2,
           accountCode: '1121',
           statementDate: todayIso,
-          driftBucket: 'between_10m_100m',
+          driftBucket: 'major',
         },
         idempotencyKey: `cross-entity:${randomUUID()}`,
         deferAiSteps: false,

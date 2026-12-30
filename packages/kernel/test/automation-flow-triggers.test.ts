@@ -1390,24 +1390,34 @@ describe('Wave 43-1 kernel.proposal.original_flagged trigger and template (#1406
 describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#14063)', () => {
   const ENTITY_ID = '00000000-0000-4000-8000-000000000434';
 
-  it('buckets absolute drift with exact decimal boundaries and formats labels without em dashes', () => {
+  it('buckets absolute drift with currency-aware exact decimal boundaries and formats labels without em dashes', () => {
     expect([...BANK_BALANCE_DRIFT_BUCKET_KEYS]).toEqual([
-      'under_1m',
-      'between_1m_10m',
-      'between_10m_100m',
-      'over_100m',
+      'minor',
+      'moderate',
+      'major',
+      'critical',
     ]);
-    expect(bankBalanceDriftBucket('999999.99')).toBe('under_1m');
-    expect(bankBalanceDriftBucket('-999999.99')).toBe('under_1m');
-    expect(bankBalanceDriftBucket('1000000')).toBe('between_1m_10m');
-    expect(bankBalanceDriftBucket('-9999999.99')).toBe('between_1m_10m');
-    expect(bankBalanceDriftBucket('10000000')).toBe('between_10m_100m');
-    expect(bankBalanceDriftBucket('100000000')).toBe('over_100m');
-    expect(bankBalanceDriftBucket('-150000000.50')).toBe('over_100m');
+    expect(bankBalanceDriftBucket('999999.99', 'VND')).toBe('minor');
+    expect(bankBalanceDriftBucket('-999999.99', 'VND')).toBe('minor');
+    expect(bankBalanceDriftBucket('1000000', 'VND')).toBe('moderate');
+    expect(bankBalanceDriftBucket('-9999999.99', 'VND')).toBe('moderate');
+    expect(bankBalanceDriftBucket('10000000', 'VND')).toBe('major');
+    expect(bankBalanceDriftBucket('100000000', 'VND')).toBe('critical');
+    expect(bankBalanceDriftBucket('-150000000.50', 'VND')).toBe('critical');
+
+    // Non-VND books use smaller currency-appropriate thresholds.
+    expect(bankBalanceDriftBucket('99.99', 'USD')).toBe('minor');
+    expect(bankBalanceDriftBucket('100', 'USD')).toBe('moderate');
+    expect(bankBalanceDriftBucket('1000', 'USD')).toBe('major');
+    expect(bankBalanceDriftBucket('10000', 'USD')).toBe('critical');
 
     for (const bucket of BANK_BALANCE_DRIFT_BUCKET_KEYS) {
-      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi')).not.toMatch(/[\u2013\u2014]/);
-      expect(formatBankBalanceDriftBucketLabel(bucket, 'en')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'VND')).toContain('VND');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'VND')).toContain('VND');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'USD')).toContain('USD');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'USD')).toContain('USD');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'VND')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'USD')).not.toMatch(/[\u2013\u2014]/);
     }
     for (const cause of ['manual_voucher', 'duplicate_import', 'missing_statement_page', 'unknown']) {
       expect(formatBankBalanceLikelyCauseLabel(cause, 'vi')).not.toMatch(/[\u2013\u2014]/);
@@ -1420,7 +1430,7 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
       legal_entity_id: ENTITY_ID,
       accountCode: '1121.VCB',
       statementDate: '2026-12-30',
-      driftBucket: 'between_1m_10m',
+      driftBucket: 'moderate',
       statementBalance: '999999999',
       ledgerBalance: '111111111',
       difference: '888888888',
@@ -1434,7 +1444,7 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
     expect(res.scalars).toEqual({
       accountCode: '1121.VCB',
       statementDate: '2026-12-30',
-      driftBucket: 'between_1m_10m',
+      driftBucket: 'moderate',
     });
     const serialized = JSON.stringify(res);
     expect(serialized).not.toContain('999999999');

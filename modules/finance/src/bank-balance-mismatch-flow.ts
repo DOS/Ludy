@@ -25,10 +25,10 @@ const DATE_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Emit largest drift buckets first so slot-limited orgs prioritize the most material mismatches.
 const DRIFT_BUCKET_PRIORITY: Readonly<Record<BankBalanceDriftBucketKey, number>> = {
-  over_100m: 0,
-  between_10m_100m: 1,
-  between_1m_10m: 2,
-  under_1m: 3,
+  critical: 0,
+  major: 1,
+  moderate: 2,
+  minor: 3,
 };
 
 export interface FlowBankBalanceMismatchCandidate {
@@ -137,7 +137,7 @@ export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
         .filter((check) => !check.matched)
         .map((check) => {
           const absDiff = new Decimal(check.difference).abs();
-          const driftBucket = bankBalanceDriftBucket(check.difference);
+          const driftBucket = bankBalanceDriftBucket(check.difference, currency);
           return { check, absDiff, driftBucket };
         })
         .sort((a, b) => {

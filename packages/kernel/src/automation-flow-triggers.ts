@@ -742,46 +742,80 @@ export function formatPayableOverdueBucketLabel(
 }
 
 export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
-  'under_1m',
-  'between_1m_10m',
-  'between_10m_100m',
-  'over_100m',
+  'minor',
+  'moderate',
+  'major',
+  'critical',
 ] as const;
 export type BankBalanceDriftBucketKey = (typeof BANK_BALANCE_DRIFT_BUCKET_KEYS)[number];
 
-export function bankBalanceDriftBucket(difference: string): BankBalanceDriftBucketKey {
+export function bankBalanceDriftBucket(
+  difference: string,
+  currency: string = 'VND',
+): BankBalanceDriftBucketKey {
   const absDiff = new Decimal(difference).abs();
-  if (absDiff.lessThan('1000000')) return 'under_1m';
-  if (absDiff.lessThan('10000000')) return 'between_1m_10m';
-  if (absDiff.lessThan('100000000')) return 'between_10m_100m';
-  return 'over_100m';
+  const isVnd = currency.trim().toUpperCase() === 'VND';
+  const [t1, t2, t3] = isVnd
+    ? ['1000000', '10000000', '100000000']
+    : ['100', '1000', '10000'];
+  if (absDiff.lessThan(t1)) return 'minor';
+  if (absDiff.lessThan(t2)) return 'moderate';
+  if (absDiff.lessThan(t3)) return 'major';
+  return 'critical';
 }
 
 export function formatBankBalanceDriftBucketLabel(
   bucket: BankBalanceDriftBucketKey,
   language: 'vi' | 'en' = 'vi',
+  currency: string = 'VND',
 ): string {
+  const code = currency.trim().toUpperCase() || 'VND';
+  const isVnd = code === 'VND';
   if (language === 'en') {
+    if (isVnd) {
+      switch (bucket) {
+        case 'minor':
+          return 'minor (< 1M VND)';
+        case 'moderate':
+          return 'moderate (1M-10M VND)';
+        case 'major':
+          return 'major (10M-100M VND)';
+        case 'critical':
+          return 'critical (>= 100M VND)';
+      }
+    }
     switch (bucket) {
-      case 'under_1m':
-        return 'under 1M';
-      case 'between_1m_10m':
-        return '1M to 10M';
-      case 'between_10m_100m':
-        return '10M to 100M';
-      case 'over_100m':
-        return 'over 100M';
+      case 'minor':
+        return `minor (< 100 ${code})`;
+      case 'moderate':
+        return `moderate (100-1,000 ${code})`;
+      case 'major':
+        return `major (1,000-10,000 ${code})`;
+      case 'critical':
+        return `critical (>= 10,000 ${code})`;
+    }
+  }
+  if (isVnd) {
+    switch (bucket) {
+      case 'minor':
+        return 'nhỏ (< 1 triệu VND)';
+      case 'moderate':
+        return 'vừa (1-10 triệu VND)';
+      case 'major':
+        return 'lớn (10-100 triệu VND)';
+      case 'critical':
+        return 'rất lớn (>= 100 triệu VND)';
     }
   }
   switch (bucket) {
-    case 'under_1m':
-      return 'dưới 1 triệu';
-    case 'between_1m_10m':
-      return '1 đến 10 triệu';
-    case 'between_10m_100m':
-      return '10 đến 100 triệu';
-    case 'over_100m':
-      return 'trên 100 triệu';
+    case 'minor':
+      return `nhỏ (< 100 ${code})`;
+    case 'moderate':
+      return `vừa (100-1.000 ${code})`;
+    case 'major':
+      return `lớn (1.000-10.000 ${code})`;
+    case 'critical':
+      return `rất lớn (>= 10.000 ${code})`;
   }
 }
 
