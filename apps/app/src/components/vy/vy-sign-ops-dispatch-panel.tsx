@@ -236,6 +236,28 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
             <ErrorText>{errorMessage(dispatchMutation.error)}</ErrorText>
           ) : null}
 
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="vy-sign-ops-result-announcement"
+            className="sr-only"
+          >
+            {dispatchMutation.isPending
+              ? t('running')
+              : lastResult
+                ? [
+                    language === 'en' ? lastResult.summaryEn : lastResult.summaryVi,
+                    (lastResult.pack.kind === 'stuck_signers_and_installments_pack'
+                      ? lastResult.pack.pulse.truncated || lastResult.pack.installments.truncated
+                      : lastResult.pack.truncated)
+                      ? t('truncatedNote')
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                : ''}
+          </div>
+
           {lastResult ? (
             <div
               data-testid="vy-sign-ops-result"
