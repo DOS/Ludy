@@ -59,6 +59,7 @@ import { signBrandingCommands } from './branding.ts';
 import { signClauseSnippetCommands } from './clause-snippets.ts';
 import { signFolderCommands } from './folders.ts';
 import { signFlowDraftCommands } from './flow-draft.ts';
+import { signVyOpsDispatchCommands } from './vy-ops-dispatch.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
 import { signDriveImportCommands } from './drive-import.ts';
@@ -4353,6 +4354,7 @@ const baseSignCommands: SignCommandList = [
   ...signScheduledSendCommands,
   ...signNotificationCommands,
   ...signFlowDraftCommands,
+  ...signVyOpsDispatchCommands,
 ];
 
 const ESIGN_QUOTA_COMMANDS: ReadonlySet<string> = new Set([

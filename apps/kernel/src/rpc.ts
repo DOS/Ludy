@@ -637,6 +637,7 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { calendarVyScheduleAi, proposeCalendarSchedule } from './calendar-vy-schedule-ai.ts';
 import { parseVyRoutineDraftRpc, vyRoutineDraftParseAi } from './vy-routine-draft-parse-ai.ts';
 import { hrVyOpsAi, runHrVyOpsDispatchRpc } from './hr-vy-ops-dispatch.ts';
+import { runSignVyOpsDispatchRpc, signVyOpsAi } from './sign-vy-ops-dispatch.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import {
@@ -2829,6 +2830,12 @@ export function createRpcHandler(
   const hrVyOpsCoworker = hrVyOpsAi(
     conversationReader?.planHrVyOpsDispatch
       ? { planHrVyOpsDispatch: conversationReader.planHrVyOpsDispatch.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const signVyOpsCoworker = signVyOpsAi(
+    conversationReader?.planSignVyOpsDispatch
+      ? { planSignVyOpsDispatch: conversationReader.planSignVyOpsDispatch.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -24938,6 +24945,20 @@ export function createRpcHandler(
               fetchedAt,
             };
           }),
+        ),
+      },
+      vyOps: {
+        readiness: os.sign.vyOps.readiness.handler(signQuery('sign.vy_ops.readiness')),
+        dispatch: os.sign.vyOps.dispatch.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runSignVyOpsDispatchRpc(
+              signVyOpsCoworker,
+              runtime,
+              input,
+              { actor, orgId },
+              { meter: aiMeter ? aiMeter(actor) : null },
+            ),
+          ),
         ),
       },
     },

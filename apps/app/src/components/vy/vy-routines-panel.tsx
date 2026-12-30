@@ -55,6 +55,7 @@ import { VyRoutineBatchCard } from './vy-routine-batch-card.tsx';
 import { VyRoutineDraftCard } from './vy-routine-draft-card.tsx';
 import { VyRoutineEditorDialog } from './vy-routine-editor-dialog.tsx';
 import { VyHrOpsDispatchPanel } from './vy-hr-ops-dispatch-panel.tsx';
+import { VySignOpsDispatchPanel } from './vy-sign-ops-dispatch-panel.tsx';
 
 export interface VyRoutinesPanelProps {
   orgId: string;
@@ -1205,6 +1206,14 @@ export function VyRoutinesPanel({
 
         {canManageCoworkers ? (
           <VyHrOpsDispatchPanel
+            orgId={orgId}
+            slug={slug}
+            canManage={canManageCoworkers}
+          />
+        ) : null}
+
+        {canManageCoworkers ? (
+          <VySignOpsDispatchPanel
             orgId={orgId}
             slug={slug}
             canManage={canManageCoworkers}
