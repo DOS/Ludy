@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// API-side orchestration for Wave 40-4 Vy -> HR PDPL-safe operational dispatch (#13968).
+// - Verifies human owner/admin readiness via hr.vy_ops.readiness BEFORE taking a DraftBudget ticket
+//   or calling any model.
+// - Never sends salaries, CCCDs, employee names, or hr_contract text to AI.
+// - Runs metered('hr.vy_ops_dispatch', ...) strictly outside DB transactions under DraftBudget + withAiScope,
+//   re-checking kill switches after completion, and falls back deterministically when AI is off/busy/budget/failed.
+// - Executes hr.vy_ops.dispatch deterministically through Runtime.execute().
+import {
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  deterministicHrVyOpsPlanFallback,
+  withAiScope,
+  type AiMeter,
+  type HrVyOpsPlanFacts,
+  type HrVyOpsPlanResponse,
+  type InboxReader,
+} from '@ludy/agent';
+import {
+  HR_VY_OPS_DISPATCH_COMMAND,
+  HR_VY_OPS_READINESS_QUERY,
+  vietnamToday,
+  type HrVyOpsDispatchResult,
+  type HrVyOpsDispatchRpcInput,
+  type HrVyOpsReadinessResult,
+} from '@ludy/kernel-contract';
+import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
+import type { DraftBudget } from './ai-draft-limit.ts';
+import { guardAiMeter } from './ai-meter.ts';
+
+class HrVyOpsAiStoppedError extends Error {
+  constructor() {
+    super('AI kill switch stopped HR Vy ops dispatch planning');
+    this.name = 'HrVyOpsAiStoppedError';
+  }
+}
+
+export interface HrVyOpsAi {
+  readonly reader: Pick<InboxReader, 'planHrVyOpsDispatch'> | null;
+  readonly budget: DraftBudget;
+}
+
+export interface RunHrVyOpsDispatchRpcOptions {
+  readonly meter?: AiMeter | null | undefined;
+}
+
+export function hrVyOpsAi(reader: HrVyOpsAi['reader'], budget: DraftBudget): HrVyOpsAi {
+  return { reader, budget };
+}
+
+export async function runHrVyOpsDispatchRpc(
+  ai: HrVyOpsAi,
+  runtime: Pick<Runtime, 'query' | 'execute'>,
+  input: HrVyOpsDispatchRpcInput,
+  ctx: { actor: Actor; orgId: string },
+  options: RunHrVyOpsDispatchRpcOptions = {},
+): Promise<HrVyOpsDispatchResult> {
+  if (ctx.actor.type === 'agent') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên đăng nhập trực tiếp mới được điều phối tác vụ nhân sự',
+      { rule: 'member_vy_sealed_closed' },
+    );
+  }
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới được điều phối tác vụ nhân sự');
+  }
+  if (ctx.actor.mcp) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Kết nối MCP không được phép điều phối tác vụ vận hành nhân sự',
+      { rule: 'mcp_sealed_closed' },
+    );
+  }
+
+  const language = input.language ?? 'vi';
+  const todayIso = vietnamToday(new Date());
+  const defaultMonth = input.month ?? todayIso.slice(0, 7);
+
+  // Always check active owner/admin role, entity scope, expectedOwnerUserId (403/409), app flag, and kill switch FIRST.
+  const readiness = await runtime.query<HrVyOpsReadinessResult>(
+    HR_VY_OPS_READINESS_QUERY,
+    {
+      ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+      ...(input.expectedOwnerUserId !== undefined ? { expectedOwnerUserId: input.expectedOwnerUserId } : {}),
+    },
+    ctx,
+  );
+
+  if (!readiness.appEnabled) {
+    throw new DomainError('MODULE_OFF', 404, readiness.actionHintVi);
+  }
+
+  let selectedKind = input.kind ?? null;
+  let selectedMonth = input.month ?? defaultMonth;
+  let selectedHorizon = input.horizonDays ?? 30;
+  let selectedJourneyFilter: 'all' | 'onboarding' | 'exit' = input.journeyFilter ?? 'all';
+  let rationale: string | null = null;
+  let aiState: HrVyOpsDispatchResult['ai'] = 'off';
+  let fallback = false;
+  let tainted = false;
+
+  if (!selectedKind) {
+    const taskText = (input.taskText ?? '').trim();
+    if (!taskText) {
+      throw new DomainError(
+        'INVALID_INPUT',
+        400,
+        'Vui lòng chọn một gói vận hành nhân sự hoặc nhập yêu cầu ngắn để Vy điều phối',
+      );
+    }
+    const facts: HrVyOpsPlanFacts = {
+      taskText,
+      language,
+      todayIso,
+      defaultMonth,
+    };
+
+    let planned: HrVyOpsPlanResponse;
+    if (!ai.reader || !options.meter || readiness.aiStopped) {
+      planned = {
+        ai: 'off',
+        plan: deterministicHrVyOpsPlanFallback(facts),
+        fallback: true,
+        tainted: false,
+      };
+    } else if (readiness.aiBudgetSpent) {
+      planned = {
+        ai: 'budget',
+        plan: deterministicHrVyOpsPlanFallback(facts),
+        fallback: true,
+        tainted: false,
+      };
+    } else {
+      const ticket = ai.budget.take(ctx.orgId, ctx.actor.userId);
+      if (!ticket.allowed) {
+        planned = {
+          ai: 'failed',
+          plan: deterministicHrVyOpsPlanFallback(facts),
+          fallback: true,
+          tainted: false,
+        };
+        aiState = 'busy';
+      } else {
+        let stoppedDuringCall = false;
+        try {
+          const callPlanner = () => ai.reader!.planHrVyOpsDispatch(facts);
+          planned = options.meter
+            ? await withAiScope(
+                {
+                  orgId: ctx.orgId,
+                  meter: guardAiMeter(options.meter, {
+                    isStopped: async () => {
+                      const live = await runtime.query<HrVyOpsReadinessResult>(
+                        HR_VY_OPS_READINESS_QUERY,
+                        input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {},
+                        ctx,
+                      );
+                      if (!live.appEnabled || live.aiStopped) {
+                        stoppedDuringCall = true;
+                        return true;
+                      }
+                      return false;
+                    },
+                    stoppedError: () => new HrVyOpsAiStoppedError(),
+                    checkStoppedAfterAdmit: true,
+                    onAdmitRejected: () => ticket.refund?.(),
+                  }),
+                },
+                callPlanner,
+              )
+            : await callPlanner();
+
+          if (stoppedDuringCall) {
+            ticket.refund?.();
+            planned = {
+              ai: 'off',
+              plan: deterministicHrVyOpsPlanFallback(facts),
+              fallback: true,
+              tainted: false,
+            };
+          } else {
+            const post = await runtime.query<HrVyOpsReadinessResult>(
+              HR_VY_OPS_READINESS_QUERY,
+              input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {},
+              ctx,
+            );
+            if (!post.appEnabled || post.aiStopped) {
+              ticket.refund?.();
+              planned = {
+                ai: 'off',
+                plan: deterministicHrVyOpsPlanFallback(facts),
+                fallback: true,
+                tainted: false,
+              };
+            }
+          }
+        } catch (error: unknown) {
+          if (error instanceof AiMeterMissingError) throw error;
+          if (error instanceof DomainError) throw error;
+          ticket.refund?.();
+          if (error instanceof HrVyOpsAiStoppedError || stoppedDuringCall) {
+            planned = {
+              ai: 'off',
+              plan: deterministicHrVyOpsPlanFallback(facts),
+              fallback: true,
+              tainted: false,
+            };
+          } else if (error instanceof AiBudgetExhaustedError) {
+            planned = {
+              ai: 'budget',
+              plan: deterministicHrVyOpsPlanFallback(facts),
+              fallback: true,
+              tainted: false,
+            };
+          } else {
+            planned = {
+              ai: 'failed',
+              plan: deterministicHrVyOpsPlanFallback(facts),
+              fallback: true,
+              tainted: false,
+            };
+          }
+        } finally {
+          ticket.release();
+        }
+      }
+    }
+
+    if (!planned.plan.kind) {
+      throw new DomainError('HR_VY_OPS_NO_MATCH', 422, planned.plan.rationale);
+    }
+
+    selectedKind = planned.plan.kind;
+    selectedMonth = input.month ?? planned.plan.month ?? defaultMonth;
+    selectedHorizon = input.horizonDays ?? planned.plan.horizonDays;
+    selectedJourneyFilter = input.journeyFilter ?? planned.plan.journeyFilter;
+    rationale = planned.plan.rationale;
+    if (aiState !== 'busy') aiState = planned.ai;
+    fallback = planned.fallback;
+    tainted = planned.tainted;
+  }
+
+  const result = await runtime.execute<HrVyOpsDispatchResult>(
+    HR_VY_OPS_DISPATCH_COMMAND,
+    {
+      kind: selectedKind,
+      ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+      month: selectedMonth,
+      horizonDays: selectedHorizon,
+      journeyFilter: selectedJourneyFilter,
+      stageTasks: input.stageTasks ?? false,
+      language,
+      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.expectedOwnerUserId !== undefined ? { expectedOwnerUserId: input.expectedOwnerUserId } : {}),
+      taintedAiInput: tainted,
+    },
+    input.idempotencyKey ? { ...ctx, idempotencyKey: input.idempotencyKey } : ctx,
+  );
+
+  return {
+    ...result,
+    rationale,
+    ai: aiState,
+    fallback,
+    tainted: result.tainted || tainted,
+  };
+}

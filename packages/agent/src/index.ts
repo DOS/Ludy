@@ -87,6 +87,7 @@ export * from './month-close.ts';
 export * from './close-autopilot-brief.ts';
 export * from './portal-three-way-brief.ts';
 export * from './vy-ly-dispatch.ts';
+export * from './hr-vy-ops-dispatch.ts';
 export * from './month-end-summary.ts';
 export * from './tax-calendar-brief.ts';
 export * from './year-end.ts';
