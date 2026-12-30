@@ -62,9 +62,13 @@ import {
   conversationOutboundMediaRules,
   type ConversationOutboundMediaKind,
   type ConversationOutboundType,
+  CONVERSATION_IMAGE_TYPES,
+  CONVERSATION_OUTBOUND_FILE_TYPES,
   CONVERSATION_OUTBOUND_MEDIA_KINDS,
   CONVERSATION_OUTBOUND_TYPES,
+  CONVERSATION_VIDEO_TYPES,
   CONVERSATION_VIDEO_MAX_BYTES,
+  isConversationOutboundType,
   zConversationAssign,
   zConversationAvatars,
   type ConversationAvatarsResult,
@@ -6163,29 +6167,72 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
       }
     }
-    const storedAttachments = await ctx.trx
-      .selectFrom('ludy_kernel.conversation_attachment')
-      .select(['id', 'media_kind', 'content_type', 'file_name', 'size_bytes', 'sha256', 'generation', 'storage_key'])
-      .where('org_id', '=', ctx.orgId)
-      .where('message_id', '=', message.id)
-      .where('state', '=', 'stored')
-      .orderBy('created_at')
-      .orderBy('id')
-      .execute();
-    const attachments: ReplyWorkAttachment[] = storedAttachments
-      .filter((a): a is typeof a & { content_type: string; size_bytes: number; sha256: string; generation: string } =>
-        Boolean(a.content_type && a.size_bytes !== null && a.sha256 && a.generation && (a.media_kind === 'image' || a.media_kind === 'file' || a.media_kind === 'video')),
-      )
-      .map((a) => ({
-        id: a.id,
-        mediaKind: a.media_kind as ConversationOutboundMediaKind,
-        contentType: a.content_type as ConversationOutboundType,
-        fileName: a.file_name,
-        sizeBytes: a.size_bytes,
-        sha256: a.sha256,
-        generation: a.generation,
-        storageKey: a.storage_key,
-      }));
+    const confirmedAttachmentIds = message.attachments;
+    const attachments: ReplyWorkAttachment[] = [];
+    if (confirmedAttachmentIds.length > 0) {
+      const uniqueConfirmedIds = [...new Set(confirmedAttachmentIds)];
+      const storedAttachments = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_attachment')
+        .select(['id', 'media_kind', 'content_type', 'file_name', 'size_bytes', 'sha256', 'generation', 'storage_key'])
+        .where('org_id', '=', ctx.orgId)
+        .where('message_id', '=', message.id)
+        .where('state', '=', 'stored')
+        .where('id', 'in', uniqueConfirmedIds)
+        .execute();
+      const storedById = new Map(storedAttachments.map((a) => [a.id, a]));
+      const failMissingAttachment = async (): Promise<ReplyWork> => {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ send_state: 'failed', send_error_code: 'ATTACHMENT_MISSING' })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+        await updateCommentKeywordLog('failed', 'ATTACHMENT_MISSING');
+        return { action: 'none', reason: 'settled' };
+      };
+      if (uniqueConfirmedIds.length !== confirmedAttachmentIds.length || storedAttachments.length !== confirmedAttachmentIds.length) {
+        return failMissingAttachment();
+      }
+      for (const confirmedId of confirmedAttachmentIds) {
+        const a = storedById.get(confirmedId);
+        const mediaKindValid =
+          a !== undefined &&
+          (a.media_kind === 'image' || a.media_kind === 'file' || a.media_kind === 'video');
+        const contentTypeMatchesKind =
+          a !== undefined &&
+          a.content_type !== null &&
+          isConversationOutboundType(a.content_type) &&
+          ((a.media_kind === 'image' && (CONVERSATION_IMAGE_TYPES as readonly string[]).includes(a.content_type)) ||
+            (a.media_kind === 'file' && (CONVERSATION_OUTBOUND_FILE_TYPES as readonly string[]).includes(a.content_type)) ||
+            (a.media_kind === 'video' && (CONVERSATION_VIDEO_TYPES as readonly string[]).includes(a.content_type)));
+        if (
+          !a ||
+          !mediaKindValid ||
+          !contentTypeMatchesKind ||
+          typeof a.size_bytes !== 'number' ||
+          !Number.isInteger(a.size_bytes) ||
+          a.size_bytes <= 0 ||
+          typeof a.sha256 !== 'string' ||
+          a.sha256.length === 0 ||
+          typeof a.generation !== 'string' ||
+          a.generation.length === 0 ||
+          typeof a.storage_key !== 'string' ||
+          a.storage_key.length === 0
+        ) {
+          return failMissingAttachment();
+        }
+        attachments.push({
+          id: a.id,
+          mediaKind: a.media_kind as ConversationOutboundMediaKind,
+          contentType: a.content_type as ConversationOutboundType,
+          fileName: a.file_name,
+          sizeBytes: a.size_bytes,
+          sha256: a.sha256,
+          generation: a.generation,
+          storageKey: a.storage_key,
+        });
+      }
+    }
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -6598,6 +6645,10 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       await recordReviewAskSentIfNeeded(ctx, message.id);
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };
+    }
+    // A reply whose confirmed attachment was erased or invalidated cannot be retried (#13812).
+    if (message.send_state === 'failed' && message.send_error_code === 'ATTACHMENT_MISSING') {
+      throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm nên không thể gửi lại tin nhắn này');
     }
     // Never blindly resend a multi-part media reply where earlier parts may already have reached the customer (#13812),
     // including when the worker died mid-send (WORKER_LOST / ADAPTER_ERROR) with attachments present.

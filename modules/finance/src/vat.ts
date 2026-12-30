@@ -359,6 +359,10 @@ interface VatReportDataRow {
   lock_events: LockEventRow[];
 }
 
+export function isVatPeriodTooLarge(error: unknown): error is DomainError {
+  return error instanceof DomainError && error.code === 'PERIOD_TOO_LARGE';
+}
+
 function periodTooLargeError(): DomainError {
   return new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${VAT_PERIOD_LIMIT} hóa đơn; hệ thống chưa lập được bảng kê lớn như vậy`);
 }

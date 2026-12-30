@@ -365,7 +365,8 @@ export async function refuseSecondCustomsEntry(
     }
   }
 
-  // At approval time, reject if an untagged manual posting touched the target tax account after proposal creation.
+  // At approval time, reject if a posting or reversal touched the target tax account in this period
+  // after proposal creation (fail closed on post-proposal mutations so stale amounts are never booked).
   if (ownProposalId) {
     const own = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
@@ -379,29 +380,50 @@ export async function refuseSecondCustomsEntry(
       // Filter by the exact side each draft's shortfall uses across the whole period.
       // For dated GNT 1702 drafts, exclude sibling [CUSTOMS:GNT1702:...] entries for other
       // payment dates so multi-date drafts never falsely block each other while manual entries
-      // posted on any date in the period still trigger staleness.
+      // (and reversals of pre-existing entries) on any date in the period still trigger staleness.
       const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
       const ownDatedTag = paymentDate ? `[CUSTOMS:GNT1702:${periodText}:${paymentDate}]` : null;
       const siblingExclusion = ownDatedTag
         ? sql`AND (COALESCE(e.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
         : sql``;
-      const { rows } = await sql<{ cnt: string }>`
-        SELECT pg_catalog.count(*)::text AS cnt
-        FROM ludy_finance.journal_line l
-        JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
-        WHERE l.org_id = ${ctx.orgId}::uuid
-          AND l.legal_entity_id = ${legalEntityId}::uuid
-          AND e.entry_date >= ${p.from}::date
-          AND e.entry_date <= ${p.to}::date
-          AND e.created_at > ${own.created_at}
-          AND e.reverses_entry_id IS NULL
-          AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
-          AND ${sideCondition}
-          ${siblingExclusion}
-          AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(
-        ctx.trx,
-      );
-      if (Number(rows[0]?.cnt ?? '0') > 0) {
+      const origSiblingExclusion = ownDatedTag
+        ? sql`AND (COALESCE(orig.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(orig.description, ''), ${ownDatedTag}) > 0)`
+        : sql``;
+      const { rows } = await sql<{ stale: boolean }>`
+        SELECT (
+          EXISTS (
+            SELECT 1
+            FROM ludy_finance.journal_line l
+            JOIN ludy_finance.journal_entry e
+              ON e.org_id = l.org_id AND e.id = l.entry_id
+            WHERE l.org_id = ${ctx.orgId}::uuid
+              AND l.legal_entity_id = ${legalEntityId}::uuid
+              AND e.entry_date >= ${p.from}::date
+              AND e.entry_date <= ${p.to}::date
+              AND e.created_at > ${own.created_at}
+              AND e.reverses_entry_id IS NULL
+              AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
+              AND ${sideCondition}
+              ${siblingExclusion}
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_finance.journal_line l
+            JOIN ludy_finance.journal_entry orig
+              ON orig.org_id = l.org_id AND orig.id = l.entry_id
+            JOIN ludy_finance.journal_entry r
+              ON r.org_id = orig.org_id AND r.reverses_entry_id = orig.id
+            WHERE l.org_id = ${ctx.orgId}::uuid
+              AND l.legal_entity_id = ${legalEntityId}::uuid
+              AND orig.entry_date >= ${p.from}::date
+              AND orig.entry_date <= ${p.to}::date
+              AND r.created_at > ${own.created_at}
+              AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
+              AND ${sideCondition}
+              ${origSiblingExclusion}
+          )
+        ) AS stale`.execute(ctx.trx);
+      if (rows[0]?.stale) {
         throw new DomainError(
           'STALE_CUSTOMS_PROPOSAL',
           409,
