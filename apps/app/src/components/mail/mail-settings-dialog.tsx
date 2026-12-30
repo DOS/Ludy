@@ -37,7 +37,7 @@ import {
   type MailboxEditSession,
 } from './mail-mailbox-preferences.tsx';
 import { canDisconnectMailbox } from './mail-mappers.ts';
-import { MailboxReconnectForm, canReconnectMailbox } from './mail-reconnect.tsx';
+import { MailboxReconnectForm, canReconnectMailbox, reconnectHelpKey } from './mail-reconnect.tsx';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
 export type MailSettingsTab = 'connect' | 'mailboxes' | 'domains';
@@ -914,7 +914,7 @@ export function MailSettingsDialog({
                       </div>
 
                       {mailbox.status === 'needs_reauth' && !canReconnect && (
-                        <p className="mt-2 text-xs text-muted-foreground">{t('reconnectAskAdmin')}</p>
+                        <p className="mt-2 text-xs text-muted-foreground">{t(reconnectHelpKey(mailbox.scope))}</p>
                       )}
                       {reconnecting && (
                         <MailboxReconnectForm

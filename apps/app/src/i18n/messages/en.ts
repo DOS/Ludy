@@ -85993,6 +85993,7 @@ export const en = {
     reconnectFormLabel: 'Reconnect mailbox {email}',
     reconnectNotice: 'The sign-in of mailbox {email} expired or its password changed. {brand} cannot receive or send its email until you reconnect it.',
     reconnectAskAdmin: 'Ask an owner or admin of your organization to reconnect it.',
+    reconnectAskRole: 'Your current role cannot reconnect this mailbox. Ask an owner or admin to change your role.',
     reconnectImapHint: 'Enter the current password of this mailbox. Its servers ({imapHost}, {smtpHost}), sender name, signature and earlier email are kept.',
     reconnectOAuthHint: 'Sign in with exactly {email}. The sender name, signature and earlier email are kept.',
     reconnectGoogleBtn: 'Sign in with Google',

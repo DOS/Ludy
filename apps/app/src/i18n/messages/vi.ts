@@ -85999,6 +85999,7 @@ export const vi = {
     reconnectFormLabel: 'Kết nối lại hộp thư {email}',
     reconnectNotice: 'Hộp thư {email} đã hết hạn đăng nhập hoặc đổi mật khẩu. {brand} chưa nhận và gửi được email cho đến khi kết nối lại.',
     reconnectAskAdmin: 'Hãy nhờ chủ sở hữu hoặc quản trị viên của tổ chức kết nối lại.',
+    reconnectAskRole: 'Vai trò hiện tại của bạn không kết nối lại được hộp thư này. Hãy nhờ chủ sở hữu hoặc quản trị viên đổi vai trò cho bạn.',
     reconnectImapHint: 'Nhập mật khẩu hiện tại của hộp thư. Máy chủ ({imapHost}, {smtpHost}), tên người gửi, chữ ký và email cũ được giữ nguyên.',
     reconnectOAuthHint: 'Đăng nhập đúng địa chỉ {email}. Tên người gửi, chữ ký và email cũ được giữ nguyên.',
     reconnectGoogleBtn: 'Đăng nhập Google',

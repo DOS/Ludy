@@ -106,10 +106,10 @@ describe('reconnecting a mailbox (#13945)', () => {
 
   it('shows the notice only while a new sign-in is needed, and says who to ask without the right to reconnect', () => {
     const m = catalog('vi').ludyMail;
-    const notice = (status: MailMailboxView['status'], canReconnect: boolean) =>
+    const notice = (status: MailMailboxView['status'], canReconnect: boolean, scope: MailMailboxView['scope'] = 'shared') =>
       render(
         <MailReconnectNotice
-          mailbox={{ emailAddress: MAILBOX.emailAddress, status }}
+          mailbox={{ emailAddress: MAILBOX.emailAddress, scope, status }}
           canReconnect={canReconnect}
           onReconnect={() => undefined}
         />,
@@ -120,6 +120,8 @@ describe('reconnecting a mailbox (#13945)', () => {
     expect(notice('needs_reauth', true)).not.toContain(m.reconnectAskAdmin);
     expect(notice('needs_reauth', false)).toContain(m.reconnectAskAdmin);
     expect(notice('needs_reauth', false)).not.toContain('mail-reconnect-notice-btn');
+    // No admin can reconnect someone else's private mailbox, so its owner is told to ask for the role.
+    expect(notice('needs_reauth', false, 'private')).toContain(m.reconnectAskRole);
   });
 
   it('asks for a password only for IMAP/SMTP, and names the address to sign in with otherwise', () => {

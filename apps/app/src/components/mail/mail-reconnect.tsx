@@ -24,6 +24,11 @@ export function canReconnectMailbox(
   return (mailbox.provider === 'gmail' || mailbox.provider === 'outlook') && canManageShared;
 }
 
+/** An admin can reconnect a shared mailbox, but never someone else's private one: its owner needs the role instead. */
+export function reconnectHelpKey(scope: MailMailboxView['scope']): 'reconnectAskAdmin' | 'reconnectAskRole' {
+  return scope === 'shared' ? 'reconnectAskAdmin' : 'reconnectAskRole';
+}
+
 /** What an IMAP/SMTP reconnect sends: the saved servers, scope and sender name, so the server finds the same mailbox. */
 export function imapReconnectInput(
   mailbox: MailMailboxView,
@@ -48,7 +53,7 @@ export function MailReconnectNotice({
   canReconnect,
   onReconnect,
 }: {
-  mailbox: Pick<MailMailboxView, 'emailAddress' | 'status'>;
+  mailbox: Pick<MailMailboxView, 'emailAddress' | 'scope' | 'status'>;
   canReconnect: boolean;
   onReconnect: () => void;
 }) {
@@ -59,7 +64,7 @@ export function MailReconnectNotice({
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-foreground">
         <span className="min-w-0 break-words">
           {t('reconnectNotice', { email: mailbox.emailAddress })}
-          {canReconnect ? '' : ` ${t('reconnectAskAdmin')}`}
+          {canReconnect ? '' : ` ${t(reconnectHelpKey(mailbox.scope))}`}
         </span>
         {canReconnect && (
           <Button
@@ -107,8 +112,9 @@ export function MailboxReconnectForm({
         ? providerStatus.gmailConfigured
         : providerStatus.outlookConfigured);
 
-  // The password stays out of the mutation's variables, which the query cache keeps after the form closes.
+  // gcTime 0: the query cache must not keep this call, and the password in it, after the form closes.
   const reconnectMutation = useMutation({
+    gcTime: 0,
     mutationFn: () => client.mail.mailboxConnectImap(imapReconnectInput(mailbox, { username, password })),
     onSuccess: () => {
       // Not awaited: the refreshed list removes this form, and with it the callback that closes the dialog.
