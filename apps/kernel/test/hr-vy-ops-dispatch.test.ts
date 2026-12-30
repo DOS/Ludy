@@ -82,7 +82,9 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
 
   it('forwards idempotencyKey to runtime.execute on free-text prompt dispatch', async () => {
     const query = vi.fn(async () => readinessOk);
-    const execute = vi.fn(async () => dispatchOk);
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => dispatchOk);
     const budget = { take: vi.fn() } as unknown as DraftBudget;
     const idempotencyKey = 'hr-vy-test-retry';
 
@@ -116,7 +118,9 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
 
   it('keeps taintedAiInput stable as true across AI-used and fallback free-text retries', async () => {
     const query = vi.fn(async () => readinessOk);
-    const execute = vi.fn(async () => dispatchOk);
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => dispatchOk);
     const budget = {
       take: vi.fn(() => ({ allowed: true as const, refund: vi.fn(), release: vi.fn() })),
     } as unknown as DraftBudget;
@@ -208,7 +212,9 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       .fn()
       .mockResolvedValueOnce(readinessOk)
       .mockRejectedValueOnce(new DomainError('FORBIDDEN', 403, 'Role changed mid-flight'));
-    const execute = vi.fn(async () => dispatchOk);
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => dispatchOk);
 
     await expect(
       runHrVyOpsDispatchRpc(
@@ -271,7 +277,9 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       .mockResolvedValueOnce(readinessOk)
       .mockResolvedValueOnce(readinessOk)
       .mockRejectedValueOnce(new DomainError('FORBIDDEN', 403, 'Role revoked after call'));
-    const execute = vi.fn(async () => dispatchOk);
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => dispatchOk);
 
     await expect(
       runHrVyOpsDispatchRpc(

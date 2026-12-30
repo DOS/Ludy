@@ -202,6 +202,8 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
   it('reuses the same idempotencyKey when retrying a failed free-text stageTasks prompt and rotates after edit or success', async () => {
     mockState.dispatchHandler
       .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce(okResult)
+      .mockRejectedValueOnce(new Error('Transient failure'))
       .mockResolvedValue(okResult);
 
     const container = document.createElement('div') as unknown as FakeDomNode;
@@ -248,6 +250,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(key2).toBe(key1);
 
     // After success, pending key was cleared so a subsequent run gets a fresh key.
+    // This 3rd dispatch fails so pendingKeyRef remains populated before we edit the prompt.
     await act(async () => {
       submitForm(form);
     });
@@ -257,7 +260,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(zHrVyOpsDispatchKey.safeParse(key3).success).toBe(true);
     expect(key3).not.toBe(key1);
 
-    // Changing the prompt rotates the key immediately.
+    // Changing the prompt while a pending key is cached rotates the key immediately.
     await act(async () => {
       typeInput(input, 'kiểm tra thử việc sắp hết hạn');
     });

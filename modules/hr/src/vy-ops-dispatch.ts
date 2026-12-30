@@ -462,6 +462,32 @@ async function buildProbationContractPack(
                 AND (pe.contract_end_on IS NOT NULL OR pe.contract_form IS NOT NULL)
               )
             )
+            AND NOT (
+              pe.id <> c.id
+              AND pe.contract_type = 'fixed_term'
+              AND pe.contract_end_on IS NULL
+              AND pe.term_months IS NULL
+              AND pe.fixed_term_sequence IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM ludy_hr.payroll_employment pe2
+                WHERE pe2.org_id = ${ctx.orgId}::uuid
+                  AND pe2.legal_entity_id = c.legal_entity_id
+                  AND pe2.employee_id = c.employee_id
+                  AND pe2.effective_from < pe.effective_from
+                  AND (li.max_indef_eff IS NULL OR pe2.effective_from > li.max_indef_eff)
+                  AND pe2.contract_type = 'fixed_term'
+                  AND pe.effective_from <= coalesce(
+                    pe2.contract_end_on,
+                    CASE
+                      WHEN pe2.term_months BETWEEN 1 AND 36
+                        THEN (pe2.effective_from + pg_catalog.make_interval(months => pe2.term_months))::date - 1
+                      ELSE NULL
+                    END
+                  )
+                  AND ${legalEntityScopeSql('pe2.legal_entity_id')}
+              )
+            )
             AND ${legalEntityScopeSql('pe.legal_entity_id')}
           ORDER BY
             pe.contract_type,
@@ -512,7 +538,14 @@ async function buildProbationContractPack(
             OR (pf.contract_type = 'fixed_term' AND pf.term_months IS NOT NULL)
           )
           AND ${legalEntityScopeSql('pf.legal_entity_id')}
-        ORDER BY coalesce(pf.contract_end_on, pf.effective_from) DESC, pf.effective_from DESC, pf.id DESC
+        ORDER BY coalesce(
+          pf.contract_end_on,
+          CASE
+            WHEN pf.contract_type = 'fixed_term' AND pf.term_months BETWEEN 1 AND 36
+              THEN (pf.effective_from + pg_catalog.make_interval(months => pf.term_months))::date - 1
+            ELSE pf.effective_from
+          END
+        ) DESC, pf.effective_from DESC, pf.id DESC
         LIMIT ${HR_VY_OPS_FUTURE_TERM_LIMIT}::int
       ) f
     ) fe ON true
