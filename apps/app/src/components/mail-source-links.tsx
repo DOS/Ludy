@@ -22,7 +22,7 @@ export function MailSourceLinks({ text, slug }: { text: string | null | undefine
           className={`font-medium text-link underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${PHONE_TARGET}`}
           data-testid="mail-source-link"
         >
-          {refs.length === 1 ? t('open') : t('openNumbered', { number: index + 1 })}
+          {refs.length === 1 ? t('open') : t('openNumbered', { number: String(index + 1) })}
         </Link>
       ))}
     </div>
