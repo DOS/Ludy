@@ -113,6 +113,9 @@ import {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
+  SIGN_ATTENTION_REASONS,
+  SIGN_STUCK_VIEWED_HOURS,
+  SIGN_STUCK_VIEWED_MS,
   TAX_DEADLINE_BUCKET_KEYS,
   TAX_DEADLINE_MAX_OVERDUE_DAYS,
   evaluateMonthEndWindow,
@@ -126,6 +129,7 @@ import {
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
   type PayableOverdueBucketKey,
+  type SignAttentionReason,
   type TaxDeadlineBucketKey,
 } from './automation-flow-triggers.ts';
 import { PAID_COWORKER_KEYS } from './coworker-chat.ts';
@@ -3206,6 +3210,102 @@ interface HydratedTriggerBlocked {
 
 type HydratedTriggerResult = HydratedTriggerOk | HydratedTriggerBlocked;
 
+const LEGACY_SIGN_ATTENTION_REASONS_BY_TEMPLATE: Readonly<Record<string, readonly SignAttentionReason[]>> = {
+  sign_declined_or_change_request_recovery: ['declined', 'change_request_open'],
+  sign_stuck_viewed_nudge: ['stuck_viewed'],
+};
+
+function conditionsReferenceField(conditions: FlowConditions, targetField: string): boolean {
+  for (const item of conditions.rules) {
+    if (item.kind === 'group') {
+      if (item.rules.some((leaf) => leaf.field === targetField)) return true;
+    } else if (item.field === targetField) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveSignAttentionAllowedReasons(
+  conditions: FlowConditions,
+  templateKey: string | null | undefined,
+): SignAttentionReason[] {
+  if (!conditionsReferenceField(conditions, 'envelope.reason')) {
+    const legacy = templateKey ? LEGACY_SIGN_ATTENTION_REASONS_BY_TEMPLATE[templateKey] : undefined;
+    return legacy ? [...legacy] : [...SIGN_ATTENTION_REASONS];
+  }
+  if (conditions.combinator !== 'and') {
+    return [...SIGN_ATTENTION_REASONS];
+  }
+  let allowed = new Set<SignAttentionReason>(SIGN_ATTENTION_REASONS);
+  for (const rule of conditions.rules) {
+    if (rule.kind === 'group' || rule.field !== 'envelope.reason') continue;
+    if (rule.op === 'eq' && typeof rule.value === 'string') {
+      const normalized = normalizeSignAttentionReason(rule.value.normalize('NFC').toLowerCase());
+      allowed = normalized && allowed.has(normalized) ? new Set([normalized]) : new Set();
+    } else if (rule.op === 'in' && Array.isArray(rule.value)) {
+      const next = new Set<SignAttentionReason>();
+      for (const item of rule.value) {
+        if (typeof item !== 'string') continue;
+        const normalized = normalizeSignAttentionReason(item.normalize('NFC').toLowerCase());
+        if (normalized && allowed.has(normalized)) next.add(normalized);
+      }
+      allowed = next;
+    } else if (rule.op === 'neq' && typeof rule.value === 'string') {
+      const normalized = normalizeSignAttentionReason(rule.value.normalize('NFC').toLowerCase());
+      if (normalized) allowed.delete(normalized);
+    } else if (rule.op === 'not_in' && Array.isArray(rule.value)) {
+      for (const item of rule.value) {
+        if (typeof item !== 'string') continue;
+        const normalized = normalizeSignAttentionReason(item.normalize('NFC').toLowerCase());
+        if (normalized) allowed.delete(normalized);
+      }
+    }
+  }
+  return [...allowed];
+}
+
+function flowSignStuckViewedFallbackDraft(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): { subject: string; body: string } {
+  const envelopeId = String(triggerMap.get('envelope.id') ?? '');
+  const bucket = String(triggerMap.get('envelope.bucket') ?? '');
+  const rawDays = Number(triggerMap.get('envelope.daysSinceEvent') ?? 0);
+  const days =
+    Number.isFinite(rawDays) && rawDays >= 0
+      ? Math.floor(rawDays)
+      : Math.floor(SIGN_STUCK_VIEWED_HOURS / 24);
+  if (language === 'en') {
+    return {
+      subject: bucket
+        ? `Gentle reminder for viewed eSign envelope (${bucket})`
+        : 'Gentle reminder for viewed eSign envelope',
+      body: [
+        'Hello,',
+        '',
+        `Envelope ${envelopeId} was opened at least ${SIGN_STUCK_VIEWED_HOURS} hours ago (${days} days since viewed) and has not been signed yet.`,
+        'Please open Ludy eSign directly to review and follow up manually if the counterparty needs support or revisions.',
+        '',
+        '(Draft note only for human review; NOT auto-sent.)',
+      ].join('\n'),
+    };
+  }
+  return {
+    subject: bucket
+      ? `Nhắc nhẹ hồ sơ eSign đã xem chưa ký (${bucket})`
+      : 'Nhắc nhẹ hồ sơ eSign đã xem chưa ký',
+    body: [
+      'Chào anh/chị,',
+      '',
+      `Hồ sơ eSign ${envelopeId} đã được mở xem hơn ${SIGN_STUCK_VIEWED_HOURS} giờ (${days} ngày kể từ lần xem) nhưng chưa hoàn tất ký.`,
+      'Vui lòng mở trực tiếp Ludy eSign để kiểm tra và chủ động liên hệ nếu đối tác cần hỗ trợ hoặc điều chỉnh thông tin.',
+      '',
+      '(Bản nháp chờ người duyệt và gửi thủ công, KHÔNG tự động gửi.)',
+    ].join('\n'),
+  };
+}
+
 function entityAllowed(
   recordEntityId: string | null,
   flowLegalEntityId: string | null,
@@ -3550,6 +3650,32 @@ async function hydrateTriggerSnapshot(
         }
         eventTs = env.declined_at ?? env.updated_at;
         bucket = env.decline_bucket;
+      } else if (reason === 'stuck_viewed') {
+        if (env.status !== 'sent' && env.status !== 'in_progress') {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+        const stuckCutoff = new Date(now.getTime() - SIGN_STUCK_VIEWED_MS);
+        const { rows: svRows } = await sql<{
+          oldest_viewed_at: Date | null;
+          bucket: string | null;
+        }>`
+          SELECT
+            pg_catalog.min(st.viewed_at) AS oldest_viewed_at,
+            pg_catalog.to_char(pg_catalog.min(st.viewed_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+          FROM ludy_sign.signer st
+          WHERE st.org_id = ${orgId}::uuid
+            AND st.envelope_id = ${env.id}::uuid
+            AND st.signer_role != 'cc'
+            AND st.status = 'viewed'
+            AND st.viewed_at IS NOT NULL
+            AND st.viewed_at <= ${stuckCutoff}::timestamptz`.execute(trx);
+        const oldestViewedAt = svRows[0]?.oldest_viewed_at ?? null;
+        const svBucket = svRows[0]?.bucket ?? null;
+        if (oldestViewedAt === null || !svBucket) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+        eventTs = oldestViewedAt;
+        bucket = svBucket;
       } else {
         if (env.status !== 'sent' && env.status !== 'in_progress') {
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -3581,7 +3707,7 @@ async function hydrateTriggerSnapshot(
       }
       const daysSinceEvent = Math.max(
         0,
-        Math.floor((Date.now() - new Date(eventTs).getTime()) / 86_400_000),
+        Math.floor((now.getTime() - new Date(eventTs).getTime()) / 86_400_000),
       );
       values['envelope.id'] = env.id;
       values['envelope.reason'] = reason;
@@ -6330,6 +6456,20 @@ export const flowDispatch = defineCommand({
           .execute();
         return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0, 0);
       }
+      if (input.triggerEventType === 'sign.envelope.attention_needed') {
+        const allowedReasons = resolveSignAttentionAllowedReasons(conditions, flow.template_key);
+        const currentReason = normalizeSignAttentionReason(triggerMap.get('envelope.reason'));
+        if (!currentReason || !allowedReasons.includes(currentReason)) {
+          await ctx.trx
+            .updateTable('ludy_kernel.automation_flow')
+            .set({ consecutive_fails: 0, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', flow.id)
+            .where('consecutive_fails', '>', 0)
+            .execute();
+          return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0, 0);
+        }
+      }
     }
 
     // 7. Sequential step execution from startStepIndex.
@@ -6663,11 +6803,32 @@ export const flowDispatch = defineCommand({
           const isOriginalFlagged =
             input.triggerEventType === 'kernel.proposal.original_flagged' &&
             step.actionType === 'ai.summarize';
+          const isSignStuckViewedDraft =
+            input.triggerEventType === 'sign.envelope.attention_needed' &&
+            step.actionType === 'ai.draft' &&
+            triggerMap.get('envelope.reason') === 'stuck_viewed';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
+          const customFallbackBodyRaw =
+            step.actionType === 'ai.draft' &&
+            typeof step.config.fallbackBody === 'string' &&
+            step.config.fallbackBody.trim().length > 0
+              ? step.config.fallbackBody
+              : typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
+                ? step.config.fallbackText
+                : null;
           const customFallback =
-            typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500)
+            customFallbackBodyRaw !== null
+              ? resolveStepString(customFallbackBodyRaw, snapshot, taintedStepIds, 1500)
               : null;
+          const customFallbackSubject =
+            step.actionType === 'ai.draft' &&
+            typeof step.config.fallbackSubject === 'string' &&
+            step.config.fallbackSubject.trim().length > 0
+              ? resolveStepString(step.config.fallbackSubject, snapshot, taintedStepIds, 140)
+              : null;
+          const signStuckFallback = isSignStuckViewedDraft
+            ? flowSignStuckViewedFallbackDraft(triggerMap, fallbackLang)
+            : null;
           const fallbackText = customFallback
             ? truncateUtf8Bytes(customFallback.value, 1500)
             : isBudgetAlert
@@ -6680,10 +6841,22 @@ export const flowDispatch = defineCommand({
                     ? flowPayableOverdueFallbackSummary(triggerMap, fallbackLang)
                     : isOriginalFlagged
                       ? flowOriginalFlaggedFallbackSummary(triggerMap, fallbackLang)
-                      : 'Ludy Flow deterministic fallback';
+                      : signStuckFallback
+                        ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                        : 'Ludy Flow deterministic fallback';
+          const fallbackSubject = customFallbackSubject
+            ? truncateUtf8Bytes(customFallbackSubject.value, 140)
+            : signStuckFallback
+              ? truncateUtf8Bytes(signStuckFallback.subject, 140)
+              : 'Ludy Flow';
           const fallbackTainted =
-            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck || isPayableOverdueReview || isOriginalFlagged
-              ? Boolean(customFallback?.tainted)
+            isBudgetAlert ||
+            isMonthEndKickoff ||
+            isTaxDeadlineCheck ||
+            isPayableOverdueReview ||
+            isOriginalFlagged ||
+            isSignStuckViewedDraft
+              ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'
@@ -6691,7 +6864,7 @@ export const flowDispatch = defineCommand({
               : step.actionType === 'ai.summarize'
                 ? { summary: fallbackText }
                 : step.actionType === 'ai.draft'
-                  ? { subject: 'Ludy Flow', body: fallbackText }
+                  ? { subject: fallbackSubject, body: fallbackText }
                   : { fields: {} };
           stepOutputs.set(step.id, new Map(Object.entries(fallbackOutput)));
           priorStepModes.set(step.id, 'ai_fallback');
@@ -7746,6 +7919,7 @@ async function loadDryRunSamples(
   allowedEntityIds: readonly string[] | '*',
   triggerConfig?: Readonly<Record<string, unknown>>,
   flowId?: string,
+  conditions?: FlowConditions,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -8607,17 +8781,36 @@ async function loadDryRunSamples(
       if (!appRows[0]?.enabled) {
         return [];
       }
+      let templateKey: string | null = null;
+      if (flowId) {
+        const flowRow = await ctx.trx
+          .selectFrom('ludy_kernel.automation_flow')
+          .select(['template_key'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', flowId)
+          .executeTakeFirst();
+        templateKey = flowRow?.template_key ?? null;
+      }
+      const allowedReasons = resolveSignAttentionAllowedReasons(
+        conditions ?? { combinator: 'and', rules: [] },
+        templateKey,
+      );
+      if (allowedReasons.length === 0) {
+        return [];
+      }
       const lookbackDays =
         typeof triggerConfig?.lookbackDays === 'number' &&
         Number.isFinite(triggerConfig.lookbackDays) &&
         triggerConfig.lookbackDays >= 1
           ? Math.min(Math.floor(triggerConfig.lookbackDays), 90)
           : 14;
-      const cutoff = new Date(Date.now() - lookbackDays * 86_400_000);
+      const nowMs = Date.now();
+      const cutoff = new Date(nowMs - lookbackDays * 86_400_000);
+      const stuckCutoff = new Date(nowMs - SIGN_STUCK_VIEWED_MS);
       const { rows } = await sql<{
         id: string;
         source_kind: string;
-        reason: 'declined' | 'change_request_open';
+        reason: SignAttentionReason;
         open_cr_count: number;
         event_at: Date;
         bucket: string;
@@ -8669,13 +8862,41 @@ async function loadDryRunSamples(
             AND e.status IN ('sent', 'in_progress')
             AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
             AND e.retained_org_visible IS DISTINCT FROM false
+          UNION ALL
+          SELECT
+            e.id,
+            e.source_kind,
+            'stuck_viewed'::text AS reason,
+            0::int AS open_cr_count,
+            sv.oldest_viewed_at AS event_at,
+            pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+          FROM (
+            SELECT
+              st.org_id,
+              st.envelope_id,
+              pg_catalog.min(st.viewed_at) AS oldest_viewed_at
+            FROM ludy_sign.signer st
+            WHERE st.org_id = ${ctx.orgId}::uuid
+              AND st.signer_role != 'cc'
+              AND st.status = 'viewed'
+              AND st.viewed_at IS NOT NULL
+              AND st.viewed_at <= ${stuckCutoff}::timestamptz
+            GROUP BY st.org_id, st.envelope_id
+          ) sv
+          JOIN ludy_sign.envelope e
+            ON e.org_id = sv.org_id AND e.id = sv.envelope_id
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.status IN ('sent', 'in_progress')
+            AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+            AND e.retained_org_visible IS DISTINCT FROM false
         ) el
+        WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
         ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
         LIMIT ${limit}`.execute(ctx.trx);
       return rows.map((r) => {
         const daysSinceEvent = Math.max(
           0,
-          Math.floor((Date.now() - new Date(r.event_at).getTime()) / 86_400_000),
+          Math.floor((nowMs - new Date(r.event_at).getTime()) / 86_400_000),
         );
         return {
           recordId: r.id,
@@ -9178,6 +9399,7 @@ export const flowDryRun = defineQuery({
       allowedEntityIds,
       triggerConfig,
       input.flowId,
+      conditions,
     );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
@@ -9631,7 +9853,10 @@ async function collectTriggerAiContext(
       facts['envelope.openChangeRequestCount'] = Number.isFinite(openCount) ? openCount : 0;
       facts['envelope.daysSinceEvent'] = Number.isFinite(daysSince) ? daysSince : 0;
       facts['envelope.bucket'] = bucket;
-      sourceText = `Contract envelope (${sourceKind}) needs attention (reason: ${reason}, openChangeRequests: ${String(facts['envelope.openChangeRequestCount'])}, daysSinceEvent: ${String(facts['envelope.daysSinceEvent'])}, bucket: ${bucket}). Zero counterparty comments or clause excerpts provided.`;
+      sourceText =
+        reason === 'stuck_viewed'
+          ? `Contract envelope (${sourceKind}) was viewed at least ${SIGN_STUCK_VIEWED_HOURS} hours ago without signing (daysSinceEvent: ${String(facts['envelope.daysSinceEvent'])}, bucket: ${bucket}). Zero counterparty names, emails, comments, or titles provided.`
+          : `Contract envelope (${sourceKind}) needs attention (reason: ${reason}, openChangeRequests: ${String(facts['envelope.openChangeRequestCount'])}, daysSinceEvent: ${String(facts['envelope.daysSinceEvent'])}, bucket: ${bucket}). Zero counterparty comments or clause excerpts provided.`;
     }
   } else if (
     triggerEvent === 'sign.obligation.renewal_due' &&
@@ -11161,21 +11386,31 @@ async function evaluateFlowScheduleCandidates(
         if (!appRows[0]?.enabled) {
           break;
         }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const allowedReasons = resolveSignAttentionAllowedReasons(flowConditions, flow.template_key);
+        if (allowedReasons.length === 0) {
+          break;
+        }
         const lookbackDays =
           typeof cfg.lookbackDays === 'number' && Number.isFinite(cfg.lookbackDays) && cfg.lookbackDays >= 1
             ? Math.min(Math.floor(cfg.lookbackDays), 90)
             : 14;
         const cutoff = new Date(now.getTime() - lookbackDays * 86_400_000);
+        const stuckCutoff = new Date(now.getTime() - SIGN_STUCK_VIEWED_MS);
         const keyPrefix = `sched:${flow.id}:attn:`;
         // Dedupe by (envelopeId, reason, day/revision bucket). For change_request_open, key by
         // MAX(created_at) across ALL change requests (any status) at millisecond precision so
         // resolving the newest request never moves the key backwards, same-day follow-up requests
-        // fire once, and unrelated envelope.version bumps never re-fire.
+        // fire once, and unrelated envelope.version bumps never re-fire. For stuck_viewed, reuse
+        // SIGN_STUCK_VIEWED_HOURS (48h) and key by MIN(viewed_at) UTC day bucket matching pulse.ts.
         // Strictly exclude HR contracts, meeting minutes, private retained envelopes, and all
         // untrusted counterparty comment/clause text.
         const { rows: attentionRows } = await sql<{
           id: string;
-          reason: 'declined' | 'change_request_open';
+          reason: SignAttentionReason;
           open_cr_count: number;
           event_at: Date;
           bucket: string;
@@ -11218,15 +11453,42 @@ async function evaluateFlowScheduleCandidates(
               AND e.status IN ('sent', 'in_progress')
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
               AND e.retained_org_visible IS DISTINCT FROM false
+            UNION ALL
+            SELECT
+              e.id,
+              'stuck_viewed'::text AS reason,
+              0::int AS open_cr_count,
+              sv.oldest_viewed_at AS event_at,
+              pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+            FROM (
+              SELECT
+                st.org_id,
+                st.envelope_id,
+                pg_catalog.min(st.viewed_at) AS oldest_viewed_at
+              FROM ludy_sign.signer st
+              WHERE st.org_id = ${ctx.orgId}::uuid
+                AND st.signer_role != 'cc'
+                AND st.status = 'viewed'
+                AND st.viewed_at IS NOT NULL
+                AND st.viewed_at <= ${stuckCutoff}::timestamptz
+              GROUP BY st.org_id, st.envelope_id
+            ) sv
+            JOIN ludy_sign.envelope e
+              ON e.org_id = sv.org_id AND e.id = sv.envelope_id
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.status IN ('sent', 'in_progress')
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
           )
           SELECT el.id, el.reason, el.open_cr_count, el.event_at, el.bucket
           FROM eligible el
-          WHERE NOT EXISTS (
-            SELECT 1 FROM ludy_kernel.automation_flow_run r
-            WHERE r.org_id = ${ctx.orgId}::uuid
-              AND r.flow_id = ${flow.id}::uuid
-              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
-          )
+          WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+            )
           ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
           LIMIT ${effectiveLimit}`.execute(ctx.trx);
         for (const row of attentionRows) {

@@ -657,7 +657,11 @@ export function formatTaxDeadlineBucketLabel(
     : `còn ${days} ngày`;
 }
 
-export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open'] as const;
+// Match modules/sign/src/pulse.ts (SIGN_STUCK_VIEWED_HOURS = 48) and modules/sign/src/queries.ts.
+export const SIGN_STUCK_VIEWED_HOURS = 48;
+export const SIGN_STUCK_VIEWED_MS = SIGN_STUCK_VIEWED_HOURS * 3_600_000;
+
+export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open', 'stuck_viewed'] as const;
 export type SignAttentionReason = (typeof SIGN_ATTENTION_REASONS)[number];
 
 const SIGN_ATTENTION_REASON_SET: ReadonlySet<string> = new Set(SIGN_ATTENTION_REASONS);
