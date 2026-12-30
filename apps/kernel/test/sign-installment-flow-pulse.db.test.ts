@@ -867,6 +867,8 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       expect(overdueTask!.description).toContain('Bản nháp nhắc thanh toán');
       expect(overdueTask!.description).toContain('KHÔNG tự động gửi');
       expect(overdueTask!.description).toContain('123.456.789.012 VND');
+      expect(overdueTask!.description).toContain('Chúng tôi xin phép');
+      expect(overdueTask!.description).not.toContain('Ludy xin phép');
       expect(overdueTask!.description).not.toContain('CK-INST');
 
       const aiDraftedTask = tasks.rows.find((t) => t.description.includes('bản nháp AI'));
@@ -1185,6 +1187,29 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
     expect(sweep2.candidates.filter((c) => c.rawPayload.envelopeId === expNormalId)).toHaveLength(0);
+
+    // Dry run returns only non-confidential expiring envelopes for whole-org admin, failing closed for entity scope.
+    const expDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: expFlow.id, limit: 20 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).toContain(expNormalId);
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).not.toContain(expHrId);
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).not.toContain(expMinutesId);
+
+    const expEntityDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'sign.envelope.expiring_soon',
+        legalEntityId: branchEntityA,
+        limit: 20,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(expEntityDryRun.checked).toBe(0);
+    expect(expEntityDryRun.samples).toEqual([]);
 
     // Branch/entity-scoped expiring_soon flow fails closed.
     const scopedExpFlow = await app.execute<FlowView>(

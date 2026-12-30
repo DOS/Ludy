@@ -7244,6 +7244,58 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'sign.envelope.expiring_soon': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching sign.installment.due and sign_ops_pulse).
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const withinDays =
+        typeof triggerConfig?.withinDays === 'number' &&
+        Number.isFinite(triggerConfig.withinDays) &&
+        triggerConfig.withinDays >= 1
+          ? Math.min(Math.floor(triggerConfig.withinDays), 30)
+          : 3;
+      const horizon = new Date(Date.now() + withinDays * 86_400_000);
+      const { rows } = await sql<{
+        id: string;
+        expires_at: Date;
+        source_kind: string;
+      }>`
+        SELECT e.id, e.expires_at, e.source_kind
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.org_app_on(e.org_id, 'sign')
+          AND e.status IN ('sent', 'in_progress')
+          AND e.expires_at IS NOT NULL
+          AND e.expires_at > pg_catalog.now()
+          AND e.expires_at <= ${horizon}::timestamptz
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND e.retained_org_visible IS DISTINCT FROM false
+        ORDER BY e.expires_at ASC, e.id ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const daysUntilExpiry = Math.max(
+          0,
+          Math.ceil((new Date(r.expires_at).getTime() - Date.now()) / 86_400_000),
+        );
+        return {
+          recordId: r.id,
+          values: {
+            'envelope.id': r.id,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+            'envelope.daysUntilExpiry': daysUntilExpiry,
+          },
+          summary: {
+            envelopeId: r.id,
+            sourceKind: r.source_kind,
+            daysUntilExpiry,
+          },
+        };
+      });
+    }
+
     default:
       return [];
   }

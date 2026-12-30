@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Flows AI prompt fencing and injection boundaries (#13534, Refs #13365).
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
   buildFlowDraftPrompt,
   buildFlowSummarizePrompt,
+  createFlowAiWriter,
   runFlowAiDeterministicFallback,
   validateFlowDraftOutput,
+  withAiScope,
+  type AiMeter,
 } from '../src/index.ts';
 
 describe('Ludy Flows AI prompt fencing', () => {
@@ -100,10 +105,17 @@ describe('Ludy Flows AI prompt fencing', () => {
     expect(intVnd.mode).toBe('ai_fallback');
     expect(intVnd.tainted).toBe(false);
     expect(intVnd.output).toMatchObject({
-      subject: expect.stringContaining('Đợt 2 (overdue)'),
+      subject: expect.stringContaining('Đợt 2 (quá hạn)'),
       body: expect.stringContaining('123.456.789.012 VND'),
     });
+    const intSubject = (intVnd.output as { subject: string | null; body: string }).subject ?? '';
     const intBody = (intVnd.output as { subject: string | null; body: string }).body;
+    expect(intSubject).toContain('hợp đồng báo giá');
+    expect(intSubject).not.toContain('crm_quote');
+    expect(intSubject).not.toContain('overdue');
+    expect(intBody).toContain('Chúng tôi xin phép');
+    expect(intBody).not.toContain('Ludy xin phép');
+    expect(intBody).not.toContain('crm_quote');
     expect(intBody).toContain('25/12/2026');
     expect(intBody).toContain('bổ sung mã trước khi gửi');
     expect(intBody).not.toMatch(/[\u2013\u2014]/);
@@ -149,6 +161,8 @@ describe('Ludy Flows AI prompt fencing', () => {
     const usdBody = (usdEn.output as { subject: string | null; body: string }).body;
     expect(usdBody).toContain('1,500.25 USD');
     expect(usdBody).toContain('05/01/2027');
+    expect(usdBody).not.toContain('crm_quote');
+    expect(usdBody).not.toContain('from Ludy');
 
     // validateFlowDraftOutput allows formatted VND + date + polite disregard disclaimer,
     // handles includeSubject: false, and still rejects standalone done claims or fabricated numbers.
@@ -224,5 +238,158 @@ describe('Ludy Flows AI prompt fencing', () => {
       },
     );
     expect(rejected).toBeNull();
+  });
+
+  it('executes FlowAiWriter sign_installment_reminder through sign.installment_reminder_draft meter and guards', async () => {
+    let nextJson: Record<string, unknown> = {};
+    let hits = 0;
+    const server: Server = createServer((req, res) => {
+      hits += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: 'test-model',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: JSON.stringify(nextJson) },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 40, completion_tokens: 20, total_tokens: 60 },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const writer = createFlowAiWriter({
+      baseURL: `http://127.0.0.1:${port}/v1`,
+      apiKey: null,
+      model: 'test-model',
+      maxRetries: 0,
+    });
+    const features: string[] = [];
+    const meter: AiMeter = {
+      admit: async (call) => {
+        features.push(call.feature);
+        return 'res-1';
+      },
+      record: async () => undefined,
+      release: async () => undefined,
+    };
+
+    try {
+      // 1. Accepted integer VND draft through sign.installment_reminder_draft meter.
+      nextJson = {
+        subject: 'Nhắc thanh toán đợt 2',
+        body: 'Số tiền cần thanh toán: 5.000.000 VND (hạn 25/12/2026). Nếu anh/chị đã chuyển khoản, vui lòng bỏ qua tin nhắn này.',
+      };
+      const accepted = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.executeStep({
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (crm_quote, bucket overdue, amount 5000000 VND, due 2026-12-25, overdue 2 days).',
+          facts: {
+            'envelope.sourceKind': 'crm_quote',
+            'installment.seq': 2,
+            'installment.bucket': 'overdue',
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+            'installment.overdueDays': 2,
+          },
+          includeSubject: true,
+        }),
+      );
+      expect(accepted.mode).toBe('ai_executed');
+      expect(accepted.tainted).toBe(true);
+      expect(accepted.tokensIn).toBe(40);
+      expect(accepted.tokensOut).toBe(20);
+      expect(features).toEqual(['sign.installment_reminder_draft']);
+
+      // 2. includeSubject: false succeeds without failing checkSignInstallmentReminderDraftOutput.
+      nextJson = {
+        subject: null,
+        body: 'Amount due: 5,000,000 VND (due 25/12/2026). If you have already paid, please disregard this message.',
+      };
+      const noSubject = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.executeStep({
+          kind: 'ai.draft',
+          language: 'en',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (crm_quote, amount 5000000 VND, due 2026-12-25).',
+          facts: {
+            'envelope.sourceKind': 'crm_quote',
+            'installment.seq': 2,
+            'installment.bucket': 'overdue',
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: false,
+        }),
+      );
+      expect(noSubject.mode).toBe('ai_executed');
+      expect((noSubject.output as { subject: string | null }).subject).toBeNull();
+
+      // 3. Rejected output preserves token counts and degrades cleanly with AI_OUTPUT_REJECTED.
+      nextJson = {
+        subject: 'Nhắc thanh toán',
+        body: 'Số tiền cần thanh toán là 9.999.999 VND.',
+      };
+      const rejectedOut = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.executeStep({
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (crm_quote, amount 5000000 VND, due 2026-12-25).',
+          facts: {
+            'envelope.sourceKind': 'crm_quote',
+            'installment.seq': 2,
+            'installment.bucket': 'overdue',
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+        }),
+      );
+      expect(rejectedOut.mode).toBe('ai_fallback');
+      expect(rejectedOut.reasonCode).toBe('AI_OUTPUT_REJECTED');
+      expect(rejectedOut.tokensIn).toBe(40);
+      expect(rejectedOut.tokensOut).toBe(20);
+
+      // 4. Fractional VND and non-VND amounts short-circuit before calling the model.
+      const hitsBefore = hits;
+      const fracOut = await withAiScope({ orgId: 'org-1', meter }, () =>
+        writer.executeStep({
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #1 due (amount 123456.5 VND).',
+          facts: {
+            'envelope.sourceKind': 'crm_order',
+            'installment.seq': 1,
+            'installment.bucket': 'd3',
+            'installment.amount': '123456.5',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-30',
+          },
+          includeSubject: true,
+        }),
+      );
+      expect(hits).toBe(hitsBefore);
+      expect(fracOut.mode).toBe('ai_fallback');
+      expect(fracOut.reasonCode).toBe('NON_INTEGER_VND_AMOUNT');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

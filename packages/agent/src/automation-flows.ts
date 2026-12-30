@@ -549,6 +549,48 @@ function formatFlowInstallmentDecimal(rawAmount: string, currency: string, langu
   return `${fracPart ? `${groupedInt}${decimalSep}${fracPart}` : groupedInt} ${safeCurrency}`;
 }
 
+function localizeFlowInstallmentBucket(bucket: string, language: FlowAiLanguage): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'overdue':
+        return 'overdue';
+      case 'd0':
+        return 'due today';
+      default:
+        return 'upcoming';
+    }
+  }
+  switch (bucket) {
+    case 'overdue':
+      return 'quá hạn';
+    case 'd0':
+      return 'đến hạn hôm nay';
+    default:
+      return 'sắp đến hạn';
+  }
+}
+
+function localizeFlowEnvelopeSourceKind(sourceKind: string, language: FlowAiLanguage): string {
+  if (language === 'en') {
+    switch (sourceKind) {
+      case 'crm_quote':
+        return 'quote contract';
+      case 'crm_order':
+        return 'sales order contract';
+      default:
+        return 'signed contract';
+    }
+  }
+  switch (sourceKind) {
+    case 'crm_quote':
+      return 'hợp đồng báo giá';
+    case 'crm_order':
+      return 'hợp đồng đơn hàng';
+    default:
+      return 'hợp đồng đã ký';
+  }
+}
+
 function buildFlowInstallmentReminderRequest(req: FlowAiDraftRequest): {
   request: SignInstallmentReminderDraftRequest;
   isPositiveIntegerVnd: boolean;
@@ -579,14 +621,12 @@ function buildFlowInstallmentReminderRequest(req: FlowAiDraftRequest): {
     isPositiveIntegerVnd = false;
   }
 
+  const bucketLabel = localizeFlowInstallmentBucket(rawBucket, req.language);
   const label =
     req.language === 'en'
-      ? `Installment #${installmentSeq} (${rawBucket})`
-      : `Đợt ${installmentSeq} (${rawBucket})`;
-  const title =
-    req.language === 'en'
-      ? `Signed contract (${rawSourceKind})`
-      : `Hợp đồng eSign (${rawSourceKind})`;
+      ? `Installment #${installmentSeq} (${bucketLabel})`
+      : `Đợt ${installmentSeq} (${bucketLabel})`;
+  const title = localizeFlowEnvelopeSourceKind(rawSourceKind, req.language);
   const paymentCode =
     req.language === 'en'
       ? '(add memo before sending)'
@@ -594,7 +634,8 @@ function buildFlowInstallmentReminderRequest(req: FlowAiDraftRequest): {
 
   return {
     request: {
-      orgName: 'Ludy',
+      // Never name the software vendor ("Ludy") as the creditor in customer-facing reminder drafts.
+      orgName: req.language === 'en' ? 'Our team' : 'Chúng tôi',
       envelopeTitle: title,
       recipientName: null,
       installmentSeq,
