@@ -900,10 +900,50 @@ export function validateFlowSummarizeOutput(
 const REMINDER_DISREGARD_CLAUSE_RE =
   /(?:n(?:ếu|eu)\s+(?:anh\/ch(?:ị|i)|qu(?:ý|y)\s+kh(?:ách|ach)|b(?:ạn|an))\s+[d\u0111](?:ã|a)\s+(?:chuy(?:ển|en)\s+kho(?:ản|an)|thanh\s+to(?:án|an))(?:\s+(?:tr(?:ước|uoc)\s+[d\u0111](?:ó|o)|r(?:ồi|oi)))?\s*,?\s*(?:xin\s+)?vui\s+l(?:òng|ong)\s+b(?:ỏ|o)\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,?\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
 
+// Map recognized currency tokens and symbols to uppercase ISO 4217 codes.
+// Note: 'rmb' normalizes to 'CNY'; '¥' normalizes strictly to 'JPY' (CNY drafts should use CNY/RMB).
+const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze({
+  vnd: 'VND',
+  vnđ: 'VND',
+  đ: 'VND',
+  đồng: 'VND',
+  dong: 'VND',
+  dồng: 'VND',
+  đong: 'VND',
+  '\u20ab': 'VND',
+  $: 'USD',
+  usd: 'USD',
+  '€': 'EUR',
+  eur: 'EUR',
+  '£': 'GBP',
+  gbp: 'GBP',
+  '¥': 'JPY',
+  jpy: 'JPY',
+  sgd: 'SGD',
+  aud: 'AUD',
+  cad: 'CAD',
+  chf: 'CHF',
+  cny: 'CNY',
+  rmb: 'CNY',
+  krw: 'KRW',
+  thb: 'THB',
+  hkd: 'HKD',
+  myr: 'MYR',
+  idr: 'IDR',
+  php: 'PHP',
+  inr: 'INR',
+});
+
+function normalizeInstallmentCurrency(raw: string): string | null {
+  const norm = raw.normalize('NFKC').trim().toLowerCase();
+  if (!norm) return null;
+  return Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm) ? INSTALLMENT_CURRENCY_MAP[norm]! : null;
+}
+
 const AMOUNT_BEFORE_CURRENCY_RE =
-  /(\d+(?:[.,]\d+)*)\s*(?:vn[d\u0111]|\u0111|[d\u0111](?:ồng|ong)|usd|eur|gbp|jpy)(?![\p{L}\p{N}])/giu;
+  /(\d+(?:[.,]\d+)*)\s*(vn[d\u0111]|[d\u0111](?:ồng|ong)|\u0111|\u20ab|usd|eur|gbp|jpy|sgd|aud|cad|chf|cny|rmb|krw|thb|hkd|myr|idr|php|inr|\$|€|£|¥)(?![\p{L}\p{N}])/giu;
 const CURRENCY_PREFIX_AMOUNT_RE =
-  /(?:\$|€|£|¥|\b(?:usd|eur|gbp|jpy|vnd|vn\u0111))\s*(\d+(?:[.,]\d+)*)/giu;
+  /(\$|€|£|¥|\u20ab|(?<![\p{L}\p{N}])(?:usd|eur|gbp|jpy|vnd|vn\u0111|sgd|aud|cad|chf|cny|rmb|krw|thb|hkd|myr|idr|php|inr))\s*(\d+(?:[.,]\d+)*)/giu;
 const LABELED_AMOUNT_RE =
   /(?:s(?:ố|o)\s+ti(?:ền|en)(?:\s+c(?:ần|an)\s+thanh\s+to(?:án|an))?|amount(?:\s+due)?)\s*:?\s*(\d+(?:[.,]\d+)*)/giu;
 
@@ -924,15 +964,51 @@ function hasMismatchedInstallmentAmount(
       expectedCanonical = null;
     }
   }
+  const rawCurrency = facts['installment.currency'];
+  const expectedCurrency =
+    typeof rawCurrency === 'string' && rawCurrency.trim().length > 0
+      ? (normalizeInstallmentCurrency(rawCurrency) ?? rawCurrency.trim().toUpperCase())
+      : null;
+
   const nfkc = text.normalize('NFKC');
-  for (const re of [AMOUNT_BEFORE_CURRENCY_RE, CURRENCY_PREFIX_AMOUNT_RE, LABELED_AMOUNT_RE]) {
-    re.lastIndex = 0;
-    for (const match of nfkc.matchAll(re)) {
-      const tok = match[1];
-      if (!tok) continue;
-      if (expectedCanonical === null || !canonicalNumberValues(tok).includes(expectedCanonical)) {
-        return true;
-      }
+  AMOUNT_BEFORE_CURRENCY_RE.lastIndex = 0;
+  for (const match of nfkc.matchAll(AMOUNT_BEFORE_CURRENCY_RE)) {
+    const numTok = match[1];
+    const currTok = match[2];
+    if (!numTok || !currTok) continue;
+    const matchedCurrency = normalizeInstallmentCurrency(currTok);
+    if (
+      expectedCanonical === null ||
+      !canonicalNumberValues(numTok).includes(expectedCanonical) ||
+      expectedCurrency === null ||
+      matchedCurrency === null ||
+      matchedCurrency !== expectedCurrency
+    ) {
+      return true;
+    }
+  }
+  CURRENCY_PREFIX_AMOUNT_RE.lastIndex = 0;
+  for (const match of nfkc.matchAll(CURRENCY_PREFIX_AMOUNT_RE)) {
+    const currTok = match[1];
+    const numTok = match[2];
+    if (!currTok || !numTok) continue;
+    const matchedCurrency = normalizeInstallmentCurrency(currTok);
+    if (
+      expectedCanonical === null ||
+      !canonicalNumberValues(numTok).includes(expectedCanonical) ||
+      expectedCurrency === null ||
+      matchedCurrency === null ||
+      matchedCurrency !== expectedCurrency
+    ) {
+      return true;
+    }
+  }
+  LABELED_AMOUNT_RE.lastIndex = 0;
+  for (const match of nfkc.matchAll(LABELED_AMOUNT_RE)) {
+    const tok = match[1];
+    if (!tok) continue;
+    if (expectedCanonical === null || !canonicalNumberValues(tok).includes(expectedCanonical)) {
+      return true;
     }
   }
   return false;

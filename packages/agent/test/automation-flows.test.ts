@@ -288,6 +288,168 @@ describe('Ludy Flows AI prompt fencing', () => {
       );
       expect(badAmt, wrongAmountBody).toBeNull();
     }
+
+    // Currency unit validation (#13999): reject mismatched currencies even when digits match.
+    for (const wrongCurrencyBody of [
+      'Amount due: 5,000,000 USD.',
+      'Amount due: $5,000,000',
+      'EUR 5,000,000',
+      '5,000,000 SGD',
+      'Amount due: £5,000,000',
+      'Amount due: ¥5,000,000',
+      '5,000,000 RMB',
+    ]) {
+      const badCurr = validateFlowDraftOutput(
+        { subject: 'Payment reminder', body: wrongCurrencyBody },
+        {
+          kind: 'ai.draft',
+          language: 'en',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 VND, due 2026-12-25).',
+          facts: {
+            'installment.seq': 2,
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(badCurr, wrongCurrencyBody).toBeNull();
+    }
+
+    // Accept recognized VND variants (and avoid false positives on ordinary Vietnamese words like "đợt 2" / "10 ngày").
+    for (const validVndBody of [
+      'Số tiền cần thanh toán: 5,000,000 VND. Đợt 2 còn 10 ngày.',
+      'Số tiền cần thanh toán: 5.000.000 đ. Đợt 2 còn 10 ngày.',
+      'Số tiền cần thanh toán: 5.000.000 đồng. Đợt 2 còn 10 ngày.',
+      'Số tiền cần thanh toán: 5.000.000 dong.',
+      'Số tiền cần thanh toán: 5.000.000 dồng.',
+      'Số tiền cần thanh toán: 5.000.000 đong.',
+      'Số tiền cần thanh toán: 5.000.000 VNĐ.',
+      'Số tiền cần thanh toán: 5.000.000 ₫.',
+      'Số tiền cần thanh toán: 5.000.000 VND cho 5 dự án.',
+    ]) {
+      const okVnd = validateFlowDraftOutput(
+        { subject: 'Nhắc thanh toán đợt 2', body: validVndBody },
+        {
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 VND, 10 days remaining, 5 projects).',
+          facts: {
+            'installment.seq': 2,
+            'installment.amount': '5000000',
+            'installment.currency': 'VND',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(okVnd, validVndBody).not.toBeNull();
+    }
+
+    // USD installment: reject VND tokens, accept USD / $.
+    for (const badUsdBody of ['5,000,000 VND', '5.000.000 đ', '5.000.000 đồng', '5.000.000 ₫']) {
+      const rejectedUsd = validateFlowDraftOutput(
+        { subject: 'Payment reminder', body: badUsdBody },
+        {
+          kind: 'ai.draft',
+          language: 'en',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 USD, due 2026-12-25).',
+          facts: {
+            'installment.seq': 2,
+            'installment.amount': '5000000',
+            'installment.currency': 'USD',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(rejectedUsd, badUsdBody).toBeNull();
+    }
+    for (const okUsdBody of ['Amount due: USD 5,000,000', 'Amount due: $5,000,000']) {
+      const acceptedUsd = validateFlowDraftOutput(
+        { subject: 'Payment reminder', body: okUsdBody },
+        {
+          kind: 'ai.draft',
+          language: 'en',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 USD, due 2026-12-25).',
+          facts: {
+            'installment.seq': 2,
+            'installment.amount': '5000000',
+            'installment.currency': 'USD',
+            'installment.dueDate': '2026-12-25',
+          },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(acceptedUsd, okUsdBody).not.toBeNull();
+    }
+
+    // Missing/empty installment.currency fails closed for currency-tagged amounts.
+    const missingCurrency = validateFlowDraftOutput(
+      { subject: 'Payment reminder', body: 'Amount due: 5,000,000 VND.' },
+      {
+        kind: 'ai.draft',
+        language: 'en',
+        purpose: 'sign_installment_reminder',
+        sourceText: 'Signed contract installment #2 due (amount 5000000, due 2026-12-25).',
+        facts: {
+          'installment.seq': 2,
+          'installment.amount': '5000000',
+          'installment.currency': '',
+          'installment.dueDate': '2026-12-25',
+        },
+        includeSubject: true,
+        forbidNewNumbers: true,
+      },
+    );
+    expect(missingCurrency).toBeNull();
+
+    // RMB normalizes to CNY; ¥ normalizes strictly to JPY.
+    const okRmbForCny = validateFlowDraftOutput(
+      { subject: 'Payment reminder', body: 'Amount due: 5,000,000 RMB.' },
+      {
+        kind: 'ai.draft',
+        language: 'en',
+        purpose: 'sign_installment_reminder',
+        sourceText: 'Signed contract installment #2 due (amount 5000000 CNY, due 2026-12-25).',
+        facts: {
+          'installment.seq': 2,
+          'installment.amount': '5000000',
+          'installment.currency': 'CNY',
+          'installment.dueDate': '2026-12-25',
+        },
+        includeSubject: true,
+        forbidNewNumbers: true,
+      },
+    );
+    expect(okRmbForCny).not.toBeNull();
+    const rejectYenForCny = validateFlowDraftOutput(
+      { subject: 'Payment reminder', body: 'Amount due: ¥5,000,000.' },
+      {
+        kind: 'ai.draft',
+        language: 'en',
+        purpose: 'sign_installment_reminder',
+        sourceText: 'Signed contract installment #2 due (amount 5000000 CNY, due 2026-12-25).',
+        facts: {
+          'installment.seq': 2,
+          'installment.amount': '5000000',
+          'installment.currency': 'CNY',
+          'installment.dueDate': '2026-12-25',
+        },
+        includeSubject: true,
+        forbidNewNumbers: true,
+      },
+    );
+    expect(rejectYenForCny).toBeNull();
   });
 
   it('executes FlowAiWriter sign_installment_reminder through sign.installment_reminder_draft meter and guards', async () => {
@@ -440,6 +602,40 @@ describe('Ludy Flows AI prompt fencing', () => {
       );
       expect(seqAsAmountOut.mode).toBe('ai_fallback');
       expect(seqAsAmountOut.reasonCode).toBe('AI_OUTPUT_REJECTED');
+
+      // 3c. Currency mismatch with matching numeric digits is rejected as AI_OUTPUT_REJECTED.
+      for (const badCurrBody of [
+        'Amount due: 5,000,000 USD.',
+        'Amount due: $5,000,000',
+        'EUR 5,000,000',
+        '5,000,000 SGD',
+      ]) {
+        nextJson = {
+          subject: 'Payment reminder',
+          body: badCurrBody,
+        };
+        const badCurrOut = await withAiScope({ orgId: 'org-1', meter }, () =>
+          writer.executeStep({
+            kind: 'ai.draft',
+            language: 'en',
+            purpose: 'sign_installment_reminder',
+            sourceText: 'Signed contract installment #2 due (crm_quote, amount 5000000 VND, due 2026-12-25).',
+            facts: {
+              'envelope.sourceKind': 'crm_quote',
+              'installment.seq': 2,
+              'installment.bucket': 'overdue',
+              'installment.amount': '5000000',
+              'installment.currency': 'VND',
+              'installment.dueDate': '2026-12-25',
+            },
+            includeSubject: true,
+          }),
+        );
+        expect(badCurrOut.mode, badCurrBody).toBe('ai_fallback');
+        expect(badCurrOut.reasonCode, badCurrBody).toBe('AI_OUTPUT_REJECTED');
+        expect(badCurrOut.tokensIn, badCurrBody).toBe(40);
+        expect(badCurrOut.tokensOut, badCurrBody).toBe(20);
+      }
 
       // 4. Fractional VND and non-VND amounts short-circuit before calling the model.
       const hitsBefore = hits;
