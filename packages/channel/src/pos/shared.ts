@@ -315,7 +315,10 @@ export function parseExactDecimal(
   }
   const sign = m[1] ?? '';
   const sigInt = (m[2] ?? '0').replace(/^0+/, '');
-  const sigFrac = (m[3] ?? '').replace(/0+$/, '');
+  const rawFrac = m[3] ?? '';
+  let fracEnd = rawFrac.length;
+  while (fracEnd > 0 && rawFrac.charCodeAt(fracEnd - 1) === 48) fracEnd -= 1;
+  const sigFrac = rawFrac.slice(0, fracEnd);
   if (sigInt.length > MAX_POS_DECIMAL_INT_DIGITS || sigFrac.length > MAX_POS_DECIMAL_FRAC_DIGITS) {
     throw new PosConnectorError(
       'POS_INVALID_MONEY',
