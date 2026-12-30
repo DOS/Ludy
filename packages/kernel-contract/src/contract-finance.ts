@@ -524,6 +524,16 @@ import {
   zMonthCloseNote,
 } from './finance-month-close.ts';
 import {
+  zCustomsParseAsk,
+  zCustomsParseOut,
+  zCustomsReconcileAsk,
+  zCustomsReconcileOut,
+  zCustomsStageProposalAsk,
+  zCustomsStageProposalOut,
+  zCustomsXmlPreviewAsk,
+  zCustomsXmlPreviewOut,
+} from './finance-customs.ts';
+import {
   zFinanceMonthEndSummaryAsk,
   zFinanceMonthEndSummaryOut,
   zManagerialPnlAsk,
@@ -1865,6 +1875,14 @@ export const financeContractParts = {
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
       parse: oc.input(zTaxFilingReceiptParseAsk).output(zTaxFilingReceiptParseOut),
     },
+  },
+  // Wave 39-4a (Refs #13836): VNACCS customs declaration parsing, TK 33312 tie-out,
+  // 01/GTGT [23a]/[24a] auto-defaults, and staged draft journal proposals (zero auto-posting).
+  financeCustoms: {
+    parse: oc.input(zCustomsParseAsk).output(zCustomsParseOut),
+    reconcile: oc.input(zCustomsReconcileAsk).output(zCustomsReconcileOut),
+    stageProposal: oc.input(zCustomsStageProposalAsk).output(zCustomsStageProposalOut),
+    xmlPreview: oc.input(zCustomsXmlPreviewAsk).output(zCustomsXmlPreviewOut),
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {
