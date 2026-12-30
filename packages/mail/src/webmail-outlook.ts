@@ -8,6 +8,7 @@ import {
   providerOAuthJsonRequest,
   type MailboxRequestFn,
 } from './mailbox-oauth.ts';
+import { detachOutboundFiles, type DetachedOutboundFile } from './webmail-rfc5322.ts';
 import {
   zWebmailOAuthSecret,
   type WebmailFlagUpdate,
@@ -66,7 +67,68 @@ const USER_FOLDER_PAGE_SIZE = 20;
 // A message of a user folder that keeps failing (5 minutes between passes) is given up after about an hour.
 const MAX_USER_MESSAGE_ATTEMPTS = 12;
 
+// Microsoft Graph refuses a request over 4 MB. This is the base64 body, with room left for the rest of the request.
+const MAX_MIME_REQUEST_BYTES = 3_500_000;
+// From this size on, Graph takes a file only through an upload session.
+const MIN_UPLOAD_SESSION_BYTES = 3 * 1024 * 1024;
+// Graph asks for less than 4 MB per upload request; a multiple of 320 KiB, as its other upload sessions want.
+const UPLOAD_CHUNK_BYTES = 12 * 320 * 1024;
+const LARGE_SEND_STEP_TIMEOUT_MS = 60_000;
+// Well inside the 15 minutes a send job may run, so a slow upload ends as failed and not as an interrupted send.
+const LARGE_SEND_TOTAL_MS = 8 * 60_000;
+// Upload addresses carry their own authorization and live on Exchange Online, not on graph.microsoft.com.
+const OUTLOOK_UPLOAD_HOSTS: ReadonlySet<string> = new Set(['outlook.office.com', 'outlook.office365.com']);
+
 const DELTA_SELECT = 'id,conversationId,isRead,isDraft,flag,parentFolderId,receivedDateTime';
+
+function mimeRequestBody(rawRfc822: string): Buffer {
+  return Buffer.from(Buffer.from(rawRfc822, 'utf8').toString('base64'), 'utf8');
+}
+
+/**
+ * HTTP 4xx (except 408 Request Timeout) is a definite pre-delivery rejection by Microsoft Graph;
+ * 5xx and 408 may have been accepted upstream and must stay ambiguous.
+ */
+function isDefiniteSendStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408;
+}
+
+function assertSendAccepted(status: number, step: string): void {
+  if (status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+  if (status < 200 || status >= 300) {
+    throw new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph ${step} failed (HTTP ${status})`, {
+      definite: isDefiniteSendStatus(status),
+      httpStatus: status,
+    });
+  }
+}
+
+function definiteSendFailure(step: string, reason: string, httpStatus?: number): DomainError {
+  return new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph ${step} failed before sending (${reason})`, {
+    definite: true,
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+  });
+}
+
+function largeSendStepTimeout(deadline: number): number {
+  const left = deadline - Date.now();
+  if (left <= 0) throw definiteSendFailure('upload', 'took too long');
+  return Math.min(left, LARGE_SEND_STEP_TIMEOUT_MS);
+}
+
+/** The upload address Graph answered with, only when it is https on Microsoft's own upload host. */
+function outlookUploadUrl(raw: string | undefined): string {
+  let url: URL | null = null;
+  try {
+    url = new URL(raw ?? '');
+  } catch {
+    url = null;
+  }
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || !OUTLOOK_UPLOAD_HOSTS.has(url.hostname.toLowerCase())) {
+    throw definiteSendFailure('upload session', 'unexpected upload address');
+  }
+  return raw!;
+}
 
 function firstDeltaUrl(providerFolderId: string, pageSize: number): string {
   return `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(providerFolderId)}/messages/delta?$top=${pageSize}&$select=${DELTA_SELECT}`;
@@ -397,6 +459,14 @@ export class LudyMailOutlookConnector {
   }
 
   async sendMime(args: { accessToken: string; rawRfc822: string }): Promise<void> {
+    const body = mimeRequestBody(args.rawRfc822);
+    if (body.byteLength > MAX_MIME_REQUEST_BYTES) {
+      const detached = detachOutboundFiles(args.rawRfc822);
+      if (detached) {
+        await this.sendWithUploadedFiles(args.accessToken, detached.rawRfc822, detached.files);
+        return;
+      }
+    }
     const res = await providerOAuthJsonRequest<Record<string, unknown>>(
       'outlook',
       'https://graph.microsoft.com/v1.0/me/sendMail',
@@ -406,21 +476,160 @@ export class LudyMailOutlookConnector {
           authorization: `Bearer ${args.accessToken}`,
           'content-type': 'text/plain',
         },
-        body: Buffer.from(Buffer.from(args.rawRfc822, 'utf8').toString('base64'), 'utf8'),
+        body,
       },
       this.requestFn,
       this.egressOverrides,
       'Ludy-Mail/1',
     );
-    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
-    if (res.status < 200 || res.status >= 300) {
-      // HTTP 4xx (except 408 Request Timeout) is a definite pre-delivery rejection by Microsoft Graph;
-      // 5xx and 408 may have been accepted upstream and must stay ambiguous.
-      const definite = res.status >= 400 && res.status < 500 && res.status !== 408;
-      throw new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph sendMail failed (HTTP ${res.status})`, {
-        definite,
-        httpStatus: res.status,
+    assertSendAccepted(res.status, 'sendMail');
+  }
+
+  /**
+   * Sends an email too large for one request (#13982): saves it as a draft without its files, adds each file, then sends
+   * the draft. Nothing goes out before the last step, so a failure up to there is a definite one and the draft is removed.
+   */
+  private async sendWithUploadedFiles(
+    accessToken: string,
+    rawRfc822: string,
+    files: readonly DetachedOutboundFile[],
+  ): Promise<void> {
+    const deadline = Date.now() + LARGE_SEND_TOTAL_MS;
+    const body = mimeRequestBody(rawRfc822);
+    if (body.byteLength > MAX_MIME_REQUEST_BYTES) {
+      throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Nội dung thư quá lớn để gửi qua Outlook');
+    }
+
+    let draftUrl: string | null = null;
+    try {
+      const draft = await this.largeSendStep<{ id?: string }>(accessToken, deadline, 'draft', '/me/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body,
       });
+      if (!draft?.id) throw definiteSendFailure('draft', 'no id');
+      draftUrl = `/me/messages/${encodeURIComponent(draft.id)}`;
+      for (const file of files) await this.addFileToDraft(accessToken, deadline, draftUrl, file);
+    } catch (error) {
+      if (draftUrl) await this.deleteDraft(accessToken, draftUrl);
+      if (error instanceof DomainError) throw error;
+      // The reason only: an upload address in a log would let its reader write to the draft.
+      throw definiteSendFailure('upload', error instanceof EgressError ? error.code : 'unknown');
+    }
+
+    // No answer here (a timeout, a dropped connection) means the email may be on its way: the draft is left alone.
+    const sent = await this.graphRequest(accessToken, `${draftUrl}/send`, { method: 'POST' }, LARGE_SEND_STEP_TIMEOUT_MS);
+    try {
+      assertSendAccepted(sent.status, 'send');
+    } catch (error) {
+      if (isDefiniteSendStatus(sent.status)) await this.deleteDraft(accessToken, draftUrl);
+      throw error;
+    }
+  }
+
+  private async addFileToDraft(
+    accessToken: string,
+    deadline: number,
+    draftUrl: string,
+    file: DetachedOutboundFile,
+  ): Promise<void> {
+    const total = file.content.byteLength;
+    const shown = { name: file.filename, contentType: file.contentType, isInline: file.isInline, ...(file.contentId ? { contentId: file.contentId } : {}) };
+    const json = { 'content-type': 'application/json' };
+    if (total < MIN_UPLOAD_SESSION_BYTES) {
+      await this.largeSendStep(accessToken, deadline, 'attachment', `${draftUrl}/attachments`, {
+        method: 'POST',
+        headers: json,
+        body: Buffer.from(
+          JSON.stringify({ '@odata.type': '#microsoft.graph.fileAttachment', ...shown, contentBytes: file.content.toString('base64') }),
+          'utf8',
+        ),
+      });
+      return;
+    }
+
+    const session = await this.largeSendStep<{ uploadUrl?: string }>(
+      accessToken,
+      deadline,
+      'upload session',
+      `${draftUrl}/attachments/createUploadSession`,
+      {
+        method: 'POST',
+        headers: json,
+        body: Buffer.from(JSON.stringify({ AttachmentItem: { attachmentType: 'file', size: total, ...shown } }), 'utf8'),
+      },
+    );
+    const uploadUrl = outlookUploadUrl(session?.uploadUrl);
+    for (let start = 0; start < total; start += UPLOAD_CHUNK_BYTES) {
+      const chunk = file.content.subarray(start, start + UPLOAD_CHUNK_BYTES);
+      // No authorization header: the address carries its own, and the access token stays with graph.microsoft.com.
+      const res = await this.requestFn(
+        uploadUrl,
+        {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-range': `bytes ${start}-${start + chunk.byteLength - 1}/${total}`,
+          },
+          body: chunk,
+        },
+        {
+          timeoutMs: largeSendStepTimeout(deadline),
+          maxBytes: 1_500_000,
+          overLimit: 'fail',
+          httpsOnly: true,
+          maxRedirects: 0,
+          hostAllowed: (host) => OUTLOOK_UPLOAD_HOSTS.has(host.toLowerCase()),
+          userAgent: 'Ludy-Mail/1',
+          ...this.egressOverrides,
+        },
+      );
+      if (res.status < 200 || res.status >= 300) throw definiteSendFailure('upload', `HTTP ${res.status}`, res.status);
+    }
+  }
+
+  /** One step before the email is sent: whatever goes wrong in it, nothing went out. */
+  private async largeSendStep<T>(
+    accessToken: string,
+    deadline: number,
+    step: string,
+    path: string,
+    req: { method: 'POST'; headers: Record<string, string>; body: Buffer },
+  ): Promise<T | null> {
+    const res = await this.graphRequest<T>(accessToken, path, req, largeSendStepTimeout(deadline));
+    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+    if (res.status < 200 || res.status >= 300) throw definiteSendFailure(step, `HTTP ${res.status}`, res.status);
+    return res.data;
+  }
+
+  private graphRequest<T>(
+    accessToken: string,
+    path: string,
+    req: { method: 'POST' | 'DELETE'; headers?: Record<string, string>; body?: Buffer },
+    timeoutMs: number,
+  ): Promise<{ status: number; data: T | null }> {
+    return providerOAuthJsonRequest<T>(
+      'outlook',
+      `https://graph.microsoft.com/v1.0${path}`,
+      // An empty body still goes with its length, which Graph wants on a POST.
+      {
+        method: req.method,
+        headers: { ...req.headers, authorization: `Bearer ${accessToken}` },
+        ...(req.method === 'POST' ? { body: req.body ?? Buffer.alloc(0) } : {}),
+      },
+      this.requestFn,
+      { timeoutMs, ...this.egressOverrides },
+      'Ludy-Mail/1',
+    );
+  }
+
+  /** Best effort: a draft that stays behind is only clutter in the person's Drafts folder. */
+  private async deleteDraft(accessToken: string, draftUrl: string): Promise<void> {
+    try {
+      const res = await this.graphRequest(accessToken, draftUrl, { method: 'DELETE' }, 15_000);
+      if (res.status >= 300 && res.status !== 404) console.warn(`[mail-outlook] draft of a failed send not removed (HTTP ${res.status})`);
+    } catch (error) {
+      console.warn(`[mail-outlook] draft of a failed send not removed (${error instanceof EgressError ? error.code : 'unknown'})`);
     }
   }
 
