@@ -439,6 +439,14 @@ export const mailDraftSave = defineCommand({
       }
 
       const nextVisibility: MailDraftVisibility = input.draftVisibility ?? existing.draft_visibility;
+      // Taking a shared draft back hides it from everyone but its author, so only the author may (#13987).
+      if (
+        existing.draft_visibility === 'shared' &&
+        nextVisibility === 'author_only' &&
+        existing.draft_author_user_id !== userId
+      ) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người viết mới đặt lại bản nháp chung thành riêng tư được');
+      }
       const nextSanitizedHtmlKey =
         input.sanitizedHtmlKey === undefined ? existing.sanitized_html_key : input.sanitizedHtmlKey;
       const nextHasRemoteImages = input.hasRemoteImages ?? existing.has_remote_images;

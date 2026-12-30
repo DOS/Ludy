@@ -636,6 +636,7 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { calendarVyScheduleAi, proposeCalendarSchedule } from './calendar-vy-schedule-ai.ts';
 import { parseVyRoutineDraftRpc, vyRoutineDraftParseAi } from './vy-routine-draft-parse-ai.ts';
+import { hrVyOpsAi, runHrVyOpsDispatchRpc } from './hr-vy-ops-dispatch.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import {
@@ -2816,6 +2817,12 @@ export function createRpcHandler(
   const vyRoutineDraftCoworker = vyRoutineDraftParseAi(
     conversationReader?.parseVyRoutineDraft
       ? { parseVyRoutineDraft: conversationReader.parseVyRoutineDraft.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const hrVyOpsCoworker = hrVyOpsAi(
+    conversationReader?.planHrVyOpsDispatch
+      ? { planHrVyOpsDispatch: conversationReader.planHrVyOpsDispatch.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -6634,6 +6641,20 @@ export function createRpcHandler(
               actor,
               input,
               aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
+      },
+      vyOps: {
+        readiness: os.hr.vyOps.readiness.handler(hrQuery('hr.vy_ops.readiness')),
+        dispatch: os.hr.vyOps.dispatch.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            runHrVyOpsDispatchRpc(
+              hrVyOpsCoworker,
+              runtime,
+              input,
+              { actor, orgId },
+              { meter: aiMeter ? aiMeter(actor) : null },
             ),
           ),
         ),

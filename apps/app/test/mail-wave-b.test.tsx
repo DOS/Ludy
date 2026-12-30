@@ -511,7 +511,8 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
   it('says where a search looks, switches it, and shows the folder of each result (#13965)', async () => {
     const onSearchScopeChange = vi.fn();
     const { container, root } = createContainer();
-    const thread = { ...SUMMARY_THREADS[0]!, folderIds: ['f-archive', 'f-gone'] };
+    const thread = { ...SUMMARY_THREADS[0]!, folderIds: ['f-archive', 'f-gone'], labels: ['Lưu trữ', 'Gấp'] };
+    const chips = (name: string) => (container.textContent ?? '').split(name).length - 1;
     const show = (searchScope: 'mailbox' | 'folder' | null, threads: MailThreadSummaryView[]) =>
       act(async () => {
         root.render(
@@ -544,6 +545,9 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
     expect(pressed('mailbox')).toBe('true');
     expect(pressed('folder')).toBe('false');
     expect(badge('f-archive')!.textContent).toBe('Lưu trữ');
+    // A label that is one of the folders shown is not repeated (#13992).
+    expect(chips('Lưu trữ')).toBe(1);
+    expect(chips('Gấp')).toBe(1);
     expect(badge('f-gone')).toBeNull();
     await act(async () => {
       clickNode(container.querySelector('[data-testid="mail-search-scope-folder"]')!);

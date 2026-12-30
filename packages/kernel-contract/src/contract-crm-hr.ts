@@ -220,6 +220,12 @@ import {
   zHrPerformanceCompSimulateResult,
 } from './hr-stage47-perf-comp.ts';
 import {
+  zHrVyOpsDispatchResult,
+  zHrVyOpsDispatchRpcInput,
+  zHrVyOpsReadinessInput,
+  zHrVyOpsReadinessResult,
+} from './hr-vy-ops-dispatch.ts';
+import {
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedAiStatusResult,
   zHrPayrollGuidedBriefAsk,
@@ -3422,5 +3428,10 @@ export const hrContract = {
     payoutVoid: oc.input(zHrContractorPayoutVoid).output(zHrContractorPayoutWriteResult),
     payoutVietqr: oc.input(zHrContractorPayoutRef).output(zHrContractorVietQrResult),
     postingSubmit: oc.input(zHrContractorPostingSubmit).output(zHrContractorPostingResult),
+  },
+  // Wave 40-4 (#13968): Vy -> HR PDPL-safe operational dispatch v1 (owner/admin only, aggregate packs).
+  vyOps: {
+    readiness: oc.input(zHrVyOpsReadinessInput).output(zHrVyOpsReadinessResult),
+    dispatch: oc.input(zHrVyOpsDispatchRpcInput).output(zHrVyOpsDispatchResult),
   },
 };

@@ -687,7 +687,24 @@ export const mailSyncApply = defineCommand({
           .where('id', '<>', target.id)
           .execute();
 
-        const unionFolderIds = [...new Set([...siblingFolders.map((r) => r.folder_id), ...newFolderIds])];
+        // A message keeps one folder only, so the other Gmail labels of its siblings are known from the thread alone:
+        // they stay unless Gmail says they were taken off (#13992).
+        const keptLabelIds: string[] = [];
+        if (upd.removedProviderFolderIds && siblingFolders.length > 0) {
+          const removedIds = new Set(upd.removedProviderFolderIds.map((pfid) => folderIdByProvider.get(pfid)));
+          const placements = await ctx.trx
+            .selectFrom('ludy_mail.thread_folder')
+            .select('folder_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('thread_id', '=', target.thread_id)
+            .execute();
+          for (const { folder_id: fid } of placements) {
+            if (folderKindById.get(fid) === 'custom' && !removedIds.has(fid)) keptLabelIds.push(fid);
+          }
+        }
+
+        const unionFolderIds = [...new Set([...siblingFolders.map((r) => r.folder_id), ...newFolderIds, ...keptLabelIds])];
         const threadRowForTs = await ctx.trx
           .selectFrom('ludy_mail.thread')
           .select('last_message_at')

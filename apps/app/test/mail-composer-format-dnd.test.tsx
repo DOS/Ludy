@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Mail composer plain-text formatting toolbar, strict link validation,
 // and drag-and-drop file attachment dropzone (#13883).
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addSessionAttachmentFailure,
@@ -617,5 +617,75 @@ describe('MailComposer toolbar, shortcuts, and drag-and-drop (#13883)', () => {
       expect(enMail[key]).not.toContain('\u2014');
       expect(viMail[key]).not.toContain('\u2014');
     }
+  });
+});
+
+describe('MailComposer shared-mailbox drafts (#13987)', () => {
+  let harness: ReturnType<typeof createScopedDomHarness> | null = null;
+
+  afterEach(async () => {
+    if (harness) {
+      await harness.teardownScopedDom();
+      harness = null;
+    }
+  });
+
+  async function render(node: ReactNode) {
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    await act(async () => {
+      root.render(node);
+    });
+    return container;
+  }
+
+  const SHARE = 'button[data-testid="mail-composer-share-btn"]';
+
+  it('shares a draft and lets its author take it back', async () => {
+    const onSaveDraft = vi.fn();
+    const container = await render(
+      <MailComposer initialDraft={SAMPLE_DRAFT} shareable onSend={() => undefined} onSaveDraft={onSaveDraft} />,
+    );
+    const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+
+    await act(async () => {
+      clickNode(container.querySelector(SHARE)!);
+    });
+    // Saved at once, and not reported as shared before the server confirms it.
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
+    expect(badge()).toBe('Chưa lưu quyền xem');
+
+    await act(async () => {
+      clickNode(container.querySelector(SHARE)!);
+    });
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    expect(badge()).toBe('Nháp riêng tư');
+  });
+
+  it('keeps a take-back that was never saved marked unsaved after a remount', async () => {
+    const failed: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: 'draft-1', confirmedVisibility: 'shared' };
+    const container = await render(<MailComposer initialDraft={failed} shareable onSend={() => undefined} />);
+    expect(container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent).toBe('Chưa lưu quyền xem');
+  });
+
+  it('offers no take-back on a colleague draft and no control outside a shared mailbox', async () => {
+    const shared: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      visibility: 'shared',
+      confirmedVisibility: 'shared',
+      authorUserId: 'user-a',
+    };
+    const colleague = await render(
+      <MailComposer initialDraft={shared} shareable currentUserId="user-b" onSend={() => undefined} />,
+    );
+    expect(colleague.querySelector(SHARE)).toBeNull();
+    await harness!.teardownScopedDom();
+
+    const personal = await render(<MailComposer initialDraft={SAMPLE_DRAFT} onSend={() => undefined} />);
+    expect(personal.querySelector(SHARE)).toBeNull();
   });
 });

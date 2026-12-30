@@ -53,7 +53,7 @@ export function AiEfficiencyStrip({ legalEntityId }: AiEfficiencyStripProps) {
   return (
     <Card data-testid="ai-efficiency-strip">
       <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-0.5">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle className="text-base">{t('title')}</CardTitle>
             {data && data.totalItems > 0 ? (
@@ -68,7 +68,7 @@ export function AiEfficiencyStrip({ legalEntityId }: AiEfficiencyStripProps) {
         <div
           role="group"
           aria-label={t('windowSelectorAria')}
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap"
         >
           {WINDOW_OPTIONS.map((days) => (
             <Button
@@ -78,7 +78,7 @@ export function AiEfficiencyStrip({ legalEntityId }: AiEfficiencyStripProps) {
               variant={windowDays === days ? 'default' : 'outline'}
               aria-pressed={windowDays === days}
               data-testid={`ai-efficiency-window-${days}`}
-              className="min-h-11 min-w-11 px-3"
+              className="min-h-11 min-w-11 shrink-0 whitespace-nowrap px-3"
               onClick={() => setWindowDays(days)}
             >
               {t('windowOption', { days: String(days) })}
