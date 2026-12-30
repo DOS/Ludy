@@ -65,6 +65,8 @@ export interface VyTasksRailProps {
   gmName?: string | undefined;
   canCreateTask?: boolean | undefined;
   onQuickCreateTask?: ((title: string) => Promise<void>) | undefined;
+  /** Optional coworker dispatch panel rendered inside Vy rail (e.g. Vy -> Ly, #13966). */
+  dispatchActions?: ReactNode | undefined;
   onStartSuggestedItem?: ((item: VyRailItem) => Promise<void>) | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
@@ -116,6 +118,7 @@ export function VyTasksRail({
   gmName = 'Vy',
   canCreateTask = false,
   onQuickCreateTask,
+  dispatchActions,
   onStartSuggestedItem,
   onSelectItem,
   onSelectTask,
@@ -430,6 +433,8 @@ export function VyTasksRail({
                 </button>
               )
             ) : null}
+
+            {dispatchActions ? <div className="min-w-0">{dispatchActions}</div> : null}
 
             {/* Airy lifecycle filter pills */}
             <div

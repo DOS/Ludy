@@ -19,6 +19,12 @@ import {
   type VyRoutineDraftParseInput,
   type VyRoutineDraftParsed,
 } from './vy-routine.ts';
+import {
+  orchestrateVyToLyDispatch,
+  type OrchestrateVyToLyDispatchDeps,
+  type OrchestrateVyToLyDispatchInput,
+  type OrchestrateVyToLyDispatchOutcome,
+} from './vy-ly-dispatch.ts';
 import { metered } from './meter.ts';
 import {
   PayrollCoworker,
@@ -4198,6 +4204,14 @@ export class InboxReader {
   /** Ly Auto-Close Autopilot metered strictly zero-PII brief (Wave 31-1, #13374). */
   closeAutopilotBrief(facts: CloseAutopilotBriefFacts): Promise<CloseAutopilotBriefResponse> {
     return generateCloseAutopilotBriefWithLy({ config: this.aiConfig }, facts);
+  }
+
+  /** Vy -> Ly draft-only operational dispatch orchestrator (Wave 40-1, #13966). */
+  orchestrateVyLyDispatch(
+    deps: Omit<OrchestrateVyToLyDispatchDeps, 'config'>,
+    input: OrchestrateVyToLyDispatchInput,
+  ): Promise<OrchestrateVyToLyDispatchOutcome> {
+    return orchestrateVyToLyDispatch({ ...deps, config: this.aiConfig }, input);
   }
 
   /** Ly 3-way reconciliation discrepancy metered strictly zero-PII brief (Wave 36-2, #13684). */

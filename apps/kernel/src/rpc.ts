@@ -35,7 +35,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, VY_LY_DISPATCH_LOOKUP_QUERY, VY_LY_READINESS_QUERY, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zVyLyDispatchRpcOutcome, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView, type VyLyDispatchResult, type VyLyReadinessResult } from '@ludy/kernel-contract';
 import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -314,7 +314,7 @@ import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } fro
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AdsOptimizationAgentInput, type AdsOptimizationCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, orchestrateVyToLyDispatch, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AdsOptimizationAgentInput, type AdsOptimizationCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { runAdsAutopilotDraft } from './ads-autopilot-draft-ai.ts';
 import { runAdsOptimizationEvaluation } from './ads-optimization-ai.ts';
 import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildHtkkDraft01Cnkd, buildHtkkDraft03Tndn, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type EntityTaxpayerInfo, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildHtkkDraft01Cnkd, buildHtkkDraft03Tndn, buildStatementsHtkkXml, executeVyLyReadTool, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type EntityTaxpayerInfo, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -1963,6 +1963,10 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  // Wave 40-1 (#13966): dedicated rate limits for Vy -> Ly live operational dispatch routes.
+  const vyLyDispatchBudget = draftBucket(6, 30);
+  const vyLyReadinessPerUser = new RateLimiter({ perMinute: 30, ...connectClock });
+  const vyLyLookupPerUser = new RateLimiter({ perMinute: 30, ...connectClock });
   const financePortalThreeWayBriefAi = portalThreeWayBriefAi(
     conversationReader?.portalThreeWayBrief
       ? { portalThreeWayBrief: conversationReader.portalThreeWayBrief.bind(conversationReader) }
@@ -13426,6 +13430,142 @@ export function createRpcHandler(
           );
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeCloseAutopilotBriefAi);
           return explainCloseAutopilotBrief(ai, orgId, actor.userId, preview, lang ?? 'vi', Date.now);
+        }),
+      ),
+    },
+    financeVyLy: {
+      readiness: os.financeVyLy.readiness.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => {
+          const rl = vyLyReadinessPerUser.take(`${orgId}:${actor.userId}`);
+          if (!rl.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              'Bạn kiểm tra trạng thái quá nhanh, hãy thử lại sau ít phút',
+              { retryAfterSeconds: rl.retryAfterSeconds },
+            );
+          }
+          return runtime.query<VyLyReadinessResult>(VY_LY_READINESS_QUERY, {}, { actor, orgId });
+        }),
+      ),
+      dispatchLookup: os.financeVyLy.dispatchLookup.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const rl = vyLyLookupPerUser.take(`${orgId}:${actor.userId}`);
+          if (!rl.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              'Bạn tra cứu quá nhanh, hãy thử lại sau ít phút',
+              { retryAfterSeconds: rl.retryAfterSeconds },
+            );
+          }
+          return runtime.query<VyLyDispatchResult | null>(
+            VY_LY_DISPATCH_LOOKUP_QUERY,
+            input,
+            { actor, orgId },
+          );
+        }),
+      ),
+      dispatch: os.financeVyLy.dispatch.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const org = await runtime.query<{ role?: string; baseCurrency?: string }>(
+            'kernel.org.get',
+            {},
+            { actor, orgId },
+          );
+          if (org.role === 'viewer') {
+            throw new DomainError(
+              'FORBIDDEN',
+              403,
+              'Người xem không có quyền điều phối tác vụ tài chính qua Vy',
+            );
+          }
+          const targetEntityId = input.legalEntityId ?? input.explicitRequest?.legalEntityId;
+          await runtime.query(
+            'finance.explain.access',
+            targetEntityId === undefined ? {} : { legalEntityId: targetEntityId },
+            { actor, orgId },
+          );
+          const ticket = vyLyDispatchBudget.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang điều phối một tác vụ khác cho đồng nghiệp Kế toán, hãy đợi xong rồi thử tiếp'
+                : 'Bạn điều phối quá nhanh trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          try {
+            const serverToday = vietnamToday(new Date());
+            const todayIso = input.todayIso ?? serverToday;
+            const defaultMonth = input.defaultMonth ?? todayIso.slice(0, 7);
+            const currency = org.baseCurrency?.trim().toUpperCase() || input.currency;
+            const isAdminOrOwner = org.role === 'owner' || org.role === 'admin';
+            const allowReadPrecheck = Boolean(input.runReadPrecheck && isAdminOrOwner);
+            const runtimePort = {
+              query: <O = unknown>(name: string, qInput: unknown) =>
+                runtime.query<O>(name, qInput, { actor, orgId }),
+              execute: <O = unknown>(name: string, cmdInput: unknown, idempotencyKey?: string) =>
+                runtime.execute<O>(
+                  name,
+                  cmdInput,
+                  idempotencyKey ? { actor, orgId, idempotencyKey } : { actor, orgId },
+                ),
+            };
+            const deps = {
+              runtime: runtimePort,
+              ...(allowReadPrecheck
+                ? {
+                    executeReadTool: (tool: string, toolInput: Record<string, unknown>) =>
+                      executeVyLyReadTool(
+                        { query: (name, qInput, qCtx) => runtime.query(name, qInput, qCtx) },
+                        tool,
+                        toolInput,
+                        { actor, orgId, legalEntityId: targetEntityId, currency },
+                      ),
+                  }
+                : {}),
+            };
+            const orchestrateInput = {
+              taskText: input.taskText,
+              idempotencyKey: input.idempotencyKey,
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+              language: input.language ?? 'vi',
+              todayIso,
+              defaultMonth,
+              ...(currency ? { currency } : {}),
+              ...(input.explicitRequest ? { explicitRequest: input.explicitRequest } : {}),
+              ...(allowReadPrecheck ? { runReadPrecheck: true } : {}),
+            };
+            // Only owner/admin may invoke the metered AI planner; entity-scoped finance.vat.file members
+            // run deterministically (AI-off fallback) so zero AI tokens are spent on unauthorized requests.
+            const canUseAiPlanner =
+              !input.explicitRequest &&
+              isAdminOrOwner &&
+              aiEnabled &&
+              Boolean(aiMeter) &&
+              typeof conversationReader?.orchestrateVyLyDispatch === 'function';
+            const outcome = canUseAiPlanner
+              ? await conversationReader!.orchestrateVyLyDispatch!(deps, orchestrateInput)
+              : await orchestrateVyToLyDispatch({ ...deps, config: null }, orchestrateInput);
+            return zVyLyDispatchRpcOutcome.parse(outcome);
+          } catch (err: unknown) {
+            if (err instanceof Error) {
+              switch (err.message) {
+                case 'INVALID_IDEMPOTENCY_KEY':
+                case 'INVALID_TODAY_ISO':
+                case 'INVALID_DEFAULT_MONTH':
+                case 'IDEMPOTENCY_KEY_MISMATCH':
+                case 'LEGAL_ENTITY_MISMATCH':
+                  throw new DomainError(err.message, 400, 'Yêu cầu điều phối Vy -> Ly không hợp lệ');
+              }
+            }
+            throw err;
+          } finally {
+            ticket.release();
+          }
         }),
       ),
     },

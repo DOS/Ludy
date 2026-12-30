@@ -43,6 +43,13 @@ import {
   zFinanceCloseAutopilotPreviewResult,
 } from './finance-close-autopilot.ts';
 import {
+  zVyLyDispatchLookupRpcInput,
+  zVyLyDispatchResult,
+  zVyLyDispatchRpcInput,
+  zVyLyDispatchRpcOutcome,
+  zVyLyReadinessResult,
+} from './finance-vy-ly-dispatch.ts';
+import {
   EXPENSE_CAT_RULE_PRIORITY_MAX,
   EXPENSE_CAT_RULE_PRIORITY_MIN,
   zExpenseCatRule,
@@ -1865,6 +1872,12 @@ export const financeContractParts = {
     brief: oc
       .input(zFinanceCloseAutopilotPreviewInput.extend({ lang: z.enum(['vi', 'en']).optional() }))
       .output(zCloseAutopilotBriefOut),
+  },
+  // Wave 40-1 (Refs #13966): Live oRPC wiring for Vy -> Ly draft-only action-proposal dispatch (all 7 packs).
+  financeVyLy: {
+    readiness: oc.input(z.strictObject({})).output(zVyLyReadinessResult),
+    dispatch: oc.input(zVyLyDispatchRpcInput).output(zVyLyDispatchRpcOutcome),
+    dispatchLookup: oc.input(zVyLyDispatchLookupRpcInput).output(zVyLyDispatchResult.nullable()),
   },
   // Wave 31-2 / 31-4 (Refs #13375, #13377): Ly self-learning expense categorization & costObject rules management.
   financeExpenseCatRules: {
