@@ -63687,6 +63687,7 @@ export const en = {
       sync: {
         apply: 'Apply a mailbox sync batch in Mail (system)',
         imap_state: 'Read IMAP folder sync state for a mailbox (system)',
+        outlook_state: 'Read Outlook folder sync state for a mailbox (system)',
       },
       ai: {
         check_status: 'Check Mail AI kill-switch status (system)',
@@ -81524,6 +81525,7 @@ export const en = {
       marketingSpend: 'Ad spend',
       marketingRoas: 'Blended ROAS: {roas}x',
       marketingNoRoas: 'No ROAS yet (spend = 0)',
+      marketingRoasUnavailable: 'ROAS unavailable for this range',
       crmDeals: 'CRM deals (Open / Won)',
       crmAmountsHint: 'Pipeline: {pipeline} · Won: {won}',
       cashPreviousHint: 'vs {date} ({amount})',

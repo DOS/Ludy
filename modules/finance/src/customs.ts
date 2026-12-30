@@ -40,6 +40,7 @@ import {
 import { CustomsParseError, parseVnaccsCustomsDeclarations } from './domain/vnaccs-parser.ts';
 import { vatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { latestRevision } from './source-entry.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
@@ -179,10 +180,14 @@ async function loadCustomsLedgerSnapshot(
   const byDateRows = await sql<{ entry_date: string; tag_date: string | null; debit: string }>`
     SELECT
       e.entry_date::text AS entry_date,
-      pg_catalog.substring(
-        COALESCE(e.description, ''),
-        '\\[CUSTOMS:GNT1702:(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]):([0-9]{4}-[0-9]{2}-[0-9]{2})\\]'::text
-      ) AS tag_date,
+      CASE
+        WHEN e.source_type = ${JOURNAL_VOUCHER_SOURCE} THEN
+          pg_catalog.substring(
+            COALESCE(e.description, ''),
+            '\\[CUSTOMS:GNT1702:(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]):([0-9]{4}-[0-9]{2}-[0-9]{2})\\]'::text
+          )
+        ELSE NULL::text
+      END AS tag_date,
       COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry e
@@ -334,6 +339,7 @@ export async function refuseSecondCustomsEntry(
       .select(['e.id'])
       .where('e.org_id', '=', ctx.orgId)
       .where('e.legal_entity_id', '=', legalEntityId)
+      .where('e.source_type', '=', JOURNAL_VOUCHER_SOURCE)
       .where('e.reverses_entry_id', 'is', null)
       .where(sql<boolean>`pg_catalog.strpos(COALESCE(e.description, ''), ${tag}) > 0`)
       .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
@@ -384,10 +390,10 @@ export async function refuseSecondCustomsEntry(
       const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
       const ownDatedTag = paymentDate ? `[CUSTOMS:GNT1702:${periodText}:${paymentDate}]` : null;
       const siblingExclusion = ownDatedTag
-        ? sql`AND (COALESCE(e.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
+        ? sql`AND (e.source_type <> ${JOURNAL_VOUCHER_SOURCE} OR COALESCE(e.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
         : sql``;
       const origSiblingExclusion = ownDatedTag
-        ? sql`AND (COALESCE(orig.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(orig.description, ''), ${ownDatedTag}) > 0)`
+        ? sql`AND (orig.source_type <> ${JOURNAL_VOUCHER_SOURCE} OR COALESCE(orig.description, '') !~ '\\[CUSTOMS:GNT1702:(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4]):[0-9]{4}-[0-9]{2}-[0-9]{2}\\]' OR pg_catalog.strpos(COALESCE(orig.description, ''), ${ownDatedTag}) > 0)`
         : sql``;
       const { rows } = await sql<{ stale: boolean }>`
         SELECT (

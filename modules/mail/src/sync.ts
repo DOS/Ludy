@@ -8,7 +8,10 @@ import {
   zMailSyncApplyInput,
   zMailSyncImapStateInput,
   zMailSyncImapStateView,
+  zMailSyncOutlookStateInput,
+  zMailSyncOutlookStateView,
   type MailSyncImapStateView,
+  type MailSyncOutlookStateView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidRfc5322Email } from './drafts-send.ts';
@@ -106,6 +109,41 @@ export const mailSyncImapState = defineQuery({
   },
 });
 
+export const mailSyncOutlookState = defineQuery({
+  name: 'mail.sync.outlook_state',
+  input: zMailSyncOutlookStateInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncOutlookStateView> => {
+    requireSystemMailActor(ctx);
+
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['sync_cursor', 'last_synced_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst();
+
+    const folders = await ctx.trx
+      .selectFrom('ludy_mail.folder')
+      .select(['provider_folder_id', 'delta_link'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('delta_link', 'is not', null)
+      .execute();
+
+    return zMailSyncOutlookStateView.parse({
+      syncCursor: mailbox?.sync_cursor ?? null,
+      lastSyncedAt: mailbox?.last_synced_at ? mailbox.last_synced_at.toISOString() : null,
+      folders: folders
+        .filter((f): f is { provider_folder_id: string; delta_link: string } => typeof f.delta_link === 'string')
+        .map((f) => ({
+          providerFolderId: f.provider_folder_id,
+          deltaLink: f.delta_link,
+        })),
+    });
+  },
+});
+
 export const mailSyncApply = defineCommand({
   name: 'mail.sync.apply',
   input: zMailSyncApplyInput,
@@ -118,7 +156,7 @@ export const mailSyncApply = defineCommand({
 
     const mailbox = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'status', 'auto_ai_triage_enabled'])
+      .select(['id', 'status', 'auto_ai_triage_enabled', 'sync_cursor', 'last_synced_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
       .forUpdate()
@@ -139,6 +177,20 @@ export const mailSyncApply = defineCommand({
           pg_catalog.decode(${input.refreshedCredential.envelope}, 'base64'),
           ${tokenExpiresAt}::timestamptz
         )`.execute(ctx.trx);
+    }
+
+    const cursorMismatch =
+      input.expectedSyncCursor !== undefined && (mailbox.sync_cursor ?? null) !== input.expectedSyncCursor;
+    const currentLastSyncedMs = mailbox.last_synced_at ? mailbox.last_synced_at.getTime() : null;
+    const expectedLastSyncedMs = input.expectedLastSyncedAt ? Date.parse(input.expectedLastSyncedAt) : null;
+    const lastSyncedMismatch =
+      input.expectedLastSyncedAt !== undefined && currentLastSyncedMs !== expectedLastSyncedMs;
+    if (cursorMismatch || lastSyncedMismatch) {
+      ctx.audit({
+        mailboxId: mailbox.id,
+        skippedReason: 'sync_state_conflict',
+      });
+      return { mailboxId: input.mailboxId, upserted: 0, deleted: 0, flagUpdated: 0 };
     }
 
     const folderIdByProvider = new Map<string, string>();
@@ -169,6 +221,7 @@ export const mailSyncApply = defineCommand({
           imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null,
           imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null,
           imap_highestmodseq: folder.imapHighestmodseq ?? null,
+          delta_link: folder.deltaLink ?? null,
           sort_order: folder.sortOrder,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -185,6 +238,7 @@ export const mailSyncApply = defineCommand({
               ? { imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null }
               : {}),
             ...(folder.imapHighestmodseq !== undefined ? { imap_highestmodseq: folder.imapHighestmodseq } : {}),
+            ...(folder.deltaLink !== undefined ? { delta_link: folder.deltaLink } : {}),
             updated_at: ctx.now,
           }),
         )
@@ -206,6 +260,16 @@ export const mailSyncApply = defineCommand({
           .execute();
         for (const row of dropped) affectedThreads.add(row.thread_id);
       }
+    }
+
+    if (input.clearedDeltaFolderIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.folder')
+        .set({ delta_link: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_folder_id', 'in', input.clearedDeltaFolderIds)
+        .execute();
     }
 
     const resolveOrCreateFolderId = async (providerFolderId: string): Promise<string> => {
@@ -701,15 +765,21 @@ export const mailSyncApply = defineCommand({
       input.deletedProviderMessageIds.length === 0 &&
       input.deletedProviderUids.length === 0 &&
       input.flagUpdates.length === 0 &&
+      input.clearedDeltaFolderIds.length === 0 &&
       input.nextCursor === undefined &&
       input.mailboxStatus === undefined;
+
+    // Defer last_synced_at advancement on intermediate guarded flushes so the final chunk still matches
+    // expectedLastSyncedAt and atomically advances cursor, folder delta links, and last_synced_at together.
+    const isIntermediateGuardedFlush =
+      input.expectedLastSyncedAt !== undefined && input.nextCursor === undefined && input.mailboxStatus === undefined;
 
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
         ...(input.nextCursor !== undefined ? { sync_cursor: input.nextCursor } : {}),
         ...(input.mailboxStatus !== undefined ? { status: input.mailboxStatus } : {}),
-        ...(isCredentialOnlySave ? {} : { last_synced_at: ctx.now }),
+        ...(isCredentialOnlySave || isIntermediateGuardedFlush ? {} : { last_synced_at: ctx.now }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -741,5 +811,5 @@ export const mailSyncApply = defineCommand({
   },
 });
 
-export const syncQueries = [mailSyncImapState] as const;
+export const syncQueries = [mailSyncImapState, mailSyncOutlookState] as const;
 export const syncCommands = [mailMailboxSyncNow, mailSyncApply] as const;

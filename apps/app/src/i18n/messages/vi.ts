@@ -63720,6 +63720,7 @@ export const vi = {
       sync: {
         apply: 'Áp dụng lô đồng bộ hộp thư trong Mail (hệ thống)',
         imap_state: 'Đọc trạng thái đồng bộ IMAP của hộp thư (hệ thống)',
+        outlook_state: 'Đọc trạng thái đồng bộ Outlook của hộp thư (hệ thống)',
       },
       ai: {
         check_status: 'Kiểm tra công tắc dừng AI của Mail (hệ thống)',
@@ -81557,6 +81558,7 @@ export const vi = {
       marketingSpend: 'Chi tiêu quảng cáo',
       marketingRoas: 'ROAS tổng hợp: {roas}x',
       marketingNoRoas: 'Chưa có ROAS (chi tiêu = 0)',
+      marketingRoasUnavailable: 'Không có ROAS cho khoảng ngày này',
       crmDeals: 'Deals CRM (Mở / Thắng)',
       crmAmountsHint: 'Đang mở: {pipeline} · Đã thắng: {won}',
       cashPreviousHint: 'so với {date} ({amount})',

@@ -511,6 +511,11 @@ function parseDecimalSafe(value: string | null | undefined): DecimalValue | null
   }
 }
 
+export function hasPositiveAmount(value: string | null | undefined): boolean {
+  const parsed = parseDecimalSafe(value);
+  return parsed !== null && parsed.gt(ZERO);
+}
+
 function formatRoundedPct(value: DecimalValue): string {
   const rounded = value.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
   const fixed = rounded.toFixed(1);

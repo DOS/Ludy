@@ -651,6 +651,17 @@ export const mailMailboxFinishDisconnect = defineCommand({
       .catch(mapCredentialDbError);
 
     await ctx.trx
+      .updateTable('ludy_mail.folder')
+      .set({
+        delta_link: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', row.id)
+      .where('delta_link', 'is not', null)
+      .execute();
+
+    await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
         status: 'disconnected',
