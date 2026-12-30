@@ -57,13 +57,14 @@ export const zHrVyOpsDispatchKey = z
 
 export const zHrVyOpsReadinessInput = z.strictObject({
   legalEntityId: zId.optional(),
-  // Optional owner guard matching hr_operations_pulse cross-admin (403) / null-owner (409) semantics.
+  // Optional client-supplied owner guard matching hr_operations_pulse cross-admin (403) / null-owner (409)
+  // semantics (known 0-migration v1 limitation: provenance is caller-supplied until routine/server binding).
   expectedOwnerUserId: zId.nullable().optional(),
 });
 export type HrVyOpsReadinessInput = z.input<typeof zHrVyOpsReadinessInput>;
 
 export const zHrVyOpsReadinessResult = z.strictObject({
-  coworkerKey: z.literal('finance'),
+  coworkerKey: z.literal('gm'),
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
@@ -224,24 +225,19 @@ export const zHrVyOpsDispatchInput = z.strictObject({
 });
 export type HrVyOpsDispatchInput = z.input<typeof zHrVyOpsDispatchInput>;
 
-export const zHrVyOpsDispatchRpcInput = z
-  .strictObject({
-    kind: zHrVyOpsDispatchKind.optional(),
-    taskText: z.string().max(HR_VY_OPS_TASK_MAX_CHARS).optional(),
-    legalEntityId: zId.optional(),
-    month: zHrMonth.optional(),
-    // Keep optional without defaults so natural-language routing preserves extracted horizon/filter.
-    horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).optional(),
-    journeyFilter: z.enum(['all', 'onboarding', 'exit']).optional(),
-    stageTasks: z.boolean().default(false),
-    language: z.enum(['vi', 'en']).default('vi'),
-    idempotencyKey: zHrVyOpsDispatchKey.optional(),
-    expectedOwnerUserId: zId.nullable().optional(),
-  })
-  .refine((v) => v.idempotencyKey === undefined || v.kind !== undefined, {
-    message: 'kind is required when idempotencyKey is supplied',
-    path: ['kind'],
-  });
+export const zHrVyOpsDispatchRpcInput = z.strictObject({
+  kind: zHrVyOpsDispatchKind.optional(),
+  taskText: z.string().max(HR_VY_OPS_TASK_MAX_CHARS).optional(),
+  legalEntityId: zId.optional(),
+  month: zHrMonth.optional(),
+  // Keep optional without defaults so natural-language routing preserves extracted horizon/filter.
+  horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).optional(),
+  journeyFilter: z.enum(['all', 'onboarding', 'exit']).optional(),
+  stageTasks: z.boolean().default(false),
+  language: z.enum(['vi', 'en']).default('vi'),
+  idempotencyKey: zHrVyOpsDispatchKey.optional(),
+  expectedOwnerUserId: zId.nullable().optional(),
+});
 export type HrVyOpsDispatchRpcInput = z.input<typeof zHrVyOpsDispatchRpcInput>;
 
 export const zHrVyOpsDispatchResult = z.strictObject({

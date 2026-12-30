@@ -57,7 +57,6 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { isProbationReviewStillActive } from './contract-renewal.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
@@ -227,134 +226,318 @@ function buildPayrollClosePack(
   };
 }
 
+const HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP = 24;
+const HR_VY_OPS_FUTURE_TERM_LIMIT = 12;
+
+interface BoundedTermHistoryEntry {
+  effective_from: string;
+  contract_type: string;
+  contract_form: string | null;
+  term_months: number | null;
+  contract_end_on: string | null;
+  fixed_term_sequence: number | null;
+  probation_end_on: string | null;
+}
+
+interface BoundedFutureEndEntry {
+  effective_from: string;
+  contract_type: string;
+  term_months: number | null;
+  contract_end_on: string | null;
+}
+
+interface BoundedCandidateRow {
+  id: string;
+  employee_id: string;
+  effective_from: Date | string;
+  contract_type: string;
+  contract_form: string | null;
+  term_months: number | null;
+  contract_end_on: Date | string | null;
+  fixed_term_sequence: number | null;
+  probation_end_on: Date | string | null;
+  review_decision: string | null;
+  review_extended_until: Date | string | null;
+  review_is_active: boolean;
+  has_art20_exception: boolean;
+  future_has_indefinite: boolean;
+  future_max_effective_from: Date | string | null;
+  future_max_non_prob_effective_from: Date | string | null;
+  active_history: BoundedTermHistoryEntry[] | null;
+  future_end_candidates: BoundedFutureEndEntry[] | null;
+}
+
 async function buildProbationContractPack(
   ctx: CommandContext,
   legalEntityId: string | null,
   asOf: string,
   horizonDays: number,
 ): Promise<HrVyOpsProbationContractPack> {
-  // Select strictly non-PII employment term columns (never display_name, base_wage, probation_wage,
-  // id_number, bank_code, or hr_contract text) and reuse canonical @ludy/l10n-vn evaluators for
-  // Art. 20 renewal history and probation day-30 check-in rules.
+  // Bound all reads in PostgreSQL and select strictly non-PII employment term columns (never
+  // display_name, base_wage, probation_wage, id_number, bank_code, or hr_contract text):
+  // - Return 1 row per active candidate employee (on probation or definite-term contract only;
+  //   indefinite non-probation staff produce zero rows).
+  // - Evaluate latest probation_review active status in SQL (matching isProbationReviewStillActive).
+  // - Cap substantive active term history since the last indefinite contract at 24 rows/employee.
+  // - Aggregate future conversion/renewal flags in SQL plus at most 12 future end-date rows/employee.
+  // - Check ART20- exceptions via EXISTS (zero non-ART20 issued addendums leave PostgreSQL).
+  // - Count all draft addendums in SQL and return at most HR_VY_OPS_ALERTS_MAX (50) earliest rows.
   const todayCal = parseIsoCalendarDate(asOf);
   const horizonEnd = addCalendarDaysIso(asOf, horizonDays) ?? asOf;
   const day30WindowStart = addCalendarDaysIso(asOf, -7) ?? asOf;
 
-  const termRows = await ctx.trx
-    .selectFrom('ludy_hr.payroll_employment as pe')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j
-        .onRef('e.org_id', '=', 'pe.org_id')
-        .onRef('e.id', '=', 'pe.employee_id')
-        .onRef('e.legal_entity_id', '=', 'pe.legal_entity_id'),
+  const { rows: candidateRows } = await sql<BoundedCandidateRow>`
+    WITH latest_active AS (
+      SELECT DISTINCT ON (pe.employee_id)
+        pe.id,
+        pe.org_id,
+        pe.legal_entity_id,
+        pe.employee_id,
+        pe.effective_from,
+        pe.contract_type,
+        pe.contract_form,
+        pe.term_months,
+        pe.contract_end_on,
+        pe.fixed_term_sequence,
+        pe.probation_end_on
+      FROM ludy_hr.payroll_employment pe
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = pe.org_id
+        AND e.id = pe.employee_id
+        AND e.legal_entity_id = pe.legal_entity_id
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND pe.effective_from <= ${asOf}::date
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        AND ${legalEntityScopeSql('pe.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND e.legal_entity_id = ${legalEntityId}::uuid AND pe.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+      ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
+    ),
+    candidates AS (
+      SELECT *
+      FROM latest_active la
+      WHERE la.probation_end_on IS NOT NULL
+        OR la.contract_type = 'fixed_term'
+        OR (la.contract_type = 'none' AND la.contract_end_on IS NOT NULL AND la.probation_end_on IS NULL)
     )
-    .select([
-      'pe.employee_id',
-      'pe.effective_from',
-      'pe.contract_type',
-      'pe.contract_form',
-      'pe.term_months',
-      'pe.contract_end_on',
-      'pe.fixed_term_sequence',
-      'pe.probation_end_on',
-      'pe.created_at',
-      'pe.id',
-    ])
-    .where('pe.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .where(legalEntityScopeSql('pe.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('e.legal_entity_id', '=', legalEntityId!).where('pe.legal_entity_id', '=', legalEntityId!),
-    )
-    .orderBy('pe.employee_id', 'asc')
-    .orderBy('pe.effective_from', 'asc')
-    .orderBy('pe.created_at', 'asc')
-    .orderBy('pe.id', 'asc')
-    .execute();
+    SELECT
+      c.id,
+      c.employee_id,
+      c.effective_from,
+      c.contract_type,
+      c.contract_form,
+      c.term_months,
+      c.contract_end_on,
+      c.fixed_term_sequence,
+      c.probation_end_on,
+      lr.decision AS review_decision,
+      lr.extended_until AS review_extended_until,
+      CASE
+        WHEN lr.decision IS NULL THEN false
+        ELSE NOT EXISTS (
+          SELECT 1
+          FROM ludy_hr.payroll_employment p2
+          WHERE p2.org_id = ${ctx.orgId}::uuid
+            AND p2.legal_entity_id = c.legal_entity_id
+            AND p2.employee_id = c.employee_id
+            AND p2.effective_from <= ${asOf}::date
+            AND p2.probation_end_on IS NULL
+            AND (
+              p2.effective_from > coalesce(lr.extended_until, lr.probation_end_on, lr.period_end)
+              OR (
+                lr.decided_at IS NOT NULL
+                AND p2.created_at > lr.decided_at
+                AND p2.effective_from > lr.period_start
+              )
+            )
+            AND ${legalEntityScopeSql('p2.legal_entity_id')}
+        )
+      END AS review_is_active,
+      EXISTS (
+        SELECT 1
+        FROM ludy_hr.contract_addendum a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.legal_entity_id = c.legal_entity_id
+          AND a.employee_id = c.employee_id
+          AND a.employment_id = c.id
+          AND a.status IN ('draft', 'issued')
+          AND pg_catalog.upper(a.addendum_number) LIKE 'ART20-%'
+          AND ${legalEntityScopeSql('a.legal_entity_id')}
+      ) AS has_art20_exception,
+      fs.has_indefinite AS future_has_indefinite,
+      fs.max_effective_from AS future_max_effective_from,
+      fs.max_non_prob_effective_from AS future_max_non_prob_effective_from,
+      ah.rows AS active_history,
+      fe.rows AS future_end_candidates
+    FROM candidates c
+    LEFT JOIN LATERAL (
+      SELECT
+        pr.decision,
+        pr.decided_at,
+        pr.period_start,
+        pr.period_end,
+        pr.probation_end_on,
+        pr.extended_until
+      FROM ludy_hr.probation_review pr
+      WHERE pr.org_id = ${ctx.orgId}::uuid
+        AND pr.legal_entity_id = c.legal_entity_id
+        AND pr.employee_id = c.employee_id
+        AND ${legalEntityScopeSql('pr.legal_entity_id')}
+      ORDER BY pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+      LIMIT 1
+    ) lr ON true
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.max(pi.effective_from) AS max_indef_eff
+      FROM ludy_hr.payroll_employment pi
+      WHERE pi.org_id = ${ctx.orgId}::uuid
+        AND pi.legal_entity_id = c.legal_entity_id
+        AND pi.employee_id = c.employee_id
+        AND pi.effective_from <= ${asOf}::date
+        AND pi.contract_type = 'indefinite'
+        AND ${legalEntityScopeSql('pi.legal_entity_id')}
+    ) li ON true
+    LEFT JOIN LATERAL (
+      SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'effective_from', h.effective_from,
+            'contract_type', h.contract_type,
+            'contract_form', h.contract_form,
+            'term_months', h.term_months,
+            'contract_end_on', h.contract_end_on,
+            'fixed_term_sequence', h.fixed_term_sequence,
+            'probation_end_on', h.probation_end_on
+          ) ORDER BY h.effective_from ASC, h.created_at ASC, h.id ASC
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT
+          pe.id,
+          pe.effective_from,
+          pe.contract_type,
+          pe.contract_form,
+          pe.term_months,
+          pe.contract_end_on,
+          pe.fixed_term_sequence,
+          pe.probation_end_on,
+          pe.created_at
+        FROM ludy_hr.payroll_employment pe
+        WHERE pe.org_id = ${ctx.orgId}::uuid
+          AND pe.legal_entity_id = c.legal_entity_id
+          AND pe.employee_id = c.employee_id
+          AND pe.effective_from <= ${asOf}::date
+          AND (
+            c.contract_type = 'fixed_term'
+            OR (c.contract_type = 'none' AND c.contract_end_on IS NOT NULL AND c.probation_end_on IS NULL)
+          )
+          AND (li.max_indef_eff IS NULL OR pe.effective_from > li.max_indef_eff)
+          AND (
+            pe.id = c.id
+            OR pe.contract_type = 'fixed_term'
+            OR (
+              pe.contract_type = 'none'
+              AND pe.probation_end_on IS NULL
+              AND (pe.contract_end_on IS NOT NULL OR pe.contract_form IS NOT NULL)
+            )
+          )
+          AND ${legalEntityScopeSql('pe.legal_entity_id')}
+        ORDER BY pe.effective_from DESC, pe.created_at DESC, pe.id DESC
+        LIMIT ${HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP}::int
+      ) h
+    ) ah ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        coalesce(pg_catalog.bool_or(pf.contract_type = 'indefinite'), false) AS has_indefinite,
+        pg_catalog.max(pf.effective_from) AS max_effective_from,
+        pg_catalog.max(pf.effective_from) FILTER (WHERE pf.probation_end_on IS NULL) AS max_non_prob_effective_from
+      FROM ludy_hr.payroll_employment pf
+      WHERE pf.org_id = ${ctx.orgId}::uuid
+        AND pf.legal_entity_id = c.legal_entity_id
+        AND pf.employee_id = c.employee_id
+        AND pf.effective_from > ${asOf}::date
+        AND ${legalEntityScopeSql('pf.legal_entity_id')}
+    ) fs ON true
+    LEFT JOIN LATERAL (
+      SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'effective_from', f.effective_from,
+            'contract_type', f.contract_type,
+            'term_months', f.term_months,
+            'contract_end_on', f.contract_end_on
+          )
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT pf.effective_from, pf.contract_type, pf.term_months, pf.contract_end_on
+        FROM ludy_hr.payroll_employment pf
+        WHERE pf.org_id = ${ctx.orgId}::uuid
+          AND pf.legal_entity_id = c.legal_entity_id
+          AND pf.employee_id = c.employee_id
+          AND pf.effective_from > ${asOf}::date
+          AND (
+            pf.contract_end_on IS NOT NULL
+            OR (pf.contract_type = 'fixed_term' AND pf.term_months IS NOT NULL)
+          )
+          AND ${legalEntityScopeSql('pf.legal_entity_id')}
+        ORDER BY coalesce(pf.contract_end_on, pf.effective_from) DESC, pf.effective_from DESC, pf.id DESC
+        LIMIT ${HR_VY_OPS_FUTURE_TERM_LIMIT}::int
+      ) f
+    ) fe ON true
+    ORDER BY c.employee_id ASC
+  `.execute(ctx.trx);
 
-  const reviewRows = await ctx.trx
-    .selectFrom('ludy_hr.probation_review as pr')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j.onRef('e.org_id', '=', 'pr.org_id').onRef('e.id', '=', 'pr.employee_id'),
+  const { rows: draftAggRows } = await sql<{
+    total_count: number;
+    alerts: Array<{ employee_id: string; effective_on: string }>;
+  }>`
+    WITH draft_pool AS (
+      SELECT a.employee_id, a.effective_on, a.id
+      FROM ludy_hr.contract_addendum a
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = a.org_id
+        AND e.legal_entity_id = a.legal_entity_id
+        AND e.id = a.employee_id
+      WHERE a.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND a.status = 'draft'
+        AND ${legalEntityScopeSql('a.legal_entity_id')}
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND a.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}
     )
-    .select([
-      'pr.employee_id',
-      'pr.decision',
-      'pr.decided_at',
-      'pr.period_start',
-      'pr.period_end',
-      'pr.probation_end_on',
-      'pr.extended_until',
-    ])
-    .where('pr.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where(legalEntityScopeSql('pr.legal_entity_id'))
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('pr.legal_entity_id', '=', legalEntityId!).where('e.legal_entity_id', '=', legalEntityId!),
-    )
-    .orderBy('pr.employee_id', 'asc')
-    .orderBy('pr.decided_at', 'desc')
-    .orderBy('pr.created_at', 'desc')
-    .orderBy('pr.id', 'desc')
-    .execute();
-
-  const addendumRows = await ctx.trx
-    .selectFrom('ludy_hr.contract_addendum as a')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
-    )
-    .select(['a.employee_id', 'a.employment_id', 'a.addendum_number', 'a.status', 'a.effective_on'])
-    .where('a.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where('a.status', 'in', ['draft', 'issued'])
-    .where(legalEntityScopeSql('a.legal_entity_id'))
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('a.legal_entity_id', '=', legalEntityId!).where('e.legal_entity_id', '=', legalEntityId!),
-    )
-    .execute();
-
-  const art20ExceptionEmploymentIds = new Set<string>();
-  const draftAddendumRows: Array<{ employee_id: string; effective_on: Date | string }> = [];
-  for (const add of addendumRows) {
-    if (add.employment_id && add.addendum_number.toUpperCase().startsWith('ART20-')) {
-      art20ExceptionEmploymentIds.add(add.employment_id);
-    }
-    if (add.status === 'draft') {
-      draftAddendumRows.push(add);
-    }
-  }
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM draft_pool) AS total_count,
+      (SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'employee_id', d.employee_id,
+            'effective_on', d.effective_on
+          ) ORDER BY d.effective_on ASC, d.employee_id ASC, d.id ASC
+        ),
+        '[]'::jsonb
+      )
+      FROM (
+        SELECT employee_id, effective_on, id
+        FROM draft_pool
+        ORDER BY effective_on ASC, employee_id ASC, id ASC
+        LIMIT ${HR_VY_OPS_ALERTS_MAX}::int
+      ) d) AS alerts
+  `.execute(ctx.trx);
 
   const toIsoDate = (v: Date | string | null | undefined): string | null => {
     if (v === null || v === undefined) return null;
     return typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10);
   };
 
-  const activeTermsByEmp = new Map<string, typeof termRows>();
-  const futureTermsByEmp = new Map<string, typeof termRows>();
-  for (const row of termRows) {
-    const eff = toIsoDate(row.effective_from);
-    if (!eff) continue;
-    const targetMap = eff <= asOf ? activeTermsByEmp : futureTermsByEmp;
-    const list = targetMap.get(row.employee_id) ?? [];
-    list.push(row);
-    targetMap.set(row.employee_id, list);
-  }
-
-  const latestReviewByEmp = new Map<string, (typeof reviewRows)[number]>();
-  for (const r of reviewRows) {
-    if (!latestReviewByEmp.has(r.employee_id)) {
-      latestReviewByEmp.set(r.employee_id, r);
-    }
-  }
+  const draftAgg = draftAggRows[0];
+  const addendumPendingCount = Number(draftAgg?.total_count ?? 0);
+  const draftAddendumRows = Array.isArray(draftAgg?.alerts) ? draftAgg.alerts : [];
 
   interface RawAlert {
     employeeId: string;
@@ -370,24 +553,18 @@ async function buildProbationContractPack(
   let probationOverdueCount = 0;
   let contractExpiredCount = 0;
   let contractExpiringCount = 0;
-  let addendumPendingCount = 0;
   const mustConvertEmployees = new Set<string>();
 
-  for (const [employeeId, empTerms] of activeTermsByEmp.entries()) {
-    const futureTerms = futureTermsByEmp.get(employeeId) ?? [];
-    const latestTerm = empTerms[empTerms.length - 1];
-    if (!latestTerm) continue;
-    const latestEff = toIsoDate(latestTerm.effective_from)!;
-    const rawLatestReview = latestReviewByEmp.get(employeeId) ?? null;
-    const termsCreatedAsc = empTerms.map((t) => ({
-      effectiveFrom: toIsoDate(t.effective_from)!,
-      probationEndOn: toIsoDate(t.probation_end_on),
-      createdAt: t.created_at instanceof Date ? t.created_at.toISOString() : String(t.created_at),
-    }));
-    const activeReview =
-      rawLatestReview !== null && isProbationReviewStillActive(rawLatestReview, termsCreatedAsc)
-        ? rawLatestReview
-        : null;
+  for (const latestTerm of candidateRows) {
+    const employeeId = latestTerm.employee_id;
+    const latestEff = toIsoDate(latestTerm.effective_from);
+    if (!latestEff) continue;
+    const activeReview = latestTerm.review_is_active && latestTerm.review_decision !== null
+      ? {
+          decision: latestTerm.review_decision,
+          extended_until: latestTerm.review_extended_until,
+        }
+      : null;
 
     // 1. Probation alert logic matching modules/hr/src/probation.ts canonical rules (ending takes priority over day-30).
     const rawProbEnd = toIsoDate(latestTerm.probation_end_on);
@@ -400,12 +577,11 @@ async function buildProbationContractPack(
       }
     }
 
+    const futureMaxNonProbStart = toIsoDate(latestTerm.future_max_non_prob_effective_from);
     const convertedFuture =
       effectiveProbEnd !== null &&
-      futureTerms.some((fut) => {
-        const futStart = toIsoDate(fut.effective_from);
-        return toIsoDate(fut.probation_end_on) === null && futStart !== null && futStart > effectiveProbEnd!;
-      });
+      futureMaxNonProbStart !== null &&
+      futureMaxNonProbStart > effectiveProbEnd;
 
     if (effectiveProbEnd !== null && !convertedFuture && todayCal !== null) {
       const startCal = parseIsoCalendarDate(latestEff);
@@ -442,18 +618,6 @@ async function buildProbationContractPack(
     if (activeReview?.decision === 'terminate') continue;
 
     // 3. Contract expiry & Art. 20 check using canonical analyzeContractRenewalHistory + evaluateArt20OverdueConversion.
-    const art20 = analyzeContractRenewalHistory(
-      empTerms.map((t) => ({
-        effectiveFrom: toIsoDate(t.effective_from)!,
-        contractType: t.contract_type as HrContractType,
-        contractForm: (t.contract_form as HrContractForm | null) ?? null,
-        termMonths: t.term_months,
-        contractEndOn: toIsoDate(t.contract_end_on),
-        fixedTermSequence: t.fixed_term_sequence,
-        probationEndOn: toIsoDate(t.probation_end_on),
-      })),
-    );
-
     const isDefinite =
       latestTerm.contract_type === 'fixed_term' ||
       (latestTerm.contract_type === 'none' &&
@@ -461,6 +625,19 @@ async function buildProbationContractPack(
         latestTerm.probation_end_on === null);
 
     if (isDefinite && todayCal !== null) {
+      const empTerms = Array.isArray(latestTerm.active_history) ? latestTerm.active_history : [];
+      const art20 = analyzeContractRenewalHistory(
+        empTerms.map((t) => ({
+          effectiveFrom: toIsoDate(t.effective_from)!,
+          contractType: t.contract_type as HrContractType,
+          contractForm: (t.contract_form as HrContractForm | null) ?? null,
+          termMonths: t.term_months,
+          contractEndOn: toIsoDate(t.contract_end_on),
+          fixedTermSequence: t.fixed_term_sequence,
+          probationEndOn: toIsoDate(t.probation_end_on),
+        })),
+      );
+
       const explicitEnd = toIsoDate(latestTerm.contract_end_on);
       const contractEndOn =
         explicitEnd ??
@@ -471,17 +648,23 @@ async function buildProbationContractPack(
         const cEndCal = parseIsoCalendarDate(contractEndOn);
         if (cEndCal !== null) {
           // Match modules/hr/src/probation.ts renewedFuture guard: skip contracts already renewed or converted.
-          const renewedFuture = futureTerms.some((fut) => {
-            const futStart = toIsoDate(fut.effective_from);
-            if (!futStart) return false;
-            if (fut.contract_type === 'indefinite' || futStart > contractEndOn) return true;
-            const futEnd =
-              toIsoDate(fut.contract_end_on) ??
-              (fut.contract_type === 'fixed_term' && fut.term_months !== null
-                ? deriveFixedTermEndDateIso(futStart, fut.term_months)
-                : null);
-            return futEnd !== null && futEnd > contractEndOn;
-          });
+          const futureMaxStart = toIsoDate(latestTerm.future_max_effective_from);
+          const futureEndCandidates = Array.isArray(latestTerm.future_end_candidates)
+            ? latestTerm.future_end_candidates
+            : [];
+          const renewedFuture =
+            latestTerm.future_has_indefinite === true ||
+            (futureMaxStart !== null && futureMaxStart > contractEndOn) ||
+            futureEndCandidates.some((fut) => {
+              const futStart = toIsoDate(fut.effective_from);
+              if (!futStart) return false;
+              const futEnd =
+                toIsoDate(fut.contract_end_on) ??
+                (fut.contract_type === 'fixed_term' && fut.term_months !== null
+                  ? deriveFixedTermEndDateIso(futStart, fut.term_months)
+                  : null);
+              return futEnd !== null && futEnd > contractEndOn;
+            });
           if (renewedFuture) continue;
           const daysDelta = diffCalendarDays(todayCal, cEndCal);
           if (daysDelta <= horizonDays) {
@@ -490,8 +673,7 @@ async function buildProbationContractPack(
               asOf,
               consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
             });
-            const hasArt20Exception = art20ExceptionEmploymentIds.has(latestTerm.id);
-            const mustConvert = !hasArt20Exception && art20Eval.mustConvertToIndefinite;
+            const mustConvert = !latestTerm.has_art20_exception && art20Eval.mustConvertToIndefinite;
             if (mustConvert) mustConvertEmployees.add(employeeId);
             if (daysDelta < 0) {
               contractExpiredCount += 1;
@@ -507,7 +689,6 @@ async function buildProbationContractPack(
   }
 
   for (const add of draftAddendumRows) {
-    addendumPendingCount += 1;
     const eff = toIsoDate(add.effective_on);
     const effCal = eff ? parseIsoCalendarDate(eff) : null;
     const daysUntil = todayCal && effCal ? diffCalendarDays(todayCal, effCal) : 0;
@@ -517,7 +698,8 @@ async function buildProbationContractPack(
   rawAlerts.sort(
     (a, b) => a.daysUntil - b.daysUntil || a.kind.localeCompare(b.kind) || a.employeeId.localeCompare(b.employeeId),
   );
-  const truncated = rawAlerts.length > HR_VY_OPS_ALERTS_MAX;
+  const omittedDraftAddendums = Math.max(0, addendumPendingCount - draftAddendumRows.length);
+  const truncated = rawAlerts.length + omittedDraftAddendums > HR_VY_OPS_ALERTS_MAX;
   const sliced = rawAlerts.slice(0, HR_VY_OPS_ALERTS_MAX);
 
   // Ephemeral E1..En aliases only; zero employee UUIDs or names leave this function.
@@ -870,7 +1052,7 @@ export const hrVyOpsReadiness = defineQuery({
     const meta = await readHrSelfAiMeta(ctx, false);
 
     return zHrVyOpsReadinessResult.parse({
-      coworkerKey: 'finance',
+      coworkerKey: 'gm',
       appEnabled,
       aiStopped: meta.aiStopped,
       aiBudgetSpent: meta.aiBudgetSpent,
