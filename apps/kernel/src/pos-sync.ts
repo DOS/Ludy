@@ -355,6 +355,12 @@ export function buildPosReconciliationPreview(
       `Upstream POS net payout (${toMoney(syncNetPayoutDec)}) differs from derived pre-withholding payout (${toMoney(derivedPreWithholdingDec)}); review fee or adjustment lines before posting.`,
     );
   }
+  if (!otherAdjustments.isZero()) {
+    requiresAccountantSignOff = true;
+    warnings.push(
+      `Non-zero otherAdjustments (${toMoney(otherAdjustments)}) is reflected in expected net payout but not auto-mapped to draft journal lines; accountant review is required.`,
+    );
+  }
   if (!netRevenueDec.greaterThan(0) && (totalFees.greaterThan(0) || withheldTotalDec.greaterThan(0) || netRevenueDec.isNegative())) {
     requiresAccountantSignOff = true;
     warnings.push(

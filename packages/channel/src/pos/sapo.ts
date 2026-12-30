@@ -152,6 +152,7 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
       let duplicateOrderCount = 0;
       let missingDateCount = 0;
       let nonZeroTaxWithLineItemsCount = 0;
+      let partiallyPaidWithoutOutstandingCount = 0;
       let truncated = false;
 
       for (let page = 1; page <= maxPages; page += 1) {
@@ -290,25 +291,33 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
                 : undefined;
 
           // COD is cash collected from the buyer (never reduced by seller-side fees or seller-borne shipping).
-          const isPaid = normalizeForStatusMatch(financialStatus) === 'paid';
+          const normFinancialStatus = normalizeForStatusMatch(financialStatus);
+          const isPaid =
+            normFinancialStatus === 'paid' ||
+            normFinancialStatus === 'refunded' ||
+            normFinancialStatus === 'partially refunded';
+          const isPartiallyPaid = normFinancialStatus === 'partially paid';
+          const hasExplicitCod = raw.cod_amount !== undefined && raw.cod_amount !== null;
+          const hasOutstanding = raw.total_outstanding !== undefined && raw.total_outstanding !== null;
           const buyerGrossTotalDec =
             raw.total_price !== undefined && raw.total_price !== null
               ? decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'sapo'), refundDec)
               : decimalAdd(decimalAdd(netRevDec, buyerShippingDec), taxDec);
-          const outstandingDec =
-            raw.total_outstanding !== undefined && raw.total_outstanding !== null
-              ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'sapo')
-              : isPaid
-                ? decimalZero()
-                : buyerGrossTotalDec;
-          const codDec =
-            raw.cod_amount !== undefined && raw.cod_amount !== null
-              ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'sapo')
-              : paymentMethod && isCodPaymentLabel(paymentMethod)
-                ? outstandingDec.value > 0n
-                  ? outstandingDec
-                  : decimalZero()
-                : decimalZero();
+          if (!hasExplicitCod && !hasOutstanding && isPartiallyPaid && paymentMethod && isCodPaymentLabel(paymentMethod)) {
+            partiallyPaidWithoutOutstandingCount += 1;
+          }
+          const outstandingDec = hasOutstanding
+            ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'sapo')
+            : isPaid || isPartiallyPaid
+              ? decimalZero()
+              : buyerGrossTotalDec;
+          const codDec = hasExplicitCod
+            ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'sapo')
+            : paymentMethod && isCodPaymentLabel(paymentMethod)
+              ? outstandingDec.value > 0n
+                ? outstandingDec
+                : decimalZero()
+              : decimalZero();
 
           const invoiceNumber =
             typeof raw.einvoice_number === 'string' && raw.einvoice_number.trim()
@@ -349,6 +358,11 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
       if (nonZeroTaxWithLineItemsCount > 0) {
         warnings.push(
           `Found ${nonZeroTaxWithLineItemsCount} Sapo order(s) with non-zero total_tax and total_line_items_price; verify whether prices are VAT-inclusive before posting revenue.`,
+        );
+      }
+      if (partiallyPaidWithoutOutstandingCount > 0) {
+        warnings.push(
+          `Found ${partiallyPaidWithoutOutstandingCount} partially_paid Sapo COD order(s) without total_outstanding or cod_amount; COD was left at 0.00 pending verification.`,
         );
       }
 

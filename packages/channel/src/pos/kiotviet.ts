@@ -293,7 +293,7 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
         url.searchParams.set('fromPurchaseDate', bounds.startIsoUtc7);
         url.searchParams.set('toPurchaseDate', bounds.endIsoUtc7);
         url.searchParams.set('includePayment', 'true');
-        url.searchParams.set('includeOrderDelivery', 'true');
+        url.searchParams.set('includeInvoiceDelivery', 'true');
         url.searchParams.set('orderBy', 'id');
         url.searchParams.set('orderDirection', 'Asc');
 
@@ -419,14 +419,11 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
           const paymentMethod = paymentMethods[0];
           const hasCodPayment = paymentMethods.some((m) => isCodPaymentLabel(m));
 
-          const explicitCod = delivery?.priceCod ?? raw.codAmount;
-          const buyerShippingDec = delivery
-            ? parseExactDecimal(delivery.price, 'invoiceDelivery.price', 'kiotviet')
-            : decimalZero();
-          const buyerTotalDec = decimalAdd(netRevDec, buyerShippingDec);
+          // In KiotViet /invoices, invoiceDelivery.price is the carrier shipping fee (not added to buyer COD).
+          const explicitCod = delivery?.priceCodPayment ?? delivery?.priceCod ?? raw.codAmount;
           const outstandingDec = customerPaidDec
-            ? decimalSub(buyerTotalDec, customerPaidDec)
-            : buyerTotalDec;
+            ? decimalSub(netRevDec, customerPaidDec)
+            : netRevDec;
           const codDec =
             explicitCod !== undefined && explicitCod !== null
               ? parseExactDecimal(explicitCod, 'priceCod', 'kiotviet')

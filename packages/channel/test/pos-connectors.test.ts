@@ -193,6 +193,7 @@ describe('POS connectors runtime guardrails', () => {
     expect(res.returnsAndDiscounts).toBe('1000.00');
     expect(res.netRevenue).toBe('9007199254740992.00');
     expect(calls[1]?.url).toContain('pageSize=100');
+    expect(calls[1]?.url).toContain('includeInvoiceDelivery=true');
     expect(JSON.stringify(res)).not.toContain('Nguyen Van A');
     expect(JSON.stringify(res)).not.toContain('0901234567');
     expect(JSON.stringify(res)).not.toContain('kv-tok-secret');
@@ -371,6 +372,50 @@ describe('POS connectors runtime guardrails', () => {
     expect(res.orders[1]?.netPayout).toBe('460000.00');
     expect(res.orders[1]?.customerPaidAmount).toBe('500000.00');
     expect(res.orders[1]?.codAmount).toBe('0.00');
+  });
+
+  it('KiotViet sends includeInvoiceDelivery=true and never double-counts invoiceDelivery.price as both seller cost and COD', async () => {
+    const connector = createPosApiConnector('kiotviet', {
+      fetchImpl: async (url) => {
+        if (url === 'https://id.kiotviet.vn/connect/token') return jsonResponse({ access_token: 'kv-tok' });
+        expect(url).toContain('includeInvoiceDelivery=true');
+        return jsonResponse({
+          total: 2,
+          data: [
+            {
+              code: 'HD-DEL-NO-COD',
+              purchaseDate: '2026-12-12T10:00:00',
+              status: 1,
+              subTotal: '500000',
+              discount: '0',
+              totalPayment: '0',
+              invoiceDelivery: { price: '30000' },
+              payments: [{ method: 'COD' }],
+            },
+            {
+              code: 'HD-DEL-EXPLICIT',
+              purchaseDate: '2026-12-13T10:00:00',
+              status: 1,
+              subTotal: '500000',
+              discount: '0',
+              totalPayment: '0',
+              invoiceDelivery: { price: '30000', priceCodPayment: '530000' },
+              payments: [{ method: 'COD' }],
+            },
+          ],
+        });
+      },
+    });
+    const res = await connector.syncPeriod({
+      scope: { orgId: 'org-1', periodYm: '2026-12' },
+      credentials: { platform: 'kiotviet', retailer: 'my-shop', clientId: 'cid', clientSecret: 'csec' },
+    });
+    expect(res.orders[0]?.shippingFees).toBe('30000.00');
+    expect(res.orders[0]?.netPayout).toBe('470000.00');
+    expect(res.orders[0]?.codAmount).toBe('500000.00');
+    expect(res.orders[1]?.shippingFees).toBe('30000.00');
+    expect(res.orders[1]?.netPayout).toBe('470000.00');
+    expect(res.orders[1]?.codAmount).toBe('530000.00');
   });
 
   it('caps Haravan pageSize at 50, warns on non-zero total_tax with total_line_items_price, and maps invalid credentials', async () => {
