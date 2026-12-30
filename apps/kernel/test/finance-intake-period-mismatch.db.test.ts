@@ -391,7 +391,16 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
       ),
     ).rejects.toMatchObject({ code: 'INTAKE_ITEM_ALREADY_POSTED' });
 
-    // 5. Failed/protected item refused.
+    // 5. Approved/posted item cannot be reclassified back to classified to bypass move_period guard.
+    await expect(
+      rt.execute(
+        'finance.intake.reclassify',
+        { itemId: approvedAdded.item.id, targetKind: 'purchase_invoice' },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    // 6. Failed/protected item refused.
     await admin((c) =>
       c.query(`UPDATE ludy_finance.intake_item SET status = 'failed' WHERE org_id = $1 AND id = $2`, [
         orgId,
@@ -406,7 +415,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
       ),
     ).rejects.toMatchObject({ code: 'INTAKE_ITEM_PROTECTED' });
 
-    // 6. Second entity lock (2026-11-30) does not leak into default entity open-period moves (2026-11 -> 2026-10).
+    // 7. Second entity lock (2026-11-30) does not leak into default entity open-period moves (2026-11 -> 2026-10).
     const defaultOpenFile = await seedUploadFile(orgId, member, 'default-open.xml');
     const defaultOpen = await rt.execute<{ item: IntakeItemContract }>(
       'finance.intake.item_add',
@@ -501,6 +510,13 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
           totalInWords: null,
           taxAuthorityCode: null,
           hasSignature: true,
+          signature: {
+            status: 'verified',
+            reason: null,
+            signer: 'NCC Test',
+            issuer: 'CA Test',
+            signedAt: '2026-10-18T10:00:00+07:00',
+          },
         },
       }),
     };
@@ -560,7 +576,176 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
       json: { item: IntakeItemContract };
     };
     expect(body.json.item.extractedPreview?.issueDate).toBe('2026-10-18');
+    expect(body.json.item.extractedPreview?.signatureVerified).toBe(true);
     expect(body.json.item.extractedPreview?.mismatchedPeriods).toEqual(['2026-10']);
     expect(body.json.item.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
+
+    // Unsigned/unverified XML must keep invalid_xml_signature warning and never become cleanHighConfidence.
+    const unsignedFileId = randomUUID();
+    const unsignedBytes = new TextEncoder().encode('<HDon><TTChung><NLap>2026-11-05</NLap></TTChung></HDon>');
+    const unsignedSha = sha256Of(unsignedBytes);
+    const unsignedKey = `org/${orgId.toLowerCase()}/${unsignedSha}`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes,
+           source, created_by
+         ) VALUES ($1, $2, $3, $4, $5, 'unsigned-123.xml', 'application/xml', $6, 'upload', $7)`,
+        [orgId, unsignedFileId, unsignedSha, unsignedKey, `content:${unsignedSha}`, unsignedBytes.byteLength, member],
+      ),
+    );
+    const rpcUnsigned = createRpcHandler(
+      rt,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      null,
+      undefined,
+      null,
+      {
+        put: async () => `content:${unsignedSha}`,
+        get: async () => unsignedBytes,
+        delete: async () => undefined,
+      },
+      {
+        extract: async () => ({
+          ok: true,
+          kind: 'einvoice_xml',
+          invoice: {
+            source: 'einvoice_xml',
+            invoiceType: '1',
+            template: '1',
+            series: 'C26TAA',
+            number: '0000124',
+            issueDate: '2026-11-05',
+            currency: 'VND',
+            exchangeRate: null,
+            paymentMethod: 'TM/CK',
+            seller: { name: 'NCC Test', taxCode: '0101234564', address: null, email: null, phone: null },
+            buyer: { name: 'Mua Test', taxCode: '0101234561', address: null, email: null, phone: null },
+            lines: [],
+            taxBreakdown: [],
+            subtotal: '1000000',
+            vatTotal: '100000',
+            total: '1100000',
+            totalInWords: null,
+            taxAuthorityCode: null,
+            hasSignature: false,
+          },
+        }),
+      },
+    );
+    const unsignedRes = await rpcUnsigned.handle(
+      new Request('https://api.ludy-test.example/api/rpc/financeIntake/itemAdd', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: { batchId: batch.id, fileId: unsignedFileId, accountingPeriod: '2026-11' } }),
+      }),
+      {
+        prefix: '/api/rpc',
+        context: {
+          user: { userId: member, email: 'member@pm13902.test', name: null, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) },
+          orgSlug: slug,
+        },
+      },
+    );
+    expect(unsignedRes.response?.status).toBe(200);
+    const unsignedBody = (await unsignedRes.response?.json()) as { json: { item: IntakeItemContract } };
+    expect(unsignedBody.json.item.extractedPreview?.signatureVerified).toBe(false);
+    expect(unsignedBody.json.item.warnings).toContain('invalid_xml_signature');
+    expect(unsignedBody.json.item.cleanHighConfidence).toBe(false);
+
+    // Generic Date+Amount spreadsheet without accountNumber or balance must parse non-canonical dates
+    // (time, dashes, single-digit day, Excel serial) AND let a learned Tier 1.5 cash_voucher rule win.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.intake_classification_rule (
+           org_id, id, legal_entity_id, match_kind, match_text, target_kind, direction, confirmed_by
+         ) VALUES ($1, $2, $3, 'filename_keyword', 'chi-tieu', 'cash_voucher', NULL, $4)`,
+        [orgId, randomUUID(), defaultEntityId, member],
+      ),
+    );
+    const sheetFileId = randomUUID();
+    const sheetBytes = new TextEncoder().encode('Ngay,So tien\n05/10/2026 14:22:11,100000\n');
+    const sheetSha = sha256Of(sheetBytes);
+    const sheetKey = `org/${orgId.toLowerCase()}/${sheetSha}`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes,
+           source, created_by
+         ) VALUES ($1, $2, $3, $4, $5, 'chi-tieu-van-phong.csv', 'text/csv', $6, 'upload', $7)`,
+        [orgId, sheetFileId, sheetSha, sheetKey, `content:${sheetSha}`, sheetBytes.byteLength, member],
+      ),
+    );
+    const rpcSheet = createRpcHandler(
+      rt,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      null,
+      undefined,
+      null,
+      {
+        put: async () => `content:${sheetSha}`,
+        get: async () => sheetBytes,
+        delete: async () => undefined,
+      },
+      {
+        extract: async () => ({
+          ok: true,
+          kind: 'bank_statement',
+          statement: {
+            recognized: true,
+            accountNumber: null,
+            tooMany: false,
+            rows: [
+              { rowNo: 2, date: '05/10/2026 14:22:11', description: 'A', reference: '', counterpartyAccount: '', moneyIn: null, moneyOut: { kind: 'number', value: '100' }, balance: null },
+              { rowNo: 3, date: '05-10-2026', description: 'B', reference: '', counterpartyAccount: '', moneyIn: null, moneyOut: { kind: 'number', value: '200' }, balance: null },
+              { rowNo: 4, date: '5/10/2026', description: 'C', reference: '', counterpartyAccount: '', moneyIn: null, moneyOut: { kind: 'number', value: '300' }, balance: null },
+              { rowNo: 5, date: '46313', description: 'D', reference: '', counterpartyAccount: '', moneyIn: null, moneyOut: { kind: 'number', value: '400' }, balance: null },
+            ],
+            skipped: [],
+            skippedCount: 0,
+          },
+        }),
+      },
+    );
+    const sheetRes = await rpcSheet.handle(
+      new Request('https://api.ludy-test.example/api/rpc/financeIntake/itemAdd', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: { batchId: batch.id, fileId: sheetFileId, accountingPeriod: '2026-11' } }),
+      }),
+      {
+        prefix: '/api/rpc',
+        context: {
+          user: { userId: member, email: 'member@pm13902.test', name: null, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) },
+          orgSlug: slug,
+        },
+      },
+    );
+    expect(sheetRes.response?.status).toBe(200);
+    const sheetBody = (await sheetRes.response?.json()) as { json: { item: IntakeItemContract } };
+    expect(sheetBody.json.item.targetKind).toBe('cash_voucher');
+    expect(sheetBody.json.item.classifierTier).toBe('tier1_5_memory');
+    expect(sheetBody.json.item.extractedPreview?.detectedPeriods).toEqual(['2026-10']);
+    expect(sheetBody.json.item.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
   });
 });

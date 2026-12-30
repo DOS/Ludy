@@ -409,6 +409,26 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
     });
   });
 
+  it('allows clearing target period back to empty placeholder and disables move', async () => {
+    const item = makeItem({
+      id: '0195a000-0000-7000-8000-000000000032',
+      filename: 'clear-target.xml',
+    });
+    const container = await mountQueue({ items: [item], lockedThrough: null, lockStateLoaded: true });
+    const selectEl = container.querySelector('[data-testid="period-mismatch-select-0195a000-0000-7000-8000-000000000032"]');
+    const btnBefore = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000032"]');
+    expect(btnBefore?.disabled).toBe(false);
+
+    await act(async () => {
+      if (selectEl) {
+        (selectEl as unknown as { value: string }).value = '';
+        selectEl.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+    });
+    const btnAfter = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000032"]');
+    expect(btnAfter?.disabled).toBe(true);
+  });
+
   it('hides move controls for read-only viewers and renders mobile-safe copy', async () => {
     const container = await mountQueue({
       items: [makeItem()],

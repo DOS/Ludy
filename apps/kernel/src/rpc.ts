@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -14339,8 +14339,14 @@ export function createRpcHandler(
                     const res = await extract.extract('einvoice_xml', bytes);
                     if (res.ok && res.kind === 'einvoice_xml') {
                       const inv = res.invoice;
+                      const sigStatus = inv.signature?.status;
+                      const signatureField =
+                        sigStatus === 'not_applicable'
+                          ? {}
+                          : { signatureVerified: sigStatus === 'verified' };
                       const preview: Record<string, unknown> = {
                         kind: 'einvoice_xml',
+                        ...signatureField,
                         ...(inv.series ? { series: inv.series.slice(0, 64) } : {}),
                         ...(inv.number ? { number: inv.number.slice(0, 64) } : {}),
                         ...(inv.issueDate ? { issueDate: inv.issueDate.slice(0, 32) } : {}),
@@ -14367,9 +14373,17 @@ export function createRpcHandler(
                       stmt.statement.recognized &&
                       stmt.statement.rows.length > 0
                     ) {
-                      detectedKind = 'bank_statement';
+                      // Require strong bank-statement evidence (account number or balance column)
+                      // before stamping kind so generic Date+Amount sheets still reach Tier 1.5 rules.
+                      const hasStrongBankEvidence =
+                        stmt.statement.accountNumber !== null ||
+                        stmt.statement.rows.some((row) => row.balance !== null);
+                      if (hasStrongBankEvidence) {
+                        detectedKind = 'bank_statement';
+                      }
                       for (const row of stmt.statement.rows) {
-                        const p = extractPeriodFromDate(row.date);
+                        const parsedDate = parseStatementDate(row.date);
+                        const p = extractPeriodFromDate(parsedDate ?? row.date);
                         if (p) periods.add(p);
                         if (periods.size >= 24) break;
                       }
@@ -14388,9 +14402,9 @@ export function createRpcHandler(
                         }
                       }
                     }
-                    if (detectedKind && periods.size > 0) {
+                    if (periods.size > 0) {
                       const checked = zIntakeExtractedPreview.safeParse({
-                        kind: detectedKind,
+                        ...(detectedKind ? { kind: detectedKind } : {}),
                         detectedPeriods: Array.from(periods).sort(),
                         ...(cmdInput.accountingPeriod ? { accountingPeriod: cmdInput.accountingPeriod } : {}),
                       });

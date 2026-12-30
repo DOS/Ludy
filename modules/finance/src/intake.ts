@@ -617,12 +617,20 @@ export const reclassifyIntakeItem = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_finance.intake_item')
-      .select(['id', 'legal_entity_id', 'file_id', 'created_by'])
+      .select(['id', 'legal_entity_id', 'file_id', 'created_by', 'status', 'routed_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
+    }
+    if ((existing.status !== 'pending' && existing.status !== 'classified') || existing.routed_entity_id !== null) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Chỉ được phân loại lại chứng từ đang chờ hoặc đã phân loại chưa duyệt',
+      );
     }
     await assertValidIntakeFile(ctx, existing.file_id, existing.created_by, existing.legal_entity_id);
 
@@ -695,8 +703,17 @@ export const reclassifyIntakeItem = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
+      .where('status', 'in', ['pending', 'classified'])
+      .where('routed_entity_id', 'is', null)
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Trạng thái chứng từ đã thay đổi đồng thời; vui lòng tải lại trước khi phân loại lại',
+      );
+    }
 
     ctx.audit({
       entity_type: 'finance.intake_item',
