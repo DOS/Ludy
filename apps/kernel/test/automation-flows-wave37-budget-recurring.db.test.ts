@@ -33,6 +33,7 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let app: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   let worker: Runtime;
   let orgA = '';
   let orgB = '';
@@ -112,6 +113,7 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
     const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
     const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
     app = appBuilt.rt;
+    appDb = appBuilt.db;
     worker = workerBuilt.rt;
 
     ownerA = await upsertIdentity(appBuilt.db, {
@@ -540,5 +542,290 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
       );
       expect(f.rows[0]?.consecutive_fails).toBe(0);
     });
+  });
+
+  it('adds cumulative recurring template editors into proposal.authors for scheduled flow SoD (#13776)', async () => {
+    const owner = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `owner-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Owner SoD',
+    });
+    const adminA = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `admin-a-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Admin A SoD',
+    });
+    const adminB = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `admin-b-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Admin B SoD',
+    });
+    const sodOrg = (await createOrg(app, asUser(owner), 'Công ty SoD Flow')).orgId;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`,
+        [sodOrg, adminA, adminB],
+      ),
+    );
+    const sodEntity = await admin(
+      async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [sodOrg])).rows[0]!.id,
+    );
+
+    // Owner creates the template and enables the scheduled flow; adminA later edits the template.
+    const tpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: sodEntity,
+        label: 'Thuê kho trung tâm',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '12000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    await app.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: tpl.id,
+        legalEntityId: sodEntity,
+        label: 'Thuê kho trung tâm (cập nhật)',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '14000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: sodOrg, actor: asUser(adminA) },
+    );
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'recurring_expense_due_voucher_draft', enable: true, legalEntityId: sodEntity },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    expect(sweep.candidates).toHaveLength(1);
+    const cand = sweep.candidates[0]!;
+    const dispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: cand.triggerEventId,
+        triggerEventType: cand.triggerEventType,
+        idempotencyKey: cand.idempotencyKey,
+        rawPayload: cand.rawPayload,
+      },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    expect(dispatch.status).toBe('waiting_approval');
+    const proposalId = dispatch.proposalsEnqueued[0]!;
+
+    // proposal.authors must carry both owner (flow/template author) and adminA (later template editor).
+    const authorIds = await admin(async (c) => {
+      const r = await c.query<{ authors: Array<{ type: string; id?: string }>; template_editor_ids: string[] }>(
+        `SELECT p.authors, g.template_editor_ids
+           FROM ludy_kernel.proposal p
+           JOIN ludy_finance.recurring_expense_generation g ON g.org_id = p.org_id AND g.proposal_id = p.id
+          WHERE p.org_id = $1 AND p.id = $2`,
+        [sodOrg, proposalId],
+      );
+      return {
+        userAuthors: (r.rows[0]?.authors ?? []).filter((a) => a.type === 'user' && a.id).map((a) => a.id as string),
+        templateEditors: r.rows[0]?.template_editor_ids ?? [],
+      };
+    });
+    expect(authorIds.userAuthors).toContain(owner);
+    expect(authorIds.userAuthors).toContain(adminA);
+    expect(authorIds.userAuthors).not.toContain(adminB);
+    expect(authorIds.templateEditors).toEqual([owner, adminA]);
+
+    // Neither owner nor adminA can approve while adminB remains an eligible independent approver.
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: 1 },
+        { orgId: sodOrg, actor: asUser(adminA), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: 1 },
+        { orgId: sodOrg, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Independent approver adminB approves and posts the voucher.
+    await app.execute(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: 1 },
+      { orgId: sodOrg, actor: asUser(adminB), idempotencyKey: randomUUID() },
+    );
+    const posted = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [sodOrg, proposalId]),
+    );
+    expect(posted.rows[0]?.n).toBe(1);
+
+    // Solo-owner SME org keeps self_approved ergonomics on scheduled recurring flow drafts.
+    const soloOwner = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `solo-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Solo Owner SoD',
+    });
+    const soloOrg = (await createOrg(app, asUser(soloOwner), 'Cửa hàng Solo Flow')).orgId;
+    const soloEntity = await admin(
+      async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [soloOrg])).rows[0]!.id,
+    );
+    await app.execute(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: soloEntity,
+        label: 'Thuê mặt bằng nhỏ',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '5000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: soloOrg, actor: asUser(soloOwner) },
+    );
+    const soloFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'recurring_expense_due_voucher_draft', enable: true, legalEntityId: soloEntity },
+      { orgId: soloOrg, actor: asUser(soloOwner) },
+    );
+    const soloSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: soloFlow.id, limit: 10 },
+      { orgId: soloOrg, actor: asSystem },
+    );
+    const soloCand = soloSweep.candidates[0]!;
+    const soloDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: soloFlow.id,
+        triggerEventId: soloCand.triggerEventId,
+        triggerEventType: soloCand.triggerEventType,
+        idempotencyKey: soloCand.idempotencyKey,
+        rawPayload: soloCand.rawPayload,
+      },
+      { orgId: soloOrg, actor: asSystem },
+    );
+    await app.execute(
+      'kernel.proposal.approve',
+      { id: soloDispatch.proposalsEnqueued[0]!, revision: 1 },
+      { orgId: soloOrg, actor: asUser(soloOwner), idempotencyKey: randomUUID() },
+    );
+    const soloPosted = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [soloOrg, soloDispatch.proposalsEnqueued[0]!]),
+    );
+    expect(soloPosted.rows[0]?.n).toBe(1);
+
+    // Two-approver org (owner + admin): when owner enables the flow and admin edits the template, both are in
+    // proposal.authors, so admin is blocked while owner can approve via owner_override.
+    const twoOwner = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `two-owner-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Two Owner SoD',
+    });
+    const twoAdmin = await upsertIdentity(appDb, {
+      issuer: 'flows-w37',
+      subject: randomUUID(),
+      email: `two-admin-sod-${randomUUID().slice(0, 8)}@w37.test`,
+      name: 'Two Admin SoD',
+    });
+    const twoOrg = (await createOrg(app, asUser(twoOwner), 'Công ty Hai Người Flow')).orgId;
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [twoOrg, twoAdmin]),
+    );
+    const twoEntity = await admin(
+      async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [twoOrg])).rows[0]!.id,
+    );
+    const twoTpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: twoEntity,
+        label: 'Phí phần mềm kế toán',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '1500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: twoOrg, actor: asUser(twoOwner) },
+    );
+    await app.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: twoTpl.id,
+        legalEntityId: twoEntity,
+        label: 'Phí phần mềm kế toán v2',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '1800000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: twoOrg, actor: asUser(twoAdmin) },
+    );
+    const twoFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'recurring_expense_due_voucher_draft', enable: true, legalEntityId: twoEntity },
+      { orgId: twoOrg, actor: asUser(twoOwner) },
+    );
+    const twoSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: twoFlow.id, limit: 10 },
+      { orgId: twoOrg, actor: asSystem },
+    );
+    const twoCand = twoSweep.candidates[0]!;
+    const twoDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: twoFlow.id,
+        triggerEventId: twoCand.triggerEventId,
+        triggerEventType: twoCand.triggerEventType,
+        idempotencyKey: twoCand.idempotencyKey,
+        rawPayload: twoCand.rawPayload,
+      },
+      { orgId: twoOrg, actor: asSystem },
+    );
+    const twoProposalId = twoDispatch.proposalsEnqueued[0]!;
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: twoProposalId, revision: 1 },
+        { orgId: twoOrg, actor: asUser(twoAdmin), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    await app.execute(
+      'kernel.proposal.approve',
+      { id: twoProposalId, revision: 1 },
+      { orgId: twoOrg, actor: asUser(twoOwner), idempotencyKey: randomUUID() },
+    );
+    const twoPosted = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [twoOrg, twoProposalId]),
+    );
+    expect(twoPosted.rows[0]?.n).toBe(1);
   });
 });

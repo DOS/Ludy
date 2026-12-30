@@ -97,6 +97,8 @@ const COLUMNS = [
   'active',
   'cost_object_kind',
   'cost_object_code',
+  'created_by',
+  'editor_user_ids',
 ] as const;
 
 interface TemplateRow {
@@ -113,7 +115,17 @@ interface TemplateRow {
   active: boolean;
   cost_object_kind: CostObjectKind | null;
   cost_object_code: string | null;
+  created_by: string | null;
+  editor_user_ids: string[];
 }
+
+const templateEditorIdsOf = (row: Pick<TemplateRow, 'created_by' | 'editor_user_ids'>): string[] =>
+  Array.from(
+    new Set([
+      ...(row.created_by ? [row.created_by] : []),
+      ...(row.editor_user_ids ?? []),
+    ]),
+  );
 
 const canonicalMoney = (value: string): string => new Decimal(value).toFixed();
 
@@ -366,6 +378,9 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
         input.costObject !== undefined ? (input.costObject?.kind ?? null) : current.cost_object_kind;
       const nextCostObjectCode =
         input.costObject !== undefined ? (input.costObject?.code ?? null) : current.cost_object_code;
+      const nextEditorUserIds = Array.from(
+        new Set([...templateEditorIdsOf(current), ctx.actor.userId]),
+      );
 
       const updated = (await ctx.trx
         .updateTable('ludy_finance.recurring_expense_template')
@@ -381,6 +396,7 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
           active: input.active ?? current.active,
           cost_object_kind: nextCostObjectKind,
           cost_object_code: nextCostObjectCode,
+          editor_user_ids: nextEditorUserIds,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -434,6 +450,7 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
         cost_object_kind: input.costObject?.kind ?? null,
         cost_object_code: input.costObject?.code ?? null,
         created_by: ctx.actor.userId,
+        editor_user_ids: [ctx.actor.userId],
       })
       .returning([...COLUMNS])
       .executeTakeFirstOrThrow()) as unknown as TemplateRow;
@@ -587,6 +604,7 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
             template_id: template.id,
             period_ym: input.month,
             proposal_id: proposalRes.proposalId,
+            template_editor_ids: templateEditorIdsOf(template),
             created_by: ctx.actor.userId,
           })
           .execute();

@@ -19,7 +19,7 @@ import type {
   FinanceRecurringExpenseTemplateSaved,
   FinanceRecurringExpenseTemplatesList,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, mintContextToken } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -990,5 +990,293 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
         ),
       ),
     ).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('tracks cumulative editor_user_ids on templates, resists clearing, snapshots editors on generation, and enforces SoD on manual drafts (#13776)', async () => {
+    const o = await makeOrg();
+    const adminB = await identity('admin-b');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [o.orgId, adminB]),
+    );
+
+    const created = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: o.entity,
+        label: 'Thuê máy chủ production',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '3500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const readEditors = async (tplId: string) =>
+      admin(async (c) => {
+        const res = await c.query<{ editor_user_ids: string[] }>(
+          `SELECT editor_user_ids FROM ludy_finance.recurring_expense_template WHERE org_id = $1 AND id = $2`,
+          [o.orgId, tplId],
+        );
+        return res.rows[0]?.editor_user_ids ?? [];
+      });
+
+    expect(await readEditors(created.id)).toEqual([o.owner]);
+
+    // Second user (adminUser) edits the template -> both owner and adminUser recorded.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: created.id,
+        legalEntityId: o.entity,
+        label: 'Thuê máy chủ production v2',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await readEditors(created.id)).toEqual([o.owner, o.adminUser]);
+
+    // Repeat edit by owner keeps list deduplicated.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: created.id,
+        legalEntityId: o.entity,
+        label: 'Thuê máy chủ production v3',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4100000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await readEditors(created.id)).toEqual([o.owner, o.adminUser]);
+
+    // Raw SQL attempt under ludy_app to wipe editor_user_ids while raising amount must preserve existing editors and append the caller.
+    const adminC = await identity('admin-c');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [o.orgId, adminC]),
+    );
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+        userId: adminC,
+        orgId: o.orgId,
+        sessionId: null,
+        aal: 'aal2',
+        mfaAt: Math.floor(Date.now() / 1000),
+      });
+      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [o.orgId, token]);
+      await client.query(
+        `UPDATE ludy_finance.recurring_expense_template SET amount = 9999000, editor_user_ids = '{}'::uuid[] WHERE org_id = $1 AND id = $2`,
+        [o.orgId, created.id],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+    expect(await readEditors(created.id)).toEqual([o.owner, o.adminUser, adminC]);
+
+    // Backfill case: a separate template created via adminUser with a member generating the draft.
+    const tplForManual = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: o.entity,
+        label: 'Dịch vụ kế toán ngoài',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '6000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 10,
+      },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const manualGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { legalEntityId: o.entity, month: '2026-12', templateIds: [tplForManual.id] },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(manualGen.created).toHaveLength(1);
+    const manualProposalId = manualGen.created[0]!.proposalId;
+
+    // Deleting the template after generating the draft must NOT erase template_editor_ids attribution.
+    await rt.execute(
+      'finance.recurring_expense_template.remove',
+      { id: tplForManual.id, legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const snap = await admin((c) =>
+      c.query<{ template_id: string | null; template_editor_ids: string[] }>(
+        `SELECT template_id, template_editor_ids FROM ludy_finance.recurring_expense_generation WHERE org_id = $1 AND proposal_id = $2`,
+        [o.orgId, manualProposalId],
+      ),
+    );
+    expect(snap.rows[0]?.template_id).toBeNull();
+    expect(snap.rows[0]?.template_editor_ids).toEqual([o.adminUser]);
+
+    // Template editor (adminUser) cannot approve when adminB and adminC remain eligible independent approvers.
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: manualProposalId, revision: 1 },
+        { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Request author (owner) cannot approve either.
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: manualProposalId, revision: 1 },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Proposal must remain pending with zero posted vouchers after rolled-back rejections.
+    const pendingCheck = await admin(async (c) => {
+      const p = await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [o.orgId, manualProposalId]);
+      const v = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [o.orgId, manualProposalId]);
+      return { status: p.rows[0]?.status, vouchers: v.rows[0]?.n };
+    });
+    expect(pendingCheck).toEqual({ status: 'pending', vouchers: 0 });
+
+    // Independent approver (adminB) approves cleanly and posts the voucher.
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: manualProposalId, revision: 1 },
+      { actor: asUser(adminB), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const postedCheck = await admin(async (c) => {
+      const p = await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [o.orgId, manualProposalId]);
+      const v = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [o.orgId, manualProposalId]);
+      return { status: p.rows[0]?.status, vouchers: v.rows[0]?.n };
+    });
+    expect(postedCheck).toEqual({ status: 'executed', vouchers: 1 });
+
+    // Accountant preset: even when a chief accountant is the sole non-author eligible approver, editing the template blocks self-approval.
+    const acctOrg = await makeOrg();
+    const chief = await identity('chief');
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [acctOrg.orgId]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [acctOrg.orgId, chief]);
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`,
+        [acctOrg.orgId, chief, acctOrg.owner],
+      );
+    });
+    const acctTpl = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: acctOrg.entity,
+        label: 'Thuê kho lạnh',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '9000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 15,
+      },
+      { actor: asUser(acctOrg.owner), orgId: acctOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.recurring_expense_template SET editor_user_ids = ARRAY[$3::uuid] WHERE org_id = $1 AND id = $2`,
+        [acctOrg.orgId, acctTpl.id, chief],
+      ),
+    );
+    const acctGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { legalEntityId: acctOrg.entity, month: '2026-12', templateIds: [acctTpl.id] },
+      { actor: asUser(acctOrg.owner), orgId: acctOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: acctGen.created[0]!.proposalId, revision: 1 },
+        { actor: asUser(chief), orgId: acctOrg.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Solo-owner SME org: single eligible approver who created the template and generated the draft can still self-approve.
+    const soloOwner = await identity('solo-owner');
+    const { orgId: soloOrgId } = await createOrg(rt, asUser(soloOwner), 'Hộ kinh doanh Một Mình');
+    const soloEntity = await admin(
+      async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [soloOrgId])).rows[0]!.id,
+    );
+    const soloTpl = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: soloEntity,
+        label: 'Internet quán nhỏ',
+        category: 'utilities',
+        voucherType: 'bank_debit',
+        amount: '350000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 2,
+      },
+      { actor: asUser(soloOwner), orgId: soloOrgId, idempotencyKey: randomUUID() },
+    );
+    const soloGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { legalEntityId: soloEntity, month: '2026-12', templateIds: [soloTpl.id] },
+      { actor: asUser(soloOwner), orgId: soloOrgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: soloGen.created[0]!.proposalId, revision: 1 },
+      { actor: asUser(soloOwner), orgId: soloOrgId, idempotencyKey: randomUUID() },
+    );
+    const soloVoucher = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [soloOrgId, soloGen.created[0]!.proposalId]),
+    );
+    expect(soloVoucher.rows[0]?.n).toBe(1);
+
+    // Two-approver org (owner + admin): when admin creates the template and owner generates the manual draft,
+    // admin may approve because no third independent eligible approver exists (prevents deadlock, matching co_authors).
+    const twoOrg = await makeOrg();
+    const twoTpl = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: twoOrg.entity,
+        label: 'Dịch vụ bảo trì thang máy',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '2500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 20,
+      },
+      { actor: asUser(twoOrg.adminUser), orgId: twoOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const twoGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { legalEntityId: twoOrg.entity, month: '2026-12', templateIds: [twoTpl.id] },
+      { actor: asUser(twoOrg.owner), orgId: twoOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: twoGen.created[0]!.proposalId, revision: 1 },
+      { actor: asUser(twoOrg.adminUser), orgId: twoOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const twoVoucher = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`, [twoOrg.orgId, twoGen.created[0]!.proposalId]),
+    );
+    expect(twoVoucher.rows[0]?.n).toBe(1);
   });
 });

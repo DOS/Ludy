@@ -49,7 +49,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { assertAutomationActor } from '@ludy/kernel';
+import { assertAutomationActor, LEDGER_APPROVE_PERMISSION } from '@ludy/kernel';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, sum, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
@@ -567,6 +567,116 @@ export const flowPrepareVoucher = defineCommand({
   },
 });
 
+// Defense-in-depth separation of duties for manual recurring expense draft proposals (#13776).
+// Scheduled flow proposals already include template editors directly in proposal.authors (system insert).
+// Manual user-context proposals cannot add other users to proposal.authors under proposal_status_guard,
+// so recordVoucherPayload enforces matching co-author P10 rules on the immutable template_editor_ids snapshot
+// inside the same transaction as kernel.proposal.approve (throwing rolls back the approval cleanly).
+async function assertRecurringTemplateEditorSeparation(ctx: CommandContext): Promise<void> {
+  if (!ctx.proposalId || ctx.actor.type !== 'user') return;
+  const gen = await ctx.trx
+    .selectFrom('ludy_finance.recurring_expense_generation')
+    .select(['template_id', 'template_editor_ids'])
+    .where('org_id', '=', ctx.orgId)
+    .where('proposal_id', '=', ctx.proposalId)
+    .executeTakeFirst();
+  if (!gen) return;
+
+  const editorIds = new Set((gen.template_editor_ids ?? []).map((id) => id.toLowerCase()));
+  if (editorIds.size === 0 && gen.template_id) {
+    const tpl = await ctx.trx
+      .selectFrom('ludy_finance.recurring_expense_template')
+      .select(['created_by', 'editor_user_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', gen.template_id)
+      .executeTakeFirst();
+    if (tpl?.created_by) editorIds.add(tpl.created_by.toLowerCase());
+    for (const id of tpl?.editor_user_ids ?? []) editorIds.add(id.toLowerCase());
+  }
+
+  const actorId = ctx.actor.userId.toLowerCase();
+  if (!editorIds.has(actorId)) return;
+
+  const prop = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['authors', 'eligible_approvers'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', ctx.proposalId)
+    .executeTakeFirst();
+  if (!prop) return;
+
+  const userAuthors = new Set<string>();
+  if (Array.isArray(prop.authors)) {
+    for (const entry of prop.authors) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        (entry as { type?: unknown }).type === 'user' &&
+        typeof (entry as { id?: unknown }).id === 'string'
+      ) {
+        userAuthors.add((entry as { id: string }).id.toLowerCase());
+      }
+    }
+  }
+  // When the caller is already listed in proposal.authors (including scheduled flow proposals),
+  // ludy_kernel.proposal_approve has already enforced P09/P10 on written authors.
+  if (userAuthors.has(actorId)) return;
+
+  const policy = await ctx.trx
+    .selectFrom('ludy_kernel.tenant as t')
+    .innerJoin('ludy_kernel.approval_preset as ap', 'ap.key', 't.approval_preset')
+    .select(['ap.ledger_chief_accountant_only'])
+    .where('t.org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  // Missing tenant row fails closed to the strictest preset (accountant), matching orgApprovalPolicy().
+  const ledgerChiefAccountantOnly = policy ? policy.ledger_chief_accountant_only : true;
+  if (ledgerChiefAccountantOnly) {
+    throw new DomainError(
+      'FOUR_EYES_REQUIRED',
+      403,
+      'Cần một người khác duyệt (bạn đã tạo hoặc chỉnh sửa mẫu chi phí định kỳ này)',
+      { rule: 'P10' },
+    );
+  }
+
+  const snapshot = prop.eligible_approvers ?? [];
+  if (snapshot.length === 0) return;
+
+  const { rows: eligibleRows } = await sql<{ user_id: string }>`
+    SELECT m.user_id
+    FROM ludy_kernel.tenant_member m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.user_id = ANY (${snapshot}::uuid[])
+      AND (
+        m.role IN ('owner', 'admin')
+        OR (
+          m.role <> 'viewer'
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_kernel.role_assignment a
+            JOIN ludy_kernel.role_permission rp ON rp.role_key = a.role_key
+            WHERE a.org_id = m.org_id
+              AND a.user_id = m.user_id
+              AND a.legal_entity_id IS NULL
+              AND rp.permission = ${LEDGER_APPROVE_PERMISSION}
+          )
+        )
+      )
+  `.execute(ctx.trx);
+  const eligible = eligibleRows.map((r) => r.user_id.toLowerCase());
+  // Preserve solo-owner / sole-approver SME ergonomics when fewer than two eligible approvers exist.
+  if (eligible.length < 2) return;
+  // Hold back template editors while another eligible approver exists who is neither a proposal author nor an editor.
+  if (eligible.some((id) => !userAuthors.has(id) && !editorIds.has(id))) {
+    throw new DomainError(
+      'FOUR_EYES_REQUIRED',
+      403,
+      'Cần một người khác duyệt (bạn đã tạo hoặc chỉnh sửa mẫu chi phí định kỳ này)',
+      { rule: 'P10' },
+    );
+  }
+}
+
 // A stored voucher proposal checked again and posted: shared by finance.voucher.record, finance.payroll_payment.record, which names the pay run and what it pays on the voucher (`payroll`), and
 // finance.supplier_payment.settle.record, which names the supplier payment it settles (`supplierPaymentId`).
 export async function recordVoucherPayload(
@@ -577,6 +687,9 @@ export async function recordVoucherPayload(
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   if (payload.description.includes('[CUSTOMS:')) throw customsKeyReserved();
+  if (!payroll && !supplierPaymentId) {
+    await assertRecurringTemplateEditorSeparation(ctx);
+  }
   const bookCurrency = await orgBookCurrency(ctx);
   for (let i = 0; i < payload.lines.length; i += 1) {
     const l = payload.lines[i]!;

@@ -671,6 +671,7 @@ interface FlowPreparedProposal {
     readonly templateId: string;
     readonly month: string;
     readonly legalEntityId: string;
+    readonly templateEditorIds: readonly string[];
   };
 }
 
@@ -1948,7 +1949,7 @@ async function prepareFinanceVoucherProposal(
     }
     const tpl = await ctx.trx
       .selectFrom('ludy_finance.recurring_expense_template')
-      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code'])
+      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code', 'created_by', 'editor_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', rawTemplateId)
       .executeTakeFirst();
@@ -1988,10 +1989,17 @@ async function prepareFinanceVoucherProposal(
         'A pending or posted voucher proposal already exists for this recurring expense template and month',
       );
     }
+    const templateEditorIds = Array.from(
+      new Set([
+        ...(tpl.created_by ? [tpl.created_by] : []),
+        ...(tpl.editor_user_ids ?? []),
+      ]),
+    );
     recurringGeneration = {
       templateId: tpl.id,
       month: rawMonth,
       legalEntityId: tpl.legal_entity_id,
+      templateEditorIds,
     };
   }
 
@@ -2212,6 +2220,11 @@ export const flowProposalRequest = defineCommand({
         }
       }
     }
+    if (prepared.recurringGeneration) {
+      for (const editorId of prepared.recurringGeneration.templateEditorIds) {
+        proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: editorId });
+      }
+    }
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
       .values({
@@ -2239,6 +2252,7 @@ export const flowProposalRequest = defineCommand({
           template_id: prepared.recurringGeneration.templateId,
           period_ym: prepared.recurringGeneration.month,
           proposal_id: proposal.id,
+          template_editor_ids: [...prepared.recurringGeneration.templateEditorIds],
           created_by: input.actingUserId,
         })
         .execute();
