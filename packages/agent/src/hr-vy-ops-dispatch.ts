@@ -78,7 +78,9 @@ const PAYROLL_RE =
 const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PAYROLL_VARIANCE_RE =
-  /(?:bien dong (?:bang )?luong|so sanh luong|chenh lech luong|tang giam luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
+  /(?:(?:bien dong|so sanh|chenh lech|tang giam)\s+(?:bang\s+)?luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
+const VARIANCE_COMPARISON_CLAUSE_RE =
+  /\s*(?:so\s+voi|doi\s+chieu\s+voi|voi|vs\.?|versus|compared\s+(?:to|with)|against)\s+(?:thang\s*(?:1[0-2]|0?[1-9])(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc|thang\s+nay|last\s+month|this\s+month|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])|(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s+(?:19|20)\d{2})?)/gi;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
@@ -301,9 +303,18 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const journeyFilter: 'all' | 'onboarding' | 'exit' =
     hasExit && !hasOnboarding ? 'exit' : hasOnboarding && !hasExit ? 'onboarding' : 'all';
 
+  const monthNormText =
+    matchedTopics.length === 1 && matchedTopics[0] === 'payroll_variance_review_pack'
+      ? text.replace(VARIANCE_COMPARISON_CLAUSE_RE, '')
+      : text;
+  const monthOrigText =
+    matchedTopics.length === 1 && matchedTopics[0] === 'payroll_variance_review_pack'
+      ? sanitized.replace(VARIANCE_COMPARISON_CLAUSE_RE, '')
+      : sanitized;
+
   return {
     matchedTopics,
-    month: extractMonthFromText(text, sanitized, todayIso),
+    month: extractMonthFromText(monthNormText, monthOrigText, todayIso),
     horizonDays: extractHorizonDays(text),
     journeyFilter,
   };

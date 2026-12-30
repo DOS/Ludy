@@ -767,4 +767,127 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     ).rows[0]!.status;
     expect(runStatus).toBe('draft');
   });
+
+  it('suppresses totals when only one suppressed employee changed and ignores zero-delta probation_end (#14062)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var-edge',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Edge Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const deptSoloId = randomUUID();
+    const deptProbJoinId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Unchanged Solo 14062', 'SOLO', 'admin', $4),
+         ($1, $5, $3, 'Joiner And Probation 14062', 'JPROB', 'production', $4)`,
+      [orgId, deptSoloId, entityId, owner, deptProbJoinId],
+    );
+
+    const empSolo = randomUUID();
+    const empProb = randomUUID();
+    const empKeep = randomUUID();
+    const empJoin = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Solo Flat', 'active', NULL, $5),
+         ($1, $6, $3, $7, 'Probation Flat', 'active', NULL, $5),
+         ($1, $8, $3, $7, 'Keep Flat', 'active', NULL, $5),
+         ($1, $9, $3, $7, 'New Joiner Secret', 'active', NULL, $5)`,
+      [orgId, empSolo, entityId, deptSoloId, owner, empProb, deptProbJoinId, empKeep, empJoin],
+    );
+
+    const termSolo = randomUUID();
+    const termProb = randomUUID();
+    const termKeep = randomUUID();
+    const termJoin = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_end_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, NULL, $5),
+         ($1, $6, $3, $7, '2026-09-15'::date, 'fixed_term', 'I', 15000000, '2026-11-15'::date, $5),
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 15000000, NULL, $5),
+         ($1, $10, $3, $11, '2026-11-01'::date, 'indefinite', 'I', 33000000, NULL, $5)`,
+      [orgId, termSolo, entityId, empSolo, owner, termProb, empProb, termKeep, empKeep, termJoin, empJoin],
+    );
+
+    const prevRunId = randomUUID();
+    const currRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, '2026-10', 'draft', 22),
+         ($1, $4, $3, '2026-11', 'draft', 22)`,
+      [orgId, prevRunId, entityId, currRunId],
+    );
+
+    // Dept Solo (1->1): flat 17000000 -> 0 money delta (still suppressed for headcount = 1).
+    // Dept Joiner+Probation (2->3): empProb has probation_end reason in 2026-11 with ZERO money delta,
+    // empKeep is flat, empJoin is the ONLY employee with non-zero money delta (30000000).
+    // Both departments are suppressed (count = 2), AND suppressedChangedEmployeeCount === 1,
+    // so totalsSuppressed MUST be true and '30000000' must NOT appear anywhere!
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $10, $3, $4, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
+         ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $16, $3, $14, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $17, $3, $14, $18, $19, 'pay', 'calculated', 33000000, 2100000, 4300000, 400000, 30900000, 900000, 30000000, 37700000)`,
+      [
+        orgId,
+        randomUUID(), entityId, prevRunId, empSolo, termSolo,
+        randomUUID(), empProb, termProb,
+        randomUUID(), empKeep, termKeep,
+        randomUUID(), currRunId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(), empJoin, termJoin,
+      ],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, prevRunId, owner],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: '2026-11' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-edge-${randomUUID().slice(0, 10)}` },
+    );
+
+    expect(res.pack.kind).toBe('payroll_variance_review_pack');
+    if (res.pack.kind === 'payroll_variance_review_pack') {
+      expect(res.pack.suppressedDepartmentCount).toBe(2);
+      expect(res.pack.departments.every((d) => d.suppressed && d.deltaNet === null)).toBe(true);
+      expect(res.pack.totalsSuppressed).toBe(true);
+      expect(res.pack.totals.net.deltaAmount).toBeNull();
+      expect(res.pack.movers).toEqual([]);
+    }
+    expect(res.summaryVi).toContain('PDPL');
+    expect(res.summaryVi).not.toContain('quy mô 1 nhân sự');
+    expect(res.summaryEn).toContain('PDPL');
+    expect(res.summaryEn).not.toContain('single-headcount');
+    expect(JSON.stringify(res)).not.toContain('30000000');
+    expect(JSON.stringify(res)).not.toContain('33000000');
+  });
 });

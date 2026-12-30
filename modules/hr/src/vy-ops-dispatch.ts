@@ -1155,29 +1155,37 @@ function buildPayrollVarianceReviewPack(
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
   const hasBaseline = core.baselineRun !== null;
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const hasNonZeroMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
+    !money(row.deltaNet).isZero() ||
+    !money(row.deltaGross).isZero() ||
+    !money(row.deltaEmployerCost).isZero() ||
+    !money(row.componentDeltas.pitAndInsurance).isZero();
 
   const reasonMap = new Map<HrPayrollVarianceReason, number>();
-  const moverCountByDeptKey = new Map<string, number>();
+  const nonZeroDeltaCountByDeptKey = new Map<string, number>();
   const rowMoverFlags = core.allRows.map((row) => {
     for (const reason of row.reasons) {
       reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
     }
     const deltaNetMoney = money(row.deltaNet);
+    const hasMoneyDelta = hasBaseline && hasNonZeroMoneyDelta(row);
     const isMover = hasBaseline
-      ? row.reasons.length > 0 || !deltaNetMoney.isZero()
+      ? row.reasons.length > 0 || !deltaNetMoney.isZero() || hasMoneyDelta
       : row.reasons.length > 0;
     const deptKey = row.departmentId ?? '__unassigned__';
-    if (isMover) {
-      moverCountByDeptKey.set(deptKey, (moverCountByDeptKey.get(deptKey) ?? 0) + 1);
+    if (hasMoneyDelta) {
+      nonZeroDeltaCountByDeptKey.set(deptKey, (nonZeroDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
     }
-    return { row, deltaNetMoney, isMover, deptKey };
+    return { row, deltaNetMoney, hasMoneyDelta, isMover, deptKey };
   });
 
   const isDeptSuppressed = (d: PayrollVarianceCoreResult['departments'][number]): boolean => {
     if (d.headcountCurrent === 1 || d.headcountBaseline === 1) return true;
     if (!hasBaseline) return false;
     const key = d.departmentId ?? '__unassigned__';
-    return (moverCountByDeptKey.get(key) ?? 0) === 1;
+    // Count only employees with actual non-zero money delta so a zero-delta reason
+    // (e.g. probation_end with unchanged pay) cannot unmask a sole joiner/leaver.
+    return (nonZeroDeltaCountByDeptKey.get(key) ?? 0) === 1;
   };
 
   const orderedDepartments = [...core.departments].sort((a, b) => {
@@ -1220,12 +1228,20 @@ function buildPayrollVarianceReviewPack(
   });
   const departments = allDepartments.slice(0, HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
 
+  let suppressedChangedEmployeeCount = 0;
+  for (const { hasMoneyDelta, deptKey } of rowMoverFlags) {
+    if (hasMoneyDelta && deptSuppressedByKey.get(deptKey) === true) {
+      suppressedChangedEmployeeCount += 1;
+    }
+  }
+
   const totalsSuppressed =
     core.headcount.current === 1 ||
     (hasBaseline && core.headcount.baseline === 1) ||
     (hasBaseline &&
       suppressedDepartmentCount === 1 &&
-      allDepartments.length <= HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
+      allDepartments.length <= HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX) ||
+    (hasBaseline && suppressedChangedEmployeeCount === 1);
   const suppressedMetric: HrVyOpsVarianceMetric = {
     current: null,
     baseline: null,
@@ -1294,10 +1310,10 @@ function buildPayrollVarianceReviewPack(
     .map((m, idx) => ({
       alias: `E${idx + 1}`,
       departmentAlias: m.departmentAlias,
-      // Suppress deltaPercent when a department has <= 2 movers so dept.deltaNet + dept.deltaPercent
-      // + mover deltaPercent cannot solve for individual salaries (1x1 or 2x2 system).
+      // Suppress deltaPercent when a department has <= 2 employees with non-zero money delta
+      // so dept.deltaNet + dept.deltaPercent + mover deltaPercent cannot solve for individual salaries.
       deltaPercent:
-        !hasBaseline || (moverCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
+        !hasBaseline || (nonZeroDeltaCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
       reasons: m.reasons,
     }));
 
@@ -1578,14 +1594,14 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       }
       if (pack.totalsSuppressed) {
         return {
-          summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: ẩn tổng tiền do quy mô 1 nhân sự (${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedMoverCount} biến động bị ẩn).`,
-          summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: totals suppressed for single-headcount scope (${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedMoverCount} movers suppressed).`,
+          summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: ẩn tổng tiền để bảo vệ dữ liệu cá nhân (PDPL) (${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedMoverCount} biến động bị ẩn).`,
+          summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: totals suppressed for PDPL protection (${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedMoverCount} movers suppressed).`,
         };
       }
       const pctSuffix = pack.totals.net.deltaPercent !== null ? ` (${pack.totals.net.deltaPercent}%)` : '';
       return {
-        summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban 1 người được ẩn chi tiết.`,
-        summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} single-person dept(s) suppressed.`,
+        summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
+        summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount ?? '0'}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
       };
     }
   }
