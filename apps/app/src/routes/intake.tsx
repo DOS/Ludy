@@ -318,6 +318,7 @@ export function IntakePage() {
     onError: async (err) => {
       toast(errorMessage(err), 'error');
       await queryClient.invalidateQueries({ queryKey: orpc.periodLock.state.key() });
+      await refreshIntake();
     },
   });
 

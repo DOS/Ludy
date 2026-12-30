@@ -1221,6 +1221,36 @@ export function intakeCommands() {
   ];
 }
 
+export const getIntakeFileTarget = defineQuery({
+  name: 'finance.intake.file_target',
+  access: EDITORS,
+  input: z.object({ batchId: zId, fileId: zId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('USER_ACTOR_REQUIRED', 403, 'Chỉ tài khoản người dùng mới được thực hiện thao tác này');
+    }
+    const batch = await ctx.trx
+      .selectFrom('ludy_finance.intake_batch')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.batchId)
+      .executeTakeFirst();
+    if (!batch) {
+      throw new DomainError('INTAKE_BATCH_NOT_FOUND', 404, 'Không tìm thấy đợt tải chứng từ này');
+    }
+    const file = await assertValidIntakeFile(ctx, input.fileId, ctx.actor.userId, batch.legal_entity_id);
+    return {
+      fileId: file.id,
+      filename: file.filename,
+      contentType: file.content_type,
+      storageKey: file.storage_key,
+      generation: file.generation,
+      sha256: file.sha256,
+      sizeBytes: Number(file.size_bytes),
+    };
+  },
+});
+
 export function intakeQueries() {
-  return [listIntakeBatches, getIntakeBatch, listIntakeRules];
+  return [listIntakeBatches, getIntakeBatch, listIntakeRules, getIntakeFileTarget];
 }

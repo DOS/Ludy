@@ -78897,7 +78897,7 @@ export const vi = {
     },
     periodMismatch: {
       title: 'Hàng đợi rà soát lệch kỳ kế toán',
-      subtitle: 'Các chứng từ có ngày phát sinh khác với kỳ tiếp nhận sẽ tạm dừng duyệt nhanh cho đến khi được chuyển đúng kỳ hoặc xử lý thủ công.',
+      subtitle: 'Các chứng từ có ngày phát sinh khác với kỳ tiếp nhận sẽ tạm dừng duyệt nhanh cho đến khi được chuyển đúng kỳ, mở khóa kỳ hoặc tách tệp tải lại.',
       countBadge: '{count} tệp lệch kỳ',
       infoLabel: 'Giải thích cơ chế bảo vệ lệch kỳ',
       infoTitle: 'Bảo vệ khóa kỳ kế toán',
@@ -78914,7 +78914,7 @@ export const vi = {
       },
       blocked: {
         sourceLocked: 'Kỳ nguồn đã khóa sổ. Chủ sở hữu hoặc kế toán trưởng cần mở khóa kỳ trước khi chuyển chứng từ.',
-        ambiguous: 'Chứng từ chứa dữ liệu của nhiều kỳ kế toán nên không thể tự động chuyển kỳ. Vui lòng tách tệp hoặc xử lý thủ công.',
+        ambiguous: 'Chứng từ chứa dữ liệu của nhiều kỳ kế toán nên không thể tự động chuyển kỳ. Vui lòng tách tệp theo từng tháng rồi tải lên lại.',
         posted: 'Chứng từ đã duyệt hoặc đã hạch toán nên không thể chuyển kỳ.',
         protected: 'Chứng từ đang được bảo vệ hoặc ở trạng thái lỗi nên không thể chuyển kỳ.',
         readOnly: 'Quyền chỉ xem: bạn không có quyền chuyển kỳ chứng từ.',

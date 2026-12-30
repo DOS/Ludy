@@ -334,6 +334,81 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
     expect(btn?.disabled).toBe(false);
   });
 
+  it('falls back to suggested open period when a previously selected target drops out of options', async () => {
+    const itemBefore = makeItem({
+      id: '0195a000-0000-7000-8000-000000000031',
+      filename: 'retarget.xml',
+      extractedPreview: { accountingPeriod: '2026-11', detectedPeriods: ['2026-10'], mismatchedPeriods: ['2026-10'] },
+    });
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    const onMovePeriod = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <PeriodMismatchQueue
+            items={[itemBefore]}
+            lockedThrough={null}
+            lockStateLoaded={true}
+            canMove={true}
+            pendingItemId={null}
+            batchKey="batch-retarget"
+            onMovePeriod={onMovePeriod}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    const selectEl = container.querySelector('[data-testid="period-mismatch-select-0195a000-0000-7000-8000-000000000031"]');
+    expect(selectEl).not.toBeNull();
+    await act(async () => {
+      if (selectEl) {
+        (selectEl as unknown as { value: string }).value = '2026-12';
+        selectEl.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+    });
+
+    const itemAfterWrongMove = makeItem({
+      id: '0195a000-0000-7000-8000-000000000031',
+      filename: 'retarget.xml',
+      extractedPreview: { accountingPeriod: '2026-12', detectedPeriods: ['2026-10'], mismatchedPeriods: ['2026-10'] },
+    });
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <PeriodMismatchQueue
+            items={[itemAfterWrongMove]}
+            lockedThrough={null}
+            lockStateLoaded={true}
+            canMove={true}
+            pendingItemId={null}
+            batchKey="batch-retarget"
+            onMovePeriod={onMovePeriod}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    const btn = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000031"]');
+    expect(btn?.disabled).toBe(false);
+    await act(async () => {
+      btn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const confirmBtn = container.querySelectorAll('[data-mock-dialog-close="custom"]').find((el) =>
+      (el.textContent ?? '').includes(viMessages.financeIntake.periodMismatch.confirmBtn),
+    );
+    await act(async () => {
+      confirmBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(onMovePeriod).toHaveBeenCalledWith({
+      itemId: itemAfterWrongMove.id,
+      targetPeriod: '2026-10',
+    });
+  });
+
   it('hides move controls for read-only viewers and renders mobile-safe copy', async () => {
     const container = await mountQueue({
       items: [makeItem()],

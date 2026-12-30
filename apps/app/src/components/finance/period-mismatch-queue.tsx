@@ -263,7 +263,9 @@ export function PeriodMismatchQueue({
             const sourcePeriod = item.extractedPreview?.accountingPeriod ?? null;
             const detected = item.extractedPreview?.detectedPeriods ?? [];
             const mismatched = item.extractedPreview?.mismatchedPeriods ?? [];
-            const selectedRaw = selectedTargets[item.id] ?? getDefaultTarget(options);
+            const storedTarget = selectedTargets[item.id];
+            const hasStoredTarget = storedTarget !== undefined && options.some((opt) => opt.value === storedTarget);
+            const selectedRaw = hasStoredTarget ? storedTarget : getDefaultTarget(options);
             const selectedOption = options.find((opt) => opt.value === selectedRaw);
             const selectedTarget = selectedOption && !selectedOption.locked ? selectedOption.value : '';
             const isMoving = pendingItemId === item.id;

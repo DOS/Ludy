@@ -78864,7 +78864,7 @@ export const en = {
     },
     periodMismatch: {
       title: 'Period-mismatch review queue',
-      subtitle: 'Documents whose dates differ from the intake accounting period are held out of quick batch approval until moved to the right period or resolved manually.',
+      subtitle: 'Documents whose dates differ from the intake accounting period are held out of quick batch approval until moved to the right period, unlocked, or split and re-uploaded.',
       countBadge: '{count} mismatched',
       infoLabel: 'Explain period-mismatch protection',
       infoTitle: 'Accounting period lock protection',
@@ -78881,7 +78881,7 @@ export const en = {
       },
       blocked: {
         sourceLocked: 'The source period is locked. An owner or chief accountant must unlock it before moving this document.',
-        ambiguous: 'This document spans multiple accounting periods and cannot be moved automatically. Split or review it manually.',
+        ambiguous: 'This document spans multiple accounting periods and cannot be moved automatically. Split the file by month and re-upload it.',
         posted: 'This document is already approved or posted and cannot be moved to another period.',
         protected: 'This document is protected or in a failed state and cannot be moved.',
         readOnly: 'Read-only access: you cannot move documents across periods.',

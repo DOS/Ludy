@@ -11,7 +11,8 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { IntakeItemContract, IntakeMovePeriodOutputContract } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import type { ExtractClient } from '@ludy/extract-contract';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import {
   PERIOD_MISMATCH_AMBIGUOUS_WARNING,
   PERIOD_MISMATCH_LOCKED_WARNING,
@@ -19,6 +20,7 @@ import {
   financeCommands,
   financeQueries,
 } from '@ludy/mod-finance';
+import { createRpcHandler } from '../src/rpc.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -82,7 +84,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
   async function setupOrg() {
     const owner = await identity('owner');
     const created = await createOrg(rt, asUser(owner), `Cong ty PM ${randomUUID().slice(0, 6)}`);
-    const { orgId } = created;
+    const { orgId, slug } = created;
     const member = await identity('member');
     const viewer = await identity('viewer');
     await admin((c) =>
@@ -106,7 +108,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
         [orgId, secondEntityId, 'Chi nhanh 2', owner],
       ),
     );
-    return { orgId, owner, member, viewer, defaultEntityId, secondEntityId };
+    return { orgId, slug, owner, member, viewer, defaultEntityId, secondEntityId };
   }
 
   beforeAll(async () => {
@@ -442,5 +444,123 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
     );
     expect(spoofed.item.warnings).toEqual([]);
     expect(spoofed.item.extractedPreview?.mismatchedPeriods).toBeUndefined();
+  });
+
+  it('extracts issueDate server-side via RPC itemAdd when uploading XML with a neutral filename', async () => {
+    const { orgId, slug, member, defaultEntityId } = await setupOrg();
+    const batch = await rt.execute<{ id: string }>(
+      'finance.intake.batch_create',
+      { label: 'Dot RPC extract', legalEntityId: defaultEntityId },
+      { actor: asUser(member), orgId },
+    );
+
+    const fileId = randomUUID();
+    const xmlBytes = new TextEncoder().encode('<HDon><TTChung><NLap>2026-10-18</NLap></TTChung></HDon>');
+    const sha256 = sha256Of(xmlBytes);
+    const storageKey = `org/${orgId.toLowerCase()}/${sha256}`;
+    const generation = `content:${sha256}`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes,
+           source, created_by
+         ) VALUES ($1, $2, $3, $4, $5, 'invoice-123.xml', 'application/xml', $6, 'upload', $7)`,
+        [orgId, fileId, sha256, storageKey, generation, xmlBytes.byteLength, member],
+      ),
+    );
+
+    const memoryStore: BlobStore = {
+      put: async () => generation,
+      get: async (key) => {
+        if (key !== storageKey) throw new Error('unexpected blob key');
+        return xmlBytes;
+      },
+      delete: async () => undefined,
+    };
+    const mockExtract: ExtractClient = {
+      extract: async () => ({
+        ok: true,
+        kind: 'einvoice_xml',
+        invoice: {
+          source: 'einvoice_xml',
+          invoiceType: '1',
+          template: '1',
+          series: 'C26TAA',
+          number: '0000123',
+          issueDate: '2026-10-18',
+          currency: 'VND',
+          exchangeRate: null,
+          paymentMethod: 'TM/CK',
+          seller: { name: 'NCC Test', taxCode: '0101234564', address: null, email: null, phone: null },
+          buyer: { name: 'Mua Test', taxCode: '0101234561', address: null, email: null, phone: null },
+          lines: [],
+          taxBreakdown: [],
+          subtotal: '1000000',
+          vatTotal: '100000',
+          total: '1100000',
+          totalInWords: null,
+          taxAuthorityCode: null,
+          hasSignature: true,
+        },
+      }),
+    };
+
+    const rpc = createRpcHandler(
+      rt,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      null,
+      undefined,
+      null,
+      memoryStore,
+      mockExtract,
+    );
+
+    const res = await rpc.handle(
+      new Request('https://api.ludy-test.example/api/rpc/financeIntake/itemAdd', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          json: {
+            batchId: batch.id,
+            fileId,
+            accountingPeriod: '2026-11',
+          },
+        }),
+      }),
+      {
+        prefix: '/api/rpc',
+        context: {
+          user: {
+            userId: member,
+            email: 'member@pm13902.test',
+            name: null,
+            aal: 'aal2',
+            sessionId: randomUUID(),
+            mfaAt: Math.floor(Date.now() / 1000),
+          },
+          orgSlug: slug,
+        },
+      },
+    );
+    expect(res.matched).toBe(true);
+    expect(res.response?.status).toBe(200);
+    const body = (await res.response?.json()) as {
+      json: { item: IntakeItemContract };
+    };
+    expect(body.json.item.extractedPreview?.issueDate).toBe('2026-10-18');
+    expect(body.json.item.extractedPreview?.mismatchedPeriods).toEqual(['2026-10']);
+    expect(body.json.item.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
   });
 });
