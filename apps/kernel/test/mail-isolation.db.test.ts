@@ -603,7 +603,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const hiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(sender.id), orgId });
     expect(hiddenView.thread).toMatchObject({ subject: '', snippet: '' });
     expect(hiddenView.messages.map((m) => m.id)).toEqual([inside.message.id]);
-    // A follow-up autosave by the owner must keep the thread reachable for the colleague.
+    // A follow-up autosave or mark_read by either member must keep the thread reachable and preserve a star set after take-back.
+    await api.execute('mail.thread.set_flagged', { threadId: narrowed.threadId, flagged: true }, { actor: asUser(owner.id), orgId });
     const resaved = await save(owner.id, shared.id, {
       messageId: narrowed.message.id,
       subject: 'Nháp chung bí mật 2',
@@ -611,6 +612,13 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       expectedDraftVersion: madePrivate.draftVersion,
     });
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    const afterResave = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(owner.id), orgId });
+    expect(afterResave.thread.isFlagged).toBe(true);
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(sender.id), orgId });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
     expect((await discard(owner.id, narrowed.message.id, resaved.draftVersion)).threadEmptied).toBe(true);
     expect(await rows('message', inside.message.id)).toBe(1);
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);

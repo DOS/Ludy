@@ -356,12 +356,62 @@ function makeSnippet(bodyText: string): string {
 }
 
 /**
+ * Scrubs a shared-mailbox draft-only thread so it stays reachable in Drafts for any colleague who
+ * may hold a hidden author_only draft there, without leaking private text/counts (#13741, #13989).
+ * Pass `keepDraftsFolderId` for a full reset (discard or shared -> author_only transition) to also
+ * clear flags/labels and drop non-Drafts folder links.
+ */
+export async function scrubSharedDraftOnlyThread(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  mailboxId: string,
+  threadId: string,
+  keepDraftsFolderId?: string,
+): Promise<void> {
+  if (keepDraftsFolderId) {
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread_folder')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .where('folder_id', '<>', keepDraftsFolderId)
+      .execute();
+  }
+  const baseFields = {
+    subject: '',
+    snippet: '',
+    participants: JSON.stringify([]),
+    message_count: 0,
+    unread_count: 0,
+    has_attachments: false,
+    has_invoice_candidate: false,
+    ai_summary: null,
+    ai_action_items: null,
+    ai_category: null,
+    private_draft_author_user_id: null,
+    updated_at: ctx.now,
+  };
+  await ctx.trx
+    .updateTable('ludy_mail.thread')
+    .set(
+      keepDraftsFolderId
+        ? { ...baseFields, is_flagged: false, is_important: false, labels: [] }
+        : baseFields,
+    )
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('id', '=', threadId)
+    .execute();
+}
+
+/**
  * Recomputes thread metadata while STRICTLY preserving author_only draft isolation:
  * - If the thread contains any non-private message (non-draft OR shared draft), thread subject,
  *   snippet, participants, counts, and timestamps are computed EXCLUSIVELY from those shared
  *   messages (never from author_only drafts) and private_draft_author_user_id is cleared to NULL.
  * - If the thread contains ONLY author_only draft(s), private_draft_author_user_id is set to the
- *   author's userId so RLS hides the thread row completely from all other mailbox members.
+ *   author's userId so RLS hides the thread row completely from all other mailbox members —
+ *   except for non-system callers in a shared mailbox whose thread currently has
+ *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
 export async function recomputeThreadMetadata(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
@@ -407,6 +457,31 @@ export async function recomputeThreadMetadata(
   const isPrivateDraftOnly = sharedCount === 0;
   const visibleCount = isPrivateDraftOnly ? totalCount : sharedCount;
   const unreadCount = isPrivateDraftOnly ? 0 : (counts?.unread_count ?? 0);
+
+  if (isPrivateDraftOnly && ctx.actor.type !== 'system') {
+    const mailboxRow = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select('scope')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailboxId)
+      .executeTakeFirst();
+    if (mailboxRow?.scope === 'shared') {
+      const threadRow = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select('private_draft_author_user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailboxId)
+        .where('id', '=', threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      // In a shared mailbox, never move private_draft_author_user_id from NULL to the caller:
+      // RLS hides colleagues' private drafts, so claiming the thread would hide them (#13989).
+      if (threadRow?.private_draft_author_user_id === null) {
+        await scrubSharedDraftOnlyThread(ctx, mailboxId, threadId);
+        return;
+      }
+    }
+  }
 
   // Fetch only the latest visible message (with a bounded 400-char body slice) for snippet & timestamp.
   let latestQuery = ctx.trx
