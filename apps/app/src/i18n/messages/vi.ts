@@ -1341,6 +1341,7 @@ export const vi = {
       crm_deal_stale: 'Cơ hội im lặng quá hạn (định kỳ)',
       sign_envelope_completed: 'Hoàn tất ký eSign',
       sign_envelope_expiring_soon: 'Hồ sơ eSign sắp hết hạn (định kỳ)',
+      sign_envelope_attention_needed: 'Hồ sơ eSign bị từ chối hoặc có yêu cầu chỉnh sửa (định kỳ)',
       sign_obligation_renewal_due: 'Hợp đồng đến hạn gia hạn (30/14/7 ngày)',
       sign_installment_due: 'Đợt thanh toán eSign đến hạn / quá hạn (định kỳ)',
       finance_payment_collection_received: 'Nhận tiền về tài khoản',
