@@ -973,14 +973,19 @@ function PosPlatformDetailsBody({
       ) : (
         <ul className="divide-y rounded-md border px-3">
           {connections.map((conn) => {
-            const healthy = conn.status === 'active' && (conn.lastTestState === null || conn.lastTestState === 'works');
+            const testedOk = conn.status === 'active' && conn.lastTestState === 'works';
+            const untested = conn.status === 'active' && conn.lastTestState === null;
+            const badgeVariant = testedOk ? 'success' : untested ? 'secondary' : 'warning';
+            const badgeLabel = testedOk
+              ? t('statusConnected', { count: '1' })
+              : untested
+                ? t('statusSavedNotTested')
+                : t('statusAttention');
             return (
               <li key={conn.id} className="space-y-1.5 py-3" data-testid={`pos-connection-${conn.id}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium break-words">{conn.displayName}</span>
-                  <Badge variant={healthy ? 'success' : 'warning'}>
-                    {healthy ? t('statusConnected', { count: '1' }) : t('statusAttention')}
-                  </Badge>
+                  <Badge variant={badgeVariant}>{badgeLabel}</Badge>
                 </div>
                 <p className="text-xs text-muted-foreground break-words">
                   {t('accountLabel', { account: conn.externalAccountId })}
@@ -1102,8 +1107,10 @@ export function PosConnectionsSection({
   const statusForPlatform = (platform: PosPlatformKey) => {
     const items = connections.filter((c) => c.platform === platform && c.status !== 'revoked');
     const attention = items.filter((c) => c.status !== 'active' || (c.lastTestState !== null && c.lastTestState !== 'works')).length;
+    const testedOk = items.filter((c) => c.status === 'active' && c.lastTestState === 'works').length;
     if (attention > 0) return { label: t('statusAttention'), variant: 'warning' as const, items };
-    if (items.length > 0) return { label: t('statusConnected', { count: String(items.length) }), variant: 'success' as const, items };
+    if (testedOk > 0) return { label: t('statusConnected', { count: String(items.length) }), variant: 'success' as const, items };
+    if (items.length > 0) return { label: t('statusSavedNotTested'), variant: 'secondary' as const, items };
     return { label: t('statusDisconnected'), variant: 'secondary' as const, items };
   };
 

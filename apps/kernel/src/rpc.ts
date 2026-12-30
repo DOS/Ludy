@@ -947,6 +947,33 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { runIntegrationProbe } from './integration-probe.ts';
 import { createPosApiConnector, PosConnectorError, validatePosCredentials, type PosCredentials } from '@ludy/channel';
 import { platformForPosProvider, preparePosChannelConnection } from './pos-sync.ts';
+
+const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
+  POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
+  POS_INSECURE_URL: 'Kết nối POS bắt buộc dùng giao thức HTTPS.',
+  POS_HOST_NOT_ALLOWED: 'Tên miền POS không nằm trong danh sách cho phép (kiểm tra tên miền *.mysapo.net với Sapo).',
+  POS_SSRF_BLOCKED: 'Đã chặn địa chỉ POS không an toàn.',
+  POS_REDIRECT_BLOCKED: 'Đã chặn chuyển hướng không an toàn từ máy chủ POS.',
+  POS_AUTH_FAILED: 'Xác thực với POS thất bại. Hãy kiểm tra lại thông tin đăng nhập.',
+  POS_REQUEST_TIMEOUT: 'Kết nối tới POS quá thời gian chờ. Hãy thử lại sau.',
+  POS_RESPONSE_TOO_LARGE: 'Phản hồi từ POS vượt quá giới hạn dung lượng cho phép.',
+  POS_INVALID_CREDENTIALS: 'Thông tin đăng nhập POS chưa đúng hoặc thiếu trường bắt buộc.',
+  POS_INVALID_RESPONSE: 'Phản hồi từ POS không đúng định dạng mong đợi.',
+  POS_INVALID_MONEY: 'Dữ liệu tiền tệ từ POS không hợp lệ.',
+  POS_UPSTREAM_ERROR: 'Máy chủ POS tạm thời gặp sự cố. Hãy thử lại sau.',
+  POS_UNSUPPORTED_PLATFORM: 'Nền tảng POS chưa được hỗ trợ.',
+};
+
+function toPosDomainError(error: unknown): never {
+  if (error instanceof PosConnectorError) {
+    throw new DomainError(
+      error.code,
+      error.status,
+      POS_ERROR_MESSAGES_VI[error.code] ?? 'Không thể xử lý yêu cầu kết nối POS.',
+    );
+  }
+  throw error;
+}
 import {
   ConnectorProbeRateLimiter,
   probeEInvoiceDraft,
@@ -15321,8 +15348,7 @@ export function createRpcHandler(
             try {
               validated = validatePosCredentials(input as PosCredentials);
             } catch (error) {
-              if (error instanceof PosConnectorError) throw new DomainError(error.code, error.status, error.message);
-              throw error;
+              toPosDomainError(error);
             }
             const connector = createPosApiConnector(validated.platform);
             const result = await connector.testConnection(validated);
@@ -15348,8 +15374,7 @@ export function createRpcHandler(
                 credentials: input as PosCredentials,
               });
             } catch (error) {
-              if (error instanceof PosConnectorError) throw new DomainError(error.code, error.status, error.message);
-              throw error;
+              toPosDomainError(error);
             }
             const done = await runtime.execute<{ connectionId: string }>(
               'kernel.channel.connect',

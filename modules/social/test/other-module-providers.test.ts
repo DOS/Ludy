@@ -10,7 +10,7 @@ describe('other modules\' provider prefixes (#6567)', () => {
   });
 
   it('tells no Social notice for a bank feed, an e-invoice provider or an accounting (MISA AMIS) connection, and keeps marketplace_ on Social\'s path until finance tells it', () => {
-    expect([...NOT_TOLD_BY_SOCIAL_PREFIXES]).toEqual(['bank_', 'einvoice_', 'accounting_', 'shipping_']);
+    expect([...NOT_TOLD_BY_SOCIAL_PREFIXES]).toEqual(['bank_', 'einvoice_', 'accounting_', 'shipping_', 'pos_']);
     expect(NOT_TOLD_BY_SOCIAL_PREFIXES).not.toContain('marketplace_');
   });
 

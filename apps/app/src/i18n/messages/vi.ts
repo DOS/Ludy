@@ -32643,11 +32643,12 @@ export const vi = {
     },
     pos: {
       sectionTitle: 'Kết nối POS (chỉ đọc): KiotViet, Sapo, Haravan',
-      sectionIntro: 'Đọc đơn từ Open API chính thức để tạo bản xem trước đối chiếu. Không sửa tồn kho, không ghi đơn lên POS, không tự ghi sổ.',
+      sectionIntro: 'Kiểm tra và lưu kết nối POS chỉ đọc (mã hóa khóa). Tự động lấy đơn và đối chiếu cho kết nối đã lưu sẽ mở ở bước tiếp theo.',
       readOnlyBadge: 'Chỉ đọc',
       noAutoPostBadge: 'Không tự ghi sổ',
       hostLabel: 'Máy chủ HTTPS cố định',
       statusConnected: 'Đã kết nối ({count})',
+      statusSavedNotTested: 'Đã lưu, chưa kiểm tra',
       statusDisconnected: 'Chưa kết nối',
       statusAttention: 'Cần kiểm tra',
       configure: 'Cấu hình',
@@ -32657,7 +32658,7 @@ export const vi = {
       lastTested: 'Kiểm tra lần cuối: {when}',
       lastSynced: 'Đồng bộ gần nhất: {when}',
       lastOrders: '{count} đơn gần nhất',
-      readOnlyGuardrail: 'Chỉ gọi GET tới tên miền HTTPS cố định của {platform}, chặn chuyển hướng và giới hạn dung lượng. Chỉ tạo bản nháp chờ duyệt.',
+      readOnlyGuardrail: 'Chỉ gọi GET tới tên miền HTTPS cố định của {platform}, chặn chuyển hướng và giới hạn dung lượng. Đồng bộ định kỳ đang được hoàn thiện.',
       testAction: 'Kiểm tra kết nối',
       syncPreviewAction: 'Lấy dữ liệu xem trước',
       previewTitle: 'Bản xem trước đối chiếu kỳ {period}',
@@ -67167,6 +67168,9 @@ export const vi = {
       },
     },
     kernel: {
+      pos: {
+        list: 'Xem danh sách kết nối POS chỉ đọc',
+      },
       external_mcp: {
         server: {
           upsert: 'Thêm hoặc cập nhật máy chủ MCP bên ngoài',

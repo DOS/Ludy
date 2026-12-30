@@ -32614,11 +32614,12 @@ export const en = {
     },
     pos: {
       sectionTitle: 'POS connectors (read-only): KiotViet, Sapo, Haravan',
-      sectionIntro: 'Pull orders from official Open APIs into draft reconciliation previews. Never modifies inventory, writes to POS, or auto-posts.',
+      sectionIntro: 'Test and save read-only POS connections (sealed credentials). Scheduled pulls and previews for saved connections arrive in the next step.',
       readOnlyBadge: 'Read-only',
       noAutoPostBadge: 'No auto-posting',
       hostLabel: 'Pinned HTTPS host',
       statusConnected: 'Connected ({count})',
+      statusSavedNotTested: 'Saved, not tested',
       statusDisconnected: 'Not connected',
       statusAttention: 'Needs attention',
       configure: 'Configure',
@@ -32628,7 +32629,7 @@ export const en = {
       lastTested: 'Last tested: {when}',
       lastSynced: 'Last synced: {when}',
       lastOrders: '{count} orders in last pull',
-      readOnlyGuardrail: 'Only GET requests to the pinned HTTPS host for {platform}, redirects blocked, response size capped. Draft previews only.',
+      readOnlyGuardrail: 'Only GET requests to the pinned HTTPS host for {platform}, redirects blocked, response size capped. Scheduled pulls arrive in the next step.',
       testAction: 'Test connection',
       syncPreviewAction: 'Pull preview',
       previewTitle: 'Reconciliation preview for {period}',
@@ -67134,6 +67135,9 @@ export const en = {
       },
     },
     kernel: {
+      pos: {
+        list: 'List read-only POS connections',
+      },
       external_mcp: {
         server: {
           upsert: 'Add or update an external MCP server',
