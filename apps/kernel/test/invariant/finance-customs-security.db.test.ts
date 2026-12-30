@@ -213,6 +213,7 @@ suite('finance customs provenance & isolation invariants (#13901)', () => {
     otherOrg = { slug: String(other.body?.slug), orgId: String(other.body?.orgId) };
 
     expect((await rpc('org/setTaxCode', await tokenFor(owner, { mfa: true }), { taxCode: '0101234564' })).status).toBe(200);
+    expect((await rpc('org/setTaxCode', await tokenFor(outsider, { mfa: true }), { taxCode: '0312345670' }, otherOrg.slug)).status).toBe(200);
 
     await admin(async (c) => {
       const def = await c.query<{ id: string }>(
@@ -223,7 +224,7 @@ suite('finance customs provenance & isolation invariants (#13901)', () => {
 
       const branch = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, created_by)
-         VALUES ($1, 'Chi nhanh Khac MST', 'branch', '0312345678', $2) RETURNING id`,
+         VALUES ($1, 'Chi nhanh Khac MST', 'branch', '0312345670', $2) RETURNING id`,
         [org.orgId, owner.userId],
       );
       branchEntityId = branch.rows[0]?.id as string;
@@ -417,7 +418,7 @@ suite('finance customs provenance & isolation invariants (#13901)', () => {
         grantId: partnerGrantId,
         orgId: org.orgId,
         clientId: partnerClientId,
-        scopes: ['finance:partner:read', 'finance:partner:propose'],
+        scopes: ['finance:partner:read', 'finance:partner:propose'] as const,
       },
     };
     for (const description of ['Spoof [CUSTOMS:33312:2026-05]', 'Spoof [CUSTOMS:GNT1702:x]']) {
