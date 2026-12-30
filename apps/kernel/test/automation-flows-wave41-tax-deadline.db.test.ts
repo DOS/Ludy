@@ -21,7 +21,6 @@ import {
   type FlowDispatchResult,
   type FlowScheduleCandidatesResult,
   type VyRoutineDomainReadResult,
-  type VyRoutineView,
 } from '@ludy/kernel';
 import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
@@ -30,6 +29,7 @@ import {
   addCalendarDays,
   type FlowDryRunResult,
   type FlowView,
+  type VyRoutineView,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -208,18 +208,8 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       name: 'Owner B',
     });
 
-    const createdA = await createOrg(app, {
-      slug: `w41-td-a-${Date.now()}`,
-      name: 'Tax Flow Org A',
-      ownerUserId: ownerA,
-    });
-    const createdB = await createOrg(app, {
-      slug: `w41-td-b-${Date.now()}`,
-      name: 'Tax Flow Org B',
-      ownerUserId: ownerB,
-    });
-    orgA = createdA.orgId;
-    orgB = createdB.orgId;
+    orgA = (await createOrg(app, asUser(ownerA), 'Tax Flow Org A')).orgId;
+    orgB = (await createOrg(app, asUser(ownerB), 'Tax Flow Org B')).orgId;
 
     await admin(async (c) => {
       const vnNow = await c.query<{ today: string }>(
