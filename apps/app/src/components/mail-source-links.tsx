@@ -4,13 +4,14 @@
 
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { findMailSourceRefs } from '../lib/mail-source-links.ts';
+import { useCrossAppModuleEnabled } from '../lib/cross-app-modules.ts';
+import { findMailSourceRefs, type MailSourceRef } from '../lib/mail-source-links.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-export function MailSourceLinks({ text, slug }: { text: string | null | undefined; slug: string }) {
+function MailSourceLinksList({ refs, slug }: { refs: MailSourceRef[]; slug: string }) {
   const t = useTranslations('mailSourceLinks');
-  const refs = findMailSourceRefs(text ?? '', slug);
-  if (refs.length === 0) return null;
+  const mailEnabled = useCrossAppModuleEnabled('mail', refs.length > 0);
+  if (!mailEnabled) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
       {refs.map((ref, index) => (
@@ -27,4 +28,10 @@ export function MailSourceLinks({ text, slug }: { text: string | null | undefine
       ))}
     </div>
   );
+}
+
+export function MailSourceLinks({ text, slug }: { text: string | null | undefined; slug: string }) {
+  const refs = findMailSourceRefs(text ?? '', slug);
+  if (refs.length === 0) return null;
+  return <MailSourceLinksList refs={refs} slug={slug} />;
 }

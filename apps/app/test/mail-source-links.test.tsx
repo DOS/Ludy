@@ -3,10 +3,22 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MailSourceLinks } from '../src/components/mail-source-links.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import { findMailSourceRefs } from '../src/lib/mail-source-links.ts';
+
+const moduleState = vi.hoisted(() => ({
+  enabled: true,
+}));
+
+const useCrossAppModuleEnabledMock = vi.hoisted(() =>
+  vi.fn((app: string, active = true) => active && app === 'mail' && moduleState.enabled),
+);
+
+vi.mock('../src/lib/cross-app-modules.ts', () => ({
+  useCrossAppModuleEnabled: useCrossAppModuleEnabledMock,
+}));
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -58,13 +70,28 @@ describe('findMailSourceRefs', () => {
       `/acme/tasks?mailbox=${MAILBOX}&thread=${THREAD}`,
       `${path('acme')}&view=x`,
       `${path('acme')}abc`,
+      `${path('acme')}/evil`,
     ]) {
       expect(findMailSourceRefs(text, 'acme'), text).toEqual([]);
     }
   });
+
+  it('normalizes mixed-case org slugs and UUIDs when matching and deduplicating', () => {
+    const upperMailbox = '01900000-0000-7000-8000-0000000000AB';
+    const lowerMailbox = upperMailbox.toLowerCase();
+    const upperThread = '01900000-0000-7000-8000-0000000000CD';
+    const lowerThread = upperThread.toLowerCase();
+    const text = `/Acme/mail?mailbox=${upperMailbox}&thread=${upperThread} /acme/mail?mailbox=${lowerMailbox}&thread=${lowerThread}`;
+    expect(findMailSourceRefs(text, 'acme')).toEqual([{ mailbox: lowerMailbox, thread: lowerThread }]);
+  });
 });
 
 describe('MailSourceLinks', () => {
+  beforeEach(() => {
+    moduleState.enabled = true;
+    useCrossAppModuleEnabledMock.mockClear();
+  });
+
   it('links to the email inside the app with a phone sized target', () => {
     const html = render(`Nguồn email: ${path('acme')}`);
     expect(html).toContain(`href="/acme/mail?mailbox=${MAILBOX}&amp;thread=${THREAD}"`);
@@ -78,7 +105,14 @@ describe('MailSourceLinks', () => {
     expect(html).toContain('Mở email 2');
   });
 
-  it('renders nothing for ordinary text', () => {
+  it('renders nothing when Mail is disabled', () => {
+    moduleState.enabled = false;
+    expect(render(`Nguồn email: ${path('acme')}`)).toBe('');
+    expect(useCrossAppModuleEnabledMock).toHaveBeenCalledWith('mail', true);
+  });
+
+  it('renders nothing for ordinary text without querying module enablement', () => {
     expect(render('Gọi lại khách lúc 3 giờ')).toBe('');
+    expect(useCrossAppModuleEnabledMock).not.toHaveBeenCalled();
   });
 });
