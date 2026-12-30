@@ -1204,7 +1204,11 @@ importers:
         specifier: workspace:*
         version: link:../l10n-vn
 
-  packages/channel: {}
+  packages/channel:
+    dependencies:
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../l10n-vn
 
   packages/client:
     dependencies:
