@@ -22,6 +22,9 @@ import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime'
 import { loadConfig, publicSubdomainBases } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
 import {
+  resolveDefaultPublicRoadmapBoard,
+} from '../../src/projects-public-roadmap.ts';
+import {
   formatClearNoteShareSessionCookie,
   formatClearWikiShareSessionCookie,
   formatNoteShareSessionSetCookie,
@@ -297,7 +300,15 @@ describe('public org subdomain security invariants (#13922)', () => {
       expect(mutationOnSentinel.status).toBe(404);
 
       const appModuleOff = buildApp({ installed: false, entitled: true, resolved: activeBoard });
-      expect((await appModuleOff.request('/api/projects/public-roadmap/dos/-')).status).toBe(404);
+      // Helper itself returns null when projects is not installed; HTTP route is unmounted so /api/* fails closed with 401.
+      const moduleOffRuntime = {
+        installed: () => false,
+        orgless: async () => {
+          throw new Error('should not query DB when projects is not installed');
+        },
+      } as unknown as Runtime;
+      expect(await resolveDefaultPublicRoadmapBoard(moduleOffRuntime, { entitlements: async () => ['full'] }, 'dos')).toBeNull();
+      expect((await appModuleOff.request('/api/projects/public-roadmap/dos/-')).status).toBe(401);
       const moduleOffSpa = await appModuleOff.request('/-/roadmap/dos?embed=1');
       expect(moduleOffSpa.status).toBe(404);
       expect(moduleOffSpa.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
