@@ -241,6 +241,8 @@ describe('Wave 39-2b period mismatch detection & move helpers (#13902)', () => {
     expect(extractPeriodFromDate('15/10/2026')).toBe('2026-10');
     expect(extractPeriodFromDate('31/02/2026')).toBeNull();
     expect(extractValidPeriodsFromText('sao-ke-2026-09_2026-10.xlsx')).toEqual(['2026-09', '2026-10']);
+    expect(extractValidPeriodsFromText('inv-2026-02-31.xml')).toEqual([]);
+    expect(extractValidPeriodsFromText('inv-2026-02-28.xml')).toEqual(['2026-02']);
     expect(extractValidPeriodsFromText('chung tu ngay 05/08/2026 va 12/09/2026')).toEqual(['2026-08', '2026-09']);
   });
 
@@ -334,10 +336,10 @@ describe('Wave 39-2b period mismatch detection & move helpers (#13902)', () => {
         detectedPeriods: ['2026-10'],
         mismatchedPeriods: ['2026-10'],
       },
-      '2026-10',
+      '2026-12',
     );
     expect(moved.issueDate).toBe('2026-10-18');
-    expect(moved.accountingPeriod).toBe('2026-10');
+    expect(moved.accountingPeriod).toBe('2026-12');
     expect(moved.detectedPeriods).toEqual(['2026-10']);
     expect(moved.mismatchedPeriods).toEqual([]);
 

@@ -445,14 +445,20 @@ export const addIntakeItem = defineCommand({
       if (!warnings.includes(w)) warnings.push(w);
     }
     const matchedRuleId = outcome?.matchedRuleId ?? null;
+    const sanitizedInputPreview: IntakeExtractedPreview | null = input.extractedPreview
+      ? (() => {
+          const { mismatchedPeriods: _ignored, ...rest } = input.extractedPreview;
+          return rest;
+        })()
+      : null;
     const previewToStore: IntakeExtractedPreview | null = mismatch
       ? {
-          ...(input.extractedPreview ?? {}),
+          ...(sanitizedInputPreview ?? {}),
           ...(mismatch.accountingPeriod ? { accountingPeriod: mismatch.accountingPeriod } : {}),
           ...(mismatch.detectedPeriods.length > 0 ? { detectedPeriods: mismatch.detectedPeriods } : {}),
           mismatchedPeriods: mismatch.mismatchedPeriods,
         }
-      : (input.extractedPreview ?? null);
+      : sanitizedInputPreview;
 
     const id = randomUUID();
     const row = await ctx.trx

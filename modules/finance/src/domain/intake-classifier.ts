@@ -137,8 +137,14 @@ export function extractPeriodFromDate(raw: string | null | undefined): string | 
 export function extractValidPeriodsFromText(text: string | null | undefined): string[] {
   if (!text) return [];
   const found = new Set<string>();
-  const ymMatches = text.matchAll(/(?<=^|[^0-9])(20\d{2})-(0[1-9]|1[0-2])(?=$|[^0-9])/g);
+  const ymMatches = text.matchAll(/(?<=^|[^0-9])(20\d{2})-(0[1-9]|1[0-2])(?:-(\d{2}))?(?=$|[^0-9])/g);
   for (const m of ymMatches) {
+    const year = Number.parseInt(m[1]!, 10);
+    const month = Number.parseInt(m[2]!, 10);
+    if (m[3] !== undefined) {
+      const day = Number.parseInt(m[3], 10);
+      if (!isValidCalendarDay(year, month, day)) continue;
+    }
     const p = normalizePeriodYm(`${m[1]}-${m[2]}`);
     if (p) found.add(p);
     if (found.size >= MAX_DETECTED_PERIODS) break;
@@ -249,10 +255,12 @@ export function applyPeriodMoveToPreview(
   targetPeriod: string,
 ): IntakeExtractedPreview {
   const base: IntakeExtractedPreview = preview ? { ...preview } : {};
+  const existingDetected =
+    base.detectedPeriods && base.detectedPeriods.length > 0 ? [...base.detectedPeriods] : undefined;
   return {
     ...base,
     accountingPeriod: targetPeriod,
-    detectedPeriods: [targetPeriod],
+    ...(existingDetected ? { detectedPeriods: existingDetected } : {}),
     mismatchedPeriods: [],
   };
 }

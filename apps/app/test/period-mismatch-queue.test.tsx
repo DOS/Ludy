@@ -291,6 +291,21 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
     });
   });
 
+  it('keeps move disabled by default when source is open but suggested target period is locked', async () => {
+    const lockedSuggested = makeItem({
+      id: '0195a000-0000-7000-8000-000000000021',
+      filename: 'suggested-locked.xml',
+      warnings: ['period_mismatch_locked'],
+      extractedPreview: { accountingPeriod: '2026-10', detectedPeriods: ['2026-09'], mismatchedPeriods: ['2026-09'] },
+    });
+    const container = await mountQueue({
+      items: [lockedSuggested],
+      lockedThrough: '2026-09-30',
+    });
+    const btn = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000021"]');
+    expect(btn?.disabled).toBe(true);
+  });
+
   it('hides move controls for read-only viewers and renders mobile-safe copy', async () => {
     const container = await mountQueue({
       items: [makeItem()],

@@ -234,6 +234,7 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
     expect(moved.item.cleanHighConfidence).toBe(true);
     expect(moved.item.extractedPreview?.issueDate).toBe('2026-10-18');
     expect(moved.item.extractedPreview?.accountingPeriod).toBe('2026-10');
+    expect(moved.item.extractedPreview?.detectedPeriods).toEqual(['2026-10']);
     expect(moved.item.extractedPreview?.mismatchedPeriods).toEqual([]);
 
     const auditRows = await admin(async (c) => {
@@ -399,5 +400,23 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
     );
     expect(movedDefault.toPeriod).toBe('2026-10');
     expect(movedDefault.clearedWarnings).toEqual([PERIOD_MISMATCH_WARNING]);
+
+    // 7. Client-supplied mismatchedPeriods without accountingPeriod is stripped so UI and server never desync.
+    const spoofedFile = await seedUploadFile(orgId, member, 'spoofed.xml');
+    const spoofed = await rt.execute<{ item: IntakeItemContract }>(
+      'finance.intake.item_add',
+      {
+        batchId: batch.id,
+        fileId: spoofedFile,
+        extractedPreview: {
+          kind: 'einvoice_xml',
+          sellerTaxCode: '0101234564',
+          mismatchedPeriods: ['2026-08'],
+        },
+      },
+      { actor: asUser(member), orgId },
+    );
+    expect(spoofed.item.warnings).toEqual([]);
+    expect(spoofed.item.extractedPreview?.mismatchedPeriods).toBeUndefined();
   });
 });

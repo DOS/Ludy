@@ -179,6 +179,7 @@ export function PeriodMismatchQueue({
   const t = useTranslations('financeIntake.periodMismatch');
   const tIntake = useTranslations('financeIntake');
   const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const lastTriggerItemIdRef = useRef<string | null>(null);
   const [selectedTargets, setSelectedTargets] = useState<Record<string, string>>({});
   const [confirmState, setConfirmState] = useState<{
     item: IntakeItemContract;
@@ -205,6 +206,7 @@ export function PeriodMismatchQueue({
   useEffect(() => {
     setSelectedTargets({});
     setConfirmState(null);
+    lastTriggerItemIdRef.current = null;
   }, [batchKey]);
 
   if (flaggedItems.length === 0) {
@@ -214,9 +216,7 @@ export function PeriodMismatchQueue({
   const hasLocked = flaggedItems.some((entry) => entry.badgeKind === 'period_mismatch_locked');
   const getDefaultTarget = (options: readonly CandidateTargetPeriodOption[]): string => {
     const suggestedOpen = options.find((opt) => opt.suggested && !opt.locked);
-    if (suggestedOpen) return suggestedOpen.value;
-    const anyOpen = options.find((opt) => !opt.locked);
-    return anyOpen?.value ?? '';
+    return suggestedOpen?.value ?? '';
   };
 
   const confirmFrom = confirmState?.item.extractedPreview?.accountingPeriod
@@ -366,7 +366,7 @@ export function PeriodMismatchQueue({
                               (e.currentTarget as HTMLSelectElement).blur();
                             }
                           }}
-                          className="min-h-11 w-full sm:w-48"
+                          className="max-md:min-h-11 w-full sm:w-48"
                         >
                           <NativeSelectOption value="">{t('selectPlaceholder')}</NativeSelectOption>
                           {options.map((opt) => {
@@ -395,6 +395,7 @@ export function PeriodMismatchQueue({
                           data-testid={`period-mismatch-move-btn-${item.id}`}
                           onClick={() => {
                             if (!moveDisabled && selectedTarget) {
+                              lastTriggerItemIdRef.current = item.id;
                               setConfirmState({ item, targetPeriod: selectedTarget });
                             }
                           }}
@@ -418,7 +419,7 @@ export function PeriodMismatchQueue({
           if (!nextOpen) setConfirmState(null);
         }}
         finalFocus={() => {
-          const id = confirmState?.item.id;
+          const id = lastTriggerItemIdRef.current;
           const el = id ? triggerRefs.current[id] : null;
           return el && el.isConnected ? el : true;
         }}
@@ -428,7 +429,7 @@ export function PeriodMismatchQueue({
           from: confirmFrom,
           to: confirmTo,
         })}
-        confirm={t('confirmBtn', { to: confirmTo })}
+        confirm={t('confirmBtn')}
         onConfirm={() => {
           const snapshot = confirmState;
           setConfirmState(null);
