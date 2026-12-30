@@ -78,18 +78,20 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     invoiceDate: string;
     period: string;
     createdBy: string;
+    taxCode?: string;
   }): Promise<{ docId: string; assessmentId: string }> {
     const docId = randomUUID();
     const assessmentId = randomUUID();
     const partyId = randomUUID();
     const fileId = randomUUID();
     const sha256 = createHash('sha256').update(`${assessmentId}:fct.pdf`).digest('hex');
+    const taxCode = opts.taxCode ?? `FOREIGN-TAX-${partyId.slice(0, 8)}`;
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
-         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'organization', 'FOREIGN-TAX-999')`,
-        [opts.orgId, partyId],
+         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'organization', $3)`,
+        [opts.orgId, partyId, taxCode],
       );
       await c.query(
         `INSERT INTO ludy_kernel.file (
@@ -312,6 +314,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       invoiceDate: approachingDate,
       period: approachingPeriod,
       createdBy: ownerA,
+      taxCode: 'FOREIGN-TAX-999',
     });
 
     const overdueDate = addCalendarDays(todayIso, -20);
@@ -321,6 +324,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       invoiceDate: overdueDate,
       period: overdueDate.slice(0, 7),
       createdBy: ownerA,
+      taxCode: 'FOREIGN-TAX-888',
     });
     await seedFctAssessment({
       orgId: orgB,
@@ -328,6 +332,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       invoiceDate: overdueDate,
       period: overdueDate.slice(0, 7),
       createdBy: ownerB,
+      taxCode: 'FOREIGN-TAX-777',
     });
 
     // Dry-run matches scheduler: surfaces the open draft FCT item with attentionCount and fctOpenCount.
