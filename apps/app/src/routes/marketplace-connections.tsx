@@ -689,16 +689,18 @@ const refreshPos = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.list.key() });
 };
 
-function currentVietnamPeriodYm(): string {
+function previousVietnamPeriodYm(): string {
   const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
   const year = vn.getUTCFullYear();
-  const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
+  const month = vn.getUTCMonth(); // 0-indexed: month equals previous 1-indexed month (except Jan -> Dec of prior year).
+  if (month === 0) return `${year - 1}-12`;
+  return `${year}-${String(month).padStart(2, '0')}`;
 }
 
 export interface PosConnectionActionsState {
   readonly previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>>;
   readonly previewConnectionIds: Partial<Record<PosPlatformKey, string>>;
+  readonly previewFetchingByPlatform: Partial<Record<PosPlatformKey, boolean>>;
   readonly onTest: (connectionId: string) => void;
   readonly onSyncPreview: (connectionId: string) => void;
   readonly pendingNotice: {
@@ -847,9 +849,11 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
 
   const previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>> = {};
   const previewConnectionIds: Partial<Record<PosPlatformKey, string>> = {};
+  const previewFetchingByPlatform: Partial<Record<PosPlatformKey, boolean>> = {};
   const newestSyncByPlatform = new Map<PosPlatformKey, string>();
   syncedActive.forEach((conn, idx) => {
-    const data = previewQueries[idx]?.data;
+    const q = previewQueries[idx];
+    const data = q?.data;
     if (!data) return;
     const syncStamp = conn.lastSyncedAt ?? '';
     const existingStamp = newestSyncByPlatform.get(conn.platform);
@@ -857,6 +861,7 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
       newestSyncByPlatform.set(conn.platform, syncStamp);
       previews[conn.platform] = data;
       previewConnectionIds[conn.platform] = conn.id;
+      previewFetchingByPlatform[conn.platform] = Boolean(q?.isFetching);
     }
   });
 
@@ -908,13 +913,14 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   return {
     previews,
     previewConnectionIds,
+    previewFetchingByPlatform,
     onTest: (connectionId) => {
       setActionError(null);
       testMutation.mutate({ id: connectionId });
     },
     onSyncPreview: (connectionId) => {
       setActionError(null);
-      syncMutation.mutate({ id: connectionId, periodYm: currentVietnamPeriodYm() });
+      syncMutation.mutate({ id: connectionId, periodYm: previousVietnamPeriodYm() });
     },
     pendingNotice: pendingNotice
       ? {
@@ -1206,7 +1212,7 @@ function PosConnectionRowActions({
             ? t('testQueuedNotice')
             : rowNotice.kind === 'still_running'
               ? t('syncStillRunningNotice')
-              : t('syncPreviewQueuedNotice', { period: rowNotice.periodYm ?? currentVietnamPeriodYm() })}
+              : t('syncPreviewQueuedNotice', { period: rowNotice.periodYm ?? previousVietnamPeriodYm() })}
         </p>
       )}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
@@ -1218,11 +1224,13 @@ function PosDraftProposalCta({
   platform,
   connectionId,
   expectedPreviewSha256,
+  previewFetching = false,
   orgSlug,
 }: {
   platform: PosPlatformKey;
   connectionId: string;
   expectedPreviewSha256?: string | null | undefined;
+  previewFetching?: boolean | undefined;
   orgSlug?: string | undefined;
 }) {
   const t = useTranslations('marketplaceConnections.pos');
@@ -1244,7 +1252,7 @@ function PosDraftProposalCta({
           size="sm"
           className="min-h-11"
           loading={propose.isPending}
-          disabled={propose.isPending}
+          disabled={propose.isPending || previewFetching}
           data-testid={`pos-propose-draft-${platform}`}
           onClick={() =>
             propose.mutate({
@@ -1303,6 +1311,7 @@ function PosPlatformDetailsBody({
   connections,
   preview,
   previewConnectionId,
+  previewFetching,
   canManage,
   canPropose,
   orgSlug,
@@ -1315,6 +1324,7 @@ function PosPlatformDetailsBody({
   connections: readonly PosConnectionSummary[];
   preview?: PosReconciliationPreview | undefined;
   previewConnectionId?: string | undefined;
+  previewFetching?: boolean | undefined;
   canManage: boolean;
   canPropose: boolean;
   orgSlug?: string | undefined;
@@ -1458,6 +1468,7 @@ function PosPlatformDetailsBody({
                 platform={platform}
                 connectionId={targetConn.id}
                 expectedPreviewSha256={targetConn.lastPreviewSha256}
+                previewFetching={previewFetching}
                 orgSlug={orgSlug}
               />
             );
@@ -1480,6 +1491,7 @@ export function PosConnectionsSection({
   connections = [],
   previews,
   previewConnectionIds,
+  previewFetchingByPlatform,
   onTest,
   onSyncPreview,
   pendingNotice,
@@ -1491,6 +1503,7 @@ export function PosConnectionsSection({
   connections?: readonly PosConnectionSummary[] | undefined;
   previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
   previewConnectionIds?: Partial<Record<PosPlatformKey, string>> | undefined;
+  previewFetchingByPlatform?: Partial<Record<PosPlatformKey, boolean>> | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
   pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync' | 'still_running'; readonly periodYm?: string } | null | undefined;
@@ -1565,6 +1578,7 @@ export function PosConnectionsSection({
                       connections={items}
                       preview={previews?.[platform]}
                       previewConnectionId={previewConnectionIds?.[platform]}
+                      previewFetching={previewFetchingByPlatform?.[platform]}
                       canManage={canManage}
                       canPropose={canPropose}
                       orgSlug={orgSlug}
@@ -1612,6 +1626,7 @@ export function PosConnectionsSection({
             connections={statusForPlatform(activePlatform).items}
             preview={previews?.[activePlatform]}
             previewConnectionId={previewConnectionIds?.[activePlatform]}
+            previewFetching={previewFetchingByPlatform?.[activePlatform]}
             canManage={canManage}
             canPropose={canPropose}
             orgSlug={orgSlug}

@@ -62600,6 +62600,7 @@ export const en = {
       POS_PREVIEW_CURRENCY_MISMATCH: 'The POS preview currency does not match the org book currency.',
       POS_PREVIEW_TAG_RESERVED: 'POS preview proposal tags can only be created from a verified POS preview.',
       POS_PREVIEW_ALREADY_PROPOSED: 'A draft or posted proposal already exists for this POS preview snapshot.',
+      POS_PREVIEW_PERIOD_OPEN: 'This POS accounting period was not closed yet when pulled. Sync a closed period before creating a draft voucher proposal.',
       MARKETPLACE_STOCK_LISTING_NOT_FOUND: 'This marketplace SKU listing mapping was not found.',
       MARKETPLACE_STOCK_PUSH_BATCH_NOT_FOUND: 'This stock push batch was not found.',
       MARKETPLACE_STOCK_PUSH_BLOCKED: 'Some SKUs are blocked from stock push; review the preview again.',

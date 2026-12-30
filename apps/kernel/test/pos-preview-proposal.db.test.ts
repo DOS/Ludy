@@ -247,6 +247,69 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     );
     expect(otherCtx.existing).toBeNull();
 
+    // Reversing a posted POS entry frees the (connectionId, periodYm) period for re-proposal.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(`UPDATE ludy_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [
+          orgA.orgId,
+          created.proposalId,
+        ]);
+        const voucherId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description, proposal_id, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+            [orgA.orgId, prepCtx.legalEntityId, built.date, built.description, created.proposalId, orgA.owner],
+          )
+        ).rows[0]!.id;
+        const entryId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, posted_by)
+             VALUES ($1, $2, $3, $4, 'finance.journal_voucher', $5, $6) RETURNING id`,
+            [orgA.orgId, prepCtx.legalEntityId, built.date, built.description, voucherId, orgA.owner],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
+           VALUES ($1, $2, $3, 1, '1388', 4800000, 0, 'POS draft'), ($1, $2, $3, 2, '5111', 0, 4800000, 'POS rev')`,
+          [orgA.orgId, prepCtx.legalEntityId, entryId],
+        );
+        await c.query('COMMIT');
+        // Standing entry still blocks re-proposal with status 'executed'.
+        const standingCheck = await rt.query<{ existing: { id: string; status: string; total: string } | null }>(
+          'finance.pos_preview.proposal_context',
+          { connectionId: connA1, periodYm: preview.periodYm },
+          { actor: asUser(orgA.owner), orgId: orgA.orgId },
+        );
+        expect(standingCheck.existing).toMatchObject({ id: created.proposalId, status: 'executed', total: '4800000' });
+
+        // Reverse the entry -> period becomes free again.
+        await c.query('BEGIN');
+        const revId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, reverses_entry_id, posted_by)
+             VALUES ($1, $2, $3, 'Reversal', 'finance.journal_reversal', $4, $5, $6) RETURNING id`,
+            [orgA.orgId, prepCtx.legalEntityId, built.date, randomUUID(), entryId, orgA.owner],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
+           VALUES ($1, $2, $3, 1, '5111', 4800000, 0, 'Rev'), ($1, $2, $3, 2, '1388', 0, 4800000, 'Rev')`,
+          [orgA.orgId, prepCtx.legalEntityId, revId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const afterReversal = await rt.query<{ existing: { id: string } | null }>(
+      'finance.pos_preview.proposal_context',
+      { connectionId: connA1, periodYm: preview.periodYm },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(afterReversal.existing).toBeNull();
+
     // Non-whole-org member must be refused access.
     const limitedMember = await upsertIdentity(db, {
       issuer: 'test',

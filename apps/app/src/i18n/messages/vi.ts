@@ -62647,6 +62647,7 @@ export const vi = {
       POS_PREVIEW_CURRENCY_MISMATCH: 'Đơn vị tiền tệ của bản xem trước POS khác với đồng tiền hạch toán.',
       POS_PREVIEW_TAG_RESERVED: 'Nhãn đề xuất POS chỉ được tạo từ bản xem trước POS đã xác thực.',
       POS_PREVIEW_ALREADY_PROPOSED: 'Bản xem trước POS này đã có đề xuất đang chờ duyệt hoặc đã ghi sổ.',
+      POS_PREVIEW_PERIOD_OPEN: 'Kỳ kế toán POS này chưa kết thúc khi kéo dữ liệu. Hãy kéo dữ liệu của một kỳ đã kết thúc.',
       MARKETPLACE_STOCK_LISTING_NOT_FOUND: 'Không tìm thấy cấu hình SKU sàn này.',
       MARKETPLACE_STOCK_PUSH_BATCH_NOT_FOUND: 'Không tìm thấy đợt đẩy tồn kho này.',
       MARKETPLACE_STOCK_PUSH_BLOCKED: 'Có SKU đang bị chặn đẩy tồn kho; hãy kiểm tra lại bản xem trước.',

@@ -8,6 +8,7 @@ import { money, toMoney } from '@ludy/l10n-vn';
 import {
   buildPosPreviewJournalLines,
   consumePosPreviewProposalGrant,
+  isPosPeriodClosedAt,
   parsePosPreviewTag,
   posPreviewTag,
   withPosPreviewProposalAuth,
@@ -253,6 +254,18 @@ describe('buildPosPreviewJournalLines', () => {
         { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
       ),
     ).toThrow(/không có số liệu phát sinh/);
+  });
+
+  it('requires lastSyncedAt to be after the end of periodYm in Vietnam time (UTC+7)', () => {
+    expect(isPosPeriodClosedAt('2026-12', null)).toBe(false);
+    // Mid-month partial snapshot (15 Dec 2026) -> open.
+    expect(isPosPeriodClosedAt('2026-12', '2026-12-15T05:00:00.000Z')).toBe(false);
+    // 1 second before midnight VN (2026-12-31T23:59:59+07:00 = 2026-12-31T16:59:59Z) -> still open.
+    expect(isPosPeriodClosedAt('2026-12', '2026-12-31T16:59:59.000Z')).toBe(false);
+    // Exact midnight start of next month in VN (2027-01-01T00:00:00+07:00 = 2026-12-31T17:00:00Z) -> closed.
+    expect(isPosPeriodClosedAt('2026-12', '2026-12-31T17:00:00.000Z')).toBe(true);
+    // Next month pull -> closed.
+    expect(isPosPeriodClosedAt('2026-12', '2027-01-05T03:00:00.000Z')).toBe(true);
   });
 });
 

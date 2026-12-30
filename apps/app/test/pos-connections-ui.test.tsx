@@ -193,6 +193,7 @@ describe('PosConnectionsSection UI', () => {
       'POS_PREVIEW_CURRENCY_MISMATCH',
       'POS_PREVIEW_TAG_RESERVED',
       'POS_PREVIEW_ALREADY_PROPOSED',
+      'POS_PREVIEW_PERIOD_OPEN',
     ]) {
       expect(kernelErrorsSrc, code).toContain(`'${code}'`);
     }

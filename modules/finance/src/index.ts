@@ -283,6 +283,7 @@ export {
   buildPosPreviewJournalLines,
   consumePosPreviewProposalGrant,
   findPosPreviewProposal,
+  isPosPeriodClosedAt,
   parsePosPreviewTag,
   periodLastDay,
   posPreviewTag,
@@ -291,6 +292,7 @@ export {
   resolvePosDraftAccounts,
   withPosPreviewProposalAuth,
   type BuiltPosDraftProposal,
+  type ExistingPosPreviewProposal,
   type PosDraftAccounts,
   type PosPreviewProposalGrant,
 } from './pos-preview-proposal.ts';

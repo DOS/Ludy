@@ -2468,6 +2468,7 @@ export const posPreviewRef = defineQuery({
       status: row.status as 'active' | 'expired' | 'revoked' | 'error',
       connectedBy: row.connected_by,
       updatedAt: iso(row.updated_at) ?? '',
+      lastSyncedAt: state.lastSyncedAt,
       previewSha256: state.previewSha256,
     };
   },

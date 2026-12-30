@@ -957,10 +957,10 @@ import { POS_PREVIEW_MAX_BYTES } from './pos-job.ts';
 import { zPosReconciliationPreview, type PosTestState } from '@ludy/kernel-contract';
 import {
   buildPosPreviewJournalLines,
+  isPosPeriodClosedAt,
   withPosPreviewProposalAuth,
 } from '@ludy/mod-finance';
-import { posDraftMemoFallback, posDraftMemoPostedMessage } from '@ludy/agent';
-import { buildPosDraftMemoFacts } from './pos-draft-memo-ai.ts';
+import { posDraftMemoPostedMessage } from '@ludy/agent';
 
 const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
   POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
@@ -15836,6 +15836,7 @@ export function createRpcHandler(
               id: string;
               provider: 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan';
               status: 'active' | 'expired' | 'revoked' | 'error';
+              lastSyncedAt: string | null;
               previewSha256: string | null;
             } | null>('kernel.pos.preview_ref', { connectionId: input.id }, { actor, orgId });
             if (!row) {
@@ -15874,9 +15875,17 @@ export function createRpcHandler(
               throw new DomainError('POS_INVALID_RESPONSE', 422, 'Bản xem trước POS không khớp phạm vi tổ chức hoặc nền tảng');
             }
             const preview = parsed.data;
+            if (!isPosPeriodClosedAt(preview.periodYm, row.lastSyncedAt)) {
+              throw new DomainError(
+                'POS_PREVIEW_PERIOD_OPEN',
+                422,
+                `Kỳ ${preview.periodYm} chưa kết thúc tại thời điểm đồng bộ bản xem trước; hãy đồng bộ một kỳ đã kết thúc trước khi tạo đề xuất phiếu nháp`,
+                { periodYm: preview.periodYm, lastSyncedAt: row.lastSyncedAt },
+              );
+            }
             const lang = input.lang ?? 'vi';
             const prepCtx = await runtime.query<{
-              existing: { id: string; status: 'pending' | 'approved' | 'executed' } | null;
+              existing: { id: string; status: 'pending' | 'approved' | 'executed'; total: string | null; lineCount: number | null } | null;
               legalEntityId: string;
               regime: Parameters<typeof buildPosPreviewJournalLines>[1]['regime'];
               bookCurrency: string;
@@ -15892,7 +15901,18 @@ export function createRpcHandler(
               partyId: input.partyId,
               lang,
             });
-            const fallbackMemo = posDraftMemoFallback(buildPosDraftMemoFacts(preview, lang));
+            const duplicateMemo = (alreadyPosted: boolean, existingTotal: string | null) => {
+              if (alreadyPosted) return posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm);
+              const differs = existingTotal !== null && existingTotal !== built.total;
+              if (lang === 'en') {
+                return differs
+                  ? `An active draft proposal already exists for ${preview.periodYm} with stored total ${existingTotal} ${preview.currencyCode} (newer preview total is ${built.total} ${preview.currencyCode}). Open the existing proposal to approve or reject it before proposing the updated snapshot.`
+                  : `An active draft proposal already exists for ${preview.periodYm} (${existingTotal ?? built.total} ${preview.currencyCode}).`;
+              }
+              return differs
+                ? `Đã có đề xuất đang chờ duyệt cho kỳ ${preview.periodYm} với tổng tiền đã lưu ${existingTotal} ${preview.currencyCode} (bản xem trước mới là ${built.total} ${preview.currencyCode}). Hãy mở đề xuất cũ để duyệt hoặc từ chối trước khi tạo lại.`
+                : `Đã có đề xuất đang chờ duyệt cho kỳ ${preview.periodYm} (${existingTotal ?? built.total} ${preview.currencyCode}).`;
+            };
             if (prepCtx.existing) {
               const alreadyPosted = prepCtx.existing.status === 'executed';
               return {
@@ -15903,13 +15923,13 @@ export function createRpcHandler(
                 periodYm: preview.periodYm,
                 platform: preview.platform,
                 currencyCode: preview.currencyCode,
-                total: built.total,
-                lineCount: built.lines.length,
+                total: prepCtx.existing.total ?? built.total,
+                lineCount: prepCtx.existing.lineCount ?? built.lines.length,
                 doubleTaxWarning: built.doubleTaxWarning,
                 requiresAccountantSignOff: built.requiresAccountantSignOff,
                 warnings: built.warnings,
                 ai: 'off' as const,
-                memo: alreadyPosted ? posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm) : fallbackMemo,
+                memo: duplicateMemo(alreadyPosted, prepCtx.existing.total),
               };
             }
             // Optional AI briefing memo runs strictly outside DB transactions under the org AI budget meter and kill switch.
@@ -15966,6 +15986,8 @@ export function createRpcHandler(
                 typeof error.details.proposalId === 'string'
               ) {
                 const alreadyPosted = error.details.status === 'executed';
+                const existingTotal = typeof error.details.total === 'string' ? error.details.total : null;
+                const existingLineCount = typeof error.details.lineCount === 'number' ? error.details.lineCount : null;
                 return {
                   proposalId: error.details.proposalId,
                   duplicate: true,
@@ -15974,13 +15996,13 @@ export function createRpcHandler(
                   periodYm: preview.periodYm,
                   platform: preview.platform,
                   currencyCode: preview.currencyCode,
-                  total: built.total,
-                  lineCount: built.lines.length,
+                  total: existingTotal ?? built.total,
+                  lineCount: existingLineCount ?? built.lines.length,
                   doubleTaxWarning: built.doubleTaxWarning,
                   requiresAccountantSignOff: built.requiresAccountantSignOff,
                   warnings: built.warnings,
                   ai: 'off' as const,
-                  memo: alreadyPosted ? posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm) : fallbackMemo,
+                  memo: duplicateMemo(alreadyPosted, existingTotal),
                 };
               }
               throw error;

@@ -201,6 +201,23 @@ export function periodLastDay(periodYm: string): string {
   return `${match[1]}-${match[2]}-${String(lastDay).padStart(2, '0')}`;
 }
 
+/**
+ * True only when `syncedAtIso` is strictly after the end of `periodYm` in Vietnam time (UTC+7).
+ * Prevents booking a mid-month partial pull as the entire month's revenue.
+ */
+export function isPosPeriodClosedAt(periodYm: string, syncedAtIso: string | null | undefined): boolean {
+  if (!syncedAtIso) return false;
+  const match = PERIOD_YM_RE.exec(periodYm);
+  if (!match) return false;
+  const syncedMs = Date.parse(syncedAtIso);
+  if (!Number.isFinite(syncedMs)) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  // Start of next month in UTC+7 = Date.UTC(year, month, 1, -7, 0, 0, 0).
+  const nextMonthStartVnMs = Date.UTC(year, month, 1, -7, 0, 0, 0);
+  return syncedMs >= nextMonthStartVnMs;
+}
+
 export interface BuiltPosDraftProposal {
   readonly date: string;
   readonly description: string;
@@ -402,29 +419,81 @@ export function buildPosPreviewJournalLines(
   };
 }
 
+export interface ExistingPosPreviewProposal {
+  readonly id: string;
+  readonly status: 'pending' | 'approved' | 'executed';
+  readonly total: string | null;
+  readonly lineCount: number | null;
+}
+
+/**
+ * Returns an active (pending/approved) proposal OR a standing (non-reversed) posted journal entry
+ * for (orgId, connectionId, periodYm). Reversed entries release the period so a corrected voucher can be proposed.
+ */
 export async function findPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   connectionId: string,
   periodYm: string,
-): Promise<{ readonly id: string; readonly status: 'pending' | 'approved' | 'executed' } | null> {
+  ownProposalId?: string,
+): Promise<ExistingPosPreviewProposal | null> {
   const tag = posPreviewTag(connectionId, periodYm);
-  const row = await ctx.trx
+  let proposalQuery = ctx.trx
     .selectFrom('ludy_kernel.proposal')
-    .select(['id', 'status'])
+    .select([
+      'id',
+      'status',
+      sql<string | null>`payload->>'total'`.as('total'),
+      sql<number | null>`CASE WHEN pg_catalog.jsonb_typeof(payload->'lines') = 'array' THEN pg_catalog.jsonb_array_length(payload->'lines') ELSE NULL END`.as('line_count'),
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('command', '=', JOURNAL_VOUCHER_COMMAND)
-    .where('status', 'in', ['pending', 'approved', 'executed'])
+    .where('status', 'in', ['pending', 'approved'])
     .where(sql<boolean>`pg_catalog.strpos(pg_catalog.lower(COALESCE(payload->>'description', '')), pg_catalog.lower(${tag})) > 0`)
     .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .limit(1)
-    .executeTakeFirst();
-  if (!row) return null;
-  return { id: row.id, status: row.status as 'pending' | 'approved' | 'executed' };
+    .orderBy('id', 'desc');
+  if (ownProposalId) proposalQuery = proposalQuery.where('id', '<>', ownProposalId);
+  const pendingRow = await proposalQuery.limit(1).executeTakeFirst();
+  if (pendingRow) {
+    return {
+      id: pendingRow.id,
+      status: pendingRow.status as 'pending' | 'approved',
+      total: pendingRow.total ?? null,
+      lineCount: pendingRow.line_count ?? null,
+    };
+  }
+
+  const standingRow = await sql<{ id: string; proposal_id: string | null; total: string; line_count: string }>`
+    SELECT e.id, v.proposal_id,
+      COALESCE((SELECT pg_catalog.sum(l.debit)::text FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id), '0') AS total,
+      COALESCE((SELECT pg_catalog.count(*)::text FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id), '0') AS line_count
+    FROM ludy_finance.journal_entry e
+    LEFT JOIN ludy_finance.journal_voucher v
+      ON v.org_id = e.org_id AND v.id = e.source_id AND e.source_type = 'finance.journal_voucher'
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.source_type = 'finance.journal_voucher'
+      AND e.reverses_entry_id IS NULL
+      AND pg_catalog.strpos(pg_catalog.lower(COALESCE(e.description, '')), pg_catalog.lower(${tag})) > 0
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+      )
+    ORDER BY e.entry_date DESC, e.id DESC
+    LIMIT 1`.execute(ctx.trx);
+  const entry = standingRow.rows[0];
+  if (entry) {
+    return {
+      id: entry.proposal_id ?? entry.id,
+      status: 'executed',
+      total: toMoney(money(entry.total)),
+      lineCount: Number(entry.line_count),
+    };
+  }
+  return null;
 }
 
 /**
- * Serializes and enforces at most one active/executed proposal per (orgId, connectionId, periodYm).
+ * Serializes and enforces at most one active proposal or standing (non-reversed) posted entry
+ * per (orgId, connectionId, periodYm). Reversing a posted POS entry frees the period for re-proposal.
  */
 export async function refuseSecondPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -433,27 +502,21 @@ export async function refuseSecondPosPreviewProposal(
 ): Promise<void> {
   const parsed = parsePosPreviewTag(description);
   if (parsed === null) return;
-  const tag = posPreviewTag(parsed.connectionId, parsed.periodYm);
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pos_preview:${ctx.orgId}:${parsed.connectionId}:${parsed.periodYm}`}, 0))`.execute(
     ctx.trx,
   );
-  let query = ctx.trx
-    .selectFrom('ludy_kernel.proposal')
-    .select(['id', 'status'])
-    .where('org_id', '=', ctx.orgId)
-    .where('command', '=', JOURNAL_VOUCHER_COMMAND)
-    .where('status', 'in', ['pending', 'approved', 'executed'])
-    .where(sql<boolean>`pg_catalog.strpos(pg_catalog.lower(COALESCE(payload->>'description', '')), pg_catalog.lower(${tag})) > 0`)
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc');
-  if (ownProposalId) query = query.where('id', '<>', ownProposalId);
-  const existing = await query.limit(1).executeTakeFirst();
+  const existing = await findPosPreviewProposal(ctx, parsed.connectionId, parsed.periodYm, ownProposalId);
   if (existing) {
     throw new DomainError(
       'POS_PREVIEW_ALREADY_PROPOSED',
       409,
-      'Kết nối POS này đã có đề xuất phiếu kế toán cho kỳ này đang chờ duyệt hoặc đã ghi sổ',
-      { proposalId: existing.id, status: existing.status },
+      'Kết nối POS này đã có đề xuất phiếu kế toán cho kỳ này đang chờ duyệt hoặc đã ghi sổ chưa đảo',
+      {
+        proposalId: existing.id,
+        status: existing.status,
+        total: existing.total,
+        lineCount: existing.lineCount,
+      },
     );
   }
 }
