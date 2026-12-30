@@ -86124,7 +86124,7 @@ export const en = {
     serverHintOther: 'Choose a provider to fill in the servers, or enter the ones your email provider gave you.',
     serverHintHosting: 'The server is usually mail. plus the domain. If no email arrives, get the right name from your hosting provider.',
     serverHintAppPassword: 'Use an app password created in your email account, not your everyday password.',
-    serverHintZoho: 'If your Zoho account uses two-factor authentication, use an app password.',
+    serverHintZoho: 'If your Zoho account uses two-factor authentication, use an app password. If your Zoho Mail settings show other servers, enter those.',
     serverHintMicrosoft: 'Microsoft does not accept a password here. Use the Connect Outlook / Microsoft 365 button above.',
     serverHintMicrosoftUnavailable: 'Microsoft does not accept a password here. Its sign-in button needs an owner or admin, and Microsoft 365 set up on this server.',
     serverHelpLink: "See the provider's instructions (opens a new tab)",
