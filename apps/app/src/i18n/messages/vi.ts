@@ -82746,7 +82746,7 @@ export const vi = {
         invalidMonth: 'Vui lòng nhập tháng đúng dạng YYYY-MM.',
         invalidVatPeriod: 'Vui lòng nhập kỳ GTGT dạng YYYY-MM hoặc YYYY-Qn.',
         invalidDate: 'Vui lòng chọn ngày hợp lệ (YYYY-MM-DD).',
-        invalidBankAccount: 'Mã tài khoản ngân hàng chỉ gồm chữ, số, dấu chấm, gạch ngang hoặc gạch dưới.',
+        invalidBankAccount: 'Mã tài khoản gồm 3 đến 10 chữ số, tùy chọn hậu tố sau dấu chấm (ví dụ 1121 hoặc 1121.VCB).',
       },
     },
     sidebar: {

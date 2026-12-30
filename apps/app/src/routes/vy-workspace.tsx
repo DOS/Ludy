@@ -55,6 +55,7 @@ import {
 import { toast } from '../lib/toast.ts';
 import { todayPath } from '../lib/today.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { canPrepareAutopilot } from '../lib/ly-autopilot.ts';
 import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
 import {
@@ -916,7 +917,7 @@ export function VyWorkspacePage() {
   const canDispatchLy =
     Boolean(orgId) &&
     (isLyAdminOrOwner ||
-      Boolean(orgDetail.data?.permissions?.includes('finance.vat.file')));
+      canPrepareAutopilot(orgDetailRole, orgDetail.data?.permissions));
   const orgBookCurrency = orgDetail.data?.baseCurrency ?? 'VND';
   const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
 

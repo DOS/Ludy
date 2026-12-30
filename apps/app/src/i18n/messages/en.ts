@@ -82740,7 +82740,7 @@ export const en = {
         invalidMonth: 'Please enter a valid month as YYYY-MM.',
         invalidVatPeriod: 'Please enter a VAT period as YYYY-MM or YYYY-Qn.',
         invalidDate: 'Please choose a valid date (YYYY-MM-DD).',
-        invalidBankAccount: 'Bank account code may only contain letters, digits, dots, dashes, or underscores.',
+        invalidBankAccount: 'Account code must be 3 to 10 digits, optionally followed by a dot and uppercase tag (for example 1121 or 1121.VCB).',
       },
     },
     sidebar: {

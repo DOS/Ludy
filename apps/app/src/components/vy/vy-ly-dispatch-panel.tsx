@@ -8,6 +8,7 @@ import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
+  ACCOUNT_CODE_PATTERN,
   VY_LY_DISPATCH_KINDS,
   vietnamToday,
   type ReminderStage,
@@ -44,7 +45,6 @@ type DispatchMode = 'auto' | 'pack';
 const MONTH_RE = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/;
 const VAT_PERIOD_RE = /^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4])$/;
 const ISO_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
-const BANK_ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/;
 const AR_STAGES: readonly ReminderStage[] = ['overdue', 'due', 'pre_due_3d'];
 
 function packNeedsMonth(kind: VyLyDispatchKind): boolean {
@@ -242,8 +242,8 @@ export function VyLyDispatchPanel({
         setValidationError(t('errors.invalidDate'));
         return;
       }
-      const trimmedAccount = bankAccount.trim();
-      if (trimmedAccount.length > 0 && !BANK_ACCOUNT_RE.test(trimmedAccount)) {
+      const trimmedAccount = bankAccount.trim().toUpperCase();
+      if (trimmedAccount.length > 0 && !ACCOUNT_CODE_PATTERN.test(trimmedAccount)) {
         setValidationError(t('errors.invalidBankAccount'));
         return;
       }
@@ -562,8 +562,8 @@ export function VyLyDispatchPanel({
                           setBankAccount(event.target.value);
                           resetIntent();
                         }}
-                        placeholder="1121"
-                        maxLength={20}
+                        placeholder="1121 / 1121.VCB"
+                        maxLength={31}
                         disabled={dispatchMutation.isPending}
                         data-testid="vy-ly-dispatch-bank-account"
                         className={cn('w-full min-w-0 text-xs font-mono max-md:text-base', PHONE_TARGET)}
