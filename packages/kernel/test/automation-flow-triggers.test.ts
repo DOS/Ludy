@@ -7,13 +7,17 @@ import {
 } from '../src/automation-flow-dsl.ts';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
+  BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
   SIGN_ATTENTION_REASONS,
   SIGN_STUCK_VIEWED_HOURS,
   SIGN_STUCK_VIEWED_MS,
   TAX_DEADLINE_BUCKET_KEYS,
+  bankBalanceDriftBucket,
   evaluateMonthEndWindow,
+  formatBankBalanceDriftBucketLabel,
+  formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatTaxDeadlineBucketLabel,
@@ -1380,5 +1384,110 @@ describe('Wave 43-1 kernel.proposal.original_flagged trigger and template (#1406
     expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
     expect(steps[0]?.config.fallbackText).toBeUndefined();
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
+
+describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#14063)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000434';
+
+  it('buckets absolute drift with exact decimal boundaries and formats labels without em dashes', () => {
+    expect([...BANK_BALANCE_DRIFT_BUCKET_KEYS]).toEqual([
+      'under_1m',
+      'between_1m_10m',
+      'between_10m_100m',
+      'over_100m',
+    ]);
+    expect(bankBalanceDriftBucket('999999.99')).toBe('under_1m');
+    expect(bankBalanceDriftBucket('-999999.99')).toBe('under_1m');
+    expect(bankBalanceDriftBucket('1000000')).toBe('between_1m_10m');
+    expect(bankBalanceDriftBucket('-9999999.99')).toBe('between_1m_10m');
+    expect(bankBalanceDriftBucket('10000000')).toBe('between_10m_100m');
+    expect(bankBalanceDriftBucket('100000000')).toBe('over_100m');
+    expect(bankBalanceDriftBucket('-150000000.50')).toBe('over_100m');
+
+    for (const bucket of BANK_BALANCE_DRIFT_BUCKET_KEYS) {
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en')).not.toMatch(/[\u2013\u2014]/);
+    }
+    for (const cause of ['manual_voucher', 'duplicate_import', 'missing_statement_page', 'unknown']) {
+      expect(formatBankBalanceLikelyCauseLabel(cause, 'vi')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceLikelyCauseLabel(cause, 'en')).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
+  it('normalizes finance.bank.balance_mismatch without trusting caller balances, causes, or bank numbers', () => {
+    const res = normalizeTriggerEvent('finance.bank.balance_mismatch', {
+      legal_entity_id: ENTITY_ID,
+      accountCode: '1121.VCB',
+      statementDate: '2026-12-30',
+      driftBucket: 'between_1m_10m',
+      statementBalance: '999999999',
+      ledgerBalance: '111111111',
+      difference: '888888888',
+      likelyCause: 'manual_voucher',
+      manualVoucherCount: 99,
+      bankAccountNumber: '987654321012345',
+      partyName: 'Secret Counterparty',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({
+      accountCode: '1121.VCB',
+      statementDate: '2026-12-30',
+      driftBucket: 'between_1m_10m',
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('888888888');
+    expect(serialized).not.toContain('987654321012345');
+    expect(serialized).not.toContain('Secret Counterparty');
+
+    const invalid = normalizeTriggerEvent('finance.bank.balance_mismatch', {
+      legalEntityId: ENTITY_ID,
+      statementDate: '30-12-2026',
+      driftBucket: 'arbitrary',
+      accountCode: '   ',
+    });
+    expect(invalid.scalars).toEqual({
+      accountCode: null,
+      statementDate: null,
+      driftBucket: null,
+    });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('bankMismatch.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /iban|swift|party|supplierName|taxCode|accountNumber/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup bank_balance_mismatch_review template with AI-off fallback and zero ledger writes', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('bank_balance_mismatch_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.bank.balance_mismatch');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/Ask\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('bankMismatch.accountCode');
+    expect(String(steps[1]?.config.title)).toContain('bankMismatch.driftBucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('Không tự động');
+    expect(steps.some((s) => /^finance\.(voucher|journal|reverse|bank)/i.test(s.actionType))).toBe(false);
   });
 });

@@ -112,6 +112,7 @@ import {
   type FlowTemplateDefaults,
 } from './automation-flow-templates.ts';
 import {
+  BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
@@ -121,6 +122,8 @@ import {
   TAX_DEADLINE_BUCKET_KEYS,
   TAX_DEADLINE_MAX_OVERDUE_DAYS,
   evaluateMonthEndWindow,
+  formatBankBalanceDriftBucketLabel,
+  formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatTaxDeadlineBucketLabel,
@@ -128,6 +131,7 @@ import {
   normalizeSignAttentionReason,
   normalizeTriggerEvent,
   taxDeadlineBucket,
+  type BankBalanceDriftBucketKey,
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
   type PayableOverdueBucketKey,
@@ -1080,6 +1084,106 @@ async function fetchPayableOverdueCandidateForDispatch(
     return rows.find((r) => r.hasData && r.bucket === bucket) ?? null;
   }
   return rows[0] ?? null;
+}
+
+interface FlowBankBalanceMismatchCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly accountCode: string;
+  readonly statementDate: string;
+  readonly driftBucket: BankBalanceDriftBucketKey;
+  readonly currency: string;
+  readonly statementBalance: string;
+  readonly ledgerBalance: string;
+  readonly difference: string;
+  readonly absDifference: string;
+  readonly likelyCause: string;
+  readonly manualVoucherCount: number;
+  readonly duplicateLineCount: number;
+  readonly balanceBreakCount: number;
+  readonly runKey: string;
+}
+
+function flowBankBalanceMismatchFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const rawBucket = String(triggerMap.get('bankMismatch.driftBucket') ?? 'under_1m');
+  const driftBucket: BankBalanceDriftBucketKey = (
+    BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]
+  ).includes(rawBucket)
+    ? (rawBucket as BankBalanceDriftBucketKey)
+    : 'under_1m';
+  const bucketText = formatBankBalanceDriftBucketLabel(driftBucket, language);
+  const statementDate = String(triggerMap.get('bankMismatch.statementDate') ?? '');
+  const likelyCause = String(triggerMap.get('bankMismatch.likelyCause') ?? 'unknown');
+  const causeText = formatBankBalanceLikelyCauseLabel(likelyCause, language);
+  const manualVoucherCount = Number(triggerMap.get('bankMismatch.manualVoucherCount') ?? 0);
+  const duplicateLineCount = Number(triggerMap.get('bankMismatch.duplicateLineCount') ?? 0);
+  const balanceBreakCount = Number(triggerMap.get('bankMismatch.balanceBreakCount') ?? 0);
+  if (language === 'en') {
+    return `Bank statement running balance mismatch (drift ${bucketText}, statement date ${statementDate}): likely cause is ${causeText}. Diagnostic counts: ${manualVoucherCount} manual vouchers, ${duplicateLineCount} potential duplicate lines, ${balanceBreakCount} running balance gaps. Zero automatic ledger edits or postings.`;
+  }
+  return `Cảnh báo lệch số dư sao kê ngân hàng (mức lệch ${bucketText}, ngày sao kê ${statementDate}): nguyên nhân gợi ý là ${causeText}. Chỉ số chẩn đoán: ${manualVoucherCount} chứng từ nhập tay, ${duplicateLineCount} dòng nghi trùng, ${balanceBreakCount} điểm đứt gãy chuỗi số dư. Không tự động điều chỉnh sổ hay ghi sổ.`;
+}
+
+async function fetchBankBalanceMismatchCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowBankBalanceMismatchCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.command('finance.flow.bank_balance_mismatch_candidates')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const accountCode = typeof ref.scalars.accountCode === 'string' ? ref.scalars.accountCode : null;
+  const statementDate = typeof ref.scalars.statementDate === 'string' ? ref.scalars.statementDate : null;
+  const rawBucket = typeof ref.scalars.driftBucket === 'string' ? ref.scalars.driftBucket : null;
+  const driftBucket =
+    rawBucket !== null && (BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+      ? (rawBucket as BankBalanceDriftBucketKey)
+      : null;
+  const rows = await ctx.run<FlowBankBalanceMismatchCandidateShape[]>(
+    'finance.flow.bank_balance_mismatch_candidates',
+    {
+      legalEntityId,
+      asOfDate: vietnamDateIso(ctx.now),
+      limit: 50,
+      ...(accountCode ? { filterAccountCode: accountCode } : {}),
+      ...(statementDate ? { filterStatementDate: statementDate } : {}),
+      ...(driftBucket ? { filterDriftBucket: driftBucket } : {}),
+    },
+  );
+  if (rows.length === 0) return null;
+  return (
+    rows.find(
+      (r) =>
+        r.hasData &&
+        (!accountCode || r.accountCode === accountCode) &&
+        (!statementDate || r.statementDate === statementDate) &&
+        (!driftBucket || r.driftBucket === driftBucket),
+    ) ?? null
+  );
 }
 
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
@@ -3342,6 +3446,7 @@ async function hydrateTriggerSnapshot(
     readonly currentIdempotencyKey?: string;
     readonly taxDeadlineCandidate?: FlowTaxDeadlineCandidateShape | null | 'module_disabled';
     readonly payableOverdueCandidate?: FlowOverduePayableCandidateShape | null | 'module_disabled';
+    readonly bankBalanceMismatchCandidate?: FlowBankBalanceMismatchCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -4549,6 +4654,51 @@ async function hydrateTriggerSnapshot(
       values['payableOverdue.estimatedDueDates'] = candidate.estimatedDueDates;
       values['payableOverdue.truncated'] = candidate.truncated;
       values['payableOverdue.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.bank.balance_mismatch': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.bankBalanceMismatchCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['bankMismatch.legalEntityId'] = candidate.legalEntityId;
+      values['bankMismatch.asOfDate'] = candidate.asOfDate;
+      values['bankMismatch.accountCode'] = candidate.accountCode;
+      values['bankMismatch.statementDate'] = candidate.statementDate;
+      values['bankMismatch.driftBucket'] = candidate.driftBucket;
+      values['bankMismatch.driftBucketLabel'] = formatBankBalanceDriftBucketLabel(candidate.driftBucket, 'vi');
+      values['bankMismatch.currency'] = candidate.currency;
+      values['bankMismatch.statementBalance'] = candidate.statementBalance;
+      values['bankMismatch.ledgerBalance'] = candidate.ledgerBalance;
+      values['bankMismatch.difference'] = candidate.difference;
+      values['bankMismatch.absDifference'] = candidate.absDifference;
+      values['bankMismatch.likelyCause'] = candidate.likelyCause;
+      values['bankMismatch.likelyCauseLabel'] = formatBankBalanceLikelyCauseLabel(candidate.likelyCause, 'vi');
+      values['bankMismatch.manualVoucherCount'] = candidate.manualVoucherCount;
+      values['bankMismatch.duplicateLineCount'] = candidate.duplicateLineCount;
+      values['bankMismatch.balanceBreakCount'] = candidate.balanceBreakCount;
+      values['bankMismatch.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -6454,6 +6604,15 @@ export const flowDispatch = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const bankBalanceMismatchCandidate =
+      input.triggerEventType === 'finance.bank.balance_mismatch'
+        ? await fetchBankBalanceMismatchCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -6468,6 +6627,7 @@ export const flowDispatch = defineCommand({
         triggerConfig: asRecord(flow.trigger_config),
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
         ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
+        ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -6848,6 +7008,9 @@ export const flowDispatch = defineCommand({
             input.triggerEventType === 'sign.envelope.attention_needed' &&
             step.actionType === 'ai.draft' &&
             triggerMap.get('envelope.reason') === 'stuck_viewed';
+          const isBankBalanceMismatchReview =
+            input.triggerEventType === 'finance.bank.balance_mismatch' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -6882,9 +7045,11 @@ export const flowDispatch = defineCommand({
                     ? flowPayableOverdueFallbackSummary(triggerMap, fallbackLang)
                     : isOriginalFlagged
                       ? flowOriginalFlaggedFallbackSummary(triggerMap, fallbackLang)
-                      : signStuckFallback
-                        ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                        : 'Ludy Flow deterministic fallback';
+                      : isBankBalanceMismatchReview
+                        ? flowBankBalanceMismatchFallbackSummary(triggerMap, fallbackLang)
+                        : signStuckFallback
+                          ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                          : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -6896,7 +7061,8 @@ export const flowDispatch = defineCommand({
             isTaxDeadlineCheck ||
             isPayableOverdueReview ||
             isOriginalFlagged ||
-            isSignStuckViewedDraft
+            isSignStuckViewedDraft ||
+            isBankBalanceMismatchReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -9813,6 +9979,21 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Overdue supplier payables (TK 331) aggregate counts as of ${String(hydratedValues['payableOverdue.asOfDate'] ?? '')}, bucket ${String(hydratedValues['payableOverdue.bucket'] ?? '')}: bucketSupplierCount=${String(hydratedValues['payableOverdue.bucketSupplierCount'] ?? 0)}, bucketDocumentCount=${String(hydratedValues['payableOverdue.bucketDocumentCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['payableOverdue.maxDaysOverdue'] ?? 0)}, oldestDueDate=${String(hydratedValues['payableOverdue.oldestDueDate'] ?? '')}, totalOverdueSupplierCount=${String(hydratedValues['payableOverdue.totalOverdueSupplierCount'] ?? 0)}, totalOverdueDocumentCount=${String(hydratedValues['payableOverdue.totalOverdueDocumentCount'] ?? 0)}, estimatedDueDates=${String(hydratedValues['payableOverdue.estimatedDueDates'] === true)}, truncated=${String(hydratedValues['payableOverdue.truncated'] === true)}. Zero supplier names, bank account numbers, amounts, or payment credentials provided. Human reviews and schedules supplier payment in Ludy Finance.`;
+  } else if (triggerEvent === 'finance.bank.balance_mismatch') {
+    // Strictly sanitized diagnostic counts and drift bucket only (zero account codes, bank account numbers, balances, or amounts sent to LLM).
+    for (const k of Object.keys(facts)) {
+      if (
+        !k.startsWith('bankMismatch.') ||
+        k === 'bankMismatch.accountCode' ||
+        k === 'bankMismatch.statementBalance' ||
+        k === 'bankMismatch.ledgerBalance' ||
+        k === 'bankMismatch.difference' ||
+        k === 'bankMismatch.absDifference'
+      ) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Bank statement running balance mismatch diagnostics (statementDate=${String(hydratedValues['bankMismatch.statementDate'] ?? '')}, driftBucket=${String(hydratedValues['bankMismatch.driftBucket'] ?? '')}, likelyCause=${String(hydratedValues['bankMismatch.likelyCause'] ?? 'unknown')}): manualVoucherCount=${String(hydratedValues['bankMismatch.manualVoucherCount'] ?? 0)}, duplicateLineCount=${String(hydratedValues['bankMismatch.duplicateLineCount'] ?? 0)}, balanceBreakCount=${String(hydratedValues['bankMismatch.balanceBreakCount'] ?? 0)}. Zero account codes, bank account numbers, raw balances, or amounts provided. Human reconciles manually in Ludy Finance before month-end close.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -10143,6 +10324,15 @@ export const flowAiPreflight = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const bankBalanceMismatchCandidate =
+      triggerEvent === 'finance.bank.balance_mismatch'
+        ? await fetchBankBalanceMismatchCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -10157,6 +10347,7 @@ export const flowAiPreflight = defineCommand({
         triggerConfig: asRecord(flow.trigger_config),
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
         ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
+        ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -10263,10 +10454,13 @@ export const flowAiPreflight = defineCommand({
               ? flowPayableOverdueFallbackSummary(snapshot.trigger, language)
               : triggerEvent === 'kernel.proposal.original_flagged'
                 ? flowOriginalFlaggedFallbackSummary(snapshot.trigger, language)
-                : undefined;
+                : triggerEvent === 'finance.bank.balance_mismatch'
+                  ? flowBankBalanceMismatchFallbackSummary(snapshot.trigger, language)
+                  : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
-          triggerEvent === 'kernel.proposal.original_flagged'
+          triggerEvent === 'kernel.proposal.original_flagged' ||
+          triggerEvent === 'finance.bank.balance_mismatch'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -11261,6 +11455,87 @@ async function evaluateFlowScheduleCandidates(
             rawPayload: {
               legalEntityId: row.legalEntityId,
               bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.bank.balance_mismatch': {
+        if (!ctx.command('finance.flow.bank_balance_mismatch_candidates')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:bm:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const mismatches = await ctx.run<FlowBankBalanceMismatchCandidateShape[]>(
+          'finance.flow.bank_balance_mismatch_candidates',
+          {
+            ...(flow.legal_entity_id !== null
+              ? { legalEntityId: flow.legal_entity_id }
+              : targetEntityIds
+                ? { legalEntityIds: targetEntityIds }
+                : {}),
+            asOfDate: vietnamDateIso(ctx.now),
+            limit: Math.min(50, effectiveLimit * 5),
+            excludeRunKeys,
+          },
+        );
+        for (const row of mismatches) {
+          if (candidates.length >= effectiveLimit) break;
+          if (!row.hasData || !row.runKey) {
+            continue;
+          }
+          const idempotencyKey = `${keyPrefix}${row.runKey}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.bank.balance_mismatch',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              accountCode: row.accountCode,
+              statementDate: row.statementDate,
+              driftBucket: row.driftBucket,
             },
           });
         }

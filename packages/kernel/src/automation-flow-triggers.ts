@@ -2,6 +2,7 @@
 // Outbox payload normalizers and trigger metadata registry for Ludy Flows
 // (#13408, Refs #13365, docs/plan/ludy-flows.md §3).
 import type { FlowTriggerEvent } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { FlowFieldAllowlist } from './automation-flow-dsl.ts';
 
 export interface TriggerSpec {
@@ -243,6 +244,29 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payableOverdue.estimatedDueDates': { kind: 'boolean' },
       'payableOverdue.truncated': { kind: 'boolean' },
       'payableOverdue.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.bank.balance_mismatch': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankMismatch.legalEntityId': { kind: 'string' },
+      'bankMismatch.asOfDate': { kind: 'string' },
+      'bankMismatch.accountCode': { kind: 'string' },
+      'bankMismatch.statementDate': { kind: 'string' },
+      'bankMismatch.driftBucket': { kind: 'string' },
+      'bankMismatch.driftBucketLabel': { kind: 'string' },
+      'bankMismatch.currency': { kind: 'string' },
+      'bankMismatch.statementBalance': { kind: 'decimal' },
+      'bankMismatch.ledgerBalance': { kind: 'decimal' },
+      'bankMismatch.difference': { kind: 'decimal' },
+      'bankMismatch.absDifference': { kind: 'decimal' },
+      'bankMismatch.likelyCause': { kind: 'string' },
+      'bankMismatch.likelyCauseLabel': { kind: 'string' },
+      'bankMismatch.manualVoucherCount': { kind: 'number' },
+      'bankMismatch.duplicateLineCount': { kind: 'number' },
+      'bankMismatch.balanceBreakCount': { kind: 'number' },
+      'bankMismatch.hasData': { kind: 'boolean' },
     },
   },
   'finance.expense_budget.threshold_crossed': {
@@ -717,6 +741,78 @@ export function formatPayableOverdueBucketLabel(
   }
 }
 
+export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
+  'under_1m',
+  'between_1m_10m',
+  'between_10m_100m',
+  'over_100m',
+] as const;
+export type BankBalanceDriftBucketKey = (typeof BANK_BALANCE_DRIFT_BUCKET_KEYS)[number];
+
+export function bankBalanceDriftBucket(difference: string): BankBalanceDriftBucketKey {
+  const absDiff = new Decimal(difference).abs();
+  if (absDiff.lessThan('1000000')) return 'under_1m';
+  if (absDiff.lessThan('10000000')) return 'between_1m_10m';
+  if (absDiff.lessThan('100000000')) return 'between_10m_100m';
+  return 'over_100m';
+}
+
+export function formatBankBalanceDriftBucketLabel(
+  bucket: BankBalanceDriftBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'under_1m':
+        return 'under 1M';
+      case 'between_1m_10m':
+        return '1M to 10M';
+      case 'between_10m_100m':
+        return '10M to 100M';
+      case 'over_100m':
+        return 'over 100M';
+    }
+  }
+  switch (bucket) {
+    case 'under_1m':
+      return 'dưới 1 triệu';
+    case 'between_1m_10m':
+      return '1 đến 10 triệu';
+    case 'between_10m_100m':
+      return '10 đến 100 triệu';
+    case 'over_100m':
+      return 'trên 100 triệu';
+  }
+}
+
+export function formatBankBalanceLikelyCauseLabel(
+  cause: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (cause) {
+      case 'manual_voucher':
+        return 'manual voucher posted without linked bank line';
+      case 'duplicate_import':
+        return 'possible duplicate imported statement lines';
+      case 'missing_statement_page':
+        return 'gap in statement running balance chain';
+      default:
+        return 'needs manual reconciliation';
+    }
+  }
+  switch (cause) {
+    case 'manual_voucher':
+      return 'chứng từ nhập tay chưa gắn dòng sao kê';
+    case 'duplicate_import':
+      return 'nghi trùng dòng sao kê khi nhập';
+    case 'missing_statement_page':
+      return 'đứt gãy chuỗi số dư lũy kế trên sao kê';
+    default:
+      return 'cần đối chiếu thủ công';
+  }
+}
+
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
   readonly recordId: string | null;
@@ -934,6 +1030,29 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { bucket },
+      };
+    }
+    case 'finance.bank.balance_mismatch': {
+      // Strictly exclude caller-supplied balances, differences, counts, bank account numbers, party names, or tax codes.
+      // Balance mismatch facts are always hydrated authoritatively via finance.flow.bank_balance_mismatch_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAccountCode = readStr(rawPayload, 'accountCode', 'bankAccount', 'bank_account');
+      const accountCode =
+        rawAccountCode !== null && rawAccountCode.trim().length > 0 && rawAccountCode.trim().length <= 64
+          ? rawAccountCode.trim()
+          : null;
+      const rawDate = readStr(rawPayload, 'statementDate', 'asOfDate', 'statement_date');
+      const statementDate = rawDate !== null && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+      const rawBucket = readStr(rawPayload, 'driftBucket', 'drift_bucket');
+      const driftBucket =
+        rawBucket !== null && (BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { accountCode, statementDate, driftBucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {
