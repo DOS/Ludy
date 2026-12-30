@@ -314,12 +314,19 @@ suite('Ludy Flows Wave 42-4 finance.payable.overdue (#14047)', () => {
     });
 
     // excludeRunKeys must be applied BEFORE limit so excluding overdue_31_60 surfaces overdue_1_30.
+    const currentMonth = todayIso.slice(0, 7);
+    const prevMonthEnd = addCalendarDays(`${currentMonth}-01`, -1);
+    const prevMonth = prevMonthEnd.slice(0, 7);
+    expect(compactPayableOverdueRunKey(entityA1, 'overdue_31_60', prevMonth)).not.toBe(
+      compactPayableOverdueRunKey(entityA1, 'overdue_31_60', currentMonth),
+    );
+
     const onlyRecent = await worker.execute<FlowOverduePayableCandidate[]>(
       'finance.flow.overdue_payable_candidates',
       {
         legalEntityId: entityA1,
         limit: 1,
-        excludeRunKeys: [compactPayableOverdueRunKey(entityA1, 'overdue_31_60')],
+        excludeRunKeys: [compactPayableOverdueRunKey(entityA1, 'overdue_31_60', currentMonth)],
       },
       { orgId: orgA, actor: asSystem },
     );
@@ -329,7 +336,25 @@ suite('Ludy Flows Wave 42-4 finance.payable.overdue (#14047)', () => {
     expect(onlyRecent[0]?.totalOverdueAmount).toBe('37000000');
     expect(onlyRecent[0]?.totalOverdueSupplierCount).toBe(2);
     expect(onlyRecent[0]?.totalOverdueDocumentCount).toBe(2);
+    expect(onlyRecent[0]?.runKey).toBe(compactPayableOverdueRunKey(entityA1, 'overdue_1_30', currentMonth));
     expect(JSON.stringify(onlyRecent)).not.toContain('Secret Supplier');
+
+    // A bucket dispatched in a prior month must NOT suppress the new month's alert.
+    const newMonthAfterPrevRun = await worker.execute<FlowOverduePayableCandidate[]>(
+      'finance.flow.overdue_payable_candidates',
+      {
+        legalEntityId: entityA1,
+        asOfDate: todayIso,
+        limit: 1,
+        excludeRunKeys: [compactPayableOverdueRunKey(entityA1, 'overdue_31_60', prevMonth)],
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(newMonthAfterPrevRun).toHaveLength(1);
+    expect(newMonthAfterPrevRun[0]?.bucket).toBe('overdue_31_60');
+    expect(newMonthAfterPrevRun[0]?.runKey).toBe(
+      compactPayableOverdueRunKey(entityA1, 'overdue_31_60', currentMonth),
+    );
 
     // 3. Scheduler returns 2 candidates (oldest bucket first) with minimal rawPayload only.
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
@@ -480,6 +505,8 @@ suite('Ludy Flows Wave 42-4 finance.payable.overdue (#14047)', () => {
       expect(reqSerialized).not.toContain('totalOverdueAmount');
       expect(preflight.request.facts?.['payableOverdue.bucket']).toBe('overdue_61_90');
       expect(preflight.request.facts?.['payableOverdue.estimatedDueDates']).toBe(true);
+      expect(preflight.request.fallbackText).toContain('ước tính theo kỳ hạn chuẩn');
+      expect(preflight.request.fallbackText).toContain('Không tự động chi tiền');
     }
   });
 });

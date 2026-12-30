@@ -1020,9 +1020,11 @@ describe('Wave 42-4 finance.payable.overdue trigger & starter template (#14047)'
     ]);
     expect(steps[0]?.kind).toBe('ai');
     expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
-    expect(typeof steps[0]?.config.fallbackText).toBe('string');
-    expect(String(steps[0]?.config.fallbackText)).toContain('payableOverdue.bucketLabel');
-    expect(String(steps[0]?.config.fallbackText)).toContain('Không tự động chi tiền');
+    // Omit static fallbackText so the built-in flowPayableOverdueFallbackSummary surfaces
+    // estimatedDueDates and truncated warnings in both dispatch and worker preflight paths.
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('payableOverdue.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động tạo lệnh chi');
     expect(steps.some((s) => /^finance\.(supplier_payment|voucher|disbursement|payment)/i.test(s.actionType))).toBe(
       false,
     );

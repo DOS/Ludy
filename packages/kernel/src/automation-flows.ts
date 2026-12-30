@@ -982,6 +982,15 @@ async function fetchPayableOverdueCandidateForDispatch(
   if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
     return null;
   }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const bucket =
     rawBucket !== null && (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
@@ -9637,10 +9646,15 @@ export const flowAiPreflight = defineCommand({
         const fallbackText =
           resolvedFallback && resolvedFallback.value.trim().length > 0
             ? resolvedFallback.value
-            : undefined;
-        fallbackTainted = fallbackText
-          ? resolvedFallback!.tainted
-          : configSourceText.trim().length > 0;
+            : triggerEvent === 'finance.payable.overdue'
+              ? flowPayableOverdueFallbackSummary(snapshot.trigger, language)
+              : undefined;
+        fallbackTainted =
+          triggerEvent === 'finance.payable.overdue'
+            ? Boolean(resolvedFallback?.tainted)
+            : fallbackText
+              ? resolvedFallback!.tainted
+              : configSourceText.trim().length > 0;
         request = {
           kind: 'ai.summarize',
           language,

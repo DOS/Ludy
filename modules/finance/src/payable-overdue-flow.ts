@@ -57,9 +57,10 @@ export interface FlowOverduePayableCandidate {
 export function compactPayableOverdueRunKey(
   legalEntityId: string,
   bucket: PayableOverdueBucketKey,
+  periodYm: string,
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
-  return `${compactEntity}:${bucket}`;
+  return `${compactEntity}:${bucket}:${periodYm}`;
 }
 
 async function entityHasFinanceData(
@@ -224,6 +225,12 @@ export const financeFlowOverduePayableCandidatesCommand = defineCommand({
       );
       if (probed.length > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
       const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
+      const documentsByParty = new Map<string, typeof documents>();
+      for (const doc of documents) {
+        const list = documentsByParty.get(doc.partyId);
+        if (list) list.push(doc);
+        else documentsByParty.set(doc.partyId, [doc]);
+      }
 
       const overdueInvoices: AgingInvoice[] = [];
       const bucketAgg = new Map<
@@ -248,7 +255,7 @@ export const financeFlowOverduePayableCandidatesCommand = defineCommand({
 
       for (const supplier of suppliers) {
         const pool = allocatePayable(
-          documents.filter((d) => d.partyId === supplier.partyId),
+          documentsByParty.get(supplier.partyId) ?? [],
           supplier.balance,
           [],
           asOf,
@@ -290,7 +297,7 @@ export const financeFlowOverduePayableCandidatesCommand = defineCommand({
         if (!agg || agg.docCount === 0) continue;
         const bucketAmountDue = aging.buckets[bucket];
         if (!new Decimal(bucketAmountDue).greaterThan(0)) continue;
-        const runKey = compactPayableOverdueRunKey(entity, bucket);
+        const runKey = compactPayableOverdueRunKey(entity, bucket, asOf.slice(0, 7));
         // Apply excludeRunKeys strictly BEFORE checking/filling input.limit so already-dispatched
         // buckets never starve freshly overdue buckets on the same or subsequent entities.
         if (!hasFilter && excludedRunKeys.has(runKey)) continue;

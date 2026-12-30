@@ -1345,8 +1345,6 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           language: 'vi',
           instruction:
             'Tóm tắt ngắn gọn tình hình công nợ phải trả TK 331 quá hạn dựa trên số lượng tổng hợp và nhóm tuổi nợ. Tuyệt đối không nêu tên nhà cung cấp, số tài khoản ngân hàng hay thông tin thanh toán.',
-          fallbackText:
-            'Cảnh báo công nợ phải trả TK 331 quá hạn ({{trigger.payableOverdue.bucketLabel}}, tính đến {{trigger.payableOverdue.asOfDate}}): {{trigger.payableOverdue.bucketDocumentCount}} hóa đơn của {{trigger.payableOverdue.bucketSupplierCount}} nhà cung cấp (tối đa {{trigger.payableOverdue.maxDaysOverdue}} ngày, hạn cũ nhất {{trigger.payableOverdue.oldestDueDate}}). Tổng toàn bộ quá hạn: {{trigger.payableOverdue.totalOverdueDocumentCount}} hóa đơn, {{trigger.payableOverdue.totalOverdueSupplierCount}} nhà cung cấp ({{trigger.payableOverdue.totalOverdueAmount}} {{trigger.payableOverdue.currency}}). Không tự động chi tiền.',
         },
       },
       {
