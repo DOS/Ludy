@@ -4,6 +4,7 @@ import './zod-jitless.ts';
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense, useState } from 'react';
+import { createPublicSubdomainRewrite } from './lib/public-portal-url.ts';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -2425,6 +2426,7 @@ const routeTree = rootRoute.addChildren([
 
 export const router = createRouter({
   routeTree,
+  rewrite: createPublicSubdomainRewrite(),
   defaultPendingComponent: RoutePendingSkeleton,
   defaultPendingMs: 80,
   defaultPendingMinMs: 0,

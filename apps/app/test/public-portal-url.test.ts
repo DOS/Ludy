@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for optional unified public org subdomain UI helpers (#13922):
 // - VITE_PUBLIC_SUBDOMAIN_BASE / VITE_PUBLIC_SUBDOMAIN_MAP parsing and origin resolution
+// - Explicit empty origin handling (never leaking window.location.origin)
 // - All 4 share-link generators (Roadmap, Bookings, Careers, Help Center) with configured subdomain vs unset fallback
+// - Same-origin resolveApiBase() override on org subdomains (even with VITE_API_URL set)
+// - TanStack Router rewrite adapter (inbound + outbound round-trip preserving query & hash)
 // - ?embed=1 preservation, dual-domain split embed snippet resolution, reserved-slug fallback, and SSR empty origin.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createPublicSubdomainRewrite,
   parsePublicSubdomainBase,
   parsePublicSubdomainMap,
   publicPortalUrl,
+  resolveActiveOrgSubdomain,
   resolvePublicSubdomainBase,
 } from '../src/lib/public-portal-url.ts';
 
@@ -88,7 +93,26 @@ describe('public-portal-url config parsers (#13922)', () => {
     expect(resolvePublicSubdomainBase('https://app.ludy.so', 'ludy.vn', map)).toBe('ludy.so');
     expect(resolvePublicSubdomainBase('https://app.ludy.so/', 'ludy.vn', map)).toBe('ludy.so');
     expect(resolvePublicSubdomainBase('https://app.ludy.vn', 'ludy.vn', map)).toBe('ludy.vn');
+    expect(resolvePublicSubdomainBase('', null, map)).toBeNull();
     expect(resolvePublicSubdomainBase(undefined, null, map)).toBeNull();
+  });
+
+  it('resolves active org subdomains strictly and rejects reserved, nested, port, and foreign hosts', () => {
+    const map = parsePublicSubdomainMap('https://app.ludy.so=ludy.so');
+    expect(resolveActiveOrgSubdomain('https://acme-vn.ludy.vn', 'ludy.vn', map)).toEqual({
+      orgSlug: 'acme-vn',
+      base: 'ludy.vn',
+    });
+    expect(resolveActiveOrgSubdomain('https://acme-vn.ludy.so', 'ludy.vn', map)).toEqual({
+      orgSlug: 'acme-vn',
+      base: 'ludy.so',
+    });
+    expect(resolveActiveOrgSubdomain('https://app.ludy.vn', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://billing.ludy.so', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://a.b.ludy.vn', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://acme-vn.ludy.vn:8443', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://acme-vn.evil.test', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://acme-vn.ludy.vn', null, new Map())).toBeNull();
   });
 
   it('falls back for reserved org slugs even when a subdomain base is configured', () => {
@@ -104,7 +128,41 @@ describe('public-portal-url config parsers (#13922)', () => {
   });
 });
 
-describe('share-link helpers with VITE_PUBLIC_SUBDOMAIN_* (#13922)', () => {
+describe('createPublicSubdomainRewrite (#13922)', () => {
+  const map = parsePublicSubdomainMap('https://app.ludy.so=ludy.so');
+  const rewrite = createPublicSubdomainRewrite('ludy.vn', map);
+
+  it('rewrites all 6 portal SPA paths inbound and outbound while preserving query and hash', () => {
+    const cases: Array<[string, string]> = [
+      ['https://acme.ludy.vn/roadmap/product?embed=1#unsubscribe=tok', '/-/roadmap/acme/product?embed=1#unsubscribe=tok'],
+      ['https://acme.ludy.so/book/tu-van?deal=d1.abc.def#m=xyz', '/-/b/acme/tu-van?deal=d1.abc.def#m=xyz'],
+      ['https://acme.ludy.vn/careers?dept=eng#openings', '/careers/acme?dept=eng#openings'],
+      ['https://acme.ludy.vn/help?embed=1&q=doi-tra', '/-/help/acme?embed=1&q=doi-tra'],
+      ['https://acme.ludy.vn/help/bao-hanh?embed=1', '/-/help/acme/bao-hanh?embed=1'],
+      ['https://acme.ludy.vn/sign', '/-/sign/p/acme'],
+    ];
+    for (const [prettyHref, internalPathAndQuery] of cases) {
+      const incoming = new URL(prettyHref);
+      const rewrittenIn = rewrite.input({ url: incoming });
+      expect(rewrittenIn, prettyHref).toBeDefined();
+      expect(`${rewrittenIn!.pathname}${rewrittenIn!.search}${rewrittenIn!.hash}`, prettyHref).toBe(internalPathAndQuery);
+
+      const rewrittenOut = rewrite.output({ url: rewrittenIn! });
+      expect(rewrittenOut?.href, prettyHref).toBe(incoming.href);
+    }
+  });
+
+  it('ignores non-subdomain hosts, default-board /roadmap, /api/*, and cross-org internal paths', () => {
+    expect(rewrite.input({ url: new URL('https://app.ludy.vn/roadmap/product') })).toBeUndefined();
+    expect(rewrite.input({ url: new URL('https://acme.ludy.vn/roadmap') })).toBeUndefined();
+    expect(rewrite.input({ url: new URL('https://acme.ludy.vn/api/config') })).toBeUndefined();
+    expect(rewrite.input({ url: new URL('https://acme.ludy.vn/login') })).toBeUndefined();
+    expect(rewrite.output({ url: new URL('https://acme.ludy.vn/-/help/other-org/bao-hanh') })).toBeUndefined();
+    expect(rewrite.output({ url: new URL('https://app.ludy.vn/-/help/acme/bao-hanh') })).toBeUndefined();
+  });
+});
+
+describe('share-link helpers and api-base with VITE_PUBLIC_SUBDOMAIN_* (#13922)', () => {
   it('keeps self-host fallback paths across all 4 portals when env is unset', async () => {
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', '');
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', '');
@@ -139,19 +197,29 @@ describe('share-link helpers with VITE_PUBLIC_SUBDOMAIN_* (#13922)', () => {
     );
   });
 
-  it('switches all 4 share-link generators to https://<orgSlug>.<base>/... and preserves ?embed=1 when configured', async () => {
+  it('switches all 4 share-link generators to https://<orgSlug>.<base>/... and routes api-base same-origin on subdomains', async () => {
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', 'ludy.vn');
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', 'https://app.ludy.so=ludy.so');
     vi.stubEnv('VITE_API_URL', 'https://api.ludy.vn');
+    vi.stubEnv('VITE_API_URL_ALIASES', 'https://app.ludy.so=https://api.ludy.so');
     vi.stubGlobal('window', { location: { origin: 'https://app.ludy.so' } });
     vi.resetModules();
 
-    const [{ bookingLinkOf }, { publicBoardShareUrl, publicBoardEmbedSnippet }, { publicCareersShareUrl }, help] = await Promise.all([
+    const [{ resolveApiBase }, { bookingLinkOf }, { publicBoardShareUrl, publicBoardEmbedSnippet }, { publicCareersShareUrl }, help] = await Promise.all([
+      import('../src/lib/api-base.ts'),
       import('../src/lib/booking.ts'),
       import('../src/components/project-roadmap-panel.tsx'),
       import('../src/components/hr-recruiting-stage7f.tsx'),
       import('../src/lib/help-center-public.ts'),
     ]);
+
+    // Same-origin API override on valid org subdomains; app origins keep split API routing.
+    expect(resolveApiBase('https://acme-vn.ludy.vn')).toBe('');
+    expect(resolveApiBase('https://acme-vn.ludy.so')).toBe('');
+    expect(resolveApiBase('https://app.ludy.vn')).toBe('https://api.ludy.vn');
+    expect(resolveApiBase('https://app.ludy.so')).toBe('https://api.ludy.so');
+    expect(resolveApiBase('https://billing.ludy.vn')).toBe('https://api.ludy.vn');
+    expect(resolveApiBase('https://a.b.ludy.vn')).toBe('https://api.ludy.vn');
 
     // Active page origin is app.ludy.so -> mapped to ludy.so
     expect(publicBoardShareUrl('Acme-VN', 'product')).toBe('https://acme-vn.ludy.so/roadmap/product');
@@ -162,7 +230,8 @@ describe('share-link helpers with VITE_PUBLIC_SUBDOMAIN_* (#13922)', () => {
     expect(bookingLinkOf('https://app.ludy.so', 'acme-vn', 'tu-van', 'd1.abc.def')).toBe(
       'https://acme-vn.ludy.so/book/tu-van?deal=d1.abc.def',
     );
-    expect(publicCareersShareUrl('acme-vn')).toBe('https://acme-vn.ludy.so/careers');
+    expect(publicCareersShareUrl('  Acme-VN  ')).toBe('https://acme-vn.ludy.so/careers');
+    expect(publicCareersShareUrl('billing')).toBe('https://app.ludy.so/careers/billing');
     expect(help.publicHelpCenterUrl('https://app.ludy.so', 'acme-vn')).toBe('https://acme-vn.ludy.so/help');
     expect(help.publicHelpArticleUrl('https://app.ludy.so', 'acme-vn', 'bao-hanh')).toBe(
       'https://acme-vn.ludy.so/help/bao-hanh',
@@ -177,6 +246,21 @@ describe('share-link helpers with VITE_PUBLIC_SUBDOMAIN_* (#13922)', () => {
     // Unmapped origin falls back to VITE_PUBLIC_SUBDOMAIN_BASE (ludy.vn).
     expect(bookingLinkOf('https://app.ludy.vn', 'acme-vn', 'tu-van')).toBe('https://acme-vn.ludy.vn/book/tu-van');
     expect(help.publicHelpCenterUrl('https://app.ludy.vn', 'acme-vn')).toBe('https://acme-vn.ludy.vn/help');
+  });
+
+  it('respects explicit empty origin even when window is defined and VITE_PUBLIC_SUBDOMAIN_MAP is set', async () => {
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', '');
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', 'https://app.ludy.so=ludy.so');
+    vi.stubGlobal('window', { location: { origin: 'https://app.ludy.so' } });
+    vi.resetModules();
+
+    const [{ bookingLinkOf }, help] = await Promise.all([
+      import('../src/lib/booking.ts'),
+      import('../src/lib/help-center-public.ts'),
+    ]);
+
+    expect(bookingLinkOf('', 'acme-vn', 'tu-van')).toBe('/-/b/acme-vn/tu-van');
+    expect(help.publicHelpCenterUrl('', 'acme-vn')).toBe('/-/help/acme-vn');
   });
 
   it('keeps relative fallback paths during SSR when window is undefined and env is unset', async () => {
