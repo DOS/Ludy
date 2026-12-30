@@ -5485,7 +5485,6 @@ export const vi = {
       connection_attention_misa_owner_left: 'Thành viên đã kết nối {product} không còn là chủ hoặc quản trị viên nên kết nối đã dừng, Ludy không còn đẩy được chứng từ sang hay đối chiếu hàng hóa với phần mềm này. Hãy kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_pos_expired: 'Kết nối POS chỉ đọc {product} đã hết hạn nên Ludy không còn kéo được bản xem trước đối chiếu. Hãy kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_pos_owner_left: 'Thành viên đã kết nối {product} không còn là chủ hoặc quản trị viên nên kết nối POS chỉ đọc đã dừng. Hãy kết nối lại ở Cài đặt > Kết nối.',
-      connection_attention_pos_credentials_refused: '{product} từ chối thông tin xác thực đã lưu nên Ludy không còn kéo được bản xem trước đối chiếu. Hãy kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_accountant_expired: 'Một kết nối nguồn giao dịch ngân hàng đã hết hạn nên không còn lấy được giao dịch mới. Bạn không tự kết nối lại được: hãy báo chủ hoặc quản trị viên kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_accountant_credentials: 'Nguồn giao dịch ngân hàng đã dừng vì thông tin kết nối bị từ chối. Bạn không tự kết nối lại được: hãy báo chủ hoặc quản trị viên kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_accountant_clock: 'Nguồn giao dịch ngân hàng đã dừng vì bên ngân hàng từ chối giờ của lần gọi. Bạn xem được tình trạng ở Cài đặt > Kết nối; hãy báo chủ hoặc quản trị viên xử lý.',
@@ -5503,7 +5502,6 @@ export const vi = {
       connection_attention_accountant_misa_owner_left: 'Thành viên đã kết nối {product} không còn là chủ hoặc quản trị viên nên kết nối đã dừng, Ludy không còn đẩy được chứng từ sang hay đối chiếu hàng hóa với phần mềm này. Bạn không tự kết nối lại được: hãy báo chủ hoặc quản trị viên kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_accountant_pos_expired: 'Kết nối POS {product} đã hết hạn. Hãy báo chủ hoặc quản trị viên kết nối lại ở Cài đặt > Kết nối.',
       connection_attention_accountant_pos_owner_left: 'Người kết nối POS {product} không còn quyền quản trị nên kết nối đã dừng. Hãy báo chủ kết nối lại ở Cài đặt > Kết nối.',
-      connection_attention_accountant_pos_credentials_refused: '{product} từ chối thông tin đã lưu. Hãy báo chủ hoặc quản trị viên kết nối lại ở Cài đặt > Kết nối.',
       portal_attention: 'Đối chiếu cổng thuế {period}: {summary}',
       portal_attention_sale: 'Đối chiếu hóa đơn bán ra với cổng thuế {period}: {summary}',
       portal_attention_missing: '{count, plural, other {# hóa đơn}} chưa có trong {brand}',
@@ -32693,6 +32691,7 @@ export const vi = {
       testingAction: 'Đang kiểm tra...',
       testQueuedNotice: 'Đã gửi yêu cầu kiểm tra kết nối. Trạng thái sẽ tự cập nhật trong giây lát.',
       syncPreviewQueuedNotice: 'Đã gửi yêu cầu kéo bản xem trước 1 tháng ({period}). Kết quả sẽ tự hiển thị khi hoàn tất.',
+      syncStillRunningNotice: 'Đang tiếp tục kéo dữ liệu nền. Hãy tải lại trang sau ít phút để xem kết quả.',
       disconnectAction: 'Ngắt kết nối',
       disconnectConfirm: 'Ngắt kết nối này? Thông tin đăng nhập đã mã hóa sẽ bị xóa.',
       disconnectYes: 'Xác nhận ngắt',
@@ -67262,6 +67261,7 @@ export const vi = {
         request_test: 'Gửi yêu cầu kiểm tra kết nối POS chỉ đọc',
         request_sync_preview: 'Gửi yêu cầu kéo bản xem trước đối chiếu POS 1 tháng',
         record_state: 'Ghi nhận trạng thái kiểm tra và kéo dữ liệu POS',
+        preview_ref: 'Đọc tham chiếu bản xem trước đối chiếu POS (chỉ phạm vi toàn tổ chức)',
       },
       external_mcp: {
         server: {

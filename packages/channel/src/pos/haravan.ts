@@ -72,10 +72,14 @@ async function verifyHaravanShopId(params: {
       { status: 502, platform: 'haravan' },
     );
   }
+  const rawDomain = typeof shop.myharavan_domain === 'string' ? shop.myharavan_domain.trim().toLowerCase() : '';
+  const bareDomainSlug = rawDomain.endsWith('.myharavan.com') ? rawDomain.slice(0, -'.myharavan.com'.length) : '';
+  const altDomain = typeof shop.domain === 'string' ? shop.domain.trim().toLowerCase() : '';
   const candidates = [
     shop.id !== undefined && shop.id !== null ? String(shop.id) : '',
-    typeof shop.myharavan_domain === 'string' ? shop.myharavan_domain : '',
-    typeof shop.domain === 'string' ? shop.domain : '',
+    rawDomain,
+    bareDomainSlug,
+    altDomain,
   ]
     .map((v) => v.trim().toLowerCase())
     .filter(Boolean);

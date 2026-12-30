@@ -49,6 +49,7 @@ interface PosConnectionRow {
   readonly externalAccountId: string;
   readonly displayName: string;
   readonly status: 'active' | 'expired' | 'revoked' | 'error';
+  readonly connectedBy: string;
 }
 
 interface SealedChannelCredential {
@@ -56,6 +57,10 @@ interface SealedChannelCredential {
   readonly externalAccountId: string;
   readonly keyId: string;
   readonly envelope: string;
+}
+
+function credentialDigest(sealed: SealedChannelCredential): string {
+  return sha256Hex(Buffer.from(`${sealed.keyId}:${sealed.envelope}`, 'utf8'));
 }
 
 export type PosTestJobOutcome =
@@ -71,12 +76,10 @@ export type PosSyncJobOutcome =
 
 async function loadActivePosConnection(
   deps: PosJobDeps,
-  orgId: string,
   connectionId: string,
   options: { readonly actor: typeof SYSTEM; readonly orgId: string },
 ): Promise<PosConnectionRow | null> {
-  const rows = await deps.runtime.query<PosConnectionRow[]>('kernel.pos.list', { connectionId }, options);
-  const row = rows.find((r) => r.id === connectionId);
+  const row = await deps.runtime.query<PosConnectionRow | null>('kernel.pos.preview_ref', { connectionId }, options);
   if (!row || row.status !== 'active') return null;
   return row;
 }
@@ -109,15 +112,27 @@ async function loadSealedCredential(
   }
 }
 
+async function credentialUnchanged(
+  deps: PosJobDeps,
+  connectionId: string,
+  expectedDigest: string,
+  options: { readonly actor: typeof SYSTEM; readonly orgId: string },
+): Promise<boolean> {
+  const current = await loadSealedCredential(deps, connectionId, options);
+  if ('outcome' in current) return false;
+  return credentialDigest(current.sealed) === expectedDigest;
+}
+
 export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, 'orgId' | 'connectionId'>): Promise<PosTestJobOutcome> {
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const row = await loadActivePosConnection(deps, job.orgId, job.connectionId, options);
+  const row = await loadActivePosConnection(deps, job.connectionId, options);
   if (!row) return { state: 'skipped', reason: 'not_active' };
 
   const cred = await loadSealedCredential(deps, row.id, options);
   if ('outcome' in cred) {
     return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
   }
+  const startDigest = credentialDigest(cred.sealed);
 
   const connection: PosChannelConnectionRecord = {
     id: row.id,
@@ -148,10 +163,16 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
     checkedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
   }
 
+  // Skip recording if the connection was reconnected/rotated while the outbound check was in flight.
+  if (!(await credentialUnchanged(deps, row.id, startDigest, options))) {
+    return { state: 'skipped', reason: 'credential_changed' };
+  }
+
   await deps.runtime.execute(
     'kernel.pos.record_state',
     {
       connectionId: row.id,
+      expectedConnectedBy: row.connectedBy,
       lastTestState: state,
       lastTestedAt: checkedAt,
     },
@@ -166,13 +187,14 @@ export async function runPosConnectionSync(
 ): Promise<PosSyncJobOutcome> {
   if (!job.periodYm) return { state: 'skipped', reason: 'missing_period' };
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const row = await loadActivePosConnection(deps, job.orgId, job.connectionId, options);
+  const row = await loadActivePosConnection(deps, job.connectionId, options);
   if (!row) return { state: 'skipped', reason: 'not_active' };
 
   const cred = await loadSealedCredential(deps, row.id, options);
   if ('outcome' in cred) {
     return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
   }
+  const startDigest = credentialDigest(cred.sealed);
 
   const connection: PosChannelConnectionRecord = {
     id: row.id,
@@ -199,16 +221,24 @@ export async function runPosConnectionSync(
   } catch (error) {
     const mapped = mapErrorToTestState(error).state;
     const failureState: Exclude<PosTestState, 'works'> = mapped === 'works' ? 'unreachable' : mapped;
+    if (!(await credentialUnchanged(deps, row.id, startDigest, options))) {
+      return { state: 'skipped', reason: 'credential_changed' };
+    }
     await deps.runtime.execute(
       'kernel.pos.record_state',
       {
         connectionId: row.id,
+        expectedConnectedBy: row.connectedBy,
         lastTestState: failureState,
         lastTestedAt: (deps.connectorOptions?.now?.() ?? new Date()).toISOString(),
       },
       options,
     );
     return { state: failureState };
+  }
+
+  if (!(await credentialUnchanged(deps, row.id, startDigest, options))) {
+    return { state: 'skipped', reason: 'credential_changed' };
   }
 
   const validatedPreview = zPosReconciliationPreview.parse(syncResult.preview);
@@ -218,6 +248,7 @@ export async function runPosConnectionSync(
       'kernel.pos.record_state',
       {
         connectionId: row.id,
+        expectedConnectedBy: row.connectedBy,
         lastTestState: 'invalid_response',
         lastTestedAt: syncResult.sync.syncedAt,
       },
@@ -232,6 +263,7 @@ export async function runPosConnectionSync(
     'kernel.pos.record_state',
     {
       connectionId: row.id,
+      expectedConnectedBy: row.connectedBy,
       lastTestState: 'works',
       lastTestedAt: syncResult.sync.syncedAt,
       lastSyncedAt: syncResult.sync.syncedAt,

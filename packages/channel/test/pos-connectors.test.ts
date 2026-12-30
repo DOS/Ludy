@@ -478,6 +478,9 @@ describe('POS connectors runtime guardrails', () => {
     expect(
       (await matchById.testConnection({ platform: 'haravan', accessToken: 'tok', shopId: 'my-shop.myharavan.com' })).state,
     ).toBe('works');
+    expect(
+      (await matchById.testConnection({ platform: 'haravan', accessToken: 'tok', shopId: 'my-shop' })).state,
+    ).toBe('works');
 
     const mismatch = await matchById.testConnection({
       platform: 'haravan',

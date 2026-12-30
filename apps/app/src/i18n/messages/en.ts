@@ -5456,7 +5456,6 @@ export const en = {
       connection_attention_misa_owner_left: 'The member who connected {product} is no longer an owner or admin, so the connection stopped and Ludy can no longer push vouchers to it or check items in it. Connect it again in Settings > Connections.',
       connection_attention_pos_expired: 'The {product} read-only POS connection expired, so Ludy can no longer pull reconciliation previews from it. Connect it again in Settings > Connections.',
       connection_attention_pos_owner_left: 'The member who connected {product} is no longer an owner or admin, so the read-only POS connection stopped. Connect it again in Settings > Connections.',
-      connection_attention_pos_credentials_refused: '{product} refused the saved credentials, so Ludy can no longer pull reconciliation previews from it. Connect it again in Settings > Connections.',
       connection_attention_accountant_expired: 'A bank feed connection expired, so new transactions are no longer pulled. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
       connection_attention_accountant_credentials: 'A bank feed stopped because its connection details were refused. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
       connection_attention_accountant_clock: 'A bank feed stopped because the bank refused the time of the call. You can see its status in Settings > Connections; ask the owner or an admin to take care of it.',
@@ -5474,7 +5473,6 @@ export const en = {
       connection_attention_accountant_misa_owner_left: 'The member who connected {product} is no longer an owner or admin, so the connection stopped and Ludy can no longer push vouchers to it or check items in it. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
       connection_attention_accountant_pos_expired: 'The {product} read-only POS connection expired, so Ludy can no longer pull reconciliation previews from it. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
       connection_attention_accountant_pos_owner_left: 'The member who connected {product} is no longer an owner or admin, so the read-only POS connection stopped. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
-      connection_attention_accountant_pos_credentials_refused: '{product} refused the saved credentials, so Ludy can no longer pull reconciliation previews from it. You cannot connect it again yourself: ask the owner or an admin to connect it again in Settings > Connections.',
       portal_attention: 'Tax portal check for {period}: {summary}',
       portal_attention_sale: 'Tax portal sales check for {period}: {summary}',
       portal_attention_missing: '{count, plural, one {# invoice} other {# invoices}} not in {brand}',
@@ -32664,6 +32662,7 @@ export const en = {
       testingAction: 'Testing...',
       testQueuedNotice: 'Connection test queued. Status will update automatically in a moment.',
       syncPreviewQueuedNotice: 'One-month preview pull queued ({period}). Results will appear automatically when ready.',
+      syncStillRunningNotice: 'The preview pull is still running in the background. Refresh this page shortly to check results.',
       disconnectAction: 'Disconnect',
       disconnectConfirm: 'Disconnect this? Sealed credentials will be deleted.',
       disconnectYes: 'Confirm disconnect',
@@ -67229,6 +67228,7 @@ export const en = {
         request_test: 'Queue a read-only POS connection test',
         request_sync_preview: 'Queue a one-month read-only POS reconciliation preview pull',
         record_state: 'Record POS connection test and pull status',
+        preview_ref: 'Read POS reconciliation preview reference (whole-org scope only)',
       },
       external_mcp: {
         server: {

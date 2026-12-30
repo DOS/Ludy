@@ -2272,6 +2272,7 @@ export const posRecordState = defineCommand({
   name: 'kernel.pos.record_state',
   input: z.strictObject({
     connectionId: zId,
+    expectedConnectedBy: zId.optional(),
     lastTestState: zPosTestState.optional(),
     lastTestedAt: z.iso.datetime({ offset: true }).optional(),
     lastSyncedAt: z.iso.datetime({ offset: true }).optional(),
@@ -2289,13 +2290,16 @@ export const posRecordState = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'status', 'status_reason'])
+      .select(['id', 'status', 'status_reason', 'connected_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .where('provider', 'in', POS_PROVIDER_KEYS)
       .forUpdate()
       .executeTakeFirst();
     if (!row || row.status !== 'active') {
+      return { updated: false };
+    }
+    if (input.expectedConnectedBy && row.connected_by !== input.expectedConnectedBy) {
       return { updated: false };
     }
     const prev = decodePosStatusState(row.status, row.status_reason);
@@ -2314,6 +2318,41 @@ export const posRecordState = defineCommand({
       .where('id', '=', input.connectionId)
       .execute();
     return { updated: true };
+  },
+});
+
+// Returns preview blob digest only to callers whose legal-entity scope covers the entire org ('*' in ctx_le_scope()).
+// POS connections are org-wide (no legal_entity_id column), so entity-limited members cannot read org-wide revenue/draft lines.
+export const posPreviewRef = defineQuery({
+  name: 'kernel.pos.preview_ref',
+  input: z.strictObject({ connectionId: zId }),
+  access: ALL,
+  handler: async (ctx: QueryContext, input) => {
+    if (ctx.actor.type !== 'system') {
+      const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+      if (!scope[0]?.whole) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có phạm vi toàn tổ chức mới xem được bản xem trước đối chiếu POS');
+      }
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'status_reason', 'connected_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .where('status', '<>', 'revoked')
+      .executeTakeFirst();
+    if (!row) return null;
+    const state = decodePosStatusState(row.status, row.status_reason);
+    return {
+      id: row.id,
+      provider: row.provider as PosProviderKey,
+      externalAccountId: row.external_account_id,
+      displayName: row.display_name,
+      status: row.status as 'active' | 'expired' | 'revoked' | 'error',
+      connectedBy: row.connected_by,
+      previewSha256: state.previewSha256,
+    };
   },
 });
 
@@ -2344,11 +2383,10 @@ export const posConnectionsList = defineQuery({
         lastSyncedAt: state.lastSyncedAt,
         lastOrderCount: state.lastOrderCount,
         lastPeriodYm: state.lastPeriodYm,
-        previewSha256: state.previewSha256,
       };
     });
   },
 });
 
 export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail, posRequestTest, posRequestSyncPreview, posRecordState];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList, posPreviewRef];

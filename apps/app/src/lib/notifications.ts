@@ -140,7 +140,7 @@ export const misaConnectionProduct = (detail: Record<string, string>): (typeof M
 
 // Read-only POS connections (#13957): provider ids and closed expiry reasons for finance.connection_attention.
 export const POS_CONNECTION_PRODUCTS = { pos_kiotviet: 'KiotViet', pos_sapo: 'Sapo', pos_haravan: 'Haravan' } as const;
-export const POS_CONNECTION_REASONS = ['owner_left', 'credentials_refused', 'expired'] as const;
+export const POS_CONNECTION_REASONS = ['owner_left', 'expired'] as const;
 export type PosConnectionReason = (typeof POS_CONNECTION_REASONS)[number];
 export const posConnectionReason = (reason: string | undefined): PosConnectionReason =>
   (POS_CONNECTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as PosConnectionReason) : 'expired';

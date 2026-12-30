@@ -15577,10 +15577,11 @@ export function createRpcHandler(
         ),
         preview: os.marketplace.pos.preview.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
-            const rows = await runtime.query<
-              Array<{ id: string; previewSha256: string | null }>
-            >('kernel.pos.list', { connectionId: input.id }, { actor, orgId });
-            const row = rows.find((r) => r.id === input.id);
+            const row = await runtime.query<{ id: string; previewSha256: string | null } | null>(
+              'kernel.pos.preview_ref',
+              { connectionId: input.id },
+              { actor, orgId },
+            );
             if (!row || !row.previewSha256) return null;
             try {
               const bytes = await readVerified(

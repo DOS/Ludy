@@ -253,7 +253,6 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
         lastTestedAt: string | null;
         lastSyncedAt: string | null;
         lastOrderCount: number | null;
-        previewSha256: string | null;
       }>
     >('kernel.pos.list', { connectionId }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     expect(listed).toHaveLength(1);
@@ -261,7 +260,44 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     expect(listed[0]?.lastTestedAt).toBe('2026-12-30T08:00:00.000Z');
     expect(listed[0]?.lastSyncedAt).toBe('2026-12-30T08:00:00.000Z');
     expect(listed[0]?.lastOrderCount).toBe(1);
-    expect(listed[0]?.previewSha256).toBe(syncOutcome.previewSha256);
+
+    const previewRef = await rt.query<{ previewSha256: string | null } | null>(
+      'kernel.pos.preview_ref',
+      { connectionId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(previewRef?.previewSha256).toBe(syncOutcome.previewSha256);
+
+    // Legal-entity-limited member must be refused access to org-wide POS preview reference.
+    const limitedMember = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `limited-${randomUUID().slice(0, 8)}@pos.test`,
+      name: null,
+    });
+    const entityRow = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Branch LE', 'branch', $2) RETURNING id`,
+            [orgA.orgId, orgA.owner],
+          )
+        ).rows[0]!,
+    );
+    await admin(async (c) => {
+      await c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [
+        orgA.orgId,
+        limitedMember,
+        'member',
+      ]);
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA.orgId, limitedMember, entityRow.id, orgA.owner],
+      );
+    });
+    await expect(
+      rt.query('kernel.pos.preview_ref', { connectionId }, { actor: asUser(limitedMember), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // Content-addressed preview matches schema and asserts zero auto-posting / inventory writes.
     const rawPreview = await readVerified(
@@ -308,6 +344,30 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(after404[0]?.lastTestState).toBe('request_rejected');
+
+    // Mid-flight credential rotation must cause the stale test job to skip writing over the new connection.
+    const staleOutcome = await runPosConnectionTest(
+      {
+        runtime: worker,
+        broker,
+        store,
+        connectorOptions: {
+          fetchImpl: async () => {
+            await connectKiotViet(orgA.orgId, orgA.owner);
+            return jsonResponse({ error: 'unauthorized' }, 401);
+          },
+          now: () => new Date('2026-12-30T08:10:00.000Z'),
+        },
+      },
+      { orgId: orgA.orgId, connectionId },
+    );
+    expect(staleOutcome).toEqual({ state: 'skipped', reason: 'credential_changed' });
+    const afterReconnect = await rt.query<Array<{ lastTestState: string | null }>>(
+      'kernel.pos.list',
+      { connectionId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(afterReconnect[0]?.lastTestState).toBeNull();
   });
 
   it('expires POS connection when owner leaves and dispatches finance.connection_attention to remaining admin', async () => {

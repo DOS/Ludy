@@ -20,7 +20,7 @@
 //   Also an e-invoice provider connection that expired (#6557, slice 2): the provider refused its credential (`credentials_refused`) or the member who connected it left (`owner_left`); the same
 //   notice, with the e-invoice provider's id, opens the same page.
 //   Also a MISA AMIS or MISA ASP accounting connection that expired (#6694): the same notice with the provider id (`accounting_misa_amis`, `accounting_misa_asp`) and a closed reason word: `owner_left` (#6700), else the plain `expired`.
-//   Also a read-only POS connection (`pos_kiotviet`, `pos_sapo`, `pos_haravan`) that expired (#13957): the same notice with the provider id and a closed reason word (`owner_left`, `credentials_refused`, or `expired`).
+//   Also a read-only POS connection (`pos_kiotviet`, `pos_sapo`, `pos_haravan`) that expired (#13957): the same notice with the provider id and a closed reason word (`owner_left` or `expired`).
 //   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
 //   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
 //   pull before failed the same way 6 hours or more earlier, or there has been no good pull for 2 days). Same kind, same recipients, once per trouble and class: the key is the connection, its
@@ -50,8 +50,8 @@ const einvoiceExpiryReason = (reason: string | undefined): string => ((EINVOICE_
 // The closed reason words of a MISA accounting connection's expiry notice (#6700): its jobs mark it expired only with `owner_left` (the member who connected it is no longer an owner or admin); any other reason is the plain `expired`.
 const MISA_EXPIRY_REASONS = ['owner_left'] as const;
 const misaExpiryReason = (reason: string | undefined): string => ((MISA_EXPIRY_REASONS as readonly string[]).includes(reason ?? '') ? (reason as string) : 'expired');
-// The closed reason words of a read-only POS connection's expiry notice (#13957).
-const POS_EXPIRY_REASONS = ['owner_left', 'credentials_refused'] as const;
+// The closed reason words of a read-only POS connection's expiry notice (#13957): only `owner_left` auto-expires; 401/403 stays active with lastTestState `wrong_credentials`.
+const POS_EXPIRY_REASONS = ['owner_left'] as const;
 const posExpiryReason = (reason: string | undefined): string => ((POS_EXPIRY_REASONS as readonly string[]).includes(reason ?? '') ? (reason as string) : 'expired');
 const isPosChannelProvider = (provider: string): boolean => (POS_PROVIDER_KEYS as readonly string[]).includes(provider);
 // A channel provider id of an e-invoice adapter this build knows (`einvoice_misa`, `einvoice_sandbox`).
