@@ -49,7 +49,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { assertAutomationActor } from '@ludy/kernel';
+import { assertAutomationActor, decideApproval, withRecurringTemplateCoAuthors } from '@ludy/kernel';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, sum, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
@@ -81,6 +81,7 @@ import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { customsKeyReserved } from './customs.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { booksOn, lockBooks, regimeOf } from './books.ts';
 import { accountFor } from './domain/account-map.ts';
@@ -333,6 +334,7 @@ export async function buildVoucherProposal(
   extraChecks: readonly Check[] = [],
   options: { plainVoucher?: boolean } = {},
 ) {
+  if (input.description.includes('[CUSTOMS:')) throw customsKeyReserved();
   const bookCurrency = await orgBookCurrency(ctx);
   for (let i = 0; i < input.lines.length; i += 1) {
     const l = input.lines[i]!;
@@ -565,6 +567,41 @@ export const flowPrepareVoucher = defineCommand({
   },
 });
 
+// Defense-in-depth separation of duties for manual recurring expense draft proposals (#13776).
+// Scheduled flow proposals already include template editors directly in proposal.authors (system insert).
+// Manual user-context proposals cannot add other users to proposal.authors under proposal_status_guard,
+// so recordVoucherPayload delegates to the same shared withRecurringTemplateCoAuthors + decideApproval helper
+// used by kernel.inbox.get, notifications, and proposal reminders inside the approval transaction
+// (throwing FOUR_EYES_REQUIRED rolls back the approval cleanly).
+async function assertRecurringTemplateEditorSeparation(ctx: CommandContext): Promise<void> {
+  if (!ctx.proposalId || ctx.actor.type !== 'user') return;
+  const prop = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['command', 'status', 'eligible_approvers', 'authors', 'co_authors'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', ctx.proposalId)
+    .executeTakeFirst();
+  if (!prop || prop.command !== VOUCHER_COMMAND) return;
+
+  const effective = await withRecurringTemplateCoAuthors(ctx.trx, ctx.orgId, ctx.proposalId, {
+    ...prop,
+    // proposal_approve already moved status from 'pending' to 'approved' inside this transaction.
+    status: 'pending',
+  });
+  const actorId = ctx.actor.userId.toLowerCase();
+  if (!(effective.co_authors ?? []).some((id) => id.toLowerCase() === actorId)) return;
+
+  const decision = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, effective, { lock: false });
+  if (decision.reason === 'four_eyes') {
+    throw new DomainError(
+      'FOUR_EYES_REQUIRED',
+      403,
+      'Cần một người khác duyệt (bạn đã tạo hoặc chỉnh sửa mẫu chi phí định kỳ này)',
+      { rule: 'P10' },
+    );
+  }
+}
+
 // A stored voucher proposal checked again and posted: shared by finance.voucher.record, finance.payroll_payment.record, which names the pay run and what it pays on the voucher (`payroll`), and
 // finance.supplier_payment.settle.record, which names the supplier payment it settles (`supplierPaymentId`).
 export async function recordVoucherPayload(
@@ -574,6 +611,10 @@ export async function recordVoucherPayload(
   supplierPaymentId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  if (payload.description.includes('[CUSTOMS:')) throw customsKeyReserved();
+  if (!payroll && !supplierPaymentId) {
+    await assertRecurringTemplateEditorSeparation(ctx);
+  }
   const bookCurrency = await orgBookCurrency(ctx);
   for (let i = 0; i < payload.lines.length; i += 1) {
     const l = payload.lines[i]!;

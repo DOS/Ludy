@@ -35,6 +35,7 @@ import {
   type MailMessageBeginSendResult,
   type MailSyncApplyInput,
   type MailSyncImapStateView,
+  type MailSyncOutlookStateView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -663,6 +664,9 @@ async function applyParsedSyncBatch(args: {
   deletedProviderMessageIds: string[];
   deletedProviderUids: Array<{ providerFolderId: string; uid: number }>;
   flagUpdates: WebmailSyncBatchResult['flagUpdates'];
+  clearedDeltaFolderIds?: string[];
+  expectedSyncCursor?: string | null;
+  expectedLastSyncedAt?: string | null;
   nextCursor: string | null | undefined;
   refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
   maxRawBufferBytes: number;
@@ -679,6 +683,9 @@ async function applyParsedSyncBatch(args: {
     deletedProviderMessageIds,
     deletedProviderUids,
     flagUpdates,
+    clearedDeltaFolderIds,
+    expectedSyncCursor,
+    expectedLastSyncedAt,
     nextCursor,
     refreshedCredential,
     maxRawBufferBytes,
@@ -689,7 +696,10 @@ async function applyParsedSyncBatch(args: {
   let bufferedRawBytes = 0;
 
   const hasBulkTail =
-    deletedProviderMessageIds.length > 0 || deletedProviderUids.length > 0 || flagUpdates.length > 0;
+    deletedProviderMessageIds.length > 0 ||
+    deletedProviderUids.length > 0 ||
+    flagUpdates.length > 0 ||
+    (clearedDeltaFolderIds !== undefined && clearedDeltaFolderIds.length > 0);
 
   const selectFoldersForFlush = (isFirst: boolean, isLast: boolean): MailSyncApplyInput['folders'] => {
     if (isFirst && isLast) return singleFlushFolders ?? finalFolders ?? initialFolders;
@@ -758,6 +768,11 @@ async function applyParsedSyncBatch(args: {
           deletedProviderMessageIds: [],
           deletedProviderUids: [],
           flagUpdates: [],
+          ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
+          ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
+          ...(isFinalFlush && clearedDeltaFolderIds && clearedDeltaFolderIds.length > 0
+            ? { clearedDeltaFolderIds: clearedDeltaFolderIds.slice(0, 500) }
+            : {}),
           ...(isFinalFlush && nextCursor !== undefined ? { nextCursor } : {}),
           ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
         },
@@ -807,6 +822,11 @@ async function applyParsedSyncBatch(args: {
         deletedProviderMessageIds: delIdChunk,
         deletedProviderUids: delUidChunk,
         flagUpdates: flagChunk,
+        ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
+        ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
+        ...(isLast && clearedDeltaFolderIds && clearedDeltaFolderIds.length > 0
+          ? { clearedDeltaFolderIds: clearedDeltaFolderIds.slice(0, 500) }
+          : {}),
         ...(isLast && nextCursor !== undefined ? { nextCursor } : {}),
         ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
       },
@@ -1137,6 +1157,11 @@ async function syncSingleMailbox(
 
   let batch: WebmailSyncBatchResult;
   const folderApplyItems: MailSyncApplyInput['folders'] = [];
+  const outlookSingleFlushFolderApply: MailSyncApplyInput['folders'] = [];
+  const outlookFinalFolderApply: MailSyncApplyInput['folders'] = [];
+  const clearedDeltaFolderIds: string[] = [];
+  let expectedSyncCursor: string | null | undefined;
+  let expectedLastSyncedAt: string | null | undefined;
 
   try {
     if (ctx.provider === 'gmail') {
@@ -1155,17 +1180,48 @@ async function syncSingleMailbox(
       }
     } else if (ctx.provider === 'outlook') {
       if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return;
-      batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
+      const outlookState = await deps.runtime.query<MailSyncOutlookStateView>(
+        'mail.sync.outlook_state',
+        { mailboxId },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+      expectedSyncCursor = outlookState.syncCursor;
+      expectedLastSyncedAt = outlookState.lastSyncedAt;
+      const storedFolderDeltaLinks: Record<string, string> = {};
+      for (const f of outlookState.folders) {
+        if (f.deltaLink) storedFolderDeltaLinks[f.providerFolderId] = f.deltaLink;
+      }
+      batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, outlookState.syncCursor, {
         maxMessages: 50,
         maxRawBytes: maxRawBufferBytes,
+        folderDeltaLinks: storedFolderDeltaLinks,
       });
+      const discoveredIds = new Set<string>();
       for (const f of batch.folders ?? []) {
-        folderApplyItems.push({
+        discoveredIds.add(f.providerFolderId);
+        const baseItem = {
           providerFolderId: f.providerFolderId,
           name: f.name,
           kind: f.kind,
           sortOrder: f.sortOrder,
-        });
+        };
+        folderApplyItems.push(baseItem);
+        const deltaUpdate =
+          batch.folderDeltaLinks && Object.hasOwn(batch.folderDeltaLinks, f.providerFolderId)
+            ? batch.folderDeltaLinks[f.providerFolderId]
+            : undefined;
+        const withDelta = deltaUpdate !== undefined ? { ...baseItem, deltaLink: deltaUpdate } : baseItem;
+        outlookSingleFlushFolderApply.push(withDelta);
+        if (deltaUpdate !== undefined) {
+          outlookFinalFolderApply.push(withDelta);
+        }
+      }
+      if (batch.folderDeltaLinks) {
+        for (const [folderId, value] of Object.entries(batch.folderDeltaLinks)) {
+          if (value === null && !discoveredIds.has(folderId)) {
+            clearedDeltaFolderIds.push(folderId);
+          }
+        }
       }
     } else if (ctx.provider === 'sandbox') {
       batch = await deps.mailProviders.sandbox.syncIncremental(mailboxId, ctx.syncCursor);
@@ -1215,6 +1271,12 @@ async function syncSingleMailbox(
     mailboxEmail: ctx.emailAddress,
     rawUpserts: batch.upserts,
     initialFolders: folderApplyItems,
+    ...(ctx.provider === 'outlook'
+      ? { finalFolders: outlookFinalFolderApply, singleFlushFolders: outlookSingleFlushFolderApply }
+      : {}),
+    ...(clearedDeltaFolderIds.length > 0 ? { clearedDeltaFolderIds } : {}),
+    ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
+    ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
     deletedProviderMessageIds: batch.deletedProviderMessageIds,
     deletedProviderUids: batch.deletedProviderUids ?? [],
     flagUpdates: batch.flagUpdates,

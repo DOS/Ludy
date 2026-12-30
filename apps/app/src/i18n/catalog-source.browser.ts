@@ -6,6 +6,7 @@ import {
   mergeCatalogPart,
   type LocaleChunkId,
 } from './chunk-manifest.ts';
+import { resolveSubdomainInternalPathname } from '../lib/public-portal-url.ts';
 import type { Locale } from './locale.ts';
 import type { Messages as SourceMessages } from './messages/vi.ts';
 
@@ -137,7 +138,8 @@ export async function loadSourceChunks(locale: Locale, chunkIds: readonly Locale
 }
 
 export async function loadSourceCatalog(locale: Locale, pathname?: string): Promise<SourceMessages> {
-  const currentPath = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const rawPath = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const currentPath = resolveSubdomainInternalPathname(rawPath);
   for (const id of initialChunksForPath(currentPath)) activeChunks.add(id);
   // Re-check activeChunks after awaiting in case navigation requested additional chunks while a locale switch was in flight.
   while (true) {

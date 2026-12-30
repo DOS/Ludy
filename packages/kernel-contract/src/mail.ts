@@ -637,6 +637,7 @@ export const zMailSyncFolderItem = z.strictObject({
   imapUidvalidity: z.number().int().nullable().optional(),
   imapUidnext: z.number().int().nullable().optional(),
   imapHighestmodseq: z.string().max(64).nullable().optional(),
+  deltaLink: z.string().max(8192).nullable().optional(),
   uidvalidityReset: z.boolean().optional(),
 });
 
@@ -700,6 +701,9 @@ export const zMailSyncApplyInput = z.strictObject({
     .max(500)
     .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
+  clearedDeltaFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  expectedSyncCursor: z.string().max(65536).nullable().optional(),
+  expectedLastSyncedAt: z.iso.datetime().nullable().optional(),
   nextCursor: z.string().max(65536).nullable().optional(),
   mailboxStatus: z.enum(['active', 'needs_reauth']).optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
@@ -725,6 +729,23 @@ export const zMailSyncImapStateView = z.strictObject({
   ),
 });
 export type MailSyncImapStateView = z.infer<typeof zMailSyncImapStateView>;
+
+export const zMailSyncOutlookStateInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailSyncOutlookStateInput = z.infer<typeof zMailSyncOutlookStateInput>;
+
+export const zMailSyncOutlookStateView = z.strictObject({
+  syncCursor: z.string().max(65536).nullable(),
+  lastSyncedAt: z.iso.datetime().nullable(),
+  folders: z.array(
+    z.strictObject({
+      providerFolderId: z.string(),
+      deltaLink: z.string().max(8192),
+    }),
+  ),
+});
+export type MailSyncOutlookStateView = z.infer<typeof zMailSyncOutlookStateView>;
 
 // ============================================================================
 // Slice 4b (#13559): Vy AI wiring & 4 cross-app superpowers (Chat, Task, CRM, Finance)

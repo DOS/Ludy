@@ -413,11 +413,17 @@ describe('VyWorkspacePage', () => {
     expect(text).toContain('Vai trò của bạn chưa được bật quyền làm việc với Vy');
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-search"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sidebar-new-thread"]')?.disabled).toBe(true);
     expect(container.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')?.getAttribute('href')).toBe('/test-org/inbox');
     expect(container.querySelector('[data-testid="vy-sidebar-inbox-badge"]')?.textContent?.trim()).toBe('2');
-    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')?.getAttribute('href')).toBe('/test-org/agents');
-    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')?.getAttribute('href')).toBe('/test-org/ai-connections');
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-routines"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-channels"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-create-channel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-create-channel-empty"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-active-channel-chip"]')).toBeNull();
     expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
     expect(text).toContain('Task 1');
@@ -618,14 +624,25 @@ describe('VyWorkspacePage', () => {
     const streamCol = container.querySelector('[data-testid="coworker-chat-stream"]')!;
     expect(streamCol.getAttribute('class')).toContain('max-w-3xl');
 
-    // Left Vy Sidebar houses "+ New conversation", real shortcuts with live pending count, and threads.
+    // Left Vy Sidebar (Option B) houses top search + "+ New conversation", 2 daily shortcuts with no redundant heading, divider, and threads.
     const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
     expect(sidebar).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-search"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-testid="vy-sidebar-new-thread"]')).not.toBeNull();
+    const shortcutsNav = sidebar.querySelector('[data-testid="vy-sidebar-shortcuts"]')!;
+    expect(shortcutsNav.getAttribute('aria-label')).toBe('Lối tắt');
+    expect(shortcutsNav.querySelector('p')).toBeNull();
+    expect(shortcutsNav.textContent).not.toContain('Lối tắt');
     expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')?.getAttribute('href')).toBe('/test-org/inbox');
     expect(sidebar.querySelector('[data-testid="vy-sidebar-inbox-badge"]')?.textContent?.trim()).toBe('3');
-    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')?.getAttribute('href')).toBe('/test-org/agents');
-    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')?.getAttribute('href')).toBe('/test-org/ai-connections');
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-routines"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-channels"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel-empty"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-active-channel-chip"]')).toBeNull();
+    expect(sidebar.querySelector('hr')).not.toBeNull();
 
     const t1Btn = sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-1"]')!;
     const t2Btn = sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-2"]')!;
@@ -799,17 +816,38 @@ describe('VyWorkspacePage', () => {
     expect(mobileContainer.querySelector('[data-testid="vy-right-panel-expand"]')).toBeNull();
   });
 
-  it('hides the AI connections shortcut in VyLeftSidebar when mcpEnabled is false (#13277)', async () => {
-    state.mcpEnabled = false;
-    try {
-      const container = await mountPage('vi');
-      const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
-      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')).not.toBeNull();
-      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).not.toBeNull();
-      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
-    } finally {
-      state.mcpEnabled = true;
-    }
+  it('renders Option B simplified sidebar order with top search and only 2 daily shortcuts even when empty (#13950)', async () => {
+    state.mcpEnabled = true;
+    const container = await mountPage('vi');
+    const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
+    expect(sidebar).not.toBeNull();
+
+    // Order: collapse header -> search -> new thread -> shortcuts (inbox + routines only) -> divider -> recent threads.
+    const testIds = sidebar
+      .querySelectorAll('[data-testid]')
+      .map((el) => el.getAttribute('data-testid'));
+    const idxSearch = testIds.indexOf('vy-sidebar-search');
+    const idxNewThread = testIds.indexOf('vy-sidebar-new-thread');
+    const idxShortcuts = testIds.indexOf('vy-sidebar-shortcuts');
+    const idxInbox = testIds.indexOf('vy-sidebar-shortcut-inbox');
+    const idxRoutines = testIds.indexOf('vy-sidebar-shortcut-routines');
+    const idxRecent = testIds.indexOf('vy-sidebar-recent');
+    expect(idxSearch).toBeGreaterThanOrEqual(0);
+    expect(idxSearch).toBeLessThan(idxNewThread);
+    expect(idxNewThread).toBeLessThan(idxShortcuts);
+    expect(idxShortcuts).toBeLessThan(idxInbox);
+    expect(idxInbox).toBeLessThan(idxRoutines);
+    expect(idxRoutines).toBeLessThan(idxRecent);
+
+    const shortcutsNav = sidebar.querySelector('[data-testid="vy-sidebar-shortcuts"]')!;
+    expect(shortcutsNav.querySelector('p')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-channels"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-create-channel-empty"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-active-channel-chip"]')).toBeNull();
+    expect(sidebar.querySelector('hr')).not.toBeNull();
   });
 
   it('starts workspace composer as a slim 1-row pill, auto-grows with multiline input up to cap, and resets on send (#13266, #13277)', async () => {

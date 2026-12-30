@@ -22,6 +22,7 @@ import {
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
   YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   parseAccountingPartnerDirectory,
+  normalizePublicSubdomainBase,
   zAiPriceCurrency,
   zExtensionId,
   type AccountingPartnerDirectory,
@@ -145,6 +146,26 @@ const schema = z.object({
   PUBLIC_URL_ALIASES: optional.transform((v, ctx) => {
     try {
       return parsePublicUrlAliases(v);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) });
+      return z.NEVER;
+    }
+  }),
+  // Optional canonical DNS suffix for unified public org subdomains (#13922: for example ludy.vn, producing
+  // <orgSlug>.ludy.vn). Strict DNS suffix only (no scheme, leading/trailing dot, path, port, or wildcard).
+  // Unset by default so self-hosted docker compose up keeps /-/... paths with zero wildcard DNS dependency.
+  PUBLIC_SUBDOMAIN_BASE: optional.transform((v, ctx) => {
+    try {
+      return parsePublicSubdomainBase(v);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) });
+      return z.NEVER;
+    }
+  }),
+  // Optional comma-separated additional DNS suffixes serving the same public org portals (for example ludy.so).
+  PUBLIC_SUBDOMAIN_ALIASES: optional.transform((v, ctx) => {
+    try {
+      return parsePublicSubdomainAliases(v);
     } catch (error) {
       ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) });
       return z.NEVER;
@@ -1976,6 +1997,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
     }
   }
+  if (config.PUBLIC_SUBDOMAIN_ALIASES.length > 0 && config.PUBLIC_SUBDOMAIN_BASE === undefined) {
+    throw new Error('PUBLIC_SUBDOMAIN_ALIASES requires PUBLIC_SUBDOMAIN_BASE');
+  }
   // Temporary objects can exist in a shared database (PUBLIC keeps TEMPORARY), and only the pool's own reset after each
   // checkout (DISCARD TEMP) clears them, which a transaction-mode pooler would send to another backend.
   if (config.LUDY_SHARED_DATABASE === 'true' && config.AUTH_SESSION_CHECK === 'db') {
@@ -2600,6 +2624,48 @@ export function parseAppUrlAliases(value: string | undefined): readonly string[]
 // Wildcards, paths, queries, fragments, userinfo, trailing slashes or non-http(s) schemes fail boot.
 export function parsePublicUrlAliases(value: string | undefined): readonly string[] {
   return parseOriginAliases(value, 'PUBLIC_URL_ALIASES');
+}
+
+// PUBLIC_SUBDOMAIN_BASE: optional strict DNS suffix for unified public org subdomains (#13922).
+// Rejects schemes, leading/trailing dots, wildcards, ports, paths, queries, fragments, and whitespace.
+export function parsePublicSubdomainBase(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  const normalized = normalizePublicSubdomainBase(trimmed);
+  if (normalized === null) {
+    throw new Error(`PUBLIC_SUBDOMAIN_BASE entry "${trimmed}" must be a DNS suffix such as ludy.vn (no scheme, dot prefix/suffix, path, port, or wildcard)`);
+  }
+  return normalized;
+}
+
+// PUBLIC_SUBDOMAIN_ALIASES: optional comma-separated strict DNS suffixes (#13922).
+export function parsePublicSubdomainAliases(value: string | undefined): readonly string[] {
+  if (value === undefined) return [];
+  const bases: string[] = [];
+  for (const raw of value.split(',')) {
+    const entry = raw.trim();
+    if (entry === '') continue;
+    const normalized = normalizePublicSubdomainBase(entry);
+    if (normalized === null) {
+      throw new Error(`PUBLIC_SUBDOMAIN_ALIASES entry "${entry}" must be a DNS suffix such as ludy.so (no scheme, dot prefix/suffix, path, port, or wildcard)`);
+    }
+    if (!bases.includes(normalized)) bases.push(normalized);
+  }
+  if (bases.length > CORS_MAX_ORIGINS) throw new Error(`PUBLIC_SUBDOMAIN_ALIASES lists at most ${CORS_MAX_ORIGINS} suffixes`);
+  return bases;
+}
+
+// All recognized public org subdomain DNS suffixes: canonical PUBLIC_SUBDOMAIN_BASE first, then PUBLIC_SUBDOMAIN_ALIASES (#13922).
+export function publicSubdomainBases(
+  config: Pick<Config, 'PUBLIC_SUBDOMAIN_BASE' | 'PUBLIC_SUBDOMAIN_ALIASES'>,
+): readonly string[] {
+  if (config.PUBLIC_SUBDOMAIN_BASE === undefined) return [];
+  const bases: string[] = [config.PUBLIC_SUBDOMAIN_BASE];
+  for (const alias of config.PUBLIC_SUBDOMAIN_ALIASES) {
+    if (!bases.includes(alias)) bases.push(alias);
+  }
+  return bases;
 }
 
 // All recognized API origins: canonical PUBLIC_URL first, followed by explicitly configured PUBLIC_URL_ALIASES (#11196).

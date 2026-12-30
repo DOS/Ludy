@@ -54,6 +54,8 @@ const OUTLOOK_SKIPPED_SUBTREE_KINDS: ReadonlySet<WebmailFolderKind> = new Set(['
 const WELL_KNOWN_LOOKUP_CONCURRENCY = 3;
 
 const MAX_CURSOR_BYTES = 65_536;
+// Matches ludy_mail.folder folder_delta_link_ck so a single oversized link never fails mail.sync.apply.
+const MAX_FOLDER_DELTA_LINK_CHARS = 8_192;
 // The user's own folders take turns, so a mailbox with many of them never makes one pass too long.
 const MAX_CUSTOM_FOLDERS_PER_PASS = 10;
 // A folder with no saved link starts only while the cursor is under this, which leaves room for a page of pending items
@@ -466,14 +468,25 @@ export class LudyMailOutlookConnector {
   async syncIncremental(
     accessToken: string,
     cursor: string | null,
-    opts?: { maxMessages?: number; maxRawBytes?: number },
+    opts?: {
+      maxMessages?: number;
+      maxRawBytes?: number;
+      /**
+       * Per-folder delta links loaded from ludy_mail.folder.delta_link.
+       * When supplied, delta links are persisted per folder outside sync_cursor so mailboxes with
+       * many custom folders never hit the 64K cursor limit or evict folder sync state.
+       */
+      folderDeltaLinks?: Readonly<Record<string, string>>;
+    },
   ): Promise<WebmailSyncBatchResult> {
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
     const maxRawBytes =
       opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
         ? Math.floor(opts.maxRawBytes)
         : null;
+    const perFolderMode = opts?.folderDeltaLinks !== undefined;
     const { folders, skippedFolderIds, systemFoldersKnown } = await this.discoverFolders(accessToken);
+    const listedIds = new Set(folders.map((f) => f.providerFolderId));
 
     interface OutlookPendingItem {
       id: string;
@@ -488,7 +501,16 @@ export class LudyMailOutlookConnector {
       attempts?: number;
     }
 
-    let deltaByFolder: Record<string, string> = {};
+    const externalDeltaByFolder: Record<string, string> = {};
+    if (perFolderMode && opts?.folderDeltaLinks) {
+      for (const [id, link] of Object.entries(opts.folderDeltaLinks)) {
+        if (typeof link === 'string' && link.length > 0 && link.length <= MAX_FOLDER_DELTA_LINK_CHARS) {
+          externalDeltaByFolder[id] = link;
+        }
+      }
+    }
+
+    let legacyDeltaByFolder: Record<string, string> = {};
     let pendingItems: OutlookPendingItem[] = [];
     let customFolderOffset = 0;
     if (cursor) {
@@ -500,7 +522,15 @@ export class LudyMailOutlookConnector {
         };
         if (parsed && typeof parsed === 'object') {
           if (parsed.folderDeltaLinks && typeof parsed.folderDeltaLinks === 'object') {
-            deltaByFolder = { ...parsed.folderDeltaLinks };
+            for (const [id, link] of Object.entries(parsed.folderDeltaLinks)) {
+              if (
+                typeof link === 'string' &&
+                link.length > 0 &&
+                (!perFolderMode || link.length <= MAX_FOLDER_DELTA_LINK_CHARS)
+              ) {
+                legacyDeltaByFolder[id] = link;
+              }
+            }
           }
           if (Number.isSafeInteger(parsed.customFolderOffset) && (parsed.customFolderOffset as number) > 0) {
             customFolderOffset = parsed.customFolderOffset as number;
@@ -524,11 +554,16 @@ export class LudyMailOutlookConnector {
           }
         }
       } catch {
-        deltaByFolder = {};
+        legacyDeltaByFolder = {};
         pendingItems = [];
         customFolderOffset = 0;
       }
     }
+
+    const deltaByFolder: Record<string, string> = perFolderMode
+      ? { ...legacyDeltaByFolder, ...externalDeltaByFolder }
+      : { ...legacyDeltaByFolder };
+    const dirtyFolderLinks: Record<string, string | null> = {};
 
     const upserts: WebmailSyncedRawMessage[] = [];
     const deletedProviderMessageIds: string[] = [];
@@ -542,10 +577,55 @@ export class LudyMailOutlookConnector {
     let rawBytes = 0;
     let byteCapReached = false;
 
+    const recordFolderLink = (folderId: string, url: string): void => {
+      if (perFolderMode && url.length > MAX_FOLDER_DELTA_LINK_CHARS) {
+        console.warn('[mail-outlook] dropping oversized delta link (>8192 chars) for a folder');
+        delete nextDeltaByFolder[folderId];
+        dirtyFolderLinks[folderId] = null;
+        return;
+      }
+      nextDeltaByFolder[folderId] = url;
+      if (perFolderMode) {
+        if (externalDeltaByFolder[folderId] === url) {
+          delete dirtyFolderLinks[folderId];
+        } else {
+          dirtyFolderLinks[folderId] = url;
+        }
+      }
+    };
+    const clearFolderLink = (folderId: string): void => {
+      delete nextDeltaByFolder[folderId];
+      if (perFolderMode) dirtyFolderLinks[folderId] = null;
+    };
+    const buildPerFolderUpdates = (): Record<string, string | null> => {
+      const updates: Record<string, string | null> = {};
+      // Migrate any legacy sync_cursor links for listed, non-skipped folders into ludy_mail.folder.delta_link.
+      for (const id of Object.keys(legacyDeltaByFolder)) {
+        if (Object.hasOwn(externalDeltaByFolder, id)) continue;
+        if (!listedIds.has(id) || skippedFolderIds.has(id)) continue;
+        const val = Object.hasOwn(nextDeltaByFolder, id) ? nextDeltaByFolder[id] : undefined;
+        if (typeof val === 'string' && val.length > 0 && val.length <= MAX_FOLDER_DELTA_LINK_CHARS) {
+          updates[id] = val;
+        }
+      }
+      for (const [id, val] of Object.entries(dirtyFolderLinks)) {
+        if (val === null) {
+          if (Object.hasOwn(externalDeltaByFolder, id)) updates[id] = null;
+          else delete updates[id];
+        } else if (listedIds.has(id) && !skippedFolderIds.has(id) && val.length <= MAX_FOLDER_DELTA_LINK_CHARS) {
+          updates[id] = val;
+        }
+      }
+      for (const id of Object.keys(externalDeltaByFolder)) {
+        if (!listedIds.has(id) || skippedFolderIds.has(id)) updates[id] = null;
+      }
+      return updates;
+    };
+
     const buildCursor = (systemPending: OutlookPendingItem[]): string => {
       const pending = [...systemPending, ...userPendingItems];
       return JSON.stringify({
-        folderDeltaLinks: nextDeltaByFolder,
+        ...(perFolderMode ? {} : { folderDeltaLinks: nextDeltaByFolder }),
         ...(pending.length > 0 ? { pendingItems: pending } : {}),
         ...(customFolderOffset > 0 ? { customFolderOffset } : {}),
       });
@@ -601,6 +681,7 @@ export class LudyMailOutlookConnector {
         upserts,
         deletedProviderMessageIds,
         flagUpdates,
+        ...(perFolderMode ? { folderDeltaLinks: buildPerFolderUpdates() } : {}),
         nextCursor: serializeCursor(nextPendingItems),
       };
     }
@@ -702,14 +783,14 @@ export class LudyMailOutlookConnector {
         if (res.status === 410) {
           // Expired deltaLink -> reset and re-fetch from scratch.
           delete deltaByFolder[folder.providerFolderId];
-          delete nextDeltaByFolder[folder.providerFolderId];
+          clearFolderLink(folder.providerFolderId);
           url = firstUrl;
           continue;
         }
         if (isUserFolder && isPermanentRefusal(res.status)) {
           // One folder Microsoft will not read (deleted meanwhile, a search folder) must not stop the mailbox.
           console.warn(`[mail-outlook] skipping a user folder Microsoft Graph refused (HTTP ${res.status})`);
-          delete nextDeltaByFolder[folder.providerFolderId];
+          clearFolderLink(folder.providerFolderId);
           return;
         }
         if (res.status < 200 || res.status >= 300) {
@@ -796,14 +877,15 @@ export class LudyMailOutlookConnector {
         if (typeof res.data?.['@odata.deltaLink'] === 'string') {
           const deltaValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.deltaLink']);
           if (deltaValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
-            nextDeltaByFolder[folder.providerFolderId] = deltaValidated.toString();
+            recordFolderLink(folder.providerFolderId, deltaValidated.toString());
           }
         } else if (typeof res.data?.['@odata.nextLink'] === 'string') {
           const nextValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.nextLink']);
           if (nextValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
             // Save @odata.nextLink immediately so hitting the 5-page cap or byte/message cap resumes at the next page.
-            nextDeltaByFolder[folder.providerFolderId] = nextValidated.toString();
-            nextPageUrl = nextValidated.toString();
+            const nextStr = nextValidated.toString();
+            recordFolderLink(folder.providerFolderId, nextStr);
+            nextPageUrl = nextStr;
           }
         }
 
@@ -811,7 +893,7 @@ export class LudyMailOutlookConnector {
           if (buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES) {
             // No room to keep this page: read it again on the folder's next turn.
             userPendingItems = [];
-            nextDeltaByFolder[folder.providerFolderId] = validated.toString();
+            recordFolderLink(folder.providerFolderId, validated.toString());
             return;
           }
           if (!(await drainUserPending()) || userPendingItems.length > 0) return;
@@ -821,7 +903,7 @@ export class LudyMailOutlookConnector {
           // If cursor with pendingItems would overflow MAX_CURSOR_BYTES, retain current page URL and drop pendingItems.
           if (buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES) {
             nextPendingItems = [];
-            nextDeltaByFolder[folder.providerFolderId] = validated.toString();
+            recordFolderLink(folder.providerFolderId, validated.toString());
           }
           break;
         }
@@ -836,9 +918,8 @@ export class LudyMailOutlookConnector {
     }
 
     // Links of folders that are gone would fill the cursor.
-    const listedIds = new Set(folders.map((f) => f.providerFolderId));
     for (const id of Object.keys(nextDeltaByFolder)) {
-      if (!listedIds.has(id) || skippedFolderIds.has(id)) delete nextDeltaByFolder[id];
+      if (!listedIds.has(id) || skippedFolderIds.has(id)) clearFolderLink(id);
     }
 
     // Then the user's own folders, where Outlook rules file mail, each pass starting after the last one read.
@@ -853,7 +934,8 @@ export class LudyMailOutlookConnector {
       const index = (startOffset + i) % customFolders.length;
       const folder = customFolders[index]!;
       if (
-        !deltaByFolder[folder.providerFolderId] &&
+        !perFolderMode &&
+        !Object.hasOwn(deltaByFolder, folder.providerFolderId) &&
         buildCursor(nextPendingItems).length > MAX_CURSOR_BYTES_TO_START_FOLDER
       ) {
         noRoom += 1;
@@ -875,10 +957,12 @@ export class LudyMailOutlookConnector {
     }
     if (noRoom > 0) console.warn(`[mail-outlook] ${noRoom} user folders not read: the sync cursor is full`);
 
-    // Links can grow after a folder started. Dropping one only makes that folder start again; a full cursor would stop all.
-    for (const folder of [...customFolders].reverse()) {
-      if (buildCursor(nextPendingItems).length <= MAX_CURSOR_BYTES) break;
-      delete nextDeltaByFolder[folder.providerFolderId];
+    // Legacy cursor mode: links can grow after a folder started. Dropping one only makes that folder start again.
+    if (!perFolderMode) {
+      for (const folder of [...customFolders].reverse()) {
+        if (buildCursor(nextPendingItems).length <= MAX_CURSOR_BYTES) break;
+        delete nextDeltaByFolder[folder.providerFolderId];
+      }
     }
 
     const serializedCursor = serializeCursor(nextPendingItems);
@@ -887,6 +971,7 @@ export class LudyMailOutlookConnector {
       upserts,
       deletedProviderMessageIds,
       flagUpdates,
+      ...(perFolderMode ? { folderDeltaLinks: buildPerFolderUpdates() } : {}),
       nextCursor: serializedCursor.length <= 65536 ? serializedCursor : cursor,
     };
   }

@@ -6,7 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
 import type { VarianceMemoResult } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { enrichVarianceMemoWithAi, varianceMemoAi } from '../src/finance-close-intelligence-ai.ts';
+import {
+  VARIANCE_MEMO_AI_FAIL_KEEP_MS,
+  enrichVarianceMemoWithAi,
+  varianceMemoAi,
+} from '../src/finance-close-intelligence-ai.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_ID = '00000000-0000-4000-8000-000000000002';
@@ -129,5 +133,75 @@ describe('enrichVarianceMemoWithAi', () => {
     expect(out.aiState).toBe('used');
     expect(out.aiProse).not.toContain('Nguyen Van A');
     expect(draftProse).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches non-budget thrown AI errors for 5 min and retries after expiry without caching budget errors', async () => {
+    const memo = makeMemo();
+    let shouldFail = true;
+    const draftProse = vi.fn(async () => {
+      if (shouldFail) throw new Error('upstream timeout');
+      return { kind: 'prose' as const, prose: 'Phục hồi sau lỗi tạm thời.' };
+    });
+    const ai = varianceMemoAi({ draftProse }, new DraftBudget());
+
+    const first = await enrichVarianceMemoWithAi(ai, ORG_ID, USER_ID, memo, true, 'vi', () => 10_000);
+    expect(first.aiState).toBe('failed');
+    expect(first.aiFallback).toBe(true);
+    expect(draftProse).toHaveBeenCalledTimes(1);
+
+    // Within 5-minute TTL -> served from negative cache without re-invoking reader
+    const cached = await enrichVarianceMemoWithAi(
+      ai,
+      ORG_ID,
+      USER_ID,
+      memo,
+      true,
+      'vi',
+      () => 10_000 + VARIANCE_MEMO_AI_FAIL_KEEP_MS - 1,
+    );
+    expect(cached.aiState).toBe('failed');
+    expect(cached.aiFallback).toBe(true);
+    expect(draftProse).toHaveBeenCalledTimes(1);
+
+    // Kill-switch still bypasses cached failure
+    const stopped = await enrichVarianceMemoWithAi(
+      { ...ai, reader: null },
+      ORG_ID,
+      USER_ID,
+      memo,
+      true,
+      'vi',
+      () => 11_000,
+    );
+    expect(stopped.aiState).toBe('off');
+    expect(stopped.aiFallback).toBe(true);
+
+    // After 5-minute TTL -> retries reader and caches success
+    shouldFail = false;
+    const retried = await enrichVarianceMemoWithAi(
+      ai,
+      ORG_ID,
+      USER_ID,
+      memo,
+      true,
+      'vi',
+      () => 10_000 + VARIANCE_MEMO_AI_FAIL_KEEP_MS,
+    );
+    expect(retried.aiState).toBe('used');
+    expect(retried.aiFallback).toBe(false);
+    expect(retried.aiProse).toBe('Phục hồi sau lỗi tạm thời.');
+    expect(draftProse).toHaveBeenCalledTimes(2);
+
+    // Budget errors are NOT cached
+    const budgetDraft = vi
+      .fn<() => Promise<{ kind: 'prose'; prose: string }>>()
+      .mockRejectedValueOnce(new AiBudgetExhaustedError('org', null))
+      .mockResolvedValueOnce({ kind: 'prose', prose: 'Sau khi có ngân sách.' });
+    const budgetAi = varianceMemoAi({ draftProse: budgetDraft }, new DraftBudget());
+    const b1 = await enrichVarianceMemoWithAi(budgetAi, ORG_ID, USER_ID, memo, true, 'vi', () => 20_000);
+    expect(b1.aiState).toBe('budget');
+    const b2 = await enrichVarianceMemoWithAi(budgetAi, ORG_ID, USER_ID, memo, true, 'vi', () => 21_000);
+    expect(b2.aiState).toBe('used');
+    expect(budgetDraft).toHaveBeenCalledTimes(2);
   });
 });

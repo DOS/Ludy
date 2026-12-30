@@ -43,6 +43,7 @@ import {
   sanitizeHrMoneyInput,
   useHrCurrency,
 } from '../lib/hr-currency.ts';
+import { publicPortalUrl } from '../lib/public-portal-url.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { toast } from '../lib/toast.ts';
@@ -99,15 +100,28 @@ function triggerBase64Download(base64: string, filename: string, contentType: st
   window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
+export function publicCareersShareUrl(
+  orgSlug: string,
+  options?: { origin?: string; subdomainBase?: string | null },
+): string {
+  const slug = orgSlug.trim();
+  const origin = options?.origin ?? (typeof window !== 'undefined' ? (window.location?.origin ?? '') : '');
+  return publicPortalUrl({
+    origin,
+    orgSlug: slug,
+    portalPath: '/careers',
+    fallbackPath: `${CAREERS_PAGE_PREFIX}/${encodeURIComponent(slug)}`,
+    subdomainBase: options?.subdomainBase,
+  });
+}
+
 export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | undefined }) {
   const t = useTranslations('hrRecruiting.stage7f');
   const [copied, setCopied] = useState(false);
   const slug = (orgSlug ?? '').trim();
   if (!slug) return null;
 
-  const relativePath = `${CAREERS_PAGE_PREFIX}/${slug}`;
-  const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
-  const fullUrl = `${origin}${relativePath}`;
+  const fullUrl = publicCareersShareUrl(slug);
 
   const copyLink = async () => {
     try {
@@ -125,7 +139,7 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium text-muted-foreground">{t('publicLinkLabel')}</p>
         <a
-          href={relativePath}
+          href={fullUrl}
           target="_blank"
           rel="noreferrer"
           data-testid="hr-public-careers-link"

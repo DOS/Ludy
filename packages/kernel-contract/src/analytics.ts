@@ -93,6 +93,7 @@ export const zAnalyticsOverviewSeriesInput = z.strictObject({
   sourceId: zId.optional(),
   metricKey: z.string().trim().min(1).max(120).optional(),
   timeZone: zTimeZone.optional(),
+  includeKpis: z.boolean().optional(),
 });
 export type AnalyticsOverviewSeriesInput = z.infer<typeof zAnalyticsOverviewSeriesInput>;
 

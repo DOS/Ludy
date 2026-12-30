@@ -6,7 +6,7 @@
 // Zero separate coworker chat drawer (Vy-only conversational model, DESIGN.md section 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ANALYTICS_ALERT_DEFAULT_LIMIT,
@@ -56,12 +56,15 @@ import {
   deltaToneForMetric,
   formatMetricLabel,
   groupSeriesByMetric,
+  hasPositiveAmount,
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
   isUnacknowledgedOnlyAlertQueryKey,
   periodDeltaFromKpiDelta,
+  pickAuthoritativeAlertCount,
   previousPeriodRange,
+  pruneAcknowledgeErrors,
   rangeForWindow,
   readAnalyticsUrlState,
   resolveViewerTimeZone,
@@ -107,7 +110,6 @@ export function AnalyticsOverviewPanel({
   chartKind: controlledChartKind,
   onChartKindChange,
   onOpenSources,
-  alertsSlot,
 }: {
   data: AnalyticsOverviewSeriesView;
   previousData?: AnalyticsOverviewSeriesView | null | undefined;
@@ -122,7 +124,6 @@ export function AnalyticsOverviewPanel({
   chartKind?: AnalyticsChartKind | undefined;
   onChartKindChange?: ((kind: AnalyticsChartKind) => void) | undefined;
   onOpenSources: () => void;
-  alertsSlot?: ReactNode;
 }) {
   const t = useTranslations('analyticsPage');
   const f = useFormat();
@@ -430,7 +431,11 @@ export function AnalyticsOverviewPanel({
               ? [
                   data.marketing.blendedRoas !== null
                     ? t('kpi.marketingRoas', { roas: data.marketing.blendedRoas })
-                    : t('kpi.marketingNoRoas'),
+                    : !hasPositiveAmount(data.marketing.adSpend)
+                      ? t('kpi.marketingNoRoas')
+                      : !data.finance.available
+                        ? t('kpi.marketingRoasFinanceOff')
+                        : t('kpi.marketingRoasUnavailable'),
                   blendedRoasDelta && blendedRoasDelta.status !== 'unavailable'
                     ? t('kpi.blendedRoasDelta', {
                         delta: formatDeltaShortText(blendedRoasDelta, t, f.number),
@@ -484,8 +489,6 @@ export function AnalyticsOverviewPanel({
           }
         />
       </StatStrip>
-
-      {alertsSlot}
 
       <Card>
         <CardHeader className="flex flex-wrap items-start justify-between gap-3">
@@ -1139,6 +1142,7 @@ export function AnalyticsPage() {
         from: prevRange?.from ?? range.from,
         to: prevRange?.to ?? range.to,
         timeZone: viewerTimeZone,
+        includeKpis: false,
       },
     }),
     enabled: activeTab === 'overview' && prevRange !== null,
@@ -1153,6 +1157,13 @@ export function AnalyticsPage() {
     }),
     enabled: activeTab === 'overview',
   });
+
+  useEffect(() => {
+    if (!alertsQuery.isSuccess || alertsQuery.isFetching) return;
+    setAcknowledgeErrorsById((prev) =>
+      pruneAcknowledgeErrors(prev, alertsQuery.data.items, acknowledgingAlertIds),
+    );
+  }, [alertsQuery.isSuccess, alertsQuery.isFetching, alertsQuery.data, acknowledgingAlertIds]);
 
   const acknowledgeAlertMutation = useMutation({
     ...orpc.analytics.alert.acknowledge.mutationOptions(),
@@ -1224,35 +1235,62 @@ export function AnalyticsPage() {
       }
     },
     onSuccess: (updated) => {
-      // Patch cached overview.series unacknowledged count in place to avoid triggering expensive cross-app KPI refetches.
-      const listQueries = queryClient.getQueriesData<AnalyticsAlertListView>({
-        queryKey: orpc.analytics.alert.list.key(),
-      });
-      const cachedCount = listQueries.find(([, data]) => data !== undefined)?.[1]?.unacknowledgedCount;
-      if (cachedCount !== undefined && updated.acknowledgedAt !== null) {
-        queryClient.setQueriesData<AnalyticsOverviewSeriesView>(
-          { queryKey: orpc.analytics.overview.series.key() },
-          (old) =>
-            old
-              ? {
-                  ...old,
-                  alerts: {
-                    ...old.alerts,
-                    unacknowledgedCount: cachedCount,
-                  },
-                }
-              : old,
-        );
-      }
+      if (updated.acknowledgedAt === null) return;
+      // Refresh the acknowledged alert row in cache; unacknowledgedCount reconciles only after the server refetch below.
+      queryClient.setQueriesData<AnalyticsAlertListView>(
+        { queryKey: orpc.analytics.alert.list.key() },
+        (old) =>
+          old
+            ? {
+                ...old,
+                items: old.items.map((item) => (item.id === updated.id ? updated : item)),
+              }
+            : old,
+      );
     },
-    onSettled: (_data, _err, variables) => {
+    onSettled: (_data, err, variables) => {
       setAcknowledgingAlertIds((prev) => {
         if (!prev.has(variables.alertId)) return prev;
         const next = new Set(prev);
         next.delete(variables.alertId);
         return next;
       });
-      void queryClient.invalidateQueries({ queryKey: orpc.analytics.alert.list.key() });
+      const alertListKey = orpc.analytics.alert.list.key();
+      void queryClient
+        .invalidateQueries({ queryKey: alertListKey })
+        .then(() => {
+          if (err) return;
+          const entries = queryClient
+            .getQueriesData<AnalyticsAlertListView>({ queryKey: alertListKey })
+            .map(([queryKey, data]) => {
+              const state = queryClient.getQueryState(queryKey);
+              return {
+                data,
+                isFresh:
+                  state !== undefined &&
+                  state.status === 'success' &&
+                  !state.isInvalidated &&
+                  state.fetchStatus === 'idle' &&
+                  state.error === null,
+              };
+            });
+          const authoritativeCount = pickAuthoritativeAlertCount(entries);
+          if (authoritativeCount === null) return;
+          queryClient.setQueriesData<AnalyticsOverviewSeriesView>(
+            { queryKey: orpc.analytics.overview.series.key() },
+            (old) => {
+              if (!old || old.alerts.unacknowledgedCount === authoritativeCount) return old;
+              return {
+                ...old,
+                alerts: {
+                  ...old.alerts,
+                  unacknowledgedCount: authoritativeCount,
+                },
+              };
+            },
+          );
+        })
+        .catch(() => undefined);
     },
   });
 
@@ -1290,6 +1328,34 @@ export function AnalyticsPage() {
     setCustomRange({ from, to });
   }
 
+  function handleAlertFilterChange(nextFilter: AnalyticsAlertFilter) {
+    setAlertFilter(nextFilter);
+    setAcknowledgeErrorsById((prev) => (prev.size === 0 ? prev : new Map()));
+  }
+
+  const effectiveUnacknowledgedCount =
+    alertsQuery.data?.unacknowledgedCount ??
+    seriesQuery.data?.alerts.unacknowledgedCount ??
+    0;
+
+  const allAlertsCached = queryClient
+    .getQueriesData<AnalyticsAlertListView>({ queryKey: orpc.analytics.alert.list.key() })
+    .find(([key, data]) => data !== undefined && !isUnacknowledgedOnlyAlertQueryKey(key))?.[1];
+
+  const hasAnyAlerts =
+    effectiveUnacknowledgedCount > 0
+      ? true
+      : allAlertsCached !== undefined
+        ? allAlertsCached.items.length > 0
+        : alertFilter === 'all' && alertsQuery.isSuccess
+          ? alertsQuery.data.items.length > 0
+          : undefined;
+
+  const failedAcknowledgeIds = useMemo(
+    () => (acknowledgeErrorsById.size > 0 ? new Set(acknowledgeErrorsById.keys()) : undefined),
+    [acknowledgeErrorsById],
+  );
+
   return (
     <PageCanvas variant="wide">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
@@ -1302,7 +1368,7 @@ export function AnalyticsPage() {
           <TabsTrigger value="saved_views">{t('tabs.savedViews')}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="overview" className="mt-4">
+        <TabsContent value="overview" className="mt-4 space-y-6">
           {seriesQuery.isPending ? (
             <div className="space-y-4" aria-busy="true" aria-label={t('loading')}>
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -1335,36 +1401,37 @@ export function AnalyticsPage() {
               chartKind={chartKind}
               onChartKindChange={setChartKind}
               onOpenSources={() => setActiveTab('sources')}
-              alertsSlot={
-                <AnalyticsAlertsSection
-                  items={alertsQuery.data?.items ?? []}
-                  unacknowledgedCount={
-                    alertsQuery.data?.unacknowledgedCount ??
-                    seriesQuery.data.alerts.unacknowledgedCount
-                  }
-                  filter={alertFilter}
-                  onFilterChange={setAlertFilter}
-                  canAcknowledge={canAcknowledgeAlerts}
-                  showReadOnlyHint={role !== undefined && !canAcknowledgeAlerts}
-                  onAcknowledge={(alertId) => {
-                    acknowledgeAlertMutation.mutate({
-                      alertId,
-                      idempotencyKey: crypto.randomUUID(),
-                    });
-                  }}
-                  acknowledgingIds={acknowledgingAlertIds}
-                  isPending={alertsQuery.isPending}
-                  error={alertsQuery.isError ? errorMessage(alertsQuery.error) : null}
-                  acknowledgeError={
-                    acknowledgeErrorsById.size > 0
-                      ? [...acknowledgeErrorsById.values()].join(' · ')
-                      : null
-                  }
-                  onRetry={() => void alertsQuery.refetch()}
-                />
-              }
             />
           )}
+
+          <AnalyticsAlertsSection
+            items={alertsQuery.data?.items ?? []}
+            unacknowledgedCount={effectiveUnacknowledgedCount}
+            hasAnyAlerts={hasAnyAlerts}
+            filter={alertFilter}
+            onFilterChange={handleAlertFilterChange}
+            canAcknowledge={canAcknowledgeAlerts}
+            showReadOnlyHint={role !== undefined && !canAcknowledgeAlerts}
+            onAcknowledge={(alertId) => {
+              acknowledgeAlertMutation.mutate({
+                alertId,
+                idempotencyKey: crypto.randomUUID(),
+              });
+            }}
+            acknowledgingIds={acknowledgingAlertIds}
+            isPending={alertsQuery.isPending}
+            error={alertsQuery.isError ? errorMessage(alertsQuery.error) : null}
+            acknowledgeError={
+              acknowledgeErrorsById.size > 0
+                ? [...acknowledgeErrorsById.values()].join(' · ')
+                : null
+            }
+            failedAcknowledgeIds={failedAcknowledgeIds}
+            onDismissAcknowledgeError={() =>
+              setAcknowledgeErrorsById((prev) => (prev.size === 0 ? prev : new Map()))
+            }
+            onRetry={() => void alertsQuery.refetch()}
+          />
         </TabsContent>
 
         <TabsContent value="funnels" className="mt-4">

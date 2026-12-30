@@ -16,7 +16,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
-import { resetAppRailB1Preset, resetAppRailHidden, resetAppRailOrder, setAppRailHidden } from '../src/lib/app-rail-prefs.ts';
+import { readAppRailHidden, resetAppRailB1Preset, resetAppRailHidden, resetAppRailOrder, setAppRailHidden } from '../src/lib/app-rail-prefs.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
 import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
 
@@ -37,12 +37,12 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
         if (prop === 'key') return () => path;
         if (prop === 'mutationOptions') {
-          return (opts?: { onSettled?: () => void }) => ({
+          return (opts?: object) => ({
+            ...opts,
             mutationFn: async (vars: unknown) => {
-              state.setAppMutate(vars);
+              await state.setAppMutate(vars);
               return {};
             },
-            onSettled: opts?.onSettled,
           });
         }
         return node([...path, prop]);
@@ -491,6 +491,85 @@ describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', (
       setAppRailHidden('acme', ['marketing', 'hr', 'sign', 'analytics']);
     });
     expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('pins an app onto the rail when its switch turns it on, and not for a sub-module or a refused change (#13914)', async () => {
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+    seedQueries({
+      role: 'owner',
+      canChange: true,
+      orgApps: ALL_ORG_APPS.map((row) => (row.id === 'sign' ? { ...row, enabled: false, effective: false } : row)),
+    });
+    const preset = ['crm', 'marketing', 'hr', 'sign', 'analytics'] as const;
+    setAppRailHidden('acme', preset);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+              <AppsPage />
+            </AppRailPinProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const click = async (el: FakeDomNode | null | undefined) => {
+      expect(el).toBeTruthy();
+      await act(async () => {
+        el!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        // The mutation and the list's refetch settle over several timer ticks.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const flip = (moduleId: string) =>
+      click(body.querySelector(`[data-testid="apps-hub-org-toggle-${moduleId}"]`)?.querySelector('[role="switch"]'));
+
+    await click(body.querySelector('[data-testid="apps-hub-manage-trigger"]'));
+    // Opening the drawer changes nothing for an org that has not touched it.
+    expect(readAppRailHidden('acme')).toEqual([...preset]);
+
+    // A sub-module of Marketing, which already runs through social: the unpinned parent stays unpinned.
+    await flip('ads');
+    expect(state.setAppMutate).toHaveBeenLastCalledWith({ module: 'ads', enabled: true });
+    expect(readAppRailHidden('acme')).toEqual([...preset]);
+
+    // The server refuses: the app is still off, so it is not pinned.
+    state.setAppMutate.mockRejectedValueOnce(new Error('refused'));
+    await flip('sign');
+    expect(state.setAppMutate).toHaveBeenLastCalledWith({ module: 'sign', enabled: true });
+    expect(readAppRailHidden('acme')).toEqual([...preset]);
+
+    // HR goes from off to on: pinned at once and announced.
+    await flip('hr');
+    expect(state.setAppMutate).toHaveBeenLastCalledWith({ module: 'hr', enabled: true });
+    expect(readAppRailHidden('acme')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
+    expect(body.querySelector('[data-testid="apps-hub-announcement"]')?.textContent).not.toBe('');
+
+    // The shell learns HR runs, the user unpins it, and turning another app on does not bring it back.
+    await act(async () => {
+      setOrgModules([...state.modules, 'hr']);
+    });
+    await click(body.querySelector('[data-testid="apps-hub-pin-hr"]'));
+    expect(readAppRailHidden('acme')).toContain('hr');
+    await flip('sign');
+    expect(readAppRailHidden('acme')).toContain('hr');
+    expect(readAppRailHidden('acme')).not.toContain('sign');
   });
 
   it('exposes Mail and Calendar as standalone app tiles (no duplicate quick-pin pills) (#13691)', () => {

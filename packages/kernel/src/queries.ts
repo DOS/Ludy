@@ -63,6 +63,7 @@ import {
 import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageExtraFieldsOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
+import { withRecurringTemplateCoAuthors } from './recurring-template-editors.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
 import { userAvatarQueries } from './user-avatar.ts';
@@ -851,9 +852,10 @@ export const inboxGet = defineQuery({
       voucherId?: string;
       code?: unknown;
     } | null;
-    // The same decision kernel.proposal.approve makes (without its locks), so the Inbox shows Approve only
-    // to users the server will accept.
-    const approval = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, row, { lock: false });
+    // The same decision kernel.proposal.approve (and finance.voucher.record for recurring template editors) makes
+    // (without its locks), so the Inbox shows Approve only to users the server will accept.
+    const effectiveRow = await withRecurringTemplateCoAuthors(ctx.trx, ctx.orgId, row.id, row);
+    const approval = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, effectiveRow, { lock: false });
     const editor = ctx.actor.type === 'user' && ctx.role !== null && EDITOR_ROLES.includes(ctx.role);
     // The file's newest extraction run, and the run this revision was read from (issue #40). While a re-extraction
     // is in flight, approve, edit and reject are refused (EXTRACTION_PENDING), so they are not offered.
@@ -1279,7 +1281,7 @@ export const inboxGet = defineQuery({
       voided,
       canApprove: approval.reason === 'ok' && !reading,
       approveReason: approval.reason,
-      coAuthor: ctx.actor.type === 'user' && (row.co_authors ?? []).includes(ctx.actor.userId),
+      coAuthor: ctx.actor.type === 'user' && (effectiveRow.co_authors ?? []).includes(ctx.actor.userId),
       // The same checks kernel.proposal.edit makes before it edits (NOT_EDITABLE otherwise).
       canEdit: canChange && proposalEditable(ctx, row),
       canReject: canChange,

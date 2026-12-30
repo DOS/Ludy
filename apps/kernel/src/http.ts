@@ -106,6 +106,8 @@ import {
   type ConversationAttachmentType,
   type ExportTemplateBuiltinId,
   HELP_CENTER_PUBLIC_PREFIX,
+  ROADMAP_DEFAULT_BOARD_SENTINEL,
+  ROADMAP_PAGE_PREFIX,
   WEB_CHAT_TOKEN_HEADER,
   WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
@@ -559,6 +561,7 @@ import {
   ROADMAP_PUBLIC_VOTES_PER_MINUTE,
   deriveRoadmapClaimKey,
   matchPublicRoadmapPagePath,
+  resolveDefaultPublicRoadmapBoard,
   resolveRoadmapEmbedFrameAncestors,
   runPublicRoadmapOtpRequest,
   runPublicRoadmapOtpVerify,
@@ -2303,7 +2306,11 @@ export function createHttpApp(deps: HttpDeps) {
   // Runs outside secureHeaders so the outer pass preserves headers after secureHeaders runs without registering an ALL route on GET-only endpoints.
   app.use('*', async (c, next) => {
     await next();
-    if (c.req.path === SIGN_PAGE_PATH || c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`)) {
+    if (
+      c.req.path === SIGN_PAGE_PATH ||
+      c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`) ||
+      c.req.path.startsWith(`${ROADMAP_PAGE_PREFIX}/`)
+    ) {
       const csp = c.res.headers.get('content-security-policy') ?? '';
       if (csp.includes('frame-ancestors https://')) {
         c.res.headers.delete('x-frame-options');
@@ -6993,6 +7000,14 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const orgSlug = c.req.param('orgSlug');
         const boardSlug = c.req.param('boardSlug');
+        if (boardSlug === ROADMAP_DEFAULT_BOARD_SENTINEL) {
+          const defaultBoard = await resolveDefaultPublicRoadmapBoard(runtime, roadmapBilling, orgSlug);
+          if (!defaultBoard) return roadmapOpaqueNotFound(c);
+          const caller = await resolveRoadmapCaller(c, orgSlug, defaultBoard.boardSlug);
+          const res = await runPublicRoadmapView(runtime, roadmapBilling, orgSlug, defaultBoard.boardSlug, caller);
+          if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
+          return c.json(res.view);
+        }
         const caller = await resolveRoadmapCaller(c, orgSlug, boardSlug);
         const res = await runPublicRoadmapView(runtime, roadmapBilling, orgSlug, boardSlug, caller);
         if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
@@ -16384,6 +16399,27 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === '/-/review' ||
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
+      if (roadmapRoute && roadmapRoute.boardSlug === ROADMAP_DEFAULT_BOARD_SENTINEL) {
+        const defaultBoard = runtime.installed('projects')
+          ? await resolveDefaultPublicRoadmapBoard(runtime, roadmapBilling, roadmapRoute.orgSlug)
+          : null;
+        const wantsEmbed = c.req.query('embed') === '1';
+        const frameAncestors = wantsEmbed && defaultBoard && defaultBoard.origins.length > 0 ? defaultBoard.origins : null;
+        const redirectCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
+        c.header('content-security-policy', redirectCsp);
+        c.header('referrer-policy', 'no-referrer');
+        c.header('cache-control', 'no-store');
+        c.header('x-content-type-options', 'nosniff');
+        if (!defaultBoard) {
+          c.header('x-robots-tag', 'noindex, nofollow');
+          return c.text('Not Found', 404);
+        }
+        const search = new URL(c.req.url).search;
+        return c.redirect(
+          `${ROADMAP_PAGE_PREFIX}/${encodeURIComponent(roadmapRoute.orgSlug)}/${encodeURIComponent(defaultBoard.boardSlug)}${search}`,
+          302,
+        );
+      }
       const helpCenterRoute = matchPublicHelpCenterPagePath(c.req.path);
       let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage ? signCsp : csp;
       if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {

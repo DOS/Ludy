@@ -5311,6 +5311,7 @@ export interface FinanceRecurringExpenseGenerationTable {
   proposal_id: ColumnType<string, string, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  template_editor_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_finance.recurring_expense_template */
@@ -5332,6 +5333,7 @@ export interface FinanceRecurringExpenseTemplateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   cost_object_kind: string | null;
   cost_object_code: string | null;
+  editor_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_finance.recurring_invoice_generation */
@@ -9842,6 +9844,7 @@ export interface MailFolderTable {
   sort_order: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  delta_link: string | null;
 }
 
 /** ludy_mail.hosted_domain */
