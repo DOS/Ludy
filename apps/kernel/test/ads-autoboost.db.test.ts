@@ -118,6 +118,11 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
   const launchesOf = (o: Org) => rows<{ id: string; state: string; amount: string; daily_budget: string; start_on: string; end_on: string; proposal_id: string; autoboost_rule_id: string | null; stop_reason: string | null }>(
     "SELECT id, state, amount::text, daily_budget::text, start_on::text, end_on::text, proposal_id, autoboost_rule_id, stop_reason FROM ludy_ads.ad_launch WHERE org_id = $1 ORDER BY id", [o.orgId]);
   const tomorrow = () => addDays(todayIn('Asia/Ho_Chi_Minh', new Date()), 1);
+  // What a flight from tomorrow commits in the current month, which the state reports: less than the whole flight, or nothing, at a month's end.
+  const committedNow = (days: number, daily: number) => {
+    const month = todayIn('Asia/Ho_Chi_Minh', new Date()).slice(0, 7);
+    return daily * Array.from({ length: days }, (_, i) => addDays(tomorrow(), i)).filter((d) => d.startsWith(month)).length;
+  };
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -215,7 +220,7 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // The state says what the rule holds: a launch of three days, the days of this month counted in this month.
     const [view] = await stateOf(o, o.owner);
     expect(view?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'launched', amount: '300000' })]);
-    expect(Number(view?.committedThisMonth)).toBeGreaterThan(0);
+    expect(Number(view?.committedThisMonth)).toBe(committedNow(3, 100_000));
     expect(Number(view?.committedThisMonth) + Number(view?.roomThisMonth)).toBe(1_000_000);
   });
 
@@ -235,7 +240,8 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const [row] = await rows<{ outcome: string; launch_id: string | null }>('SELECT outcome, launch_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, c]);
     expect(row).toEqual({ outcome: 'needs_approval', launch_id: null });
     const [view] = await stateOf(o, o.owner);
-    expect(view).toMatchObject({ committedThisMonth: '200000', roomThisMonth: '0' });
+    const held = 2 * committedNow(1, 100_000);
+    expect(view).toMatchObject({ committedThisMonth: String(held), roomThisMonth: String(200_000 - held) });
     // The waiting draft is a draft like any other: a person submits it for approval the normal way.
     const submitted = await rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId: (await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, c]))[0]?.id } }, { actor: asMfa(o.owner), orgId: o.orgId });
     expect(submitted.proposalId).toBeTruthy();

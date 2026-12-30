@@ -505,6 +505,8 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(msgFallback.body).toContain(NAME_CANARY);
 
     const campFallback = await suggestLifecycleBirthdayCampaignForOrg(rt, aiOff, orgA.orgId, asUser(orgA.owner), {
+      // The birthdays are tomorrow's, which on a month's last day is in the next month, not the default one.
+      month: upcoming.month,
       channel: 'email',
       locale: 'vi',
     });
