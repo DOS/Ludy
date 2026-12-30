@@ -84,18 +84,20 @@ suite('invariant: Wave 42-5 hr.journey.overdue snapshot & PDPL isolation (#14048
     const adminUrl = base.toString();
 
     await migrate({ adminUrl, dir: MIGRATIONS });
-    adminPool = createRawPool(adminUrl, 4);
-    ids = await resolveDbIdentifiers(adminPool);
-    await setActiveRolePasswords(adminUrl, ids, 'inv-pw');
+    ids = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' }, ids);
 
-    const login = (user: string) => {
-      const url = new URL(adminUrl);
-      url.username = user;
-      url.password = 'inv-pw';
-      return url.toString();
-    };
-    appPool = createDbPool(login(ids.appRole), 4);
-    workerPool = createDbPool(login(ids.workerRole), 4);
+    const appUrl = new URL(adminUrl);
+    appUrl.username = ids.roleName('ludy_app');
+    appUrl.password = 'inv-app-pw';
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = ids.roleName('ludy_worker');
+    workerUrl.password = 'inv-worker-pw';
+
+    adminPool = createRawPool({ connectionString: adminUrl, max: 4 });
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 });
     const appDb = createDb(appPool);
     const workerDb = createDb(workerPool);
     const commands = [...kernelCommands, ...hrCommands];
