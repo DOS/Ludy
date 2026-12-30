@@ -42,6 +42,25 @@ import { imageSize } from './media-probe.ts';
 
 const MESSENGER_ATTACHMENT_BODY_LIMIT = MESSENGER_DOC_MAX_BYTES + 128 * 1024;
 const MESSENGER_ATTACHMENT_CSP = "default-src 'none'; sandbox";
+const MAX_INLINE_IMAGE_DIMENSION = 16_384;
+const MAX_INLINE_IMAGE_PIXELS = 40_000_000;
+
+function probeGifSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength < 10) return null;
+  const sig = String.fromCharCode(
+    bytes[0] ?? 0,
+    bytes[1] ?? 0,
+    bytes[2] ?? 0,
+    bytes[3] ?? 0,
+    bytes[4] ?? 0,
+    bytes[5] ?? 0,
+  );
+  if (sig !== 'GIF87a' && sig !== 'GIF89a') return null;
+  const width = (bytes[6] ?? 0) | ((bytes[7] ?? 0) << 8);
+  const height = (bytes[8] ?? 0) | ((bytes[9] ?? 0) << 8);
+  if (width < 1 || height < 1) return null;
+  return { width, height };
+}
 
 const ALLOWED_SET: ReadonlySet<string> = new Set(MESSENGER_ALLOWED_ATTACHMENT_TYPES);
 const INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
@@ -147,46 +166,48 @@ export function mountMessengerAttachmentRoutes(
     problem,
   } = deps;
 
-  app.post(
-    '/api/messenger/channels/:channelId/attachments',
-    bodyLimit({
-      maxSize: MESSENGER_ATTACHMENT_BODY_LIMIT,
-      onError: (c) =>
-        problem(
-          c,
-          new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp đính kèm vượt quá dung lượng cho phép (20 MB)'),
-        ),
-    }),
-    async (c) => {
-      let release: (() => void) | null = null;
-      try {
-        const user = c.get('user');
-        if (user.extension) {
-          throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
-            rule: 'extension_scope',
-          });
-        }
-        assertUploadOrigin(c);
-        if (!runtime.installed('messenger')) {
-          throw new DomainError('NOT_FOUND', 404, 'Mô-đun Tin nhắn chưa được bật');
-        }
-        const parsedChannelId = zId.safeParse(c.req.param('channelId'));
-        if (!parsedChannelId.success) {
-          throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh');
-        }
-        const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
-        const channelId = parsedChannelId.data.toLowerCase();
+  const uploadBodyLimit = bodyLimit({
+    maxSize: MESSENGER_ATTACHMENT_BODY_LIMIT,
+    onError: (c) =>
+      problem(
+        c,
+        new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp đính kèm vượt quá dung lượng cho phép (20 MB)'),
+      ),
+  });
 
-        // Authorize channel membership, participant role, and unarchived state BEFORE reading upload bytes.
-        await runtime.query<{ channelId: string }>(
-          'messenger.attachment.upload_check',
-          { channelId },
-          { actor: actorOf(user), orgId },
-        );
+  app.post('/api/messenger/channels/:channelId/attachments', async (c) => {
+    let release: (() => void) | null = null;
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+          rule: 'extension_scope',
+        });
+      }
+      assertUploadOrigin(c);
+      if (!runtime.installed('messenger')) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Tin nhắn chưa được bật');
+      }
+      const parsedChannelId = zId.safeParse(c.req.param('channelId'));
+      if (!parsedChannelId.success) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh');
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const channelId = parsedChannelId.data.toLowerCase();
 
-        release = directUploads.tryAcquire(user.userId);
-        if (!release) throw busy(c);
+      // Authorize channel membership, participant role, and unarchived state AND reserve an upload slot
+      // BEFORE bodyLimit buffers any request bytes (matching /api/upload).
+      await runtime.query<{ channelId: string }>(
+        'messenger.attachment.upload_check',
+        { channelId },
+        { actor: actorOf(user), orgId },
+      );
 
+      release = directUploads.tryAcquire(user.userId);
+      if (!release) throw busy(c);
+
+      let response: Response | undefined;
+      const limitRes = await uploadBodyLimit(c, async () => {
         const { bytes: rawBytes, rawName, declaredType } = await readAttachmentUploadRequest(
           c.req.raw,
           MESSENGER_DOC_MAX_BYTES,
@@ -241,8 +262,29 @@ export function mountMessengerAttachmentRoutes(
           );
         }
 
+        const dims = isImage
+          ? contentType === 'image/gif'
+            ? probeGifSize(finalBytes)
+            : imageSize(finalBytes, contentType)
+          : null;
+        if (isImage) {
+          if (!dims) {
+            throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'Tệp ảnh không hợp lệ hoặc bị hỏng');
+          }
+          if (
+            dims.width > MAX_INLINE_IMAGE_DIMENSION ||
+            dims.height > MAX_INLINE_IMAGE_DIMENSION ||
+            dims.width * dims.height > MAX_INLINE_IMAGE_PIXELS
+          ) {
+            throw new DomainError(
+              'IMAGE_DIMENSIONS_TOO_LARGE',
+              413,
+              'Độ phân giải ảnh vượt quá giới hạn an toàn (tối đa 40 MP / 16.384 px)',
+            );
+          }
+        }
+
         const sanitizedFilename = forceCanonicalSafeFilename(rawName, contentType);
-        const dims = isImage && contentType !== 'image/gif' ? imageSize(finalBytes, contentType) : null;
         const sha256 = sha256Hex(finalBytes);
         const attachmentId = randomUUID();
         const storageKey = messengerAttachmentKey(orgId, attachmentId);
@@ -278,14 +320,15 @@ export function mountMessengerAttachmentRoutes(
         }
 
         c.header('cache-control', 'private, no-store');
-        return c.json({ attachment }, 201);
-      } catch (error) {
-        return problem(c, error);
-      } finally {
-        release?.();
-      }
-    },
-  );
+        response = c.json({ attachment }, 201);
+      });
+      return response ?? (limitRes instanceof Response ? limitRes : c.res);
+    } catch (error) {
+      return problem(c, error);
+    } finally {
+      release?.();
+    }
+  });
 
   app.delete('/api/messenger/channels/:channelId/attachments/:fileId', async (c) => {
     try {

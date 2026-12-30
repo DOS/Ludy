@@ -155,11 +155,9 @@ export function MessengerLightboxModal({
         if (!open) onClose();
       }}
     >
-      <DialogContent
-        className="max-w-4xl border-border bg-background p-4"
-        data-testid="messenger-lightbox-dialog"
-      >
-        <DialogHeader className="flex flex-row items-center justify-between gap-2 pr-8">
+      <DialogContent className="max-w-4xl border-border bg-background p-4">
+        <div data-testid="messenger-lightbox-dialog">
+          <DialogHeader className="flex flex-row items-center justify-between gap-2 pr-8">
           <div className="min-w-0">
             <DialogTitle className="truncate text-sm font-semibold text-foreground">
               {image?.filename ?? t('lightboxTitle')}
@@ -248,6 +246,7 @@ export function MessengerLightboxModal({
             )}
           </div>
         ) : null}
+        </div>
       </DialogContent>
     </Dialog>
   );

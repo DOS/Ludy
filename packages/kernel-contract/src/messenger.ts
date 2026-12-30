@@ -384,6 +384,32 @@ export const zMessengerAttachmentListResult = z.object({
 });
 export type MessengerAttachmentListResult = z.infer<typeof zMessengerAttachmentListResult>;
 
+export const zMessengerAttachmentUploadCheckInput = z.strictObject({
+  channelId: zId,
+});
+
+export const zMessengerAttachmentCreateInput = z.strictObject({
+  attachmentId: zId,
+  channelId: zId,
+  filename: z.string().trim().min(1).max(255),
+  contentType: z.enum(MESSENGER_ALLOWED_ATTACHMENT_TYPES),
+  sizeBytes: z.number().int().min(1).max(MESSENGER_DOC_MAX_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  storageKey: z.string().min(1),
+  imageWidth: z.number().int().min(1).max(100_000).optional(),
+  imageHeight: z.number().int().min(1).max(100_000).optional(),
+});
+
+export const zMessengerAttachmentDeleteDraftInput = z.strictObject({
+  channelId: zId,
+  fileId: zId,
+});
+
+export const zMessengerAttachmentDownloadMetaInput = z.strictObject({
+  channelId: zId,
+  fileId: zId,
+});
+
 export const zMessengerMessageView = z.object({
   id: zId,
   channelId: zId,

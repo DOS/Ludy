@@ -524,7 +524,8 @@ suite('messenger isolated attachments security invariants (#13802 Slice 2)', () 
 
     const listPub = await rpc('messenger/attachmentList', viewerTok, { channelId: publicChannelId, limit: 20 }, orgA.slug);
     expect(listPub.status).toBe(200);
-    expect((listPub.body?.items as Array<any>).some((item) => item.fileId === pdfOwnerId)).toBe(true);
+    const pubItems = Array.isArray(listPub.body?.items) ? (listPub.body.items as Array<{ fileId?: string }>) : [];
+    expect(pubItems.some((item) => item.fileId === pdfOwnerId)).toBe(true);
     expect((await rpc('messenger/attachmentList', memberTok, { channelId: privateChannelId, limit: 20 }, orgA.slug)).status).toBe(404);
 
     // 6. Cross-user unbound draft theft in the same public channel is blocked (422 under RLS).

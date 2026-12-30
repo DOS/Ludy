@@ -435,8 +435,18 @@ export async function sweepMessengerOrphanBlobs(
     log,
     pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
     maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+    initialAfter: async () => {
+      const { rows } = await sql<{ after_key: string | null }>`
+        SELECT ludy_kernel.storage_gc_cursor_get('messenger/') AS after_key
+      `.execute(workerDb);
+      return rows[0]?.after_key ?? null;
+    },
     deleteOptions: { retention: 'expire' },
     recheckBeforeDelete: true,
+    suppressMaxPagesAlert: true,
+    onProgress: async (nextAfter) => {
+      await sql`SELECT ludy_kernel.storage_gc_cursor_set('messenger/', ${nextAfter}::text)`.execute(workerDb);
+    },
   });
 }
 

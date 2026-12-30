@@ -3,7 +3,6 @@
 // Uses ludy_messenger.message_attachment with its own BlobStore namespace (messenger/<org_id>/<id>),
 // never touching ludy_kernel.file (zero cross-user/cross-module sha256 collisions).
 import type { Transaction } from 'kysely';
-import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
 import {
   MESSENGER_ALLOWED_ATTACHMENT_TYPES,
@@ -11,8 +10,11 @@ import {
   MESSENGER_IMAGE_MAX_BYTES,
   MESSENGER_INLINE_IMAGE_TYPES,
   tableWrite,
-  zId,
+  zMessengerAttachmentCreateInput,
+  zMessengerAttachmentDeleteDraftInput,
+  zMessengerAttachmentDownloadMetaInput,
   zMessengerAttachmentListInput,
+  zMessengerAttachmentUploadCheckInput,
   type MessengerAttachmentListResult,
   type MessengerAttachmentView,
   type MessengerChannelFileItem,
@@ -72,7 +74,7 @@ export async function loadMessageAttachmentsByMessageIds(
 
 export const messengerAttachmentUploadCheck = defineQuery({
   name: 'messenger.attachment.upload_check',
-  input: z.strictObject({ channelId: zId }),
+  input: zMessengerAttachmentUploadCheckInput,
   access: PARTICIPANTS,
   handler: async (ctx, input): Promise<{ channelId: string }> => {
     if (ctx.actor.type !== 'user') {
@@ -101,17 +103,7 @@ export const messengerAttachmentUploadCheck = defineQuery({
 
 export const messengerAttachmentCreate = defineCommand({
   name: 'messenger.attachment.create',
-  input: z.strictObject({
-    attachmentId: zId,
-    channelId: zId,
-    filename: z.string().trim().min(1).max(255),
-    contentType: z.enum(MESSENGER_ALLOWED_ATTACHMENT_TYPES),
-    sizeBytes: z.number().int().min(1).max(MESSENGER_DOC_MAX_BYTES),
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
-    storageKey: z.string().min(1),
-    imageWidth: z.number().int().min(1).max(100_000).optional(),
-    imageHeight: z.number().int().min(1).max(100_000).optional(),
-  }),
+  input: zMessengerAttachmentCreateInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: PARTICIPANTS,
@@ -198,10 +190,7 @@ export const messengerAttachmentCreate = defineCommand({
 
 export const messengerAttachmentDeleteDraft = defineCommand({
   name: 'messenger.attachment.delete_draft',
-  input: z.strictObject({
-    channelId: zId,
-    fileId: zId,
-  }),
+  input: zMessengerAttachmentDeleteDraftInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: PARTICIPANTS,
@@ -242,10 +231,7 @@ export const messengerAttachmentDeleteDraft = defineCommand({
 
 export const messengerAttachmentDownloadMeta = defineQuery({
   name: 'messenger.attachment.download_meta',
-  input: z.strictObject({
-    channelId: zId,
-    fileId: zId,
-  }),
+  input: zMessengerAttachmentDownloadMetaInput,
   access: ALL,
   handler: async (ctx, input): Promise<MessengerAttachmentDownloadMeta> => {
     if (ctx.actor.type !== 'user') {

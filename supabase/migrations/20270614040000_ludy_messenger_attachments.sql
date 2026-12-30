@@ -385,6 +385,7 @@ GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_blob_claim(integer),
 
 -- 6. Restate ludy_kernel.org_purge verbatim from 20270614020000_ludy_kernel_conversation_outbound_attachment.sql
 --    adding ludy_messenger.message_attachment deletion and messenger/<org_id>/% blob key cleanup.
+-- migration-lint: cross-module #13802 restate org_purge adding ludy_messenger.message_attachment and message_attachment_blob_cleanup
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1151,7 +1152,9 @@ AS $$
     )::bigint
   END;
 $$;
+-- migration-lint: cross-module #13802 revoke org_active_storage_bytes from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_active_storage_bytes() FROM PUBLIC;
+-- migration-lint: cross-module #13802 grant org_active_storage_bytes to ludy_tenant
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_active_storage_bytes() TO ludy_tenant;
 
 -- ============================================================================
@@ -1221,3 +1224,123 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_referenced_keys(text[])
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_referenced_keys(text[]) TO ludy_worker;
+
+-- ============================================================================
+-- 10. Allow resumable storage GC cursor for messenger/ orphan sweeps (#13802)
+-- ============================================================================
+DO $$
+DECLARE
+  v_con record;
+BEGIN
+  FOR v_con IN
+    SELECT c.conname
+      FROM pg_catalog.pg_constraint c
+     WHERE c.conrelid = 'ludy_kernel.storage_gc_cursor'::regclass
+       AND c.contype = 'c'
+  LOOP
+    -- migration-lint: cross-module #13802 extend storage_gc_cursor check to allow messenger/ prefix
+    EXECUTE pg_catalog.format('ALTER TABLE ludy_kernel.storage_gc_cursor DROP CONSTRAINT %I', v_con.conname);
+  END LOOP;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_kernel.storage_gc_cursor'::regclass
+       AND conname = 'storage_gc_cursor_prefix_ck'
+  ) THEN
+    -- migration-lint: cross-module #13802 add storage_gc_cursor prefix check for org/ and messenger/
+    ALTER TABLE ludy_kernel.storage_gc_cursor
+      ADD CONSTRAINT storage_gc_cursor_prefix_ck CHECK (prefix IN ('org/', 'messenger/'));
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_kernel.storage_gc_cursor'::regclass
+       AND conname = 'storage_gc_cursor_after_key_ck'
+  ) THEN
+    -- migration-lint: cross-module #13802 add storage_gc_cursor after_key check matching prefix
+    ALTER TABLE ludy_kernel.storage_gc_cursor
+      ADD CONSTRAINT storage_gc_cursor_after_key_ck CHECK (
+        after_key IS NULL OR (
+          pg_catalog.starts_with(after_key, prefix)
+          AND pg_catalog.char_length(after_key) <= 200
+          AND after_key !~ E'[\\x00-\\x1f\\x7f]'
+        )
+      );
+  END IF;
+END $$;
+
+-- migration-lint: cross-module #13802 extend storage_gc_cursor_get to allow messenger/ prefix
+CREATE OR REPLACE FUNCTION ludy_kernel.storage_gc_cursor_get(p_prefix text)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_after text;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'RETENTION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_prefix IS NULL OR p_prefix NOT IN ('org/', 'messenger/') THEN
+    RAISE EXCEPTION 'INVALID_CURSOR_PREFIX' USING ERRCODE = '22023';
+  END IF;
+  SELECT c.after_key INTO v_after
+  FROM ludy_kernel.storage_gc_cursor c
+  WHERE c.prefix = p_prefix;
+  RETURN v_after;
+END $$;
+
+-- migration-lint: cross-module #13802 extend storage_gc_cursor_set to allow messenger/ prefix
+CREATE OR REPLACE FUNCTION ludy_kernel.storage_gc_cursor_set(p_prefix text, p_after_key text)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'RETENTION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_prefix IS NULL OR p_prefix NOT IN ('org/', 'messenger/') THEN
+    RAISE EXCEPTION 'INVALID_CURSOR_PREFIX' USING ERRCODE = '22023';
+  END IF;
+  IF p_after_key IS NOT NULL AND (
+    NOT pg_catalog.starts_with(p_after_key, p_prefix)
+    OR pg_catalog.char_length(p_after_key) > 200
+    OR p_after_key ~ E'[\\x00-\\x1f\\x7f]'
+  ) THEN
+    RAISE EXCEPTION 'INVALID_CURSOR_KEY' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO ludy_kernel.storage_gc_cursor (prefix, after_key, updated_at)
+  VALUES (p_prefix, p_after_key, pg_catalog.now())
+  ON CONFLICT (prefix) DO UPDATE
+    SET after_key = EXCLUDED.after_key,
+        updated_at = EXCLUDED.updated_at;
+END $$;
+
+-- migration-lint: cross-module #13802 preserve storage_gc_cursor_get execute grant
+REVOKE ALL ON FUNCTION ludy_kernel.storage_gc_cursor_get(text) FROM PUBLIC;
+-- migration-lint: cross-module #13802 preserve storage_gc_cursor_set execute grant
+REVOKE ALL ON FUNCTION ludy_kernel.storage_gc_cursor_set(text, text) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\')
+      AND rolname <> current_user
+  LOOP
+    -- migration-lint: cross-module #13802 revoke storage_gc_cursor_get from non-worker roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.storage_gc_cursor_get(text) FROM %I', v_role);
+    -- migration-lint: cross-module #13802 revoke storage_gc_cursor_set from non-worker roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.storage_gc_cursor_set(text, text) FROM %I', v_role);
+  END LOOP;
+END
+$$;
+-- migration-lint: cross-module #13802 grant storage_gc_cursor_get to ludy_worker
+GRANT EXECUTE ON FUNCTION ludy_kernel.storage_gc_cursor_get(text) TO ludy_worker;
+-- migration-lint: cross-module #13802 grant storage_gc_cursor_set to ludy_worker
+GRANT EXECUTE ON FUNCTION ludy_kernel.storage_gc_cursor_set(text, text) TO ludy_worker;
