@@ -68,7 +68,7 @@ jobs:
   target:
     name: Release and target
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: read
       checks: read
@@ -142,7 +142,7 @@ jobs:
           echo "### $action to $environment${release:+: $release ($SHA)}" >> "$GITHUB_STEP_SUMMARY"
 
       # A release must have passed CI: the required check runs on its commit (DEPLOY_REQUIRED_CHECKS, one name per
-      # line) all succeeded. Waits up to 30 minutes for runs that are still going, as after a tag right after a merge.
+      # line) all succeeded. Waits up to 60 minutes for runs that are still going, as after a tag right after a merge.
       # A push to `dev` whose commit is no longer the head of `dev` and had a check cancelled or failed is superseded
       # once the newer head has its own deploy run: before skipping, `catchup_green_dev` checks for a newer green `dev`
       # commit strictly ahead of `https://beta-api.ludy.vn/version` and deploys it immediately (#10174); otherwise this
@@ -166,7 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$REQUIRED" ]; then REQUIRED=$'Lint, typecheck, test\nPlaywright on docker compose'; fi
-          deadline=$((SECONDS + 1800))
+          deadline=$((SECONDS + 3600))
           superseded_head=''
           superseded() {
             superseded_head=''
